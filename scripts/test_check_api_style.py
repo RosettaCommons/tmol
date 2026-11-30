@@ -357,7 +357,7 @@ def test_extended_reports_argument_order(repo):
 
 ANNOTATIONS = """
 class Thing:
-    def __init__(self, n: int, *args, _debug=False, **kwargs: "Any"):
+    def __init__(self, n: int, *args, _debug=False, **kwargs):
         pass
     def build(self, pose_stack: "PoseStack") -> "PoseStack":
         pass

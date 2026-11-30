@@ -150,15 +150,11 @@ API011 tmol/io/_canonical_ordering.py::CanonicalOrdering.from_chemdb no return a
 API011 tmol/io/_canonical_ordering.py::CanonicalOrdering.n_restype_io_equiv_classes no return annotation
 API011 tmol/io/_extern.py::fetch_cif no return annotation
 API011 tmol/io/_extern.py::fetch_cif parameter 'pdbid' has no type annotation
-API011 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'kwargs' has no type annotation
-API011 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'kwargs' has no type annotation
 API011 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences no return annotation
 API011 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'context' has no type annotation
 API011 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' has no type annotation
 API011 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'seqs' has no type annotation
-API011 tmol/io/_structure_io.py::file_from_pose_stack parameter 'kwargs' has no type annotation
 API011 tmol/io/_structure_io.py::pose_stack_from_file no return annotation
-API011 tmol/io/_structure_io.py::pose_stack_from_file parameter 'kwargs' has no type annotation
 API011 tmol/io/_visualize.py::overlay_view no return annotation
 API011 tmol/io/_visualize.py::selection_gallery no return annotation
 API011 tmol/io/_visualize.py::switchable_view no return annotation

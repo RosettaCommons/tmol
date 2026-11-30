@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 3
+Version: 4
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -40,20 +40,22 @@ local abbreviations, but prefer the vocabulary there too.
 ### API011: public signatures are fully annotated
 
 **Checked** ([why](#why-api011)). Every parameter of a public function or
-method has a type annotation, including `*args`, `**kwargs` and parameters
-whose names start with `_`; `self` and `cls` don't need one. Every public
-function and method has a return annotation, except `__init__`. Write
-`-> None` when nothing is returned.
+method has a type annotation, including `*args` and parameters whose names
+start with `_`. Every public function and method has a return annotation,
+except `__init__`. Write `-> None` when nothing is returned.
+
+Exempt: `self`, `cls`, and the `**` parameter (`**kwargs`), which usually
+forwards options to another function whose own signature documents them.
 
 ```python
-# Don't: **kwargs and the return type are unannotated
+# Don't: the return type is unannotated
 def pose_stack_from_file(
     source: StructureSource, device: torch.device, **kwargs
 ): ...
 
 # Do
 def pose_stack_from_file(
-    source: StructureSource, device: torch.device, **kwargs: Any
+    source: StructureSource, device: torch.device, **kwargs
 ) -> PoseStack: ...
 ```
 
