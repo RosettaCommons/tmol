@@ -894,7 +894,7 @@
     <span class="n">canonical_template</span> <span class="o">=</span> <span class="n">canonical_form_from_biotite</span><span class="p">(</span>
         <span class="n">filtered</span><span class="p">,</span>
         <span class="n">device</span><span class="p">,</span>
-        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">co</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
         <span class="n">missing_density_distance_threshold</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
         <span class="n">_filter_missing_mainchain</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span>
@@ -1289,7 +1289,7 @@
     <span class="n">cf</span> <span class="o">=</span> <span class="n">canonical_form_from_biotite</span><span class="p">(</span>
         <span class="n">biotite_structure</span><span class="p">,</span>
         <span class="n">torch_device</span><span class="p">,</span>
-        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">co</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">canonical_ordering</span><span class="p">,</span>
         <span class="n">missing_density_distance_threshold</span><span class="o">=</span><span class="n">missing_density_distance_threshold</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
         <span class="n">_cut_covalent_partners</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">cut_covalent_partners</span><span class="p">,</span>
@@ -1405,9 +1405,7 @@
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
                 <span class="n">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-                <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span>
-                    <span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sidechain_atoms_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-                <span class="p">]</span>
+                <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sc_atoms_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)]</span>
                 <span class="n">placed</span> <span class="o">|=</span> <span class="n">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">roots</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">placed</span>
 
@@ -1757,7 +1755,7 @@
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">atom_array_from_pose_stack</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">merge_fragments</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">include_virtual_atoms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">:</span>
@@ -1765,7 +1763,7 @@
 
 <span class="sd">    Args:</span>
 <span class="sd">        pose_stack: Pose stack to convert.</span>
-<span class="sd">        canonical_ordering: Canonical ordering used for conversion. Provide the ordering that</span>
+<span class="sd">        co: Canonical ordering used for conversion. Provide the ordering that</span>
 <span class="sd">            was used when ligands or custom residue types are present. By</span>
 <span class="sd">            default it is built from the pose's own chemical database when</span>
 <span class="sd">            the pose holds types outside the standard ordering.</span>
@@ -1782,11 +1780,11 @@
 <span class="sd">        bond orders within residues, and chemical bonds between them, metal</span>
 <span class="sd">        coordination typed COORDINATION.</span>
 <span class="sd">    """</span>
-    <span class="k">if</span> <span class="n">canonical_ordering</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">cf</span> <span class="o">=</span> <span class="n">_canonical_form_from_pose_stack</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">co</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">co</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">cf</span> <span class="o">=</span> <span class="n">_canonical_form_from_pose_stack</span><span class="p">(</span><span class="n">co</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">structure</span><span class="p">,</span> <span class="n">block_for_atom</span> <span class="o">=</span> <span class="n">_biotite_from_canonical_form_impl</span><span class="p">(</span>
-        <span class="n">cf</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">include_virtual_atoms</span>
+        <span class="n">cf</span><span class="p">,</span> <span class="n">co</span><span class="p">,</span> <span class="n">include_virtual_atoms</span>
     <span class="p">)</span>
     <span class="n">structure</span><span class="o">.</span><span class="n">bonds</span> <span class="o">=</span> <span class="n">_bonds_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">structure</span><span class="p">,</span> <span class="n">block_for_atom</span><span class="p">)</span>
     <span class="k">if</span> <span class="s2">"is_polymer"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">structure</span><span class="o">.</span><span class="n">get_annotation_categories</span><span class="p">():</span>
@@ -3148,7 +3146,7 @@
     <span class="n">cf</span> <span class="o">=</span> <span class="n">canonical_form_from_biotite</span><span class="p">(</span>
         <span class="n">biotite_structure</span> <span class="k">if</span> <span class="n">known</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="k">else</span> <span class="n">template</span><span class="p">[</span><span class="n">known</span><span class="p">],</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">),</span>
-        <span class="n">canonical_ordering</span><span class="o">=</span><span class="n">co</span><span class="p">,</span>
+        <span class="n">co</span><span class="o">=</span><span class="n">co</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">((</span><span class="n">cf</span><span class="o">.</span><span class="n">res_types</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
         <span class="k">return</span> <span class="kc">None</span>
@@ -3217,7 +3215,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">canonical_form_from_biotite</span><span class="p">(</span>
     <span class="n">biotite_structure</span><span class="p">:</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">,</span>
     <span class="n">torch_device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">co</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">missing_density_distance_threshold</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">2.4</span><span class="p">,</span>
     <span class="n">atom37_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">_filter_missing_mainchain</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
@@ -3236,7 +3234,7 @@
 <span class="sd">            and optionally B-factors and occupancy values.</span>
 <span class="sd">        torch_device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))</span>
 <span class="sd">            where the resulting tensors should be allocated.</span>
-<span class="sd">        canonical_ordering: A CanonicalForm in case you want to use a non-default database (and thus may need</span>
+<span class="sd">        co: A CanonicalForm in case you want to use a non-default database (and thus may need</span>
 <span class="sd">            a different mapping)</span>
 <span class="sd">        missing_density_distance_threshold: Maximum distance in angstroms for</span>
 <span class="sd">            treating a polymer gap as missing density rather than a chain break.</span>
@@ -3265,19 +3263,19 @@
 
 <span class="sd">    """</span>
     <span class="n">torch_device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">torch_device</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">canonical_ordering</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">canonical_ordering</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">co</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">co</span> <span class="o">=</span> <span class="n">_canonical_ordering_for_biotite</span><span class="p">()</span>
 
     <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_normalize_input_identifiers</span><span class="p">(</span>
-        <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">name3_aliases</span>
+        <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">co</span><span class="o">.</span><span class="n">name3_aliases</span>
     <span class="p">)</span>
     <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_input_chemistry_normalized</span><span class="p">(</span>
-        <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">_metal_atom_names</span><span class="p">(</span><span class="n">co</span><span class="o">=</span><span class="n">canonical_ordering</span><span class="p">)</span>
+        <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">_metal_atom_names</span><span class="p">(</span><span class="n">co</span><span class="o">=</span><span class="n">co</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_metal_coordination_typed</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">)</span>
     <span class="n">biotite_structure</span><span class="p">,</span> <span class="n">not_connected</span> <span class="o">=</span> <span class="n">_filter_supported_atoms_and_connectivity</span><span class="p">(</span>
         <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">co</span><span class="p">,</span>
         <span class="n">filter_missing_mainchain</span><span class="o">=</span><span class="p">(</span><span class="n">_filter_missing_mainchain</span> <span class="ow">and</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">),</span>
         <span class="n">cut_partners</span><span class="o">=</span><span class="n">_cut_covalent_partners</span><span class="p">,</span>
     <span class="p">)</span>
@@ -3293,13 +3291,11 @@
     <span class="n">biotite_name_for_atom</span> <span class="o">=</span> <span class="n">biotite_structure</span><span class="o">.</span><span class="n">atom_name</span>
     <span class="n">biotite_res_name_for_atom</span> <span class="o">=</span> <span class="n">biotite_structure</span><span class="o">.</span><span class="n">res_name</span>
 
-    <span class="n">restype_to_index</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restype_io_equiv_classes</span><span class="p">)</span>
-    <span class="p">}</span>
+    <span class="n">restype_to_index</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">co</span><span class="o">.</span><span class="n">restype_io_equiv_classes</span><span class="p">)}</span>
     <span class="n">tmol_restypes</span> <span class="o">=</span> <span class="p">[</span><span class="n">restype_to_index</span><span class="p">[</span><span class="n">i_3lc</span><span class="p">]</span> <span class="k">for</span> <span class="n">i_3lc</span> <span class="ow">in</span> <span class="n">biotite_residues</span><span class="p">]</span>
 
     <span class="n">valid_atom_mask</span><span class="p">,</span> <span class="n">valid_atom_inds</span><span class="p">,</span> <span class="n">valid_res_inds</span> <span class="o">=</span> <span class="n">_map_atoms_to_canonical</span><span class="p">(</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">co</span><span class="p">,</span>
         <span class="n">atom_res_inds</span><span class="p">,</span>
         <span class="n">biotite_res_name_for_atom</span><span class="p">,</span>
         <span class="n">biotite_name_for_atom</span><span class="p">,</span>
@@ -3315,9 +3311,7 @@
             <span class="o">&gt;=</span> <span class="n">NEUTRAL_TERMINUS_VAR_BASE</span>
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">numpy</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">neutral</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">biotite_name_for_atom</span> <span class="o">==</span> <span class="s2">"H"</span><span class="p">)):</span>
-            <span class="n">mapping</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span>
-                <span class="n">biotite_res_name_for_atom</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span>
-            <span class="p">]</span>
+            <span class="n">mapping</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">biotite_res_name_for_atom</span><span class="p">[</span><span class="n">atom</span><span class="p">]]</span>
             <span class="n">residue</span> <span class="o">=</span> <span class="n">atom_res_inds</span> <span class="o">==</span> <span class="n">atom_res_inds</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span>
             <span class="k">if</span> <span class="s2">"H1"</span> <span class="ow">in</span> <span class="n">mapping</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">numpy</span><span class="o">.</span><span class="n">any</span><span class="p">(</span>
                 <span class="n">residue</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">biotite_name_for_atom</span> <span class="o">==</span> <span class="s2">"H1"</span><span class="p">)</span>
@@ -3325,7 +3319,7 @@
                 <span class="n">valid_atom_inds</span><span class="p">[</span><span class="n">valid_atom_mask</span><span class="o">.</span><span class="n">nonzero</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">atom</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapping</span><span class="p">[</span><span class="s2">"H1"</span><span class="p">]</span>
     <span class="n">covalent_bonds_np</span><span class="p">,</span> <span class="n">disulfides_np</span><span class="p">,</span> <span class="n">inferred_bonds</span> <span class="o">=</span> <span class="n">_covalent_bonds_from_biotite</span><span class="p">(</span>
         <span class="n">_template_array</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">),</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">co</span><span class="p">,</span>
         <span class="n">atom_res_inds</span><span class="p">,</span>
         <span class="n">tmol_restypes</span><span class="p">,</span>
         <span class="n">valid_atom_mask</span><span class="p">,</span>
@@ -3341,7 +3335,7 @@
         <span class="n">tmol_coords</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="n">_populate_canonical_coords</span><span class="p">(</span>
             <span class="n">biotite_structure</span><span class="p">,</span>
             <span class="n">torch_device</span><span class="p">,</span>
-            <span class="n">canonical_ordering</span><span class="p">,</span>
+            <span class="n">co</span><span class="p">,</span>
             <span class="n">biotite_residues</span><span class="p">,</span>
             <span class="n">valid_atom_mask</span><span class="p">,</span>
             <span class="n">valid_res_inds</span><span class="p">,</span>
@@ -3352,21 +3346,20 @@
             <span class="n">atom37_coords</span><span class="p">,</span>
             <span class="n">biotite_structure</span><span class="p">,</span>
             <span class="n">torch_device</span><span class="p">,</span>
-            <span class="n">canonical_ordering</span><span class="p">,</span>
+            <span class="n">co</span><span class="p">,</span>
             <span class="n">biotite_residues</span><span class="p">,</span>
             <span class="n">valid_atom_mask</span><span class="p">,</span>
             <span class="n">valid_res_inds</span><span class="p">,</span>
             <span class="n">valid_atom_inds</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">_validate_effective_mainchain_coords</span><span class="p">(</span>
-            <span class="n">tmol_coords</span><span class="p">,</span>
-            <span class="n">_required_mainchain_entries</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">,</span> <span class="n">canonical_ordering</span><span class="p">),</span>
+            <span class="n">tmol_coords</span><span class="p">,</span> <span class="n">_required_mainchain_entries</span><span class="p">(</span><span class="n">biotite_structure</span><span class="p">,</span> <span class="n">co</span><span class="p">)</span>
         <span class="p">)</span>
     <span class="n">biotite_b_factors</span><span class="p">,</span> <span class="n">biotite_occupancy</span> <span class="o">=</span> <span class="n">_populate_optional_atom_metadata</span><span class="p">(</span>
         <span class="n">biotite_structure</span><span class="p">,</span>
         <span class="n">n_poses</span><span class="p">,</span>
         <span class="nb">len</span><span class="p">(</span><span class="n">biotite_residues</span><span class="p">),</span>
-        <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">max_n_canonical_atoms</span><span class="p">,</span>
+        <span class="n">co</span><span class="o">.</span><span class="n">max_n_canonical_atoms</span><span class="p">,</span>
         <span class="n">valid_res_inds</span><span class="p">,</span>
         <span class="n">valid_atom_inds</span><span class="p">,</span>
         <span class="n">valid_atom_mask</span><span class="p">,</span>
@@ -3432,15 +3425,11 @@
             <span class="n">tmol_coords</span><span class="p">,</span>
             <span class="n">numpy</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">tmol_restypes</span><span class="p">),</span>
             <span class="n">biotite_chain_id_for_res</span><span class="p">,</span>
-            <span class="n">canonical_ordering</span><span class="p">,</span>
+            <span class="n">co</span><span class="p">,</span>
             <span class="n">missing_density_distance_threshold</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="n">_orient_polymer_gap_flags</span><span class="p">(</span>
-        <span class="n">not_connected</span><span class="p">,</span>
-        <span class="n">biotite_chain_id_for_res</span><span class="p">,</span>
-        <span class="n">tmol_restypes</span><span class="p">,</span>
-        <span class="n">covalent_bonds_np</span><span class="p">,</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span>
+        <span class="n">not_connected</span><span class="p">,</span> <span class="n">biotite_chain_id_for_res</span><span class="p">,</span> <span class="n">tmol_restypes</span><span class="p">,</span> <span class="n">covalent_bonds_np</span><span class="p">,</span> <span class="n">co</span>
     <span class="p">)</span>
     <span class="n">res_not_connected</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">not_connected</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">)</span>

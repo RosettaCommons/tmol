@@ -928,9 +928,9 @@
 <div class="viewcode-block" id="OptHSampler.defines_rotamers_for_rt">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.defines_rotamers_for_rt">[docs]</a>
     <span class="nd">@_validate_args</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
-        <span class="n">cache</span> <span class="o">=</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span>
         <span class="k">return</span> <span class="n">cache</span><span class="o">.</span><span class="n">has_proton_chi</span> <span class="ow">or</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span></div>
 
 
@@ -940,18 +940,16 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span><span class="o">.</span><span class="n">opth_sample_for_bt</span><span class="p">[</span><span class="n">bt_inds</span><span class="p">]</span>
 
-<div class="viewcode-block" id="OptHSampler.first_sidechain_atoms_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.first_sidechain_atoms_for_rt">[docs]</a>
+<div class="viewcode-block" id="OptHSampler.first_sc_atoms_for_rt">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.first_sc_atoms_for_rt">[docs]</a>
     <span class="nd">@_validate_args</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Roots for the chis optH turns: every proton chi, plus the flipped chi."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
-        <span class="n">chis</span> <span class="o">=</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">chis</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"chi</span><span class="si">{</span><span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">chis</span><span class="p">)</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+        <span class="n">chis</span> <span class="o">=</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">chis</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"chi</span><span class="si">{</span><span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">chis</span><span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_assert_no_dun_opth_conflict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="s2">"SetPackerTask"</span><span class="p">):</span>  <span class="c1"># noqa: F821</span>

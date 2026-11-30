@@ -437,7 +437,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.tensor._common_operations</span><span class="w"> </span><span class="kn">import</span> <span class="n">_exclusive_cumsum1d</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._patched_chemdb</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">ChemicalDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._datatypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
@@ -668,7 +668,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_restype</span><span class="p">(</span>
     <span class="n">restype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span>
     <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ChiSampler</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
-    <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
+    <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
     <span class="n">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">restype</span><span class="p">)</span>
     <span class="n">_annotate_residue_type_with_sampler_fingerprints</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">)</span>
@@ -680,7 +680,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_everything</span><span class="p">(</span>
-    <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
+    <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">,</span>
     <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ChiSampler</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
     <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -1222,14 +1222,12 @@
 <div class="viewcode-block" id="build_rotamers">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.build_rotamers">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">build_rotamers</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span><span class="p">,</span>
-    <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
+    <span class="n">poses</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">RotamerSet</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Build coordinates and indexing for every task-allowed conformer.</span>
 
 <span class="sd">    Args:</span>
-<span class="sd">        pose_stack: Input poses supplying backbone geometry and current conformers.</span>
+<span class="sd">        poses: Input poses supplying backbone geometry and current conformers.</span>
 <span class="sd">        task: Finalized packing choices and conformer samplers.</span>
 <span class="sd">        chem_db: Chemical definitions used to annotate residue types.</span>
 
@@ -1261,7 +1259,7 @@
 
     <span class="c1"># Step 1</span>
     <span class="n">samplers</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)</span>
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+    <span class="n">pbt</span> <span class="o">=</span> <span class="n">poses</span><span class="o">.</span><span class="n">packed_block_types</span>
 
     <span class="c1"># Step 2</span>
     <span class="n">_annotate_everything</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">pbt</span><span class="p">)</span>
@@ -1278,7 +1276,7 @@
     <span class="n">conformer_samples</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">samplers</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">samplers</span><span class="p">):</span>
         <span class="k">if</span> <span class="n">i</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">deferred</span><span class="p">:</span>
-            <span class="n">conformer_samples</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">create_samples_for_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+            <span class="n">conformer_samples</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">create_samples_for_poses</span><span class="p">(</span><span class="n">poses</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">deferred</span><span class="p">:</span>
         <span class="n">built</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">sample</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">conformer_samples</span><span class="p">):</span>
@@ -1288,7 +1286,7 @@
             <span class="n">built</span> <span class="o">=</span> <span class="n">counts</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span> <span class="k">if</span> <span class="n">built</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">built</span> <span class="o">+</span> <span class="n">counts</span>
         <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">deferred</span><span class="p">:</span>
             <span class="n">conformer_samples</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">samplers</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">create_samples_for_poses</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">built_rotamer_counts</span><span class="o">=</span><span class="n">built</span>
+                <span class="n">poses</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">built_rotamer_counts</span><span class="o">=</span><span class="n">built</span>
             <span class="p">)</span>
 
     <span class="n">correlated_groups</span> <span class="o">=</span> <span class="n">_correlated_groups_for_samples</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">conformer_samples</span><span class="p">)</span>
@@ -1356,7 +1354,7 @@
     <span class="p">)</span>
 
     <span class="c1"># Step 8 &amp; 9</span>
-    <span class="n">orig_kinforest</span><span class="p">,</span> <span class="n">orig_dofs_kto</span> <span class="o">=</span> <span class="n">_measure_pose_dofs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">orig_kinforest</span><span class="p">,</span> <span class="n">orig_dofs_kto</span> <span class="o">=</span> <span class="n">_measure_pose_dofs</span><span class="p">(</span><span class="n">poses</span><span class="p">)</span>
 
     <span class="c1"># Step 9a</span>
     <span class="n">conf_dofs_kto</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
@@ -1373,7 +1371,7 @@
 
     <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">samplers</span><span class="p">):</span>
         <span class="n">sampler</span><span class="o">.</span><span class="n">fill_dofs_for_samples</span><span class="p">(</span>
-            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">poses</span><span class="p">,</span>
             <span class="n">task</span><span class="p">,</span>
             <span class="n">orig_kinforest</span><span class="p">,</span>
             <span class="n">orig_dofs_kto</span><span class="p">,</span>
@@ -1435,12 +1433,12 @@
         <span class="n">atom</span> <span class="o">-=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">sizes</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-</span> <span class="n">sizes</span><span class="p">)[</span><span class="n">owner</span><span class="p">]</span>
         <span class="n">rot</span> <span class="o">=</span> <span class="n">copied</span><span class="p">[</span><span class="n">owner</span><span class="p">]</span>
         <span class="n">pose</span> <span class="o">=</span> <span class="n">pose_for_rot</span><span class="p">[</span><span class="n">rot</span><span class="p">]</span>
-        <span class="n">source</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">block_ind_for_rot</span><span class="p">[</span><span class="n">rot</span><span class="p">]]</span> <span class="o">+</span> <span class="n">atom</span>
+        <span class="n">source</span> <span class="o">=</span> <span class="n">poses</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">block_ind_for_rot</span><span class="p">[</span><span class="n">rot</span><span class="p">]]</span> <span class="o">+</span> <span class="n">atom</span>
         <span class="n">destination</span> <span class="o">=</span> <span class="n">n_atoms_offset_for_conformer_torch</span><span class="p">[</span><span class="n">rot</span><span class="p">]</span> <span class="o">+</span> <span class="n">atom</span>
-        <span class="n">rotamer_coords</span><span class="p">[</span><span class="n">destination</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">source</span><span class="p">]</span>
+        <span class="n">rotamer_coords</span><span class="p">[</span><span class="n">destination</span><span class="p">]</span> <span class="o">=</span> <span class="n">poses</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose</span><span class="p">,</span> <span class="n">source</span><span class="p">]</span>
 
     <span class="k">return</span> <span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
+        <span class="n">poses</span><span class="p">,</span>
         <span class="n">RotamerSet</span><span class="p">(</span>
             <span class="n">max_n_rots_per_pose</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">n_rots_for_pose</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">(),</span>
             <span class="n">n_rots_for_pose</span><span class="o">=</span><span class="n">n_rots_for_pose</span><span class="p">,</span>

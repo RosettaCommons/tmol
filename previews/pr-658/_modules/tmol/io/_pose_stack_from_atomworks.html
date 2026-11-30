@@ -469,7 +469,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_canonical_aa_atom37</span><span class="p">(</span>
     <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">residue_type</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">chain_id</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">chain_iid</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
@@ -497,9 +497,8 @@
 <span class="sd">    residue_type : Tensor[int64], shape [batch, n_res]</span>
 <span class="sd">        Atomworks token indices in 1..20 (standard protein only), or 0 for</span>
 <span class="sd">        padding.</span>
-<span class="sd">    chain_id : Tensor[int64], shape [batch, n_res]</span>
-<span class="sd">        Chain identifiers (integer IDs, not string labels); atomworks calls</span>
-<span class="sd">        this tensor ``chain_iid``.</span>
+<span class="sd">    chain_iid : Tensor[int64], shape [batch, n_res]</span>
+<span class="sd">        Chain identifiers (integer IDs, not string labels).</span>
 <span class="sd">    no_optH : bool</span>
 <span class="sd">        True keeps input hydrogens at their input positions and builds missing</span>
 <span class="sd">        ones from ideal geometry. By default (False) the missing ones are then</span>
@@ -529,7 +528,7 @@
         <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">,</span>
     <span class="p">)</span>
 
-    <span class="n">cf</span> <span class="o">=</span> <span class="n">_canonical_form_from_atomworks</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">)</span>
+    <span class="n">cf</span> <span class="o">=</span> <span class="n">_canonical_form_from_atomworks</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">,</span> <span class="n">chain_iid</span><span class="p">)</span>
 
     <span class="c1"># the same construction path as the other atom37 entry points, with the</span>
     <span class="c1"># context of the atomworks protein subset</span>
@@ -637,7 +636,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form_from_atomworks</span><span class="p">(</span>
     <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">residue_type</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">chain_id</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">chain_iid</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CanonicalForm</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build a CanonicalForm from atomworks UNIFIED_ATOM37_ENCODING tensors.</span>
 
@@ -648,7 +647,7 @@
 <span class="sd">    residue_type : Tensor[int64], shape [batch, n_res]</span>
 <span class="sd">        Atomworks token indices in 1..20 (standard protein only), or 0 for</span>
 <span class="sd">        padding, as atomworks_from_pose_stack writes it.</span>
-<span class="sd">    chain_id : Tensor[int64], shape [batch, n_res]</span>
+<span class="sd">    chain_iid : Tensor[int64], shape [batch, n_res]</span>
 <span class="sd">        Chain identifiers.</span>
 
 <span class="sd">    Returns</span>
@@ -671,18 +670,18 @@
 
     <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">==</span> <span class="mi">4</span><span class="p">,</span> <span class="s2">"coords must be 4D [batch, n_res, 37, 3]"</span>
     <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"residue_type must be 2D [batch, n_res]"</span>
-    <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">chain_id</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"chain_id must be 2D [batch, n_res]"</span>
+    <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">chain_iid</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"chain_iid must be 2D [batch, n_res]"</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span>
     <span class="k">assert</span> <span class="n">device</span> <span class="o">==</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">device</span>
-    <span class="k">assert</span> <span class="n">device</span> <span class="o">==</span> <span class="n">chain_id</span><span class="o">.</span><span class="n">device</span>
+    <span class="k">assert</span> <span class="n">device</span> <span class="o">==</span> <span class="n">chain_iid</span><span class="o">.</span><span class="n">device</span>
 
     <span class="c1"># Only the residue-index space is atomworks-specific. Once the tokens are</span>
     <span class="c1"># expressed as tmol residue types, the coordinate scatter is the shared one.</span>
     <span class="k">return</span> <span class="n">_canonical_form_from_atom37</span><span class="p">(</span>
         <span class="n">coords</span><span class="p">,</span>
         <span class="n">_aw_2_tmol_restype_map</span><span class="p">(</span><span class="n">device</span><span class="p">)[</span><span class="n">residue_type</span><span class="p">],</span>
-        <span class="n">chain_id</span><span class="p">,</span>
+        <span class="n">chain_iid</span><span class="p">,</span>
         <span class="n">_canonical_ordering_for_atomworks</span><span class="p">(),</span>
     <span class="p">)</span>
 
