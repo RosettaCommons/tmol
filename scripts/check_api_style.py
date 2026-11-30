@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check TMol's public API against the naming rules in docs/style_guide.md.
+"""Check TMol's public API against the API rules in docs/style_guide.md.
 
 The public API is every name listed in an ``__all__`` of a ``tmol`` package,
 followed to the module that defines it. For each public function, class,
@@ -40,7 +40,7 @@ Usage:
 
 Before checking anything, the script confirms it implements the current
 docs/style_guide.md: the guide's "Version: N" must equal STYLE_GUIDE_VERSION,
-and its Naming and Provisional rules sections must hash to
+and its API rules and Provisional rules sections must hash to
 STYLE_GUIDE_FINGERPRINT. Otherwise it exits
 with status 2 and asks for the script to be updated.
 """
@@ -60,20 +60,37 @@ DEFAULT_BASELINE = REPO_ROOT / "scripts" / "api_style_baseline.txt"
 EXCLUDED_DIRS = {"tests", "extern"}
 
 # The docs/style_guide.md version this checker implements, and the fingerprint
-# of that guide's Naming and Provisional rules sections (see "Versioning" in
+# of that guide's API rules and Provisional rules sections (see "Versioning" in
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 2
+STYLE_GUIDE_VERSION = 3
 STYLE_GUIDE_FINGERPRINT = (
-    "f5e294fc769e80e890f4ce75e64b2d4418e60e46409662063c6bc46f9ebf2600"
+    "14e87d7c46f7ca638a7d04c9555140c22ebec56841c69ea9318b22cda1b0ea47"
 )
 
 # Sections of the guide whose text the fingerprint covers.
-GUIDE_RULE_SECTIONS = ("Naming", "Provisional rules")
+GUIDE_RULE_SECTIONS = ("API rules", "Provisional rules")
 
 # Rules from the guide's Provisional rules section: reported only with --extended.
-PROVISIONAL_RULES = {"API005", "API006"}
+PROVISIONAL_RULES = {"API005", "API006", "API007", "API010"}
+
+# API007: names of "the" device. *_device names such as anneal_device are exempt.
+DEVICE_NAMES = {"device", "torch_device"}
+
+# API010: argument-order groups for the names whose role is unambiguous. Lower
+# groups come first. Addressing, values and options are ordered in review.
+ORDER_GROUPS = {
+    "pose_stack": (1, "primary input"),
+    "biotite_structure": (1, "primary input"),
+    "atom_array": (1, "primary input"),
+    "score_function": (2, "operator"),
+    "sfxn": (2, "operator"),
+    "task": (3, "operator"),
+    "fold_forest": (4, "operator"),
+    "move_map": (5, "operator"),
+}
+ENVIRONMENT_NAMES = {"param_db"} | DEVICE_NAMES
 
 # API006: leading name parts that make a flag negative. "non" is deliberately
 # absent: non_ideal and noncanonical name properties, not disabled behaviour.
@@ -319,8 +336,114 @@ def _check_function(func, owner: str):
     )
     if db is not None and dev is not None and dev < db:
         yield func.lineno, owner, "API003", "device before param_db", "put param_db first"
+    yield from _check_annotations(func, owner)
     yield from _check_keyword_only_flags(func, owner)
     yield from _check_negative_flags(func, owner)
+    yield from _check_required_device(func, owner)
+    yield from _check_argument_order(func, owner)
+
+
+def _check_argument_order(func, owner: str):
+    """API010 (provisional): arguments follow the standard group order."""
+    a = func.args
+    positional = a.posonlyargs + a.args
+    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    pairs = [(p, d) for p, d in pairs if p.arg not in ("self", "cls")]
+    names = [p.arg for p, _ in pairs]
+
+    # Known roles in group order: report each name placed after a later group.
+    latest = None  # (group, name) of the highest group seen so far
+    for p, _ in pairs:
+        if p.arg not in ORDER_GROUPS:
+            continue
+        group, role = ORDER_GROUPS[p.arg]
+        if latest and group < latest[0]:
+            yield p.lineno, owner, "API010", (
+                f"{role} {p.arg!r} after {latest[1]!r}"
+            ), f"move {p.arg!r} before {latest[1]!r}"
+        elif not latest or group > latest[0]:
+            latest = (group, p.arg)
+
+    # Environment comes after the other required parameters, unless param_db is
+    # itself the primary input (the first parameter).
+    environment = None
+    for i, (p, default) in enumerate(pairs):
+        if p.arg in ENVIRONMENT_NAMES:
+            if not (i == 0 and p.arg == "param_db") and environment is None:
+                environment = p.arg
+        elif environment and default is None and not p.arg.startswith("_"):
+            yield p.lineno, owner, "API010", (
+                f"required parameter {p.arg!r} after {environment!r}"
+            ), f"move {environment!r} after the other required parameters"
+
+    # Private parameters come last.
+    private = next((n for n in names if n.startswith("_")), None)
+    if private:
+        for p, _ in pairs[names.index(private) + 1 :]:
+            if not p.arg.startswith("_"):
+                yield p.lineno, owner, "API010", (
+                    f"parameter {p.arg!r} after private {private!r}"
+                ), "put private parameters last"
+
+
+_DEVICE_DEFAULT_HINT = (
+    "make it required, so a forgotten device fails at the call "
+    "instead of as a device mismatch later"
+)
+
+
+def _check_required_device(func, owner: str):
+    """API007 (provisional): device is required and precedes defaulted parameters."""
+    a = func.args
+    positional = a.posonlyargs + a.args
+    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    first_defaulted = None
+    for p, default in pairs:
+        if p.arg in DEVICE_NAMES:
+            if default is not None:
+                yield p.lineno, owner, "API007", f"parameter {p.arg!r} has a default", _DEVICE_DEFAULT_HINT
+            elif first_defaulted is not None:
+                yield p.lineno, owner, "API007", (
+                    f"parameter {p.arg!r} follows defaulted parameter {first_defaulted!r}"
+                ), f"move {p.arg!r} before {first_defaulted!r}"
+        elif default is not None and first_defaulted is None:
+            first_defaulted = p.arg
+
+
+def _field_has_default(value: ast.AST | None) -> bool:
+    """Whether a class-body annotated assignment gives the field a default."""
+    if value is None:
+        return False
+    if isinstance(value, ast.Call):
+        func = value.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in (
+            "ib",
+            "attrib",
+            "field",
+        ):  # attr.ib(), attrs.field(), dataclasses.field()
+            return any(
+                k.arg in ("default", "factory", "default_factory")
+                for k in value.keywords
+            )
+    return True
+
+
+def _check_annotations(func, owner: str):
+    """API011: every parameter and the return value are annotated."""
+    a = func.args
+    params = _parameters(func) + [p for p in (a.vararg, a.kwarg) if p is not None]
+    for p in params:
+        if p.annotation is None:
+            yield p.lineno, owner, "API011", (
+                f"parameter {p.arg!r} has no type annotation"
+            ), "annotate it"
+    if func.returns is None and func.name != "__init__":
+        yield func.lineno, owner, "API011", "no return annotation", (
+            "annotate the return type ('-> None' if nothing is returned)"
+        )
 
 
 def _is_bool_annotation(annotation: ast.AST | None) -> bool:
@@ -413,6 +536,16 @@ def check_definition(path: Path, node, root: Path) -> list[Violation]:
                             _NEGATIVE_HINT,
                         )
                     )
+                if item.target.id in DEVICE_NAMES and _field_has_default(item.value):
+                    found.append(
+                        (
+                            item.lineno,
+                            node.name,
+                            "API007",
+                            f"field {item.target.id!r} has a default",
+                            _DEVICE_DEFAULT_HINT,
+                        )
+                    )
     return [
         Violation(rule, rel, line, owner, detail, hint)
         for line, owner, rule, detail, hint in found
@@ -482,7 +615,7 @@ def check_guide(root: Path) -> None:
         )
     if fingerprint != STYLE_GUIDE_FINGERPRINT:
         raise GuideMismatch(
-            f"The Naming or Provisional rules section of {STYLE_GUIDE} changed, "
+            f"The API rules or Provisional rules section of {STYLE_GUIDE} changed, "
             f"but its version is still {version}. Increase the version in "
             f"{STYLE_GUIDE} (if you already did, only STYLE_GUIDE_FINGERPRINT is "
             f"stale). {update}"
@@ -534,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--guide-fingerprint",
         action="store_true",
-        help="print the style guide's version and Naming-section fingerprint",
+        help="print the style guide's version and rule-section fingerprint",
     )
     args, _ = parser.parse_known_args(argv)  # pre-commit may pass filenames
     root = args.root.resolve()

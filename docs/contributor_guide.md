@@ -79,7 +79,7 @@ For tutorials, keep the explanation next to the operation it explains:
 ## Code style
 
 Follow the {doc}`style guide </style_guide>`. Pre-commit enforces its
-formatting and API naming rules.
+formatting and checked API rules.
 
 ## Pull requests
 

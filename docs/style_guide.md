@@ -1,8 +1,8 @@
 # Style guide
 
-Version: 2
+Version: 3
 
-These rules apply to code under `tmol/`. The naming and review rules are enforced on the
+These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
 pre-commit, so a violation fails the commit; rules marked **Review** are
 checked by reviewers; [provisional rules](#provisional-rules) are proposals
@@ -12,7 +12,7 @@ Run the checks before committing:
 
 ```bash
 pre-commit run --all-files
-python scripts/check_api_style.py   # the API naming rules alone, in under a second
+python scripts/check_api_style.py   # the checked API rules alone, in under a second
 python scripts/check_api_style.py --extended   # also report provisional rules
 ```
 
@@ -24,7 +24,7 @@ are underscore-prefixed (`tmol/pose/_pose_stack.py`) and their objects are
 re-exported through a package `__init__.py`. Helpers that are not exported
 start with `_`.
 
-The naming rules below apply only to public names. Private helpers may use
+The API rules below apply only to public names. Private helpers may use
 local abbreviations, but prefer the vocabulary there too.
 
 ## Formatting
@@ -35,7 +35,32 @@ local abbreviations, but prefer the vocabulary there too.
 | FMT2 | Pass Flake8 with the repository's `.flake8` configuration. | Checked (`flake8`) | [why](#why-fmt2) |
 | FMT3 | Format C++ and CUDA with clang-format. | Checked (`clang-format`) | [why](#why-fmt3) |
 
-## Naming
+## API rules
+
+### API011: public signatures are fully annotated
+
+**Checked** ([why](#why-api011)). Every parameter of a public function or
+method has a type annotation, including `*args`, `**kwargs` and parameters
+whose names start with `_`; `self` and `cls` don't need one. Every public
+function and method has a return annotation, except `__init__`. Write
+`-> None` when nothing is returned.
+
+```python
+# Don't: **kwargs and the return type are unannotated
+def pose_stack_from_file(
+    source: StructureSource, device: torch.device, **kwargs
+): ...
+
+# Do
+def pose_stack_from_file(
+    source: StructureSource, device: torch.device, **kwargs: Any
+) -> PoseStack: ...
+```
+
+String annotations (`"PoseStack"`) count, so a type needed only for its
+annotation can be imported under `typing.TYPE_CHECKING` to avoid import
+cycles. Use `typing.Any` when a parameter really does take anything; it says
+so on purpose, where a missing annotation says nothing.
 
 ### API001: no one- or two-character public names
 
@@ -138,8 +163,12 @@ checked rules, without failing and without adding them to the baseline. Follow
 them in new code where you can, so existing code is the only thing left to
 change when a rule is adopted.
 
-To adopt a provisional rule, move it into [Naming](#naming), fix or baseline
+To adopt a provisional rule, move it into [API rules](#api-rules), fix or baseline
 the existing violations, and bump the version.
+
+Rules marked **Provisional; review** can't be checked from the code, so
+`--extended` doesn't report them either. To adopt one, move it into the table
+in [Conventions checked in review](#conventions-checked-in-review).
 
 ### API005: boolean options are keyword-only (provisional)
 
@@ -193,6 +222,107 @@ of a behaviour.
 Not yet decided: the positive name for `no_optH`. The atom37 builder already
 uses `opt_h`; `optimize_hydrogens` would also satisfy API001 and API002.
 
+### API007: `device` is required and comes before defaulted parameters (provisional)
+
+**Provisional** ([why](#why-api007)). A public parameter named `device` has no
+default and comes before every parameter that has one. A public field named
+`device` has no default. A caller who forgets the device then gets a
+`TypeError` at the call, not a CPU tensor that fails later against their GPU
+tensors.
+
+```python
+# Don't
+def extended_pose_stack_from_sequences(seqs, device=None, param_db=None): ...
+extended_pose_stack_from_sequences(seqs)  # silently builds on the CPU
+
+def build(structure, param_db=None, *, device): ...
+
+# Do
+def extended_pose_stack_from_sequences(seqs, device, param_db=None): ...
+def beta2016_score_function(device, param_db=None): ...
+def pose_stack_from_file(source, device, format=None): ...
+```
+
+`torch_device` is checked the same way until it is renamed (API002). Names
+ending in `_device`, such as `anneal_device`, are exempt: they choose where
+part of the work runs, not where the results live, and their natural default
+is the device of the inputs.
+
+Adopting this rule narrows API003 to signatures where `param_db` and `device`
+are both required. A required `device` can't follow an optional `param_db`,
+so `beta2016_score_function(device, param_db=None)` is correct as it is.
+
+### API008: inputs on different devices fail early (provisional, review)
+
+**Provisional; review** ([why](#why-api008)). A public function that takes
+`device` together with an argument that already lives on a device (a
+`PoseStack`, a `PoseBuildContext`, a `ConstraintSet`, a `MoveMap`, a rendered
+scoring module), or that takes two such arguments, checks that the devices
+agree before doing any work. If they don't, it raises a `ValueError` naming
+both arguments and both devices. It never moves either one silently. Compare
+devices after `tmol.utility._device.resolve_device`, so that `cuda` and
+`cuda:0` count as the same device.
+
+```python
+# Don't: fails later inside a kernel, or quietly copies the context
+def build(seqs, device, context=None): ...
+
+# Do
+context_device = context.packed_block_types.device
+if resolve_device(context_device) != resolve_device(device):
+    raise ValueError(f"context was built for {context_device} but device is {device}")
+```
+
+### API009: no fixed device for tensors that reach the caller (provisional, review)
+
+**Provisional; review** ([why](#why-api009)). A tensor that a public function
+returns, stores on an object it returns, or combines with the caller's tensors
+is created on `device` or on the device of an input. It is never created on a
+literal `"cpu"` or `torch.device("cpu")`. A fixed device is fine for work
+that stays on the host, such as lookup tables built with numpy or values read
+back with `.item()` or `.tolist()`; add a comment saying why it is on the CPU.
+
+### API010: standard argument order (provisional)
+
+**Provisional** ([why](#why-api010)). Public parameters come in this order of
+groups. A signature can skip any group.
+
+| # | Group | Typical names | Checked |
+|---|---|---|---|
+| 1 | Primary input: what the function operates on or converts | `pose_stack`, `biotite_structure`, `atom_array`, `source`, `path`, `seqs`, `smiles` | `pose_stack`, `biotite_structure`, `atom_array` |
+| 2 | Operators, in pipeline order | `score_function` → `task` → `fold_forest` → `move_map` | yes |
+| 3 | Addressing, from coarse to fine | `pose_index` → `block` → atom or torsion; `pose_selection` → `block_selection` → `dof_selection` | review |
+| 4 | The value applied to what was addressed | `value`, `new_identity`, `sequence` | review |
+| 5 | Environment | `param_db`, then `device` | after other required parameters |
+| 6 | Options, in this order: behaviour, randomness, performance, output | `ph`, `strict_*`, `res_name` → `seed` → `cuda_graph`, `anneal_device` → `verbose`, `return_*` | review |
+| 7 | Private parameters | `_filter_missing_mainchain` | yes |
+
+```python
+# Don't
+def block_energies(score_function, pose_stack, score_type, pose, blocks): ...
+def create_empty(device, n_poses): ...
+
+# Do
+def pack_rotamers(pose_stack, sfxn, task, *, verbose=False, seed=None): ...
+def set_move_all_named_torsions_for_blocks(pose_selection, block_selection, value): ...
+def from_sfxn_file(path, param_db, device): ...
+```
+
+Group 5 has two refinements:
+
+- When `param_db` is the primary input, as in
+  `inject_params_file(param_db, path)`, it goes first, in group 1.
+- `param_db` comes before `device` only when both are required (API003). A
+  required `device` can't follow an optional `param_db` (API007), so
+  `beta2016_score_function(device, param_db=None)` is correct.
+
+The order of keyword-only options (API005) affects readability but not
+callers, so group 6 is the weakest part of the rule.
+
+`--extended` reports three things: a known name from groups 1 and 2 placed after
+a later group, a required parameter placed after `param_db` or `device`, and a
+public parameter placed after a private one.
+
 ## Conventions checked in review
 
 These conventions are checked by people in code review, not by
@@ -233,6 +363,21 @@ element-wise comparison on tensors and arrays.
 **clang-format.** TMol's C++ and CUDA kernels live next to their Python modules
 and are reviewed together, so they get the same mechanical formatting for the
 same reasons as FMT1.
+
+### Why API011
+
+**Public signatures are fully annotated.** Annotations are the part of a
+signature that tells a caller what to pass without reading the body: whether
+`source` takes a path or an open file, or whether a function returns a pose
+stack or a tuple. Sphinx copies them into the API reference, editors use them
+for completion and for flagging wrong arguments, and agents read them to
+choose calls. In TMol, 281 of the 478 public callables were missing at least
+one when this rule was written, so the rule is checked rather than left to
+review, and the existing gaps are in the baseline.
+
+The checker only requires that an annotation is present. It does not check
+that the annotation is right; a type checker such as mypy or pyright would be
+needed for that.
 
 ### Why API001
 
@@ -293,6 +438,75 @@ spells the same option both ways, `no_optH=False` in the atom37 functions and
 `opt_h=True` on the atom37 builder, which shows how easily the two drift
 apart; one rule picks a direction.
 
+### Why API007
+
+**`device` is required and comes before defaulted parameters (provisional).**
+The failure it prevents: a caller does everything on CUDA, forgets `device`
+on one call, and that call builds its tensors on the CPU. The error appears
+later, as "Expected all tensors to be on the same device", far from the call
+that caused it. With `device` required, the forgotten argument is a
+`TypeError` at that call.
+
+Putting `device` before every defaulted parameter is what lets it be required
+in Python, which doesn't allow a required parameter after one with a default.
+It also keeps the input first, as in `pose_stack_from_file(source, device)`,
+and matches the existing `beta2016_score_function(device, param_db=None)`
+and biotite builders.
+
+Two alternatives were considered:
+
+- **`device` is always the first parameter.** Only 4 of the roughly 48 public
+  signatures that take `device` do this today. It would reorder the rest and
+  reverse API003, and it puts a setting ahead of the input, as in
+  `pose_stack_from_file(device, "input.pdb")`.
+- **`device=None` means "use the device of another argument", and raises if
+  there is none.** This keeps `device` optional where a context or pose stack
+  already fixes it. But nothing in the signature tells the caller, and the
+  checker can't verify it, because the fallback often lives in a private
+  helper.
+
+### Why API008
+
+**Inputs on different devices fail early (provisional, review).** A required
+`device` can still disagree with an argument that is already on a device. If
+nothing checks them at the start, the mismatch shows up deep inside a kernel,
+or one input is copied between host and GPU without the caller knowing.
+Checking at the start turns either into an error that names the two
+arguments. It is a review rule because the checker can't tell which arguments
+carry a device or whether the function compares them.
+
+### Why API009
+
+**No fixed device for tensors that reach the caller (provisional, review).**
+API007 covers the caller forgetting the device. This covers the other source
+of mismatches: TMol itself putting a tensor on the CPU whatever the caller
+asked for. It is a review rule because many hard-coded CPU tensors in TMol
+are deliberate host-side tables, and telling them apart from mistakes means
+following where the tensor goes.
+
+### Why API010
+
+**Standard argument order (provisional).** With one order across the API,
+callers can guess a signature they haven't seen, and a positional argument
+can't land in the wrong slot because a neighbouring function orders the same
+names differently. The order is taken from the 333 public signatures in TMol
+when the rule was written, not invented:
+
+- `pose_stack` is the first parameter in 73 of 75 signatures that take it.
+- Operators follow the pipeline: `pack_rotamers(pose_stack, sfxn, task)` and
+  `run_kin_min(pose_stack, sfxn, fold_forest, move_map)`.
+- All 11 `MoveMap` setters take `pose_selection`, then `block_selection`, then
+  `dof_selection`, then `value`.
+- `param_db` comes before `device` in 17 of 19 signatures, and `device` comes
+  after the other required parameters, such as `active_block_types`, in all
+  15 `PackedBlockTypes` helpers.
+- Among options, `ph` comes before `seed` in all 6 ligand helpers, and
+  `verbose` and `return_*` come last.
+
+The checked part covers only names whose role is unambiguous. Addressing,
+values and options are left to review, because the same name (`path`,
+`block`, `sequence`) can play different roles in different functions.
+
 ### Why REV1
 
 **`<output>_from_<input>`.** Most converters already follow it, so a user who
@@ -319,19 +533,19 @@ API002 and API004 exist to prevent.
 
 **`__all__` and underscores.** They tell users what is supported and what may
 change without notice. The style checker also uses `__all__` to find the public
-API, so an object missing from `__all__` escapes the naming rules.
+API, so an object missing from `__all__` escapes the API rules.
 
 ## Versioning
 
 The version at the top of this page and `STYLE_GUIDE_VERSION` in
 `scripts/check_api_style.py` must match, and the checker also stores a
-fingerprint of the [Naming](#naming) and [Provisional rules](#provisional-rules)
+fingerprint of the [API rules](#api-rules) and [Provisional rules](#provisional-rules)
 sections. If the two disagree, the checker
 stops with an error instead of checking against rules it doesn't implement.
 
 To change a checked rule:
 
-1. Edit the Naming or Provisional rules section and increase the version
+1. Edit the API rules or Provisional rules section and increase the version
    number above by one.
 2. Update the checker to implement the change.
 3. Set `STYLE_GUIDE_VERSION` to the new number and `STYLE_GUIDE_FINGERPRINT`

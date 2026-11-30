@@ -1,5 +1,6 @@
 """Tests for scripts/check_api_style.py, run against a synthetic package."""
 
+import ast
 import sys
 import textwrap
 from pathlib import Path
@@ -61,8 +62,16 @@ def repo(tmp_path):
     return tmp_path
 
 
-def _rules(violations):
-    return sorted((v.rule, v.owner, v.detail) for v in violations)
+def _rules(violations, include=()):
+    """(rule, owner, detail) triples, leaving out API011 unless asked for.
+
+    Most fixtures are unannotated on purpose, to keep them short.
+    """
+    return sorted(
+        (v.rule, v.owner, v.detail)
+        for v in violations
+        if v.rule != "API011" or "API011" in include
+    )
 
 
 def test_reports_each_rule_on_public_names_only(repo):
@@ -162,9 +171,14 @@ def test_rule_change_without_version_bump_is_an_error(repo, capsys):
     assert "Increase the version" in capsys.readouterr().err
 
 
-def test_edits_outside_naming_section_need_no_bump(repo):
+def test_edits_outside_rule_sections_need_no_bump(repo):
     _edit_guide(repo, "## Open decisions\n", "## Open decisions\n\nA new note.\n")
-    _write(repo, "tmol/_impl.py", "def good(param_db, device):\n    pass\n")
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def good(param_db: 'ParameterDatabase', device: 'torch.device') -> None:\n"
+        "    pass\n",
+    )
     _write(repo, "tmol/sub/_thing.py", "class Thing:\n    pass\n")
     assert check_api_style.main(["--root", str(repo)]) == 0
 
@@ -221,6 +235,8 @@ def test_extended_never_fails_or_extends_baseline(repo, capsys):
     _flag_repo(repo)
     baseline = repo / "baseline.txt"
     args = ["--root", str(repo), "--baseline", str(baseline)]
+    check_api_style.main(args + ["--update-baseline"])  # accept the API011 gaps
+    capsys.readouterr()
     assert check_api_style.main(args + ["--extended"]) == 0
     assert "Provisional rules (3; informational" in capsys.readouterr().out
     check_api_style.main(args + ["--extended", "--update-baseline"])
@@ -261,3 +277,108 @@ def test_provisional_section_change_needs_version_bump(repo, capsys):
 
 def test_repository_has_no_new_violations():
     assert check_api_style.main([]) == 0
+
+
+DEVICES = """
+import attr
+
+class Thing:
+    device: "torch.device" = "cpu"
+    torch_device: "torch.device" = attr.ib()
+    other_device: "torch.device" = "cpu"
+    def __init__(self, n, device=None):
+        pass
+    def build(self, pose_stack, param_db=None, *, device):
+        pass
+    def score(self, device, param_db=None, anneal_device=None):
+        pass
+    def load(self, torch_device: "torch.device" = None):
+        pass
+"""
+
+
+def test_extended_reports_optional_or_late_device(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, device):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", DEVICES)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule == "API007") == [
+        ("API007", "Thing", "field 'device' has a default"),
+        ("API007", "Thing", "parameter 'device' has a default"),
+        (
+            "API007",
+            "Thing.build",
+            "parameter 'device' follows defaulted parameter 'param_db'",
+        ),
+        ("API007", "Thing.load", "parameter 'torch_device' has a default"),
+    ]
+
+
+def test_field_defaults_recognise_attrs_and_dataclass_forms():
+    def has_default(src):
+        return check_api_style._field_has_default(ast.parse(src).body[0].value)
+
+    assert has_default("x: int = 3")
+    assert has_default("x: int = attr.ib(default=3)")
+    assert has_default("x: int = dataclasses.field(default_factory=list)")
+    assert not has_default("x: int = attr.ib()")
+    assert not has_default("x: int = attrs.field(converter=int)")
+    assert not has_default("x: int")
+
+
+ORDER = """
+class Thing:
+    def __init__(self, score_function, pose_stack, move_map=None, fold_forest=None):
+        pass
+    def create(self, device, n_poses):
+        pass
+    def inject(self, param_db, path, device):
+        pass
+    def build(self, pose_stack, param_db, device, *, seed=None):
+        pass
+    def load(self, atom_array, _filter=False, verbose=False):
+        pass
+    def late(self, path, param_db=None, *, device, pose_stack):
+        pass
+"""
+
+
+def test_extended_reports_argument_order(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, device):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", ORDER)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule == "API010") == [
+        ("API010", "Thing", "operator 'fold_forest' after 'move_map'"),
+        ("API010", "Thing", "primary input 'pose_stack' after 'score_function'"),
+        ("API010", "Thing.create", "required parameter 'n_poses' after 'device'"),
+        ("API010", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
+        ("API010", "Thing.load", "parameter 'verbose' after private '_filter'"),
+    ]
+
+
+ANNOTATIONS = """
+class Thing:
+    def __init__(self, n: int, *args, _debug=False, **kwargs: "Any"):
+        pass
+    def build(self, pose_stack: "PoseStack") -> "PoseStack":
+        pass
+    def run(self, pose_stack) -> None:
+        pass
+    @classmethod
+    def make(cls, n: int):
+        pass
+"""
+
+
+def test_reports_missing_annotations(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, device):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", ANNOTATIONS)
+    found = check_api_style.collect_violations(repo)
+    assert _rules((v for v in found if v.rule == "API011"), include=("API011",)) == [
+        ("API011", "Thing", "parameter '_debug' has no type annotation"),
+        ("API011", "Thing", "parameter 'args' has no type annotation"),
+        ("API011", "Thing.make", "no return annotation"),
+        ("API011", "Thing.run", "parameter 'pose_stack' has no type annotation"),
+        ("API011", "good", "no return annotation"),
+        ("API011", "good", "parameter 'device' has no type annotation"),
+        ("API011", "good", "parameter 'param_db' has no type annotation"),
+    ]

@@ -33,7 +33,7 @@ repos:
   - repo: local
     hooks:
       - id: tmol-api-style
-        name: tmol API naming style (docs/style_guide.md)
+        name: tmol API style (docs/style_guide.md)
         entry: python scripts/check_api_style.py
         language: python
         pass_filenames: false
