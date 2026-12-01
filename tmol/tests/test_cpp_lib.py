@@ -124,3 +124,17 @@ def test_has_cuda_in_jit_mode_does_not_load_precompiled_library(monkeypatch):
     for available in (True, False):
         monkeypatch.setattr(torch.cuda, "is_available", lambda value=available: value)
         assert cpp_lib.has_cuda() is available
+
+
+def test_has_mps_in_jit_mode_is_false_without_loading_precompiled_library(
+    monkeypatch,
+):
+    """JIT builds have no Metal kernels; asking must not load ``tmol._C``."""
+    import tmol._cpp_lib as cpp_lib
+
+    def must_not_load():
+        raise AssertionError("precompiled library loaded in JIT mode")
+
+    monkeypatch.setenv("TMOL_USE_JIT", "1")
+    monkeypatch.setattr(cpp_lib, "_ensure_loaded", must_not_load)
+    assert cpp_lib.has_mps() is False
