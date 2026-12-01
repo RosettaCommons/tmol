@@ -63,11 +63,10 @@ warnings.filterwarnings(
     category=DeprecationWarning,
 )
 
-TUTORIAL_REF = "master"
-RAW_BASE = f"https://raw.githubusercontent.com/uw-ipd/tmol/{TUTORIAL_REF}"
-# Advance only after the release wheels have been published and exercised.
-# The source project's next version may not have downloadable wheels yet.
-TMOL_RELEASE = "0.2.0"
+# Keep tutorial code and fixtures matched to the installed release.
+TMOL_RELEASE = "1.0.0"
+TUTORIAL_REF = f"v{TMOL_RELEASE}"
+RAW_BASE = f"https://raw.githubusercontent.com/RosettaCommons/tmol/{TUTORIAL_REF}"
 
 SEED = 0
 
@@ -133,6 +132,10 @@ def setup_colab(fixtures: list[str] | None = None) -> None:
             directory. Defaults to the ``FIXTURES`` the tutorials read.
     """
     global _colab_ready
+    if sys.version_info < (3, 12):
+        raise RuntimeError(
+            "TMol 1.0 requires Python 3.12 or newer; choose a current Colab runtime."
+        )
     import torch
     from packaging.version import Version
 
@@ -158,7 +161,7 @@ def setup_colab(fixtures: list[str] | None = None) -> None:
             "py3Dmol>=2.4,<3",
         ]
         _pip_install(
-            [f"tmol[cu{cuda_major}]=={TMOL_RELEASE}", *runtime_packages],
+            [f"tmol[cu{cuda_major},ligand]=={TMOL_RELEASE}", *runtime_packages],
             torch.__version__,
         )
         _colab_ready = True
@@ -225,7 +228,7 @@ def setup(seed: int = SEED):
     import torch
     from openbabel import openbabel
 
-    from tmol.database import ParameterDatabase
+    from tmol import ParameterDatabase
 
     # OpenBabel prints its own warnings (odd valences, stereo perception, charge
     # model fallbacks, ...) straight to stderr via a native logger, not Python's
@@ -333,9 +336,26 @@ def view_constraints(
 # (``_ALIASES`` covers the few that are modules or need renaming). They resolve on
 # first use, so importing this module stays cheap.
 _EXPORTS = {
-    "tmol.database": ("ParameterDatabase",),
-    "tmol.io": ("fetch_cif", "file_from_pose_stack", "pose_stack_from_file"),
-    "tmol.kinematics": ("BondDOFTypes", "PoseStackKinematicsModule", "torsion_labels"),
+    "tmol": (
+        "ConstraintSet",
+        "PackerPalette",
+        "PackerTask",
+        "ParameterDatabase",
+        "PoseStackBuilder",
+        "ScoreFunction",
+        "ScoreType",
+        "beta2016_score_function",
+        "file_from_pose_stack",
+        "pack_rotamers",
+        "pose_stack_from_file",
+    ),
+    "tmol.io": ("fetch_cif",),
+    "tmol.kinematics": (
+        "BondDOFTypes",
+        "PoseStackKinematicsModule",
+        "set_named_torsions",
+        "torsion_labels",
+    ),
     "tmol.ligand": ("smiles_from_pose_stack",),
     "tmol.ops": (
         "block_energies",
@@ -348,18 +368,20 @@ _EXPORTS = {
         "select_from_pose_stack",
     ),
     "tmol.optimization": ("KinForestSfxnNetwork",),
-    "tmol.pack": ("PackerPalette", "PackerTask", "pack_rotamers"),
-    "tmol.pack.rotamer": ("FixedAAChiSampler", "IncludeCurrentSampler", "OptHSampler"),
-    "tmol.pack.rotamer.dunbrack": ("create_dunbrack_sampler_from_database",),
+    "tmol.pack": (
+        "FixedAAChiSampler",
+        "IncludeCurrentSampler",
+        "OptHSampler",
+        "create_dunbrack_sampler_from_database",
+    ),
     "tmol.pose": (
-        "ConstraintSet",
-        "PoseStackBuilder",
         "atom_label",
+        "get_named_torsions",
+        "get_polymer_type_mask",
         "metal_blocks",
         "residue_label",
     ),
-    "tmol.score": ("ScoreFunction", "ScoreType", "beta2016_score_function"),
-    "tmol.score.constraint": (
+    "tmol.score": (
         "ConstraintEnergyTerm",
         "constrain_all_ca",
         "constrain_closest_interchain_ca_pair",

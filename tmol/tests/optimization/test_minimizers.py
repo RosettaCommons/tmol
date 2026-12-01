@@ -2,17 +2,20 @@ import torch
 import pytest
 import attrs
 
-from tmol import (
+from tmol.optimization._minimizers import (
     CartesianMinimizer,
+    _build_kinforest_network,
+    KinematicMinimizer,
+    _run_min,
+)
+from tmol import (
     PoseStack,
     run_cart_min,
     run_kin_min,
-    build_kinforest_network,
     beta2016_score_function,
     FoldForest,
     MoveMap,
 )
-from tmol.optimization import KinematicMinimizer, run_min
 
 
 @pytest.mark.parametrize("per_pose", [False, True])
@@ -34,7 +37,7 @@ def test_run_min_value_only_matches_standard(per_pose):
     results = []
     for value_only in (False, True):
         network = QuadraticNetwork()
-        result = run_min(
+        result = _run_min(
             network,
             optimizer_kwargs={
                 "value_only_line_search": value_only,
@@ -67,7 +70,7 @@ def test_build_kinforest_sfxn_network_smoke(
     mm.move_all_jumps = True
     mm.move_all_named_torsions = True
 
-    kf_sfxn_net = build_kinforest_network(pose_stack, sfxn, ff, mm)
+    kf_sfxn_net = _build_kinforest_network(pose_stack, sfxn, ff, mm)
     assert kf_sfxn_net is not None
 
 
@@ -116,7 +119,11 @@ def test_cartesian_minimizer_reuses_compatible_network(
     jagged_stack_of_465_res_ubqs: PoseStack,
     torch_device,
 ):
-    pose_stack = jagged_stack_of_465_res_ubqs
+    # Isolate state reuse from float32 CUDA accumulation-order roundoff.
+    pose_stack = attrs.evolve(
+        jagged_stack_of_465_res_ubqs,
+        coords=jagged_stack_of_465_res_ubqs.coords.double(),
+    )
     sfxn = beta2016_score_function(torch_device)
     minimizer = CartesianMinimizer(cuda_graph=torch_device.type == "cuda")
     kwargs = {"max_iter": 3, "gradtol": 0.0, "atol": 0.0, "rtol": 0.0}

@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  DOCS_BASE_URL: https://uw-ipd.github.io/tmol
+  DOCS_BASE_URL: https://rosettacommons.github.io/tmol
 
 jobs:
   docs:
@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      TMOL_DOCS_BASE_URL: https://uw-ipd.github.io/tmol/latest/
+      TMOL_DOCS_BASE_URL: https://rosettacommons.github.io/tmol/latest/
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPRESS: "true"
       CCACHE_MAXSIZE: 750M
@@ -40,6 +40,8 @@ jobs:
           python-version: "3.12"
 
       - name: install compiler cache
+        # The build script falls back to direct compilation without ccache.
+        continue-on-error: true
         run: |
           sudo apt-get update
           sudo apt-get install --yes ccache
@@ -69,7 +71,10 @@ jobs:
       - name: Check interactive documentation
         run: |
           npm install --prefix "$RUNNER_TEMP/tmol-docs-browser" --no-audit --no-fund playwright@1.62.1
-          "$RUNNER_TEMP/tmol-docs-browser/node_modules/.bin/playwright" install --with-deps chromium
+          if ! "$RUNNER_TEMP/tmol-docs-browser/node_modules/.bin/playwright" install --with-deps chromium; then
+            echo "::warning::System dependency installation failed; trying the runner's existing libraries."
+            "$RUNNER_TEMP/tmol-docs-browser/node_modules/.bin/playwright" install chromium
+          fi
           NODE_PATH="$RUNNER_TEMP/tmol-docs-browser/node_modules" node .github/scripts/check_docs_explorers.cjs docs/_build/html
 
       - name: Upload rendered docs
@@ -123,7 +128,7 @@ jobs:
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
               <meta http-equiv="refresh" content="0; url=latest/">
-              <link rel="canonical" href="https://uw-ipd.github.io/tmol/latest/">
+              <link rel="canonical" href="https://rosettacommons.github.io/tmol/latest/">
               <title>TMol documentation</title>
               <script>window.location.replace("latest/" + window.location.search + window.location.hash);</script>
             </head>
@@ -148,3 +153,36 @@ jobs:
           force_orphan: false
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
+
+  cleanup-preview:
+    name: remove closed PR preview
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: docs-pages-publish
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+      - name: Remove preview and request Pages build
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          git rm -r --ignore-unmatch -- "previews/pr-${PR_NUMBER}"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m "Remove documentation preview for closed PR #${PR_NUMBER}"
+          git push origin HEAD:gh-pages
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

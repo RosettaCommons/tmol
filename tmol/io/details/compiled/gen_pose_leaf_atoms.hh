@@ -1,5 +1,6 @@
 #pragma once
 
+#include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/score/unresolved_atom.hh>
@@ -9,8 +10,7 @@ namespace io {
 namespace details {
 namespace compiled {
 
-template <typename Real, int N>
-using Vec = Eigen::Matrix<Real, N, 1>;
+using tmol::portable::Vec;
 
 template <
     template <tmol::Device> class Dispatch,
@@ -49,7 +49,12 @@ struct GeneratePoseLeafAtoms {
       // n-bt x max-n-ats x 3
       TView<UnresolvedAtomID<Int>, 3, Dev> block_type_atom_ancestors_backup,
       // n-bt x max-n-ats x 3 [phi, theta, D]
-      TView<Real, 3, Dev> block_type_atom_icoors_backup
+      TView<Real, 3, Dev> block_type_atom_icoors_backup,
+
+      // n-poses x max-n-pose-atoms: the dihedral that replaces phi for an
+      // atom built from its primary ancestors; NaN keeps the stored phi.
+      // Empty (n-poses == 0) when no dihedrals are given.
+      TView<Real, 2, Dev> pose_stack_atom_dihedral
 
       ) -> TPack<Vec<Real, 3>, 2, Dev>;
 
@@ -85,7 +90,12 @@ struct GeneratePoseLeafAtoms {
       // n-bt x max-n-ats x 3
       TView<UnresolvedAtomID<Int>, 3, Dev> block_type_atom_ancestors_backup,
       // n-bt x max-n-ats x 3 [phi, theta, D]
-      TView<Real, 3, Dev> block_type_atom_icoors_backup
+      TView<Real, 3, Dev> block_type_atom_icoors_backup,
+
+      // n-poses x max-n-pose-atoms: the dihedral that replaces phi for an
+      // atom built from its primary ancestors; NaN keeps the stored phi.
+      // Empty (n-poses == 0) when no dihedrals are given.
+      TView<Real, 2, Dev> pose_stack_atom_dihedral
 
       ) -> TPack<Vec<Real, 3>, 2, Dev>;
 };

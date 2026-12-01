@@ -1,23 +1,18 @@
 import numpy
 import torch
 
-from tmol.types import Tensor
-from tmol.pose import PoseStack
-from tmol.score import ScoreFunction
-from tmol.pack import (
-    PackerTask,
-    PackerPalette,
-    pack_rotamers,
-)
-from tmol.pack.rotamer.dunbrack import DunbrackChiSampler
-from tmol.pack.rotamer import (
-    FixedAAChiSampler,
-    NaChiRotamerSampler,
-)
+from tmol.types._torch import Tensor
+from tmol.pose._pose_stack import PoseStack
+from tmol.score._score_function import ScoreFunction
+from tmol.pack._packer_task import PackerTask, PackerPalette
+from tmol.pack._pack_rotamers import pack_rotamers
+from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import DunbrackChiSampler
+from tmol.pack.rotamer._fixed_aa_chi_sampler import FixedAAChiSampler
+from tmol.pack.rotamer._na_chi_sampler import NaChiRotamerSampler
 from tmol.chemical import RefinedResidueType
 
 
-def atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
+def _atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
     """Boolean mask over ``rt``'s atoms that the samplers rebuild.
 
     A sampler that defines rotamers for ``rt`` places every atom downstream of
@@ -26,21 +21,21 @@ def atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
     own definition of what it keeps and what it rebuilds, and it is
     all-or-nothing per sampler: an observed sidechain atom is rebuilt too.
     """
-    from tmol.pack.rotamer import (
-        bfs_sidechain_atoms,
-        construct_single_residue_kinforest,
+    from tmol.pack.rotamer._bfs_sidechain import _bfs_sidechain_atoms
+    from tmol.pack.rotamer._single_residue_kinforest import (
+        _construct_single_residue_kinforest,
     )
 
     placed = numpy.zeros(rt.n_atoms, dtype=bool)
     for sampler in samplers:
         if sampler is not None and sampler.defines_rotamers_for_rt(rt):
-            construct_single_residue_kinforest(rt)
+            _construct_single_residue_kinforest(rt)
             roots = [rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_rt(rt)]
-            placed |= bfs_sidechain_atoms(rt, roots).astype(bool)
+            placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
     return placed
 
 
-def build_missing_sidechains(
+def _build_missing_sidechains(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
     dunbrack_sampler: DunbrackChiSampler,
@@ -49,6 +44,7 @@ def build_missing_sidechains(
     na_sampler: NaChiRotamerSampler = None,
     has_missing_atoms: bool | None = None,
     seed: int | None = None,
+    flip_NHQ: bool = True,
 ) -> PoseStack:
     """Build missing sidechains and place hydrogens using per-block sampler assignment.
 
@@ -58,8 +54,9 @@ def build_missing_sidechains(
       FixedAAChiSampler for amino acids, NaChiRotamerSampler for nucleotides.
       The input conformation is not included as a rotamer because the sidechain
       is incomplete.
-    - Complete blocks supported by OptHSampler: keep heavy atoms fixed while
-      sampling proton chi angles and NHQ flips.
+    - Complete blocks supported by OptHSampler: sample proton chi angles, and
+      with flip_NHQ also flip ASN/GLN/HIS and choose the histidine tautomer.
+      Otherwise heavy atoms and histidine tautomers stay as they are.
       The two sets are disjoint: NaChiRotamerSampler expands the RNA 2'-OH
       itself, exactly as DunbrackChiSampler expands protein proton chis, so a
       block must never be given both.
@@ -84,13 +81,14 @@ def build_missing_sidechains(
         no_optH: When True, skip OptH and preserve old Dunbrack-only behavior.
         has_missing_atoms: Cached value of ``block_has_missing_atoms.any()``.
             Supplying it avoids a device synchronization in repeated builds.
-        seed: Packer seed, as for :func:`~tmol.pack.pack_rotamers`.
+        seed: Packer seed, as for :func:`~tmol.pack_rotamers`.
+        flip_NHQ: Let OptHSampler flip ASN/GLN/HIS.
 
     Returns:
         PoseStack with missing sidechains built and (by default) hydrogens
         placed and optimized.
     """
-    from tmol.pack.rotamer import OptHSampler
+    from tmol.pack.rotamer._opth_sampler import OptHSampler
 
     assert block_has_missing_atoms.device == pose_stack.device
 
@@ -102,7 +100,7 @@ def build_missing_sidechains(
     task.restrict_to_repacking()
 
     fixed_sampler = FixedAAChiSampler()
-    opth_sampler = None if no_optH else OptHSampler()
+    opth_sampler = None if no_optH else OptHSampler(flip_NHQ=flip_NHQ)
 
     if has_missing_atoms:
         task.add_conformer_sampler_by_block_mask(

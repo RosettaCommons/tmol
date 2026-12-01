@@ -18,7 +18,7 @@ import torch
 from tmol.io._build_context import PoseBuildContext
 from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
-from tmol.pose import PoseStack
+from tmol.pose._pose_stack import PoseStack
 
 
 def atom37_slot_map_for_ordering(
@@ -90,7 +90,7 @@ def _default_slot_map(
     )
 
 
-def canonical_form_from_atom37(
+def _canonical_form_from_atom37(
     atom37_coords: torch.Tensor,
     res_types: torch.Tensor,
     chain_id: torch.Tensor,
@@ -212,7 +212,8 @@ def pose_stack_from_atom37(
     cyclic_bonds: Optional[torch.Tensor] = None,
     covalent_bonds: Optional[torch.Tensor] = None,
     res_not_connected: Optional[torch.Tensor] = None,
-    no_optH: bool = True,
+    no_optH: bool = False,
+    backprop_compatible_rebuild: bool = True,
     **kwargs: object,
 ) -> PoseStack:
     """Build a differentiable PoseStack from Atom37 tensors alone.
@@ -235,7 +236,16 @@ def pose_stack_from_atom37(
       cyclic_bonds: Explicit head-to-tail closures.
       covalent_bonds: Explicit ``(pose, res1, atom1, res2, atom2)`` links.
       res_not_connected: Suppressed polymer connections.
-      no_optH: Preserve finite input hydrogens rather than optimizing them.
+      no_optH: True keeps input hydrogens at their input positions and builds
+        missing ones from ideal geometry. By default the missing ones are then
+        optimized (no ASN/GLN/HIS flips); input hydrogens keep their
+        coordinates either way. Pass ``optH_minimize=True`` to also minimize
+        the optimized proton chis.
+      backprop_compatible_rebuild: Optimize hydrogens differentiably, and
+        raise ``ValueError`` if a residue is missing heavy atoms, which only
+        the packer can build, without gradients (default). False packs
+        instead, without gradients for the atoms it places, and builds
+        missing heavy atoms.
 
     Returns:
       A pose whose coordinates carry gradients back to ``atom37_coords``.
@@ -249,10 +259,10 @@ def pose_stack_from_atom37(
     # Imported here because the module defining the shared constructor is
     # loaded after this one.
     from tmol.io._pose_stack_from_biotite import (
-        pose_stack_from_canonical_form_and_context,
+        _pose_stack_from_canonical_form_and_context,
     )
 
-    canonical_form = canonical_form_from_atom37(
+    canonical_form = _canonical_form_from_atom37(
         atom37_coords,
         res_types,
         chain_id,
@@ -263,10 +273,11 @@ def pose_stack_from_atom37(
         covalent_bonds=covalent_bonds,
         res_not_connected=res_not_connected,
     )
-    return pose_stack_from_canonical_form_and_context(
+    return _pose_stack_from_canonical_form_and_context(
         canonical_form,
         context,
         no_optH=no_optH,
+        backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=atom37_coords,
         **kwargs,
     )
