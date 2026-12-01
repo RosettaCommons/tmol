@@ -456,15 +456,15 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 2</p>
-<p>These rules apply to code under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. The naming and review rules are enforced on the
+<p>Version: 5</p>
+<p>These rules apply to code under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. The API and review rules are enforced on the
 <a class="reference internal" href="#what-counts-as-public"><span class="std std-ref">public API</span></a> only, but should serve as guidelines for the entire codebase. The formatting rules (<code class="docutils literal notranslate"><span class="pre">black</span></code>, etc) cover all code. Rules marked <strong>Checked</strong> are enforced by
 pre-commit, so a violation fails the commit; rules marked <strong>Review</strong> are
 checked by reviewers; <a class="reference internal" href="#provisional-rules"><span class="std std-ref">provisional rules</span></a> are proposals
 that are reported only on request.</p>
 <p>Run the checks before committing:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pre-commit<span class="w"> </span>run<span class="w"> </span>--all-files
-python<span class="w"> </span>scripts/check_api_style.py<span class="w">   </span><span class="c1"># the API naming rules alone, in under a second</span>
+python<span class="w"> </span>scripts/check_api_style.py<span class="w">   </span><span class="c1"># the checked API rules alone, in under a second</span>
 python<span class="w"> </span>scripts/check_api_style.py<span class="w"> </span>--extended<span class="w">   </span><span class="c1"># also report provisional rules</span>
 </pre></div>
 </div>
@@ -475,7 +475,7 @@ with the public methods and fields of public classes. Implementation modules
 are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_pose_stack.py</span></code>) and their objects are
 re-exported through a package <code class="docutils literal notranslate"><span class="pre">__init__.py</span></code>. Helpers that are not exported
 start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p>
-<p>The naming rules below apply only to public names. Private helpers may use
+<p>The API rules below apply only to public names. Private helpers may use
 local abbreviations, but prefer the vocabulary there too.</p>
 </section>
 <section id="formatting">
@@ -508,8 +508,33 @@ local abbreviations, but prefer the vocabulary there too.</p>
 </table>
 </div>
 </section>
-<section id="naming">
-<h2>Naming<a class="headerlink" href="#naming" title="Link to this heading">#</a></h2>
+<section id="api-rules">
+<h2>API rules<a class="headerlink" href="#api-rules" title="Link to this heading">#</a></h2>
+<section id="api011-public-signatures-are-annotated">
+<h3>API011: public signatures are annotated<a class="headerlink" href="#api011-public-signatures-are-annotated" title="Link to this heading">#</a></h3>
+<p><strong>Checked</strong> (<a class="reference internal" href="#why-api011"><span class="std std-ref">why</span></a>). In a public function or method, every
+parameter has a type annotation, and so does the return value.</p>
+<ul class="simple">
+<li><p>Write <code class="docutils literal notranslate"><span class="pre">-&gt;</span> <span class="pre">None</span></code> when nothing is returned.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">self</span></code>, <code class="docutils literal notranslate"><span class="pre">cls</span></code>, <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> and the return value of <code class="docutils literal notranslate"><span class="pre">__init__</span></code> need no
+annotation. <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> usually passes options on to another function,
+whose own signature documents them.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">*args</span></code> and parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code> are not exempt.</p></li>
+</ul>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span> <span class="o">...</span>
+
+<span class="c1"># Do: **kwargs may stay unannotated</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
+    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p>String annotations such as <code class="docutils literal notranslate"><span class="pre">&quot;PoseStack&quot;</span></code> count, so a type that is needed only
+for an annotation can be imported under <code class="docutils literal notranslate"><span class="pre">typing.TYPE_CHECKING</span></code> to avoid an
+import cycle. If a parameter accepts any value, annotate it as <code class="docutils literal notranslate"><span class="pre">typing.Any</span></code>,
+so readers can tell that this is deliberate.</p>
+</section>
 <section id="api001-no-one-or-two-character-public-names">
 <span id="api001-no-one--or-two-character-public-names"></span><h3>API001: no one- or two-character public names<a class="headerlink" href="#api001-no-one-or-two-character-public-names" title="Link to this heading">#</a></h3>
 <p><strong>Checked</strong> (<a class="reference internal" href="#why-api001"><span class="std std-ref">why</span></a>). Function, method, parameter and field names in the public API
@@ -707,8 +732,11 @@ plurals (<code class="docutils literal notranslate"><span class="pre">pose_stack
 checked rules, without failing and without adding them to the baseline. Follow
 them in new code where you can, so existing code is the only thing left to
 change when a rule is adopted.</p>
-<p>To adopt a provisional rule, move it into <a class="reference internal" href="#naming"><span class="std std-ref">Naming</span></a>, fix or baseline
+<p>To adopt a provisional rule, move it into <a class="reference internal" href="#api-rules"><span class="std std-ref">API rules</span></a>, fix or baseline
 the existing violations, and bump the version.</p>
+<p>Rules marked <strong>Provisional; review</strong> can’t be checked from the code, so
+<code class="docutils literal notranslate"><span class="pre">--extended</span></code> doesn’t report them either. To adopt one, move it into the table
+in <a class="reference internal" href="#conventions-checked-in-review"><span class="std std-ref">Conventions checked in review</span></a>.</p>
 <section id="api005-boolean-options-are-keyword-only-provisional">
 <h3>API005: boolean options are keyword-only (provisional)<a class="headerlink" href="#api005-boolean-options-are-keyword-only-provisional" title="Link to this heading">#</a></h3>
 <p><strong>Provisional</strong> (<a class="reference internal" href="#why-api005"><span class="std std-ref">why</span></a>). A boolean parameter with a default value in a public signature is
@@ -755,6 +783,137 @@ annotated <code class="docutils literal notranslate"><span class="pre">bool</spa
 of a behaviour.</p>
 <p>Not yet decided: the positive name for <code class="docutils literal notranslate"><span class="pre">no_optH</span></code>. The atom37 builder already
 uses <code class="docutils literal notranslate"><span class="pre">opt_h</span></code>; <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens</span></code> would also satisfy API001 and API002.</p>
+</section>
+<section id="api007-device-is-required-and-comes-before-defaulted-parameters-provisional">
+<h3>API007: <code class="docutils literal notranslate"><span class="pre">device</span></code> is required and comes before defaulted parameters (provisional)<a class="headerlink" href="#api007-device-is-required-and-comes-before-defaulted-parameters-provisional" title="Link to this heading">#</a></h3>
+<p><strong>Provisional</strong> (<a class="reference internal" href="#why-api007"><span class="std std-ref">why</span></a>). A public parameter named <code class="docutils literal notranslate"><span class="pre">device</span></code> has no
+default and comes before every parameter that has one. A public field named
+<code class="docutils literal notranslate"><span class="pre">device</span></code> has no default. A caller who forgets the device then gets a
+<code class="docutils literal notranslate"><span class="pre">TypeError</span></code> at the call, not a CPU tensor that fails later against their GPU
+tensors.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">extended_pose_stack_from_sequences</span><span class="p">(</span><span class="n">seqs</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="n">extended_pose_stack_from_sequences</span><span class="p">(</span><span class="n">seqs</span><span class="p">)</span>  <span class="c1"># silently builds on the CPU</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="n">structure</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span> <span class="o">...</span>
+
+<span class="c1"># Do</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">extended_pose_stack_from_sequences</span><span class="p">(</span><span class="n">seqs</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">torch_device</span></code> is checked the same way until it is renamed (API002). Names
+ending in <code class="docutils literal notranslate"><span class="pre">_device</span></code>, such as <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code>, are exempt: they choose where
+part of the work runs, not where the results live, and their natural default
+is the device of the inputs.</p>
+<p>Adopting this rule narrows API003 to signatures where <code class="docutils literal notranslate"><span class="pre">param_db</span></code> and <code class="docutils literal notranslate"><span class="pre">device</span></code>
+are both required. A required <code class="docutils literal notranslate"><span class="pre">device</span></code> can’t follow an optional <code class="docutils literal notranslate"><span class="pre">param_db</span></code>,
+so <code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device,</span> <span class="pre">param_db=None)</span></code> is correct as it is.</p>
+</section>
+<section id="api008-inputs-on-different-devices-fail-early-provisional-review">
+<h3>API008: inputs on different devices fail early (provisional, review)<a class="headerlink" href="#api008-inputs-on-different-devices-fail-early-provisional-review" title="Link to this heading">#</a></h3>
+<p><strong>Provisional; review</strong> (<a class="reference internal" href="#why-api008"><span class="std std-ref">why</span></a>). A public function that takes
+<code class="docutils literal notranslate"><span class="pre">device</span></code> together with an argument that already lives on a device (a
+<code class="docutils literal notranslate"><span class="pre">PoseStack</span></code>, a <code class="docutils literal notranslate"><span class="pre">PoseBuildContext</span></code>, a <code class="docutils literal notranslate"><span class="pre">ConstraintSet</span></code>, a <code class="docutils literal notranslate"><span class="pre">MoveMap</span></code>, a rendered
+scoring module), or that takes two such arguments, checks that the devices
+agree before doing any work. If they don’t, it raises a <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> naming
+both arguments and both devices. It never moves either one silently. Compare
+devices after <code class="docutils literal notranslate"><span class="pre">tmol.utility._device.resolve_device</span></code>, so that <code class="docutils literal notranslate"><span class="pre">cuda</span></code> and
+<code class="docutils literal notranslate"><span class="pre">cuda:0</span></code> count as the same device.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't: fails later inside a kernel, or quietly copies the context</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="n">seqs</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+
+<span class="c1"># Do</span>
+<span class="n">context_device</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span>
+<span class="k">if</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">context_device</span><span class="p">)</span> <span class="o">!=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">):</span>
+    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"context was built for </span><span class="si">{</span><span class="n">context_device</span><span class="si">}</span><span class="s2"> but device is </span><span class="si">{</span><span class="n">device</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="api009-no-fixed-device-for-tensors-that-reach-the-caller-provisional-review">
+<h3>API009: no fixed device for tensors that reach the caller (provisional, review)<a class="headerlink" href="#api009-no-fixed-device-for-tensors-that-reach-the-caller-provisional-review" title="Link to this heading">#</a></h3>
+<p><strong>Provisional; review</strong> (<a class="reference internal" href="#why-api009"><span class="std std-ref">why</span></a>). A tensor that a public function
+returns, stores on an object it returns, or combines with the caller’s tensors
+is created on <code class="docutils literal notranslate"><span class="pre">device</span></code> or on the device of an input. It is never created on a
+literal <code class="docutils literal notranslate"><span class="pre">&quot;cpu&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">torch.device(&quot;cpu&quot;)</span></code>. A fixed device is fine for work
+that stays on the host, such as lookup tables built with numpy or values read
+back with <code class="docutils literal notranslate"><span class="pre">.item()</span></code> or <code class="docutils literal notranslate"><span class="pre">.tolist()</span></code>; add a comment saying why it is on the CPU.</p>
+</section>
+<section id="api010-standard-argument-order-provisional">
+<h3>API010: standard argument order (provisional)<a class="headerlink" href="#api010-standard-argument-order-provisional" title="Link to this heading">#</a></h3>
+<p><strong>Provisional</strong> (<a class="reference internal" href="#why-api010"><span class="std std-ref">why</span></a>). Public parameters come in this order of
+groups. A signature can skip any group.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>#</p></th>
+<th class="head"><p>Group</p></th>
+<th class="head"><p>Typical names</p></th>
+<th class="head"><p>Checked</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>1</p></td>
+<td><p>Primary input: what the function operates on or converts</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">atom_array</span></code>, <code class="docutils literal notranslate"><span class="pre">source</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>, <code class="docutils literal notranslate"><span class="pre">seqs</span></code>, <code class="docutils literal notranslate"><span class="pre">smiles</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">atom_array</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>2</p></td>
+<td><p>Operators, in pipeline order</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">score_function</span></code> → <code class="docutils literal notranslate"><span class="pre">task</span></code> → <code class="docutils literal notranslate"><span class="pre">fold_forest</span></code> → <code class="docutils literal notranslate"><span class="pre">move_map</span></code></p></td>
+<td><p>yes</p></td>
+</tr>
+<tr class="row-even"><td><p>3</p></td>
+<td><p>Addressing, from coarse to fine</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_index</span></code> → <code class="docutils literal notranslate"><span class="pre">block</span></code> → atom or torsion; <code class="docutils literal notranslate"><span class="pre">pose_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">block_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">dof_selection</span></code></p></td>
+<td><p>review</p></td>
+</tr>
+<tr class="row-odd"><td><p>4</p></td>
+<td><p>The value applied to what was addressed</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">value</span></code>, <code class="docutils literal notranslate"><span class="pre">new_identity</span></code>, <code class="docutils literal notranslate"><span class="pre">sequence</span></code></p></td>
+<td><p>review</p></td>
+</tr>
+<tr class="row-even"><td><p>5</p></td>
+<td><p>Environment</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code>, then <code class="docutils literal notranslate"><span class="pre">device</span></code></p></td>
+<td><p>after other required parameters</p></td>
+</tr>
+<tr class="row-odd"><td><p>6</p></td>
+<td><p>Options, in this order: behaviour, randomness, performance, output</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">ph</span></code>, <code class="docutils literal notranslate"><span class="pre">strict_*</span></code>, <code class="docutils literal notranslate"><span class="pre">res_name</span></code> → <code class="docutils literal notranslate"><span class="pre">seed</span></code> → <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> → <code class="docutils literal notranslate"><span class="pre">verbose</span></code>, <code class="docutils literal notranslate"><span class="pre">return_*</span></code></p></td>
+<td><p>review</p></td>
+</tr>
+<tr class="row-even"><td><p>7</p></td>
+<td><p>Private parameters</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">_filter_missing_mainchain</span></code></p></td>
+<td><p>yes</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">block_energies</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">score_type</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">blocks</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">create_empty</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">):</span> <span class="o">...</span>
+
+<span class="c1"># Do</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_named_torsions_for_blocks</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p>Group 5 has two refinements:</p>
+<ul class="simple">
+<li><p>When <code class="docutils literal notranslate"><span class="pre">param_db</span></code> is the primary input, as in
+<code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>, it goes first, in group 1.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code> comes before <code class="docutils literal notranslate"><span class="pre">device</span></code> only when both are required (API003). A
+required <code class="docutils literal notranslate"><span class="pre">device</span></code> can’t follow an optional <code class="docutils literal notranslate"><span class="pre">param_db</span></code> (API007), so
+<code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device,</span> <span class="pre">param_db=None)</span></code> is correct.</p></li>
+</ul>
+<p>The order of keyword-only options (API005) affects readability but not
+callers, so group 6 is the weakest part of the rule.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--extended</span></code> reports three things: a known name from groups 1 and 2 placed after
+a later group, a required parameter placed after <code class="docutils literal notranslate"><span class="pre">param_db</span></code> or <code class="docutils literal notranslate"><span class="pre">device</span></code>, and a
+public parameter placed after a private one.</p>
 </section>
 </section>
 <section id="conventions-checked-in-review">
@@ -817,6 +976,20 @@ element-wise comparison on tensors and arrays.</p>
 and are reviewed together, so they get the same mechanical formatting for the
 same reasons as FMT1.</p>
 </section>
+<section id="why-api011">
+<h3>Why API011<a class="headerlink" href="#why-api011" title="Link to this heading">#</a></h3>
+<p><strong>Public signatures are annotated.</strong> Annotations are the part of a
+signature that tells a caller what to pass without reading the body: whether
+<code class="docutils literal notranslate"><span class="pre">source</span></code> takes a path or an open file, or whether a function returns a pose
+stack or a tuple. Sphinx copies them into the API reference, editors use them
+for completion and for flagging wrong arguments, and agents read them to
+choose calls. In TMol, 281 of the 478 public callables were missing at least
+one when this rule was written, so the rule is checked rather than left to
+review, and the existing gaps are in the baseline.</p>
+<p>The checker only requires that an annotation is present. It does not check
+that the annotation is right; a type checker such as mypy or pyright would be
+needed for that.</p>
+</section>
 <section id="why-api001">
 <h3>Why API001<a class="headerlink" href="#why-api001" title="Link to this heading">#</a></h3>
 <p><strong>No one- or two-character names.</strong> A name that short can’t be understood
@@ -875,6 +1048,74 @@ spells the same option both ways, <code class="docutils literal notranslate"><sp
 <code class="docutils literal notranslate"><span class="pre">opt_h=True</span></code> on the atom37 builder, which shows how easily the two drift
 apart; one rule picks a direction.</p>
 </section>
+<section id="why-api007">
+<h3>Why API007<a class="headerlink" href="#why-api007" title="Link to this heading">#</a></h3>
+<p><strong><code class="docutils literal notranslate"><span class="pre">device</span></code> is required and comes before defaulted parameters (provisional).</strong>
+The failure it prevents: a caller does everything on CUDA, forgets <code class="docutils literal notranslate"><span class="pre">device</span></code>
+on one call, and that call builds its tensors on the CPU. The error appears
+later, as “Expected all tensors to be on the same device”, far from the call
+that caused it. With <code class="docutils literal notranslate"><span class="pre">device</span></code> required, the forgotten argument is a
+<code class="docutils literal notranslate"><span class="pre">TypeError</span></code> at that call.</p>
+<p>Putting <code class="docutils literal notranslate"><span class="pre">device</span></code> before every defaulted parameter is what lets it be required
+in Python, which doesn’t allow a required parameter after one with a default.
+It also keeps the input first, as in <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file(source,</span> <span class="pre">device)</span></code>,
+and matches the existing <code class="docutils literal notranslate"><span class="pre">beta2016_score_function(device,</span> <span class="pre">param_db=None)</span></code>
+and biotite builders.</p>
+<p>Two alternatives were considered:</p>
+<ul class="simple">
+<li><p><strong><code class="docutils literal notranslate"><span class="pre">device</span></code> is always the first parameter.</strong> Only 4 of the roughly 48 public
+signatures that take <code class="docutils literal notranslate"><span class="pre">device</span></code> do this today. It would reorder the rest and
+reverse API003, and it puts a setting ahead of the input, as in
+<code class="docutils literal notranslate"><span class="pre">pose_stack_from_file(device,</span> <span class="pre">&quot;input.pdb&quot;)</span></code>.</p></li>
+<li><p><strong><code class="docutils literal notranslate"><span class="pre">device=None</span></code> means “use the device of another argument”, and raises if
+there is none.</strong> This keeps <code class="docutils literal notranslate"><span class="pre">device</span></code> optional where a context or pose stack
+already fixes it. But nothing in the signature tells the caller, and the
+checker can’t verify it, because the fallback often lives in a private
+helper.</p></li>
+</ul>
+</section>
+<section id="why-api008">
+<h3>Why API008<a class="headerlink" href="#why-api008" title="Link to this heading">#</a></h3>
+<p><strong>Inputs on different devices fail early (provisional, review).</strong> A required
+<code class="docutils literal notranslate"><span class="pre">device</span></code> can still disagree with an argument that is already on a device. If
+nothing checks them at the start, the mismatch shows up deep inside a kernel,
+or one input is copied between host and GPU without the caller knowing.
+Checking at the start turns either into an error that names the two
+arguments. It is a review rule because the checker can’t tell which arguments
+carry a device or whether the function compares them.</p>
+</section>
+<section id="why-api009">
+<h3>Why API009<a class="headerlink" href="#why-api009" title="Link to this heading">#</a></h3>
+<p><strong>No fixed device for tensors that reach the caller (provisional, review).</strong>
+API007 covers the caller forgetting the device. This covers the other source
+of mismatches: TMol itself putting a tensor on the CPU whatever the caller
+asked for. It is a review rule because many hard-coded CPU tensors in TMol
+are deliberate host-side tables, and telling them apart from mistakes means
+following where the tensor goes.</p>
+</section>
+<section id="why-api010">
+<h3>Why API010<a class="headerlink" href="#why-api010" title="Link to this heading">#</a></h3>
+<p><strong>Standard argument order (provisional).</strong> With one order across the API,
+callers can guess a signature they haven’t seen, and a positional argument
+can’t land in the wrong slot because a neighbouring function orders the same
+names differently. The order is taken from the 333 public signatures in TMol
+when the rule was written, not invented:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code> is the first parameter in 73 of 75 signatures that take it.</p></li>
+<li><p>Operators follow the pipeline: <code class="docutils literal notranslate"><span class="pre">pack_rotamers(pose_stack,</span> <span class="pre">sfxn,</span> <span class="pre">task)</span></code> and
+<code class="docutils literal notranslate"><span class="pre">run_kin_min(pose_stack,</span> <span class="pre">sfxn,</span> <span class="pre">fold_forest,</span> <span class="pre">move_map)</span></code>.</p></li>
+<li><p>All 11 <code class="docutils literal notranslate"><span class="pre">MoveMap</span></code> setters take <code class="docutils literal notranslate"><span class="pre">pose_selection</span></code>, then <code class="docutils literal notranslate"><span class="pre">block_selection</span></code>, then
+<code class="docutils literal notranslate"><span class="pre">dof_selection</span></code>, then <code class="docutils literal notranslate"><span class="pre">value</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code> comes before <code class="docutils literal notranslate"><span class="pre">device</span></code> in 17 of 19 signatures, and <code class="docutils literal notranslate"><span class="pre">device</span></code> comes
+after the other required parameters, such as <code class="docutils literal notranslate"><span class="pre">active_block_types</span></code>, in all
+15 <code class="docutils literal notranslate"><span class="pre">PackedBlockTypes</span></code> helpers.</p></li>
+<li><p>Among options, <code class="docutils literal notranslate"><span class="pre">ph</span></code> comes before <code class="docutils literal notranslate"><span class="pre">seed</span></code> in all 6 ligand helpers, and
+<code class="docutils literal notranslate"><span class="pre">verbose</span></code> and <code class="docutils literal notranslate"><span class="pre">return_*</span></code> come last.</p></li>
+</ul>
+<p>The checked part covers only names whose role is unambiguous. Addressing,
+values and options are left to review, because the same name (<code class="docutils literal notranslate"><span class="pre">path</span></code>,
+<code class="docutils literal notranslate"><span class="pre">block</span></code>, <code class="docutils literal notranslate"><span class="pre">sequence</span></code>) can play different roles in different functions.</p>
+</section>
 <section id="why-rev1">
 <h3>Why REV1<a class="headerlink" href="#why-rev1" title="Link to this heading">#</a></h3>
 <p><strong><code class="docutils literal notranslate"><span class="pre">&lt;output&gt;_from_&lt;input&gt;</span></code>.</strong> Most converters already follow it, so a user who
@@ -901,19 +1142,19 @@ API002 and API004 exist to prevent.</p>
 <h3>Why REV4<a class="headerlink" href="#why-rev4" title="Link to this heading">#</a></h3>
 <p><strong><code class="docutils literal notranslate"><span class="pre">__all__</span></code> and underscores.</strong> They tell users what is supported and what may
 change without notice. The style checker also uses <code class="docutils literal notranslate"><span class="pre">__all__</span></code> to find the public
-API, so an object missing from <code class="docutils literal notranslate"><span class="pre">__all__</span></code> escapes the naming rules.</p>
+API, so an object missing from <code class="docutils literal notranslate"><span class="pre">__all__</span></code> escapes the API rules.</p>
 </section>
 </section>
 <section id="versioning">
 <h2>Versioning<a class="headerlink" href="#versioning" title="Link to this heading">#</a></h2>
 <p>The version at the top of this page and <code class="docutils literal notranslate"><span class="pre">STYLE_GUIDE_VERSION</span></code> in
 <code class="docutils literal notranslate"><span class="pre">scripts/check_api_style.py</span></code> must match, and the checker also stores a
-fingerprint of the <a class="reference internal" href="#naming"><span class="std std-ref">Naming</span></a> and <a class="reference internal" href="#provisional-rules"><span class="std std-ref">Provisional rules</span></a>
+fingerprint of the <a class="reference internal" href="#api-rules"><span class="std std-ref">API rules</span></a> and <a class="reference internal" href="#provisional-rules"><span class="std std-ref">Provisional rules</span></a>
 sections. If the two disagree, the checker
 stops with an error instead of checking against rules it doesn’t implement.</p>
 <p>To change a checked rule:</p>
 <ol class="arabic simple">
-<li><p>Edit the Naming or Provisional rules section and increase the version
+<li><p>Edit the API rules or Provisional rules section and increase the version
 number above by one.</p></li>
 <li><p>Update the checker to implement the change.</p></li>
 <li><p>Set <code class="docutils literal notranslate"><span class="pre">STYLE_GUIDE_VERSION</span></code> to the new number and <code class="docutils literal notranslate"><span class="pre">STYLE_GUIDE_FINGERPRINT</span></code>
@@ -1084,7 +1325,8 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-counts-as-public">What counts as public</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#formatting">Formatting</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#naming">Naming</a><ul class="nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#api-rules">API rules</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api011-public-signatures-are-annotated">API011: public signatures are annotated</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api001-no-one-or-two-character-public-names">API001: no one- or two-character public names</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api002-no-banned-abbreviations">API002: no banned abbreviations</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api003-param-db-before-device">API003: <code class="docutils literal notranslate"><span class="pre">param_db</span></code> before <code class="docutils literal notranslate"><span class="pre">device</span></code></a></li>
@@ -1095,6 +1337,10 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#provisional-rules">Provisional rules</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api005-boolean-options-are-keyword-only-provisional">API005: boolean options are keyword-only (provisional)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api006-no-negative-flags-provisional">API006: no negative flags (provisional)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api007-device-is-required-and-comes-before-defaulted-parameters-provisional">API007: <code class="docutils literal notranslate"><span class="pre">device</span></code> is required and comes before defaulted parameters (provisional)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api008-inputs-on-different-devices-fail-early-provisional-review">API008: inputs on different devices fail early (provisional, review)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api009-no-fixed-device-for-tensors-that-reach-the-caller-provisional-review">API009: no fixed device for tensors that reach the caller (provisional, review)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api010-standard-argument-order-provisional">API010: standard argument order (provisional)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#conventions-checked-in-review">Conventions checked in review</a></li>
@@ -1102,12 +1348,17 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-fmt1">Why FMT1</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-fmt2">Why FMT2</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-fmt3">Why FMT3</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api011">Why API011</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api001">Why API001</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api002">Why API002</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api003">Why API003</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api004">Why API004</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api005">Why API005</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api006">Why API006</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api007">Why API007</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api008">Why API008</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api009">Why API009</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-api010">Why API010</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-rev1">Why REV1</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-rev2">Why REV2</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#why-rev3">Why REV3</a></li>
