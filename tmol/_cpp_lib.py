@@ -180,7 +180,19 @@ def _ensure_loaded() -> None:
 
 
 def has_cuda() -> bool:
-    """Whether the loaded TMol backend includes CUDA kernels (independent of GPU availability)."""
+    """Whether the TMol backend in use includes CUDA kernels (independent of GPU availability).
+
+    In JIT mode (``TMOL_USE_JIT=1``, or the ``TMOL_JIT_FALLBACK`` fallback) the
+    precompiled library must not be loaded: JIT builds have already registered
+    the same operators, and loading it would register them a second time.
+    JIT compiles CUDA sources exactly when ``torch.cuda.is_available()``, so
+    that is the answer there.
+    """
+    # Imported here because _load_ext imports this module at load time.
+    from tmol._load_ext import ensure_compiled_or_jit
+
+    if ensure_compiled_or_jit():
+        return torch.cuda.is_available()
     _ensure_loaded()
     return _native.has_cuda
 

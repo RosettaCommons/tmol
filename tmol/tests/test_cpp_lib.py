@@ -109,3 +109,18 @@ def test_backend_selection(monkeypatch):
     )
     with pytest.raises(loader.TmolExtensionIncompatibleError, match="same version"):
         loader._native_module_name()
+
+
+def test_has_cuda_in_jit_mode_does_not_load_precompiled_library(monkeypatch):
+    """Loading ``tmol._C`` after JIT builds registered the same ops would raise."""
+    import torch
+    import tmol._cpp_lib as cpp_lib
+
+    def must_not_load():
+        raise AssertionError("precompiled library loaded in JIT mode")
+
+    monkeypatch.setenv("TMOL_USE_JIT", "1")
+    monkeypatch.setattr(cpp_lib, "_ensure_loaded", must_not_load)
+    for available in (True, False):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda value=available: value)
+        assert cpp_lib.has_cuda() is available
