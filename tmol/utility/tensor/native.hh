@@ -175,11 +175,17 @@ Tensor full(IntList shape, S fill, TensorOptions options) {
 // concatenation, say -- need not satisfy that. Binding one faults inside the
 // Metal shim rather than returning an error, so the few gradients that reach
 // a kernel as views are copied first.
+// Copy ``source`` into the existing tensor ``destination`` (a view is fine).
+// The JIT build below provides the same pair of helpers on ATen tensors, so
+// code shared by both builds never touches ``handle()`` or ``stable::copy_``.
+inline void copy_into(const Tensor& destination, const Tensor& source) {
+  auto destination_handle = destination.handle();
+  auto source_handle = source.handle();
+  stable::copy_(destination_handle, source_handle);
+}
 inline Tensor realigned_copy(const Tensor& source) {
   Tensor fresh = empty(source.sizes(), source.options());
-  auto destination = fresh.handle();
-  auto origin = source.handle();
-  stable::copy_(destination, origin);
+  copy_into(fresh, source);
   return fresh;
 }
 
@@ -268,6 +274,15 @@ using torch::kMPS;
 namespace autograd = torch::autograd;
 inline ScalarType scalar_type_from_options(const TensorOptions& o) {
   return c10::typeMetaToScalarType(o.dtype());
+}
+// Counterparts of the stable-ABI helpers above, on ATen tensors.
+inline void copy_into(const Tensor& destination, const Tensor& source) {
+  destination.copy_(source);
+}
+// A clone owns its allocation, so it starts at offset zero even when the
+// source is a slice of a larger tensor (Metal needs aligned buffer offsets).
+inline Tensor realigned_copy(const Tensor& source) {
+  return source.clone(at::MemoryFormat::Contiguous);
 }
 inline Tensor random_seed_tensor(IntList shape, Device device) {
   return at::empty(shape, at::TensorOptions().dtype(at::kLong).device(device))
