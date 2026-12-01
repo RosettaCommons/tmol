@@ -64,9 +64,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 5
+STYLE_GUIDE_VERSION = 6
 STYLE_GUIDE_FINGERPRINT = (
-    "b01504f1c0a58b2378e6220dbdc9d26dc6df6e1522f9cab2fd6c12d3c3836974"
+    "f152272d7cbe3238e0be31141af317dba599369812df9bceba4d386a23fb9d4b"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -580,7 +580,12 @@ def guide_version(text: str) -> int:
 
 
 def guide_fingerprint(text: str) -> str:
-    """SHA-256 of the guide's rule sections (GUIDE_RULE_SECTIONS), in order."""
+    """SHA-256 of the guide's rule sections (GUIDE_RULE_SECTIONS), in order.
+
+    Collapsed <details> blocks are left out: they hold each rule's explanation,
+    which can change without changing what the checker enforces.
+    """
+    text = re.sub(r"<details>.*?</details>", "", text, flags=re.DOTALL)
     lines = []
     for title in GUIDE_RULE_SECTIONS:
         match = re.search(

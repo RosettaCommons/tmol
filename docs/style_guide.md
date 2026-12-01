@@ -1,12 +1,16 @@
 # Style guide
 
-Version: 5
+Version: 6
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
 pre-commit, so a violation fails the commit; rules marked **Review** are
 checked by reviewers; [provisional rules](#provisional-rules) are proposals
 that are reported only on request.
+
+Each rule has a collapsed **Reasoning** block that explains it. When a case seems
+to call for breaking a rule, read it first; if the reasoning doesn't apply,
+propose changing the rule rather than working around it.
 
 Run the checks before committing:
 
@@ -29,17 +33,45 @@ local abbreviations, but prefer the vocabulary there too.
 
 ## Formatting
 
-| ID | Rule | Enforcement | Why |
-|---|---|---|---|
-| FMT1 | Format Python with Black. | Checked (`black`) | [why](#why-fmt1) |
-| FMT2 | Pass Flake8 with the repository's `.flake8` configuration. | Checked (`flake8`) | [why](#why-fmt2) |
-| FMT3 | Format C++ and CUDA with clang-format. | Checked (`clang-format`) | [why](#why-fmt3) |
+| ID | Rule | Enforcement |
+|---|---|---|
+| FMT1 | Format Python with Black. | Checked (`black`) |
+| FMT2 | Pass Flake8 with the repository's `.flake8` configuration. | Checked (`flake8`) |
+| FMT3 | Format C++ and CUDA with clang-format. | Checked (`clang-format`) |
+
+<details>
+<summary>Reasoning: FMT1</summary>
+
+Formatting decided by a tool can't be argued about in review, and
+diffs show only real changes rather than re-wrapped lines. It also means code
+written by an agent and by a person looks the same.
+
+</details>
+
+<details>
+<summary>Reasoning: FMT2</summary>
+
+It catches real mistakes cheaply: undefined and unused names,
+shadowed imports, unreachable code. The repository's configuration turns off
+checks that conflict with Black, and E711, because `x != None` is a legitimate
+element-wise comparison on tensors and arrays.
+
+</details>
+
+<details>
+<summary>Reasoning: FMT3</summary>
+
+TMol's C++ and CUDA kernels live next to their Python modules
+and are reviewed together, so they get the same mechanical formatting for the
+same reasons as FMT1.
+
+</details>
 
 ## API rules
 
 ### API011: public signatures are annotated
 
-**Checked** ([why](#why-api011)). In a public function or method, every
+**Checked**. In a public function or method, every
 parameter has a type annotation, and so does the return value.
 
 - Write `-> None` when nothing is returned.
@@ -63,9 +95,27 @@ for an annotation can be imported under `typing.TYPE_CHECKING` to avoid an
 import cycle. If a parameter accepts any value, annotate it as `typing.Any`,
 so readers can tell that this is deliberate.
 
+<details>
+<summary>Reasoning</summary>
+
+Annotations are the part of a
+signature that tells a caller what to pass without reading the body: whether
+`source` takes a path or an open file, or whether a function returns a pose
+stack or a tuple. Sphinx copies them into the API reference, editors use them
+for completion and for flagging wrong arguments, and agents read them to
+choose calls. In TMol, 281 of the 478 public callables were missing at least
+one when this rule was written, so the rule is checked rather than left to
+review, and the existing gaps are in the baseline.
+
+The checker only requires that an annotation is present. It does not check
+that the annotation is right; a type checker such as mypy or pyright would be
+needed for that.
+
+</details>
+
 ### API001: no one- or two-character public names
 
-**Checked** ([why](#why-api001)). Function, method, parameter and field names in the public API
+**Checked**. Function, method, parameter and field names in the public API
 are longer than two characters.
 
 ```python
@@ -86,9 +136,22 @@ abbreviation:
 | `ph` | pH |
 | `to` | `.to(device)`, matching `torch.Tensor.to` |
 
+<details>
+<summary>Reasoning</summary>
+
+A name that short can't be understood
+without opening the documentation: before this rule, `run_kin_min` took `ff`
+and `mm`, `ScoreFunction.set_weight` took `st`, and
+`atom_array_from_pose_stack` took `co`. TMol is used from notebooks by
+scientists and by agents that read signatures, and both rely on names saying
+what they are. The allowed exceptions are established terms (pH, PyTorch's
+`.to`), not abbreviations.
+
+</details>
+
 ### API002: no banned abbreviations
 
-**Checked** ([why](#why-api002)). These may not appear in a public name:
+**Checked**. These may not appear in a public name:
 
 | Banned | Write instead | Applies to |
 |---|---|---|
@@ -112,9 +175,21 @@ move_map.set_move_all_mc_tors_for_blocks(mask)
 move_map.set_move_all_mainchain_torsions_for_blocks(mask)
 ```
 
+<details>
+<summary>Reasoning</summary>
+
+Each banned form had a spelled-out twin elsewhere
+in the same API: `MoveMap` had `set_move_all_mc_tors_for_blocks` next to
+`set_move_all_named_torsions_for_blocks`, and some functions took
+`torch_device` while the rest took `device`. With one spelling per concept,
+names can be guessed, and searching for `sidechain` finds every use. `mc` and
+`sc` in particular are opaque outside Rosetta-style code.
+
+</details>
+
 ### API003: `param_db` before `device`
 
-**Checked** ([why](#why-api003)). A signature that takes both lists the parameter database first.
+**Checked**. A signature that takes both lists the parameter database first.
 
 ```python
 # Don't
@@ -123,9 +198,19 @@ def make_thing(device, param_db=None): ...
 def make_thing(param_db, device): ...
 ```
 
+<details>
+<summary>Reasoning</summary>
+
+47 of the 53 signatures that take both already
+put the database first. A consistent order lets callers rely on position; with
+mixed orders, a device passed positionally to one function lands in another
+function's `param_db` slot.
+
+</details>
+
 ### API004: names follow types
 
-**Checked** ([why](#why-api004)). A parameter annotated with one of these types uses the matching
+**Checked**. A parameter annotated with one of these types uses the matching
 name. A suffixed name is allowed where a signature needs to tell two objects
 of the same type apart.
 
@@ -137,6 +222,19 @@ of the same type apart.
 
 Container annotations such as `list[PoseStack]` are exempt; name those as
 plurals (`pose_stacks`).
+
+<details>
+<summary>Reasoning</summary>
+
+The same object should have the same name everywhere,
+so code reads the same across modules and keyword arguments carry over from one
+function to the next. Before this rule a `PoseStack` was called `pose_stack`,
+`poses`, `systems` or `ps` depending on the file. Tying the name to the type
+annotation also makes the rule checkable without guessing what a parameter
+holds. The suffix form exists because some signatures take two objects of one
+type (`anneal_device` alongside `device`).
+
+</details>
 
 ### Vocabulary
 
@@ -173,7 +271,7 @@ in [Conventions checked in review](#conventions-checked-in-review).
 
 ### API005: boolean options are keyword-only (provisional)
 
-**Provisional** ([why](#why-api005)). A boolean parameter with a default value in a public signature is
+**Provisional**. A boolean parameter with a default value in a public signature is
 keyword-only: put `*` before the first one. Every parameter after the `*` is
 then keyword-only as well.
 
@@ -198,9 +296,24 @@ A parameter counts as boolean when it is annotated `bool`, `Optional[bool]` or
 
 Not yet decided: whether unions such as `cuda_graph: bool | str` count.
 
+<details>
+<summary>Reasoning</summary>
+
+A positional flag is unreadable at the
+call site: in `pose_stack_from_atom37_and_topology(coords, topology, context,
+True)`, nothing says what `True` does. Adjacent flags such as `no_optH` and
+`backprop_compatible_rebuild` can be swapped by mistake with no error.
+Keyword-only flags also make later changes safe: renaming or reordering a flag
+then fails loudly with a `TypeError` instead of silently changing what existing
+calls do, which matters while negative flags like `no_optH` are under
+discussion. A setter's single argument is exempt because there the value is the
+subject of the call.
+
+</details>
+
 ### API006: no negative flags (provisional)
 
-**Provisional** ([why](#why-api006)). A boolean parameter or field in the
+**Provisional**. A boolean parameter or field in the
 public API names the behaviour it turns on, not the one it turns off. Its name
 does not start with `no_`, `not_`, `disable_`, `dont_`, `without_` or `skip_`.
 Flip the meaning and the default instead.
@@ -223,9 +336,23 @@ of a behaviour.
 Not yet decided: the positive name for `no_optH`. The atom37 builder already
 uses `opt_h`; `optimize_hydrogens` would also satisfy API001 and API002.
 
+<details>
+<summary>Reasoning</summary>
+
+A negative flag makes callers and readers
+undo a double negative: `no_optH=False` means "do optimize hydrogens", and code
+that branches on it reads `if not no_optH`. Positive names make the default
+behaviour explicit in the signature (`optimize_hydrogens=True`) and keep the
+option's name the same as the feature's name in docs and logs. TMol already
+spells the same option both ways, `no_optH=False` in the atom37 functions and
+`opt_h=True` on the atom37 builder, which shows how easily the two drift
+apart; one rule picks a direction.
+
+</details>
+
 ### API007: `device` is required and comes before defaulted parameters (provisional)
 
-**Provisional** ([why](#why-api007)). A public parameter named `device` has no
+**Provisional**. A public parameter named `device` has no
 default and comes before every parameter that has one. A public field named
 `device` has no default. A caller who forgets the device then gets a
 `TypeError` at the call, not a CPU tensor that fails later against their GPU
@@ -253,9 +380,38 @@ Adopting this rule narrows API003 to signatures where `param_db` and `device`
 are both required. A required `device` can't follow an optional `param_db`,
 so `beta2016_score_function(device, param_db=None)` is correct as it is.
 
+<details>
+<summary>Reasoning</summary>
+
+The failure it prevents: a caller does everything on CUDA, forgets `device`
+on one call, and that call builds its tensors on the CPU. The error appears
+later, as "Expected all tensors to be on the same device", far from the call
+that caused it. With `device` required, the forgotten argument is a
+`TypeError` at that call.
+
+Putting `device` before every defaulted parameter is what lets it be required
+in Python, which doesn't allow a required parameter after one with a default.
+It also keeps the input first, as in `pose_stack_from_file(source, device)`,
+and matches the existing `beta2016_score_function(device, param_db=None)`
+and biotite builders.
+
+Two alternatives were considered:
+
+- **`device` is always the first parameter.** Only 4 of the roughly 48 public
+  signatures that take `device` do this today. It would reorder the rest and
+  reverse API003, and it puts a setting ahead of the input, as in
+  `pose_stack_from_file(device, "input.pdb")`.
+- **`device=None` means "use the device of another argument", and raises if
+  there is none.** This keeps `device` optional where a context or pose stack
+  already fixes it. But nothing in the signature tells the caller, and the
+  checker can't verify it, because the fallback often lives in a private
+  helper.
+
+</details>
+
 ### API008: inputs on different devices fail early (provisional, review)
 
-**Provisional; review** ([why](#why-api008)). A public function that takes
+**Provisional; review**. A public function that takes
 `device` together with an argument that already lives on a device (a
 `PoseStack`, a `PoseBuildContext`, a `ConstraintSet`, a `MoveMap`, a rendered
 scoring module), or that takes two such arguments, checks that the devices
@@ -274,18 +430,42 @@ if resolve_device(context_device) != resolve_device(device):
     raise ValueError(f"context was built for {context_device} but device is {device}")
 ```
 
+<details>
+<summary>Reasoning</summary>
+
+A required
+`device` can still disagree with an argument that is already on a device. If
+nothing checks them at the start, the mismatch shows up deep inside a kernel,
+or one input is copied between host and GPU without the caller knowing.
+Checking at the start turns either into an error that names the two
+arguments. It is a review rule because the checker can't tell which arguments
+carry a device or whether the function compares them.
+
+</details>
+
 ### API009: no fixed device for tensors that reach the caller (provisional, review)
 
-**Provisional; review** ([why](#why-api009)). A tensor that a public function
+**Provisional; review**. A tensor that a public function
 returns, stores on an object it returns, or combines with the caller's tensors
 is created on `device` or on the device of an input. It is never created on a
 literal `"cpu"` or `torch.device("cpu")`. A fixed device is fine for work
 that stays on the host, such as lookup tables built with numpy or values read
 back with `.item()` or `.tolist()`; add a comment saying why it is on the CPU.
 
+<details>
+<summary>Reasoning</summary>
+
+API007 covers the caller forgetting the device. This covers the other source
+of mismatches: TMol itself putting a tensor on the CPU whatever the caller
+asked for. It is a review rule because many hard-coded CPU tensors in TMol
+are deliberate host-side tables, and telling them apart from mistakes means
+following where the tensor goes.
+
+</details>
+
 ### API010: standard argument order (provisional)
 
-**Provisional** ([why](#why-api010)). Public parameters come in this order of
+**Provisional**. Public parameters come in this order of
 groups. A signature can skip any group.
 
 | # | Group | Typical names | Checked |
@@ -324,170 +504,10 @@ callers, so group 6 is the weakest part of the rule.
 a later group, a required parameter placed after `param_db` or `device`, and a
 public parameter placed after a private one.
 
-## Conventions checked in review
+<details>
+<summary>Reasoning</summary>
 
-These conventions are checked by people in code review, not by
-`scripts/check_api_style.py`. Each depends on intent that can't be read from
-the code, such as whether a function is a converter, whether a docstring
-explains anything, or whether an object is meant to be public, so an automated
-check would either miss violations or flag correct code. Apply them to the
-code you add or change.
-
-| ID | Rule | Why |
-|---|---|---|
-| REV1 | Name converters `<output>_from_<input>`: `pose_stack_from_file`, `atom_array_from_pose_stack`, `file_from_pose_stack`. | [why](#why-rev1) |
-| REV2 | Give public modules, classes and functions Google- or NumPy-style docstrings; they become the API reference (see the {doc}`contributor guide </contributor_guide>`). | [why](#why-rev2) |
-| REV3 | When renaming a public name, update every in-repo caller, test, doc page, tutorial notebook and agent skill in the same change. | [why](#why-rev3) |
-| REV4 | Export public objects through an `__all__`. Keep everything else underscore-prefixed. | [why](#why-rev4) |
-
-## Reasoning
-
-Why each rule exists. When a case seems to call for breaking a rule, check
-it against the reasoning here; if the reasoning doesn't apply, propose
-changing the rule rather than working around it.
-
-### Why FMT1
-
-**Black.** Formatting decided by a tool can't be argued about in review, and
-diffs show only real changes rather than re-wrapped lines. It also means code
-written by an agent and by a person looks the same.
-
-### Why FMT2
-
-**Flake8.** It catches real mistakes cheaply: undefined and unused names,
-shadowed imports, unreachable code. The repository's configuration turns off
-checks that conflict with Black, and E711, because `x != None` is a legitimate
-element-wise comparison on tensors and arrays.
-
-### Why FMT3
-
-**clang-format.** TMol's C++ and CUDA kernels live next to their Python modules
-and are reviewed together, so they get the same mechanical formatting for the
-same reasons as FMT1.
-
-### Why API011
-
-**Public signatures are annotated.** Annotations are the part of a
-signature that tells a caller what to pass without reading the body: whether
-`source` takes a path or an open file, or whether a function returns a pose
-stack or a tuple. Sphinx copies them into the API reference, editors use them
-for completion and for flagging wrong arguments, and agents read them to
-choose calls. In TMol, 281 of the 478 public callables were missing at least
-one when this rule was written, so the rule is checked rather than left to
-review, and the existing gaps are in the baseline.
-
-The checker only requires that an annotation is present. It does not check
-that the annotation is right; a type checker such as mypy or pyright would be
-needed for that.
-
-### Why API001
-
-**No one- or two-character names.** A name that short can't be understood
-without opening the documentation: before this rule, `run_kin_min` took `ff`
-and `mm`, `ScoreFunction.set_weight` took `st`, and
-`atom_array_from_pose_stack` took `co`. TMol is used from notebooks by
-scientists and by agents that read signatures, and both rely on names saying
-what they are. The allowed exceptions are established terms (pH, PyTorch's
-`.to`), not abbreviations.
-
-### Why API002
-
-**No banned abbreviations.** Each banned form had a spelled-out twin elsewhere
-in the same API: `MoveMap` had `set_move_all_mc_tors_for_blocks` next to
-`set_move_all_named_torsions_for_blocks`, and some functions took
-`torch_device` while the rest took `device`. With one spelling per concept,
-names can be guessed, and searching for `sidechain` finds every use. `mc` and
-`sc` in particular are opaque outside Rosetta-style code.
-
-### Why API003
-
-**`param_db` before `device`.** 47 of the 53 signatures that take both already
-put the database first. A consistent order lets callers rely on position; with
-mixed orders, a device passed positionally to one function lands in another
-function's `param_db` slot.
-
-### Why API004
-
-**Names follow types.** The same object should have the same name everywhere,
-so code reads the same across modules and keyword arguments carry over from one
-function to the next. Before this rule a `PoseStack` was called `pose_stack`,
-`poses`, `systems` or `ps` depending on the file. Tying the name to the type
-annotation also makes the rule checkable without guessing what a parameter
-holds. The suffix form exists because some signatures take two objects of one
-type (`anneal_device` alongside `device`).
-
-### Why API005
-
-**Keyword-only booleans (provisional).** A positional flag is unreadable at the
-call site: in `pose_stack_from_atom37_and_topology(coords, topology, context,
-True)`, nothing says what `True` does. Adjacent flags such as `no_optH` and
-`backprop_compatible_rebuild` can be swapped by mistake with no error.
-Keyword-only flags also make later changes safe: renaming or reordering a flag
-then fails loudly with a `TypeError` instead of silently changing what existing
-calls do, which matters while negative flags like `no_optH` are under
-discussion. A setter's single argument is exempt because there the value is the
-subject of the call.
-
-### Why API006
-
-**No negative flags (provisional).** A negative flag makes callers and readers
-undo a double negative: `no_optH=False` means "do optimize hydrogens", and code
-that branches on it reads `if not no_optH`. Positive names make the default
-behaviour explicit in the signature (`optimize_hydrogens=True`) and keep the
-option's name the same as the feature's name in docs and logs. TMol already
-spells the same option both ways, `no_optH=False` in the atom37 functions and
-`opt_h=True` on the atom37 builder, which shows how easily the two drift
-apart; one rule picks a direction.
-
-### Why API007
-
-**`device` is required and comes before defaulted parameters (provisional).**
-The failure it prevents: a caller does everything on CUDA, forgets `device`
-on one call, and that call builds its tensors on the CPU. The error appears
-later, as "Expected all tensors to be on the same device", far from the call
-that caused it. With `device` required, the forgotten argument is a
-`TypeError` at that call.
-
-Putting `device` before every defaulted parameter is what lets it be required
-in Python, which doesn't allow a required parameter after one with a default.
-It also keeps the input first, as in `pose_stack_from_file(source, device)`,
-and matches the existing `beta2016_score_function(device, param_db=None)`
-and biotite builders.
-
-Two alternatives were considered:
-
-- **`device` is always the first parameter.** Only 4 of the roughly 48 public
-  signatures that take `device` do this today. It would reorder the rest and
-  reverse API003, and it puts a setting ahead of the input, as in
-  `pose_stack_from_file(device, "input.pdb")`.
-- **`device=None` means "use the device of another argument", and raises if
-  there is none.** This keeps `device` optional where a context or pose stack
-  already fixes it. But nothing in the signature tells the caller, and the
-  checker can't verify it, because the fallback often lives in a private
-  helper.
-
-### Why API008
-
-**Inputs on different devices fail early (provisional, review).** A required
-`device` can still disagree with an argument that is already on a device. If
-nothing checks them at the start, the mismatch shows up deep inside a kernel,
-or one input is copied between host and GPU without the caller knowing.
-Checking at the start turns either into an error that names the two
-arguments. It is a review rule because the checker can't tell which arguments
-carry a device or whether the function compares them.
-
-### Why API009
-
-**No fixed device for tensors that reach the caller (provisional, review).**
-API007 covers the caller forgetting the device. This covers the other source
-of mismatches: TMol itself putting a tensor on the CPU whatever the caller
-asked for. It is a review rule because many hard-coded CPU tensors in TMol
-are deliberate host-side tables, and telling them apart from mistakes means
-following where the tensor goes.
-
-### Why API010
-
-**Standard argument order (provisional).** With one order across the API,
+With one order across the API,
 callers can guess a signature they haven't seen, and a positional argument
 can't land in the wrong slot because a neighbouring function orders the same
 names differently. The order is taken from the 333 public signatures in TMol
@@ -508,33 +528,63 @@ The checked part covers only names whose role is unambiguous. Addressing,
 values and options are left to review, because the same name (`path`,
 `block`, `sequence`) can play different roles in different functions.
 
-### Why REV1
+</details>
 
-**`<output>_from_<input>`.** Most converters already follow it, so a user who
+## Conventions checked in review
+
+These conventions are checked by people in code review, not by
+`scripts/check_api_style.py`. Each depends on intent that can't be read from
+the code, such as whether a function is a converter, whether a docstring
+explains anything, or whether an object is meant to be public, so an automated
+check would either miss violations or flag correct code. Apply them to the
+code you add or change.
+
+| ID | Rule |
+|---|---|
+| REV1 | Name converters `<output>_from_<input>`: `pose_stack_from_file`, `atom_array_from_pose_stack`, `file_from_pose_stack`. |
+| REV2 | Give public modules, classes and functions Google- or NumPy-style docstrings; they become the API reference (see the {doc}`contributor guide </contributor_guide>`). |
+| REV3 | When renaming a public name, update every in-repo caller, test, doc page, tutorial notebook and agent skill in the same change. |
+| REV4 | Export public objects through an `__all__`. Keep everything else underscore-prefixed. |
+
+<details>
+<summary>Reasoning: REV1</summary>
+
+Most converters already follow it, so a user who
 knows the input and output types can guess the function name, and the reverse
 conversion is easy to find (`atom_array_from_pose_stack`,
 `pose_stack_from_atom_array`).
 
-### Why REV2
+</details>
 
-**Docstrings.** The API reference pages are generated from docstrings, so a
+<details>
+<summary>Reasoning: REV2</summary>
+
+The API reference pages are generated from docstrings, so a
 missing or unstructured docstring is a missing or broken reference page. A
 consistent style lets Sphinx render parameters and return values as structured
 fields.
 
-### Why REV3
+</details>
 
-**Complete renames.** A partial rename leaves something broken that no unit
+<details>
+<summary>Reasoning: REV3</summary>
+
+A partial rename leaves something broken that no unit
 test catches: tutorial notebooks only run in their own CI job, and agent skills
 are instructions that silently go out of date. Doing the whole rename in one
 change also keeps the old name from lingering as a second spelling, which
 API002 and API004 exist to prevent.
 
-### Why REV4
+</details>
 
-**`__all__` and underscores.** They tell users what is supported and what may
+<details>
+<summary>Reasoning: REV4</summary>
+
+They tell users what is supported and what may
 change without notice. The style checker also uses `__all__` to find the public
 API, so an object missing from `__all__` escapes the API rules.
+
+</details>
 
 ## Versioning
 
@@ -552,8 +602,8 @@ To change a checked rule:
 3. Set `STYLE_GUIDE_VERSION` to the new number and `STYLE_GUIDE_FINGERPRINT`
    to the output of `python scripts/check_api_style.py --guide-fingerprint`.
 
-Edits outside those two sections don't change the fingerprint and need no
-version bump.
+Edits outside those two sections, and edits inside the collapsed **Reasoning**
+blocks, don't change the fingerprint and need no version bump.
 
 ## The baseline
 

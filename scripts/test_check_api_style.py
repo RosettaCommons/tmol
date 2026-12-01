@@ -183,6 +183,15 @@ def test_edits_outside_rule_sections_need_no_bump(repo):
     assert check_api_style.main(["--root", str(repo)]) == 0
 
 
+def test_edits_inside_reasoning_blocks_need_no_bump(repo):
+    _edit_guide(
+        repo,
+        "<summary>Reasoning</summary>\n\n",
+        "<summary>Reasoning</summary>\n\nMore. ",
+    )
+    check_api_style.check_guide(repo)  # raises GuideMismatch on a mismatch
+
+
 def test_missing_guide_is_an_error(repo, capsys):
     (repo / check_api_style.STYLE_GUIDE).unlink()
     assert check_api_style.main(["--root", str(repo)]) == 2
