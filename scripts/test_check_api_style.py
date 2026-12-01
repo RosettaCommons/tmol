@@ -384,7 +384,6 @@ def test_reports_missing_annotations(repo):
     found = check_api_style.collect_violations(repo)
     assert _rules((v for v in found if v.rule == "API011"), include=("API011",)) == [
         ("API011", "Thing", "parameter '_debug' has no type annotation"),
-        ("API011", "Thing", "parameter 'args' has no type annotation"),
         ("API011", "Thing.make", "no return annotation"),
         ("API011", "Thing.run", "parameter 'pose_stack' has no type annotation"),
         ("API011", "good", "no return annotation"),

@@ -355,7 +355,6 @@ API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.co
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'rot_offset_for_block______2' has no type annotation
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'rot_offset_for_pose' has no type annotation
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_rotamer_scores no return annotation
-API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_rotamer_scores parameter 'args' has no type annotation
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.get_pose_score_term_function no return annotation
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.get_rotamer_score_term_function no return annotation
 API011 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.get_score_term_attributes no return annotation
@@ -442,13 +441,10 @@ API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.get_pose_score_te
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.get_rotamer_score_term_function no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.get_score_term_attributes no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.iter_packing_rotamer_scores no return annotation
-API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.iter_packing_rotamer_scores parameter 'args' has no type annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.n_bodies no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.pose_score_hbond no return annotation
-API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.pose_score_hbond parameter 'args' has no type annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.rotamer_dispatch_key no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.rotamer_score_hbond no return annotation
-API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.rotamer_score_hbond parameter 'args' has no type annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.score_only_in_no_grad no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.score_types no return annotation
 API011 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.setup_block_type no return annotation
@@ -476,10 +472,8 @@ API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.get_score_te
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.get_score_term_attributes parameter 'pose_stack' has no type annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.n_bodies no return annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.pose_score_lk_ball no return annotation
-API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.pose_score_lk_ball parameter 'args' has no type annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.rotamer_dispatch_key no return annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.rotamer_score_lk_ball no return annotation
-API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.rotamer_score_lk_ball parameter 'args' has no type annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.score_types no return annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.setup_block_type no return annotation
 API011 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm.setup_packed_block_types no return annotation

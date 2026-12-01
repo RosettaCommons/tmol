@@ -64,9 +64,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 6
+STYLE_GUIDE_VERSION = 7
 STYLE_GUIDE_FINGERPRINT = (
-    "f152272d7cbe3238e0be31141af317dba599369812df9bceba4d386a23fb9d4b"
+    "262b1d909f49c579860ee1df32a1c999b57397b45118648648dbf44fce2fb90a"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -432,10 +432,8 @@ def _field_has_default(value: ast.AST | None) -> bool:
 
 
 def _check_annotations(func, owner: str):
-    """API011: every parameter except **kwargs, and the return value, are annotated."""
-    a = func.args
-    params = _parameters(func) + [p for p in (a.vararg,) if p is not None]
-    for p in params:
+    """API011: parameters other than *args and **kwargs, and the return value, are annotated."""
+    for p in _parameters(func):
         if p.annotation is None:
             yield p.lineno, owner, "API011", (
                 f"parameter {p.arg!r} has no type annotation"

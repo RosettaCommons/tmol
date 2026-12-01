@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 6
+Version: 7
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -75,16 +75,16 @@ same reasons as FMT1.
 parameter has a type annotation, and so does the return value.
 
 - Write `-> None` when nothing is returned.
-- `self`, `cls`, `**kwargs` and the return value of `__init__` need no
-  annotation. `**kwargs` usually passes options on to another function,
-  whose own signature documents them.
-- `*args` and parameters whose names start with `_` are not exempt.
+- `self`, `cls`, `*args`, `**kwargs` and the return value of `__init__`
+  need no annotation. `*args` and `**kwargs` usually pass arguments on to
+  another function, whose own signature documents them.
+- Parameters whose names start with `_` are not exempt.
 
 ```python
 # Don't
 def load(path, device, verbose=False, **kwargs): ...
 
-# Do: **kwargs may stay unannotated
+# Do: *args and **kwargs may stay unannotated
 def load(
     path: str, device: torch.device, verbose: bool = False, **kwargs
 ) -> PoseStack: ...
