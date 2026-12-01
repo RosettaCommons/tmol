@@ -456,7 +456,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 6</p>
+<p>Version: 7</p>
 <p>These rules apply to code under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. The API and review rules are enforced on the
 <a class="reference internal" href="#what-counts-as-public"><span class="std std-ref">public API</span></a> only, but should serve as guidelines for the entire codebase. The formatting rules (<code class="docutils literal notranslate"><span class="pre">black</span></code>, etc) cover all code. Rules marked <strong>Checked</strong> are enforced by
 pre-commit, so a violation fails the commit; rules marked <strong>Review</strong> are
@@ -534,15 +534,15 @@ same reasons as FMT1.</p>
 parameter has a type annotation, and so does the return value.</p>
 <ul class="simple">
 <li><p>Write <code class="docutils literal notranslate"><span class="pre">-&gt;</span> <span class="pre">None</span></code> when nothing is returned.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">self</span></code>, <code class="docutils literal notranslate"><span class="pre">cls</span></code>, <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> and the return value of <code class="docutils literal notranslate"><span class="pre">__init__</span></code> need no
-annotation. <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> usually passes options on to another function,
-whose own signature documents them.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">*args</span></code> and parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code> are not exempt.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">self</span></code>, <code class="docutils literal notranslate"><span class="pre">cls</span></code>, <code class="docutils literal notranslate"><span class="pre">*args</span></code>, <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> and the return value of <code class="docutils literal notranslate"><span class="pre">__init__</span></code>
+need no annotation. <code class="docutils literal notranslate"><span class="pre">*args</span></code> and <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> usually pass arguments on to
+another function, whose own signature documents them.</p></li>
+<li><p>Parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code> are not exempt.</p></li>
 </ul>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span> <span class="o">...</span>
 
-<span class="c1"># Do: **kwargs may stay unannotated</span>
+<span class="c1"># Do: *args and **kwargs may stay unannotated</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span> <span class="o">...</span>

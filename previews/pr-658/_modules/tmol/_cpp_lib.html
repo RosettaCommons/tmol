@@ -612,14 +612,37 @@
 <div class="viewcode-block" id="has_cuda">
 <a class="viewcode-back" href="../../api/top_level.html#tmol.has_cuda">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">has_cuda</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Whether the loaded TMol backend includes CUDA kernels (independent of GPU availability)."""</span>
+<span class="w">    </span><span class="sd">"""Whether the TMol backend in use includes CUDA kernels (independent of GPU availability).</span>
+
+<span class="sd">    In JIT mode (``TMOL_USE_JIT=1``, or the ``TMOL_JIT_FALLBACK`` fallback) the</span>
+<span class="sd">    precompiled library must not be loaded: JIT builds have already registered</span>
+<span class="sd">    the same operators, and loading it would register them a second time.</span>
+<span class="sd">    JIT compiles CUDA sources exactly when ``torch.cuda.is_available()``, so</span>
+<span class="sd">    that is the answer there.</span>
+<span class="sd">    """</span>
+    <span class="c1"># Imported here because _load_ext imports this module at load time.</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._load_ext</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ensure_compiled_or_jit</span>
+
+    <span class="k">if</span> <span class="n">_ensure_compiled_or_jit</span><span class="p">():</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span>
     <span class="n">_ensure_loaded</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">_native</span><span class="o">.</span><span class="n">has_cuda</span></div>
 
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">has_mps</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Whether the loaded TMol backend includes Metal kernels (independent of GPU availability)."""</span>
+<span class="w">    </span><span class="sd">"""Whether the TMol backend in use includes Metal kernels (independent of GPU availability).</span>
+
+<span class="sd">    JIT builds compile only the CPU and CUDA operator sources; the Metal</span>
+<span class="sd">    backend exists only in the CMake build (``TMOL_ENABLE_MPS``). So in JIT</span>
+<span class="sd">    mode there are no Metal kernels, and the precompiled library must not be</span>
+<span class="sd">    loaded to find out: its operators would be registered a second time.</span>
+<span class="sd">    """</span>
+    <span class="c1"># Imported here because _load_ext imports this module at load time.</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._load_ext</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ensure_compiled_or_jit</span>
+
+    <span class="k">if</span> <span class="n">_ensure_compiled_or_jit</span><span class="p">():</span>
+        <span class="k">return</span> <span class="kc">False</span>
     <span class="n">_ensure_loaded</span><span class="p">()</span>
     <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">_native</span><span class="p">,</span> <span class="s2">"has_mps"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
 </pre></div>
