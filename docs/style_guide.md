@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 4
+Version: 5
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -37,32 +37,31 @@ local abbreviations, but prefer the vocabulary there too.
 
 ## API rules
 
-### API011: public signatures are fully annotated
+### API011: public signatures are annotated
 
-**Checked** ([why](#why-api011)). Every parameter of a public function or
-method has a type annotation, including `*args` and parameters whose names
-start with `_`. Every public function and method has a return annotation,
-except `__init__`. Write `-> None` when nothing is returned.
+**Checked** ([why](#why-api011)). In a public function or method, every
+parameter has a type annotation, and so does the return value.
 
-Exempt: `self`, `cls`, and the `**` parameter (`**kwargs`), which usually
-forwards options to another function whose own signature documents them.
+- Write `-> None` when nothing is returned.
+- `self`, `cls`, `**kwargs` and the return value of `__init__` need no
+  annotation. `**kwargs` usually passes options on to another function,
+  whose own signature documents them.
+- `*args` and parameters whose names start with `_` are not exempt.
 
 ```python
-# Don't: the return type is unannotated
-def pose_stack_from_file(
-    source: StructureSource, device: torch.device, **kwargs
-): ...
+# Don't
+def load(path, device, verbose=False, **kwargs): ...
 
-# Do
-def pose_stack_from_file(
-    source: StructureSource, device: torch.device, **kwargs
+# Do: **kwargs may stay unannotated
+def load(
+    path: str, device: torch.device, verbose: bool = False, **kwargs
 ) -> PoseStack: ...
 ```
 
-String annotations (`"PoseStack"`) count, so a type needed only for its
-annotation can be imported under `typing.TYPE_CHECKING` to avoid import
-cycles. Use `typing.Any` when a parameter really does take anything; it says
-so on purpose, where a missing annotation says nothing.
+String annotations such as `"PoseStack"` count, so a type that is needed only
+for an annotation can be imported under `typing.TYPE_CHECKING` to avoid an
+import cycle. If a parameter accepts any value, annotate it as `typing.Any`,
+so readers can tell that this is deliberate.
 
 ### API001: no one- or two-character public names
 
@@ -368,7 +367,7 @@ same reasons as FMT1.
 
 ### Why API011
 
-**Public signatures are fully annotated.** Annotations are the part of a
+**Public signatures are annotated.** Annotations are the part of a
 signature that tells a caller what to pass without reading the body: whether
 `source` takes a path or an open file, or whether a function returns a pose
 stack or a tuple. Sphinx copies them into the API reference, editors use them
