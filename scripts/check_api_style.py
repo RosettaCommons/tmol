@@ -18,8 +18,9 @@ Rules (IDs match docs/style_guide.md):
           parameters precede ``param_db``, private parameters come next to
           last, and ``dtype``, ``device``, ``requires_grad`` come last in
           that order.
-  API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only, except
-          in ``to`` methods and as a function's only parameter.
+  API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only and
+          default to ``None``, ``None`` and ``False``, except in ``to``
+          methods and as a function's only parameter.
   API005  A parameter's name matches its annotated type: ``ParameterDatabase``
           is ``param_db``; ``torch.device`` is ``device`` or ends in
           ``_device``; ``PoseStack`` is ``pose_stack`` or ends in
@@ -77,9 +78,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 2
+STYLE_GUIDE_VERSION = 3
 STYLE_GUIDE_FINGERPRINT = (
-    "bb6b695ac9d8e10ab91114c2fff4fa91876690fd4038ec30b612fd2e38f1d966"
+    "9f7196d6e49dd39210bf9f1078b4b37acfa6e6e746208cc34efe9175b3e149d1"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -370,7 +371,7 @@ def _check_function(func, owner: str):
 
 
 def _check_keyword_only_tensor_options(func, owner: str):
-    """API004: device, dtype and requires_grad are keyword-only."""
+    """API004: device, dtype and requires_grad are keyword-only, with torch's defaults."""
     params = _parameters(func)
     if func.name == "to" or len(params) == 1:
         return
@@ -380,6 +381,17 @@ def _check_keyword_only_tensor_options(func, owner: str):
             yield p.lineno, owner, "API004", f"parameter {p.arg!r} is positional", (
                 f"make it keyword-only: put '*' before {p.arg!r}"
             )
+    positional = a.posonlyargs + a.args
+    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    for p, default in pairs:
+        if p.arg not in TENSOR_OPTION_NAMES:
+            continue
+        expected = False if p.arg == "requires_grad" else None
+        if not (isinstance(default, ast.Constant) and default.value is expected):
+            yield p.lineno, owner, "API004", (
+                f"parameter {p.arg!r} doesn't default to {expected}"
+            ), f"give it PyTorch's default: {p.arg}={expected}"
 
 
 def _check_builtin_names(func, owner: str):

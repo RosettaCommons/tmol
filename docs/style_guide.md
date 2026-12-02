@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 2
+Version: 3
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -89,11 +89,11 @@ parameter has a type annotation, and so does the return value.
 
 ```python
 # Don't
-def load(path, *, verbose=False, device, **kwargs): ...
+def load(path, *, verbose=False, device=None, **kwargs): ...
 
 # Do: *args and **kwargs may stay unannotated
 def load(
-    path: str, *, verbose: bool = False, device: torch.device, **kwargs
+    path: str, *, verbose: bool = False, device: torch.device | None = None, **kwargs
 ) -> PoseStack: ...
 ```
 
@@ -191,8 +191,8 @@ def block_energies(score_function, pose_stack, score_type, pose, blocks): ...
 # Do
 def pack_rotamers(pose_stack, sfxn, task, *, verbose=False, seed=None): ...
 def set_move_all_named_torsions_for_blocks(pose_selection, block_selection, value): ...
-def from_sfxn_file(path, param_db, *, device): ...
-def build_coords(pose_stack, *, seed=None, dtype=None, device, requires_grad=False): ...
+def from_sfxn_file(path, param_db, *, device=None): ...
+def build_coords(pose_stack, *, seed=None, dtype=None, device=None, requires_grad=False): ...
 ```
 
 Tensor options always come last, after private parameters, in the order
@@ -239,7 +239,7 @@ values and options are left to review, because the same name (`path`,
 
 </details>
 
-### API004: `device`, `dtype` and `requires_grad` are keyword-only
+### API004: `device`, `dtype` and `requires_grad` are keyword-only, with PyTorch's defaults
 
 > [!CAUTION]
 > **May break existing calls.** Calls that pass these arguments positionally raise `TypeError`.
@@ -247,6 +247,13 @@ values and options are left to review, because the same name (`path`,
 A public parameter named `device`, `dtype` or
 `requires_grad` is keyword-only: it comes after `*`, as in PyTorch's factory
 functions (`torch.zeros(*size, dtype=None, device=None, requires_grad=False)`).
+It has PyTorch's default: `dtype=None`, `device=None`, `requires_grad=False`.
+
+`None` means what it means in PyTorch. A function that takes tensor inputs,
+such as a pose stack, context or move map, uses their device or dtype. A
+function without such inputs uses PyTorch's default
+(`torch.get_default_device()`, `torch.get_default_dtype()`).
+`tmol.utility._device.resolve_device(None)` returns the default device.
 
 ```python
 # Don't
@@ -256,7 +263,7 @@ pose_stack_from_file("input.pdb", device)
 def inverseKin(kinforest, coords, requires_grad=False): ...
 
 # Do
-def pose_stack_from_file(source, *, file_format=None, device): ...
+def pose_stack_from_file(source, *, file_format=None, device=None): ...
 pose_stack_from_file("input.pdb", device=device)
 
 def inverseKin(kinforest, coords, *, requires_grad=False): ...
@@ -269,7 +276,7 @@ def inverseKin(kinforest, coords, *, requires_grad=False): ...
 - a function whose only parameter is one of these names.
 
 Functions that build something for a device are not exempt:
-`beta2016_score_function(*, param_db=None, device)` takes `device` by
+`beta2016_score_function(*, param_db=None, device=None)` takes `device` by
 keyword like any other.
 
 <details>
@@ -282,6 +289,11 @@ here. Keyword-only also makes the arguments impossible to swap: today
 function, and a call that passes `param_db` and `device` in the wrong order
 fails far from the call, or not at all if both have defaults. With these
 keyword-only, their position stops mattering.
+
+The `None` default also follows PyTorch. Code that already calls
+`torch.set_default_device("cuda")` gets TMol objects on that device without
+passing `device` everywhere, and a function that receives a CUDA pose stack
+works on CUDA without being told.
 
 The cost is that every positional call changes: 46 public parameters are
 positional today, including `pose_stack_from_file(path, device)` in the
@@ -372,10 +384,10 @@ as `format`, `type`, `id`, `input`, `filter` or `max`.
 
 ```python
 # Don't
-def pose_stack_from_file(source, *, format=None, device): ...
+def pose_stack_from_file(source, *, format=None, device=None): ...
 
 # Do
-def pose_stack_from_file(source, *, file_format=None, device): ...
+def pose_stack_from_file(source, *, file_format=None, device=None): ...
 ```
 
 Fields and methods are exempt: `pose.type` is reached through its object, so
@@ -522,7 +534,7 @@ release that will remove it. Mention the deprecation in the release notes,
 and remove the old name in the release the warning names.
 
 ```python
-def pose_stack_from_file(source, *, file_format=None, format=None, device):
+def pose_stack_from_file(source, *, file_format=None, format=None, device=None):
     if format is not None:
         warnings.warn(
             "pose_stack_from_file(format=...) is deprecated; use file_format=. "
@@ -564,16 +576,16 @@ overloads.
 
 ```python
 # Don't: returns a PoseStack, or a (PoseStack, PoseBuildContext) tuple
-def extended_pose_stack_from_sequences(seqs, *, return_context=False, device): ...
+def extended_pose_stack_from_sequences(seqs, *, return_context=False, device=None): ...
 
 # Do
 @overload
 def extended_pose_stack_from_sequences(
-    seqs, *, return_context: Literal[False] = False, device
+    seqs, *, return_context: Literal[False] = False, device=None
 ) -> PoseStack: ...
 @overload
 def extended_pose_stack_from_sequences(
-    seqs, *, return_context: Literal[True], device
+    seqs, *, return_context: Literal[True], device=None
 ) -> tuple[PoseStack, PoseBuildContext]: ...
 ```
 
@@ -683,18 +695,21 @@ TMol already has `to` on `ConstraintSet`, `InterBlockBondsep` and every
 `device` together with an argument that already lives on a device (a
 `PoseStack`, a `PoseBuildContext`, a `ConstraintSet`, a `MoveMap`, a rendered
 scoring module), or that takes two such arguments, checks that the devices
-agree before doing any work. If they don't, it raises a `ValueError` naming
+agree before doing any work. When `device` is `None`, the device comes from
+those arguments (API004), so only an explicit `device` can disagree. If they don't, it raises a `ValueError` naming
 both arguments and both devices. It never moves either one silently. Compare
 devices after `tmol.utility._device.resolve_device`, so that `cuda` and
 `cuda:0` count as the same device.
 
 ```python
 # Don't: fails later inside a kernel, or quietly copies the context
-def build(seqs, *, context=None, device): ...
+def build(seqs, *, context=None, device=None): ...
 
 # Do
 context_device = context.packed_block_types.device
-if resolve_device(context_device) != resolve_device(device):
+if device is None:
+    device = context_device
+elif resolve_device(context_device) != resolve_device(device):
     raise ValueError(f"context was built for {context_device} but device is {device}")
 ```
 
