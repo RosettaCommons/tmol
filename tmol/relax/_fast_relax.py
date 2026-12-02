@@ -359,7 +359,7 @@ def fast_relax(  # noqa: C901
             for bt in pose_stack.packed_block_types.active_block_types
         ):
             samplers.append(
-                NaChiRotamerSampler.from_database(sfxn._param_db, torch_device)
+                NaChiRotamerSampler.from_database(sfxn._param_db, device=torch_device)
             )
 
         def default_op(task: PackerTask) -> None:

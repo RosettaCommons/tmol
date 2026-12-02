@@ -91,7 +91,7 @@ def test_gradcheck_on_noncanonical_backbones(backbone_class, torch_device):
         structure, param_db=param_db, seed=_CONFORMER_SEED
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, param_db=prepared, no_optH=True
+        structure, torch_device=torch_device, param_db=prepared, no_optH=True
     )
 
     sfxn = ScoreFunction(prepared, torch_device)
@@ -195,7 +195,7 @@ def test_gen_torsions_gradient_is_consistent_through_an_sp_centre(torch_device):
     )
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
         return_context=True,

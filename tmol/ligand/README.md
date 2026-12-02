@@ -120,7 +120,7 @@ structure.set_annotation("tmol_fragment_id", fragment_ids)
 
 pose, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     param_db=ParameterDatabase.get_default(),
     prepare_ligands=True,
     return_context=True,
@@ -222,9 +222,9 @@ ordering, and packed block types on every structure.
 from tmol.io import build_context_from_atom_array
 from tmol import pose_stack_from_atom_array
 
-context = build_context_from_atom_array(struct0, device, prepare_ligands=True)
+context = build_context_from_atom_array(struct0, torch_device=device, prepare_ligands=True)
 for struct in structures:
-    pose_stack = pose_stack_from_atom_array(struct, device, context=context)
+    pose_stack = pose_stack_from_atom_array(struct, torch_device=device, context=context)
 ```
 
 Coordinate ingestion optimizes hydrogens with OptH by default; pass

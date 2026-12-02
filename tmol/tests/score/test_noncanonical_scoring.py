@@ -58,7 +58,11 @@ def test_noncanonical_parameter_replay_and_minimization(
     poses, scores, gradients = [], [], []
     for database in (prepared, restored, pinned):
         pose, context = pose_stack_from_atom_array(
-            array, torch_device, param_db=database, no_optH=True, return_context=True
+            array,
+            torch_device=torch_device,
+            param_db=database,
+            no_optH=True,
+            return_context=True,
         )
         poses.append(pose)
         active = [

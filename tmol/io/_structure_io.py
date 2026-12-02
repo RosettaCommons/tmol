@@ -380,7 +380,7 @@ def pose_stack_from_file(
         boundaries = struc.get_residue_starts(array, add_exclusive_stop=True)
         start, stop, _ = slice(residue_start, residue_end).indices(len(boundaries) - 1)
         array = array[boundaries[start] : boundaries[stop]]
-    return pose_stack_from_atom_array(array, device, **kwargs)
+    return pose_stack_from_atom_array(array, torch_device=device, **kwargs)
 
 
 def file_from_pose_stack(

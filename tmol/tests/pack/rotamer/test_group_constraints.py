@@ -219,7 +219,7 @@ def test_constrained_group_builds_rotamers(topology, torch_device):
     arr = crosslinked_lysines(topology)
     pose, context = pose_stack_from_atom_array(
         arr,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=503,
@@ -311,7 +311,7 @@ def test_constrained_group_packing_preserves_geometry_and_energy(
 ):
     pose, context = pose_stack_from_atom_array(
         crosslinked_lysines(topology),
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=503,

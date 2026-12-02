@@ -77,7 +77,7 @@ def test_unresolved_biotin_attachment_has_finite_exported_geometry(
     _inject_ligand_preparations(database, load_params_file(path))
     for db in (database, restored):
         pose = pose_stack_from_atom_array(
-            array, torch_device, param_db=db, no_optH=True
+            array, torch_device=torch_device, param_db=db, no_optH=True
         )
         assert torch.isfinite(pose.coords).all()
         active = [

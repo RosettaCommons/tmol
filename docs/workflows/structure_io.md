@@ -46,7 +46,7 @@ structure = atom_array_from_file("input.cif")
 
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     param_db=ParameterDatabase.get_default(),
     prepare_ligands=True,
     return_context=True,

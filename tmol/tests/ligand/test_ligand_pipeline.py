@@ -40,7 +40,11 @@ def test_nitric_oxide_is_not_converted_to_nitroxyl(torch_device):
     )
     with pytest.raises(LigandPreparationError, match=r"\[N:1\]=\[O:2\]"):
         pose_stack_from_atom_array(
-            array, torch_device, prepare_ligands=True, strict_ligands=True, no_optH=True
+            array,
+            torch_device=torch_device,
+            prepare_ligands=True,
+            strict_ligands=True,
+            no_optH=True,
         )
 
 
@@ -183,7 +187,7 @@ def test_prepare_ligands_missing_ligand_atom_fails(
     ):
         pose_stack_from_atom_array(
             bt_ligand_missing,
-            torch_device,
+            torch_device=torch_device,
             prepare_ligands=True,
             param_db=ParameterDatabase.get_default(),
             no_optH=True,
@@ -210,7 +214,7 @@ def test_ddg_from_cif_complex_with_onthefly_ligand_prep(
 
     pose_stack, context = pose_stack_from_atom_array(
         cif_1a25_with_pse,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         return_context=True,

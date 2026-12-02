@@ -134,7 +134,7 @@ def _weighted_ddg_from_fixtures(target: str, torch_device: torch.device) -> floa
 
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(tmol_path)],
         no_optH=True,

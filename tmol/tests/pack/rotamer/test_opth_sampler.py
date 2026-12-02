@@ -149,7 +149,9 @@ def test_optH_flips_a_doubly_protonated_histidine_ring_back(torch_device):
     flipped.coord[ring] = cg + 2 * numpy.outer(arm @ axis, axis) - arm
     rings = []
     for structure in (array, flipped):
-        pose = pose_stack_from_atom_array(structure, torch_device, no_optH=False)
+        pose = pose_stack_from_atom_array(
+            structure, torch_device=torch_device, no_optH=False
+        )
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
         assert bt.name == "HIS_POS"
         start = int(pose.block_coord_offset[0, 1])

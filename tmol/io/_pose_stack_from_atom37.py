@@ -251,7 +251,7 @@ def pose_stack_from_atom37(
       A pose whose coordinates carry gradients back to ``atom37_coords``.
 
     Examples:
-      >>> context = build_context_from_atom_array(array, device)
+      >>> context = build_context_from_atom_array(array, torch_device=device)
       >>> pose = pose_stack_from_atom37(coords, res_types, chain_id, context)
       >>> pose.coords.requires_grad
       True

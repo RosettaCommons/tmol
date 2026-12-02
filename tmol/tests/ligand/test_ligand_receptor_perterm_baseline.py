@@ -402,7 +402,7 @@ def _weighted_perterm_from_fixtures(
 
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif(target),
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
         no_optH=True,

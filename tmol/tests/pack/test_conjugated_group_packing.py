@@ -50,7 +50,7 @@ def _pose(stem, device):
     aa = atom_array_from_file(data_path("covalent_fixtures", stem + ".cif"))
     return pose_stack_from_atom_array(
         aa,
-        device,
+        torch_device=device,
         prepare_ligands=True,
         ligand_seed=17,
         no_optH=True,

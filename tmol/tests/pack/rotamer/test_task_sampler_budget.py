@@ -32,7 +32,9 @@ def test_task_limits_apply_when_a_sampler_is_reused(
     if kind == "opth":
         sampler = OptHSampler(flip_NHQ=False)
     elif kind == "na":
-        sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+        sampler = NaChiRotamerSampler.from_database(
+            default_database, device=torch_device
+        )
     else:
         sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
     for bt in pose.packed_block_types.active_block_types:

@@ -10,7 +10,7 @@ build the score function from that same database:
 from tmol import ParameterDatabase, pose_stack_from_atom_array, beta2016_score_function
 
 param_db = ParameterDatabase.get_default()
-pose_stack = pose_stack_from_atom_array(structure, device, param_db=param_db)
+pose_stack = pose_stack_from_atom_array(structure, torch_device=device, param_db=param_db)
 sfxn = beta2016_score_function(device, param_db=param_db)
 scores = sfxn.render_whole_pose_scoring_module(pose_stack)(pose_stack.coords)
 ```
@@ -31,7 +31,7 @@ task.restrict_to_repacking()
 task.disable_packing_by_block_mask(~selected_na_blocks)
 task.add_conformer_sampler(
     NaChiRotamerSampler.from_database(
-        param_db, device, chi_sample_level=1, sample_syn=True
+        param_db, device=device, chi_sample_level=1, sample_syn=True
     )
 )
 task.add_conformer_sampler(IncludeCurrentSampler())

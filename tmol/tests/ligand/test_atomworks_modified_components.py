@@ -26,10 +26,10 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
         (array.res_name != "HOH") & ~np.isin(np.char.upper(array.element), ("MG", "CA"))
     ]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     types = pose.packed_block_types.active_block_types
     charges = ElecParamResolver.from_database(
@@ -83,11 +83,11 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
     free = solutes[~np.isin(residues, linked)]
     assert len(free) > 0
     reused = pose_stack_from_atom_array(
-        free, torch_device, context=context, no_optH=True
+        free, torch_device=torch_device, context=context, no_optH=True
     )
     fresh, fresh_context = pose_stack_from_atom_array(
         free,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         no_optH=True,
@@ -109,10 +109,10 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
     assert int((ligand.atom_name == "C6").sum()) == 1
     assert np.isnan(ligand.coord[ligand.atom_name == "C6"]).all()
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     types = pose.packed_block_types.active_block_types
     block = next(
@@ -164,7 +164,7 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
         fresh.append(
             pose_stack_from_atom_array(
                 reordered,
-                torch_device,
+                torch_device=torch_device,
                 prepare_ligands=True,
                 ligand_seed=20260909,
                 no_optH=True,
@@ -253,12 +253,12 @@ def test_plp_aldimine_keeps_its_double_bond_through_packing(torch_device):
     ]
     assert link == [("ABU", "N", int(struc.BondType.DOUBLE))]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     # Missing sidechain atoms trigger packing.
     assert np.isnan(array.coord).any()
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     # The author chain A also names the separate ligand entities. The protein
     # still ends at histidine and needs its terminal oxygen through both readers.
@@ -363,14 +363,14 @@ def test_chromophore_with_one_terminal_patch_constructs_and_minimizes(torch_devi
     array = atom_array_from_file(DATA / "chromophore_3nez.cif.zst")
     array = array[array.res_name != "HOH"]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     assert context.canonical_ordering.restypes_default_termini_mapping["NRQ"] == (
         None,
         "cterm",
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     types = pose.packed_block_types.active_block_types
     chromophores = [
@@ -415,10 +415,13 @@ def test_internal_representative_keeps_terminal_oxygen_names(torch_device):
                 ~((source.res_name == "QUK") & (source.atom_name == "OXT"))
             ]
         context = build_context_from_atom_array(
-            preparation, torch_device, prepare_ligands=True, ligand_seed=20260909
+            preparation,
+            torch_device=torch_device,
+            prepare_ligands=True,
+            ligand_seed=20260909,
         )
         pose = pose_stack_from_atom_array(
-            source, torch_device, context=context, no_optH=True
+            source, torch_device=torch_device, context=context, no_optH=True
         )
         terminal = next(
             r for r in context.restype_set.residue_types if r.name == "QUK:cterm"
@@ -481,10 +484,10 @@ def test_modified_nucleotide_aliases_construct_score_and_minimize(torch_device):
     array = array[~metal & (array.res_name != "HOH")]
     supplied, names = array.coord.copy(), array.atom_name.copy()
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     copies = []
     for bi, ti in enumerate(pose.block_type_ind[0].tolist()):
@@ -536,7 +539,7 @@ def test_aromatic_acyl_cap_keeps_every_heavy_atom_in_its_tree():
     assert set(array.res_name) == {"4SO", "A1IJ4"}
     context = build_context_from_atom_array(
         array,
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         ligand_seed=20260909,
         chem_comp_types=_chem_comp_types_from_cif(path),
@@ -561,7 +564,7 @@ def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
     )
     context = build_context_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         chem_comp_types=_chem_comp_types_from_cif(path),
@@ -583,7 +586,7 @@ def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
         if residue.name.split(":")[0] == "LLP":
             assert np.isfinite(resolver.get_partial_charges_for_block(residue)).all()
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     _score_and_minimize(pose, context)
 

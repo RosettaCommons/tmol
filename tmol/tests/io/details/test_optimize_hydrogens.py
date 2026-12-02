@@ -48,7 +48,9 @@ def _primary_frame_dihedral(pose, coords, p, b, a, i):
 
 
 def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
-    pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, no_optH=True
+    )
     p, b, a, i = _atoms_named(pose, "SER", "HG")
     pbt = pose.packed_block_types
 
@@ -98,7 +100,9 @@ def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
 def test_optimized_hydrogens_match_packing_and_carry_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, no_optH=True
+    )
     sfxn = beta2016_score_function(torch_device)
     packed = _build_missing_sidechains(
         pose,
@@ -160,7 +164,7 @@ def _his68_as_his_d(biotite_1ubq):
 def test_optimized_flips_match_packing_and_carry_gradients(biotite_1ubq, torch_device):
     pose = pose_stack_from_atom_array(
         _his68_as_his_d(biotite_1ubq),
-        torch_device,
+        torch_device=torch_device,
         no_optH=True,
     )
     sfxn = beta2016_score_function(torch_device)
@@ -208,7 +212,7 @@ def test_build_flips_and_maps_atoms(biotite_1ubq, torch_device):
     )
 
     structure = _his68_as_his_d(biotite_1ubq)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, torch_device=torch_device)
     cf = canonical_form_from_biotite(
         structure, torch_device, co=context.canonical_ordering
     )
@@ -264,7 +268,7 @@ def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
         _pose_stack_from_canonical_form_and_context,
     )
 
-    context = build_context_from_atom_array(biotite_1ubq, torch_device)
+    context = build_context_from_atom_array(biotite_1ubq, torch_device=torch_device)
     cf = canonical_form_from_biotite(
         biotite_1ubq, torch_device, co=context.canonical_ordering
     )
@@ -296,7 +300,9 @@ def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
 def test_minimized_hydrogens_lower_the_energy_and_keep_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, no_optH=True
+    )
     sfxn = beta2016_score_function(torch_device)
     coords = pose.coords.detach().clone().requires_grad_(True)
     pose = copy.copy(pose)
@@ -325,9 +331,11 @@ def test_minimized_hydrogens_lower_the_energy_and_keep_gradients(
 
 def test_loader_minimizes_optimized_hydrogens_on_request(biotite_1ubq, torch_device):
     sfxn = beta2016_score_function(torch_device)
-    sampled = pose_stack_from_atom_array(biotite_1ubq, torch_device, packer_seed=0)
+    sampled = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, packer_seed=0
+    )
     minimized = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, packer_seed=0, optH_minimize=True
+        biotite_1ubq, torch_device=torch_device, packer_seed=0, optH_minimize=True
     )
     for p in (sampled, minimized):
         assert torch.isfinite(p.coords[p.real_atoms]).all()
@@ -340,7 +348,9 @@ def test_loader_optimizes_input_hydrogens_as_master(biotite_1ubq, torch_device):
     # 1UBQ comes with its hydrogens; optH moves them, and flips, as on master,
     # where it packed every residue after construction
     sfxn = beta2016_score_function(torch_device)
-    given = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    given = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, no_optH=True
+    )
     packed = _build_missing_sidechains(
         given,
         sfxn,
@@ -349,7 +359,9 @@ def test_loader_optimizes_input_hydrogens_as_master(biotite_1ubq, torch_device):
         has_missing_atoms=False,
         seed=0,
     )
-    loaded = pose_stack_from_atom_array(biotite_1ubq, torch_device, packer_seed=0)
+    loaded = pose_stack_from_atom_array(
+        biotite_1ubq, torch_device=torch_device, packer_seed=0
+    )
 
     torch.testing.assert_close(loaded.block_type_ind, packed.block_type_ind)
     real = loaded.real_atoms
@@ -378,10 +390,12 @@ def test_file_load_raises_on_missing_heavy_atoms_only_for_backprop(
         )
     ]
     # file loads pack by default, as on master
-    pose = pose_stack_from_atom_array(structure, torch_device, packer_seed=0)
+    pose = pose_stack_from_atom_array(
+        structure, torch_device=torch_device, packer_seed=0
+    )
     assert torch.isfinite(pose.coords[pose.real_atoms]).all()
 
     with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
         pose_stack_from_atom_array(
-            structure, torch_device, backprop_compatible_rebuild=True
+            structure, torch_device=torch_device, backprop_compatible_rebuild=True
         )

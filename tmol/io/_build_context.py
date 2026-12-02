@@ -92,5 +92,5 @@ class PoseBuildContext:
 
         return NaChiRotamerSampler.from_database(
             self.parameter_database,
-            self.packed_block_types.device,
+            device=self.packed_block_types.device,
         )

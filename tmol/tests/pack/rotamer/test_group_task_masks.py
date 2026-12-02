@@ -17,7 +17,7 @@ from tmol.tests.pack.test_conjugated_group_packing import _task, _pack_and_check
 def group_pose(request, torch_device):
     return pose_stack_from_atom_array(
         crosslinked_lysines(request.param),
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=503,
