@@ -421,18 +421,6 @@ API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom3
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'include_virtual_atoms' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'merge_fragments' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'prepare_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_atom_types' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optH_minimize' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'prepare_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'return_context' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_atom_types' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_ligands' is positional
-API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'return_context' is positional
-API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'termini' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_root_jump parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks parameter 'value' is positional
@@ -444,7 +432,6 @@ API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_root_jumps pa
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'input_hydrogen_names' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_cut_partners' is positional
@@ -464,7 +451,6 @@ API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'cuda_graph' is p
 API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'verbose' is positional
 API002 tmol/pack/_pack_rotamers.py::pack_rotamers parameter 'verbose' is positional
 API002 tmol/pack/_packer_task.py::PackerPalette parameter 'noncanonical_design' is positional
-API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'sample_syn' is positional
 API002 tmol/pose/_constraint_set.py::ConstraintSet.concatenate parameter 'from_multiple_pose_stacks' is positional
 API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
 API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
@@ -481,94 +467,48 @@ API003 tmol/relax/_fast_relax.py::KinematicRelaxMinimizer operator 'fold_forest'
 API003 tmol/score/__init__.py::beta2016_score_function parameter 'param_db' after tensor option 'device'
 API003 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'default_fill' after tensor option 'device'
 API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' doesn't default to None
-API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
-API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
-API004 tmol/kinematics/_move_map.py::MoveMap parameter 'device' is positional
-API004 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' is positional
 API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' is positional
 API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' is positional
 API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' doesn't default to None
-API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_h_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_h_atoms parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_real_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_real_atoms parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.from_restype_list parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.from_restype_list parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_downstream_of_conn parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_downstream_of_conn parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_paths_from_conn parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_paths_from_conn parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_bond_indices parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_bond_indices parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' is positional
 API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' doesn't default to None
-API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' is positional
 API004 tmol/score/__init__.py::beta2016_score_function parameter 'device' doesn't default to None
-API004 tmol/score/__init__.py::beta2016_score_function parameter 'device' is positional
 API004 tmol/score/_score_function.py::ScoreFunction parameter 'device' doesn't default to None
-API004 tmol/score/_score_function.py::ScoreFunction parameter 'device' is positional
 API004 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file parameter 'device' doesn't default to None
-API004 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file parameter 'device' is positional
 API004 tmol/score/backbone_torsion/_bb_torsion_energy_term.py::BackboneTorsionEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/backbone_torsion/_bb_torsion_energy_term.py::BackboneTorsionEnergyTerm parameter 'device' is positional
 API004 tmol/score/cartbonded/_cartbonded_energy_term.py::CartBondedEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/cartbonded/_cartbonded_energy_term.py::CartBondedEnergyTerm parameter 'device' is positional
 API004 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm parameter 'device' is positional
 API004 tmol/score/disulfide/_disulfide_energy_term.py::DisulfideEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/disulfide/_disulfide_energy_term.py::DisulfideEnergyTerm parameter 'device' is positional
 API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm parameter 'device' is positional
 API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'device' doesn't default to None
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'device' is positional
 API004 tmol/score/elec/_elec_energy_term.py::ElecEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/elec/_elec_energy_term.py::ElecEnergyTerm parameter 'device' is positional
 API004 tmol/score/genbonded/_genbonded_energy_term.py::GenBondedEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/genbonded/_genbonded_energy_term.py::GenBondedEnergyTerm parameter 'device' is positional
 API004 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm parameter 'device' is positional
 API004 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm parameter 'device' is positional
 API004 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm parameter 'device' is positional
 API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm parameter 'device' is positional
 API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' is positional
 API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' doesn't default to None
-API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' is positional
 API005 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'database' (ParameterDatabase)
 API005 tmol/pack/_packer_task.py::PackerTask parameter 'systems' (PoseStack)
 API005 tmol/pack/rotamer/_build_rotamers.py::build_rotamers parameter 'poses' (PoseStack)

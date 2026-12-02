@@ -12,7 +12,7 @@ def test_peptide_bond_improper_energy_and_gradient(
     ubq_pdb, default_database, torch_device, resnums
 ):
     pose = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, resnums)
-    term = CartBondedEnergyTerm(default_database, torch_device)
+    term = CartBondedEnergyTerm(default_database, device=torch_device)
     pbt = pose.packed_block_types
     for bt in pbt.active_block_types:
         term.setup_block_type(bt)

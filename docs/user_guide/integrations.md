@@ -18,11 +18,11 @@ from tmol import pose_stack_from_file, beta2016_score_function
 device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose_stack, context = pose_stack_from_file(
     "complex.cif",
-    device,
+    device=device,
     prepare_ligands=True,
     return_context=True,
 )
-sfxn = beta2016_score_function(device, param_db=context.parameter_database)
+sfxn = beta2016_score_function(device=device, param_db=context.parameter_database)
 ```
 
 Use `atom_array_from_file()` to inspect or select the parsed topology before
@@ -72,7 +72,7 @@ way, for canonical and noncanonical chemistry alike:
 from tmol.io import atom37_slot_map_for_ordering, pose_stack_from_atom37
 
 slot_map = atom37_slot_map_for_ordering(
-    context.canonical_ordering, atom_names_by_slot, device
+    context.canonical_ordering, atom_names_by_slot, device=device
 )
 pose_stack = pose_stack_from_atom37(
     atom37_coords,       # [pose, token, slot, xyz], autograd-tracked
@@ -117,7 +117,7 @@ atom_array.set_annotation("atom37_slot", atom37_slots)
 
 context = build_context_from_atom_array(
     atom_array,
-    atom37_coords.device,
+    device=atom37_coords.device,
     prepare_ligands=True,
 )
 pose_builder = prepare_atom37_pose_builder(atom_array, context)
@@ -126,7 +126,7 @@ pose_builder = prepare_atom37_pose_builder(atom_array, context)
 # reused at every diffusion, guidance, or search step.
 pose_stack = pose_builder(atom37_coords)  # [sample, token, 37, xyz], float32
 sfxn = beta2016_score_function(
-    pose_stack.device,
+    device=pose_stack.device,
     param_db=context.parameter_database,
 )
 scorer = sfxn.render_whole_pose_scoring_module(pose_stack)

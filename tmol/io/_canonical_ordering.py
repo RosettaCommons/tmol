@@ -564,7 +564,7 @@ class CanonicalOrdering:
             )
 
     def create_src_2_tmol_mappings(
-        self, src_aa_name3s, src_atom_names_for_name3s, device
+        self, src_aa_name3s, src_atom_names_for_name3s, *, device
     ):
         src_2_tmol_restype_mapping = torch.full(
             (len(src_aa_name3s),),

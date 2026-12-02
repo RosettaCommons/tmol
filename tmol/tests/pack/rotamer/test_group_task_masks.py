@@ -17,7 +17,7 @@ from tmol.tests.pack.test_conjugated_group_packing import _task, _pack_and_check
 def group_pose(request, torch_device):
     return pose_stack_from_atom_array(
         crosslinked_lysines(request.param),
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=503,
@@ -135,7 +135,7 @@ def test_reused_sampler_and_batched_masks_are_pose_local(group_pose):
     torch.testing.assert_close(
         repeated.coords, references[0].coords, atol=2e-5, rtol=2e-5
     )
-    stack = PoseStackBuilder.from_poses([pose] * len(masks), pose.device)
+    stack = PoseStackBuilder.from_poses([pose] * len(masks), device=pose.device)
     batched = build(stack, masks)
     for p, reference in enumerate(references):
         torch.testing.assert_close(
@@ -166,7 +166,7 @@ def test_member_without_its_own_chi_does_not_add_independent_fallback(group_pose
     ]
     restypes = ResidueTypeSet.from_restype_list(source.chem_db, types)
     pbt = PackedBlockTypes.from_restype_list(
-        source.chem_db, restypes, types, pose.device
+        source.chem_db, restypes, types, device=pose.device
     )
     pose = attr.evolve(pose, packed_block_types=pbt)
     task, sampler = _task(pose, context.parameter_database, pose.device)

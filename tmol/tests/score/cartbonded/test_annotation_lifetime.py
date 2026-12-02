@@ -23,7 +23,7 @@ def test_unindexed_cuda_device_reuses_annotations(
     if torch_device.type != "cuda":
         pytest.skip("Unindexed CUDA must compare against its resolved device")
     pose = extended_pose_stack_from_sequences(["AA"], device=torch_device)
-    term = CartBondedEnergyTerm(default_database, torch.device("cuda"))
+    term = CartBondedEnergyTerm(default_database, device=torch.device("cuda"))
     first = term.setup_packed_block_types(pose.packed_block_types)
 
     def unexpected_lookup(*args):
@@ -43,7 +43,7 @@ def test_equal_content_databases_do_not_alias_owner_annotations(
         scoring=attr.evolve(default_database.scoring, cartbonded=equal_cartbonded),
     )
     terms = [
-        CartBondedEnergyTerm(database, torch_device)
+        CartBondedEnergyTerm(database, device=torch_device)
         for database in (default_database, equal_database)
     ]
 
@@ -71,8 +71,8 @@ def test_connection_ownership_follows_term_and_module(
         ),
     )
     terms = {
-        "owned": CartBondedEnergyTerm(default_database, torch_device),
-        "unowned": CartBondedEnergyTerm(empty, torch_device),
+        "owned": CartBondedEnergyTerm(default_database, device=torch_device),
+        "unowned": CartBondedEnergyTerm(empty, device=torch_device),
     }
     modules = {}
     for name in ("unowned", "owned") if reverse else ("owned", "unowned"):
@@ -114,7 +114,7 @@ def test_eviction_bounds_annotations_and_preserves_rendered_modules(
                 )
             },
         )
-        term = CartBondedEnergyTerm(changed, torch_device)
+        term = CartBondedEnergyTerm(changed, device=torch_device)
         setup(term, pose)
         current_mask = pose.packed_block_types.cartbonded_atom_is_rosetta
         if ownership_mask is not None:

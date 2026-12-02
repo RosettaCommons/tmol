@@ -43,9 +43,9 @@ def test_disulfide_input_authority_through_scoring(source, torch_device):
         sulfurs = np.flatnonzero(array.atom_name == "SG")
         array.bonds.add_bond(*sulfurs[1:], struc.BondType.SINGLE)
         with pytest.raises(ValueError, match="only one declared disulfide"):
-            pose_stack_from_atom_array(array, torch_device, no_optH=True)
+            pose_stack_from_atom_array(array, device=torch_device, no_optH=True)
         return
-    pose = pose_stack_from_atom_array(array, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(array, device=torch_device, no_optH=True)
     assert int((pose.inter_residue_connections[..., 0] >= 0).sum()) == 2
     types = [
         pose.packed_block_types.active_block_types[int(i)]
@@ -53,9 +53,9 @@ def test_disulfide_input_authority_through_scoring(source, torch_device):
     ]
     assert all(bt.base_name == "CYD" and "HG" not in bt.atom_to_idx for bt in types)
     coords = pose.coords.detach().clone().requires_grad_()
-    energy = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )(coords)
+    energy = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)(coords)
     energy.sum().backward()
     assert torch.isfinite(energy).all()
     assert torch.isfinite(coords.grad).all()

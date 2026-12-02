@@ -210,14 +210,16 @@ def test_cif_ligand_pose_scores_finite(variant: str, torch_device) -> None:
     arr = _load_ligand_array("vww", variant)
     pose_stack, context = pose_stack_from_atom_array(
         arr,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         return_context=True,
         param_db=ParameterDatabase.get_default(),
     )
 
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
     scores = scorer(pose_stack.coords)
     assert torch.isfinite(scores).all(), f"non-finite score for {variant}: {scores}"

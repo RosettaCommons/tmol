@@ -58,7 +58,7 @@ class PoseStackBuilder:
     @classmethod
     @_validate_args
     def from_poses(
-        cls, pose_stacks: List[PoseStack], device: torch.device
+        cls, pose_stacks: List[PoseStack], *, device: torch.device
     ) -> PoseStack:
         """Combine one or more pose stacks on a common device.
 
@@ -94,7 +94,7 @@ class PoseStackBuilder:
                     bt_set[bt.name] = bt
             uniq_bt = [v for _, v in bt_set.items()]
             packed_block_types = PackedBlockTypes.from_restype_list(
-                pbt0.chem_db, pbt0.restype_set, uniq_bt, device
+                pbt0.chem_db, pbt0.restype_set, uniq_bt, device=device
             )
 
         max_n_blocks = max(pose_stack.max_n_blocks for pose_stack in pose_stacks)

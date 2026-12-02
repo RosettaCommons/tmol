@@ -113,7 +113,7 @@ def test_mirrored_conformers_have_the_same_per_term_packing_energies(
     # Map D sparse interaction indices into L conformer order. Comparing the
     # dense values also handles tiny support differences near a cutoff.
     inverse = torch.tensor(numpy.argsort(mapping), device=torch_device)
-    sfxn = beta2016_score_function(torch_device, param_db=database)
+    sfxn = beta2016_score_function(device=torch_device, param_db=database)
     modules = [sfxn.render_rotamer_scoring_module(*pair) for pair in pairs]
     n_rotamers = len(mapping)
     with torch.no_grad():
@@ -156,7 +156,7 @@ def test_single_position_mirror_packing_reaches_the_enumerated_minimum(
     from tmol.tests.score.test_mirror_image_scoring import _pose, MIRROR_PAIR
 
     database = default_database.with_symmetric_gly()
-    sfxn = beta2016_score_function(torch_device, param_db=database)
+    sfxn = beta2016_score_function(device=torch_device, param_db=database)
     packed_pairs, minima = [], []
     for side in ("l", "d"):
         pose = _pose(f"{MIRROR_PAIR}_{side}", database, torch_device)
@@ -176,7 +176,7 @@ def test_single_position_mirror_packing_reaches_the_enumerated_minimum(
         mask = torch.zeros_like(task.is_real_block)
         mask[0, block] = True
         task.add_conformer_sampler_by_block_mask(
-            create_dunbrack_sampler_from_database(database, torch_device), mask
+            create_dunbrack_sampler_from_database(database, device=torch_device), mask
         )
         built, rotamers = build_rotamers(
             pose, SetPackerTask.from_packer_task(task), database.chemical

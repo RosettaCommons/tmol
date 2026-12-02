@@ -67,7 +67,7 @@ def test_score_stack_of_distinct_poses_matches_individual(
     distinct_pose_stacks, stack_of_distinct_poses, torch_device
 ):
     """Baseline: scoring is stack-invariant, so any difference is the minimizer's."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     individual = torch.cat([_score_per_pose(p, sfxn) for p in distinct_pose_stacks])
     stacked = _score_per_pose(stack_of_distinct_poses, sfxn)
     # CUDA accumulation order is nondeterministic, so allow FP32 reduction noise
@@ -77,7 +77,7 @@ def test_score_stack_of_distinct_poses_matches_individual(
 def test_cart_min_stack_of_distinct_poses(
     distinct_pose_stacks, stack_of_distinct_poses, torch_device
 ):
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     _compare(
         "cart, distinct poses",
         distinct_pose_stacks,
@@ -91,7 +91,7 @@ def test_cart_min_stack_of_distinct_poses(
 def test_kin_min_stack_of_distinct_poses(
     distinct_pose_stacks, stack_of_distinct_poses, torch_device
 ):
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     _compare(
         "kin, distinct poses",
         distinct_pose_stacks,
@@ -105,7 +105,7 @@ def test_cart_network_segment_ids(
     distinct_pose_stacks, stack_of_distinct_poses, torch_device
 ):
     """Each pose's coordinate DOFs must be labelled with that pose."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     network = CartesianSfxnNetwork(sfxn, stack_of_distinct_poses)
 
     segment_ids = network.segment_ids
@@ -129,7 +129,7 @@ def test_cart_network_all_coords_fast_path(distinct_pose_stacks, torch_device):
     """An all-true mask keeps coordinates as a view and reconstructs a copy."""
     pose_stack = distinct_pose_stacks[0]
     original_coords = pose_stack.coords.clone()
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     coord_mask = torch.ones_like(pose_stack.real_atoms)
     network = CartesianSfxnNetwork(sfxn, pose_stack, coord_mask)
 
@@ -150,7 +150,7 @@ def test_kin_network_segment_ids(
     distinct_pose_stacks, stack_of_distinct_poses, torch_device
 ):
     """Each pose's torsion DOFs must be labelled with that pose."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     def network_for(pose_stack):
         kin_module = PoseStackKinematicsModule(
@@ -173,9 +173,9 @@ def test_kin_network_segment_ids(
 
 def test_cart_min_stack_of_identical_poses(distinct_pose_stacks, torch_device):
     """Control: a stack of copies of one pose should match minimizing it alone."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     poses = [distinct_pose_stacks[0]] * 3
-    stack = PoseStackBuilder.from_poses(poses, torch_device)
+    stack = PoseStackBuilder.from_poses(poses, device=torch_device)
     _compare("cart, identical poses", poses, stack, sfxn, _cart_min_per_pose)
 
 
@@ -192,7 +192,7 @@ def _sweep_regression_poses(device):
     ):
         pose, context = pose_stack_from_atom_array(
             atom_array_from_file(data_path("sweep_regressions", name)),
-            device,
+            device=device,
             prepare_ligands=True,
             ligand_seed=0,
             param_db=database,
@@ -204,7 +204,7 @@ def _sweep_regression_poses(device):
         if pose.packed_block_types.chem_db is not database.chemical:
             database = attr.evolve(database, chemical=pose.packed_block_types.chem_db)
         poses.append(pose)
-    return poses, beta2016_score_function(device, param_db=database)
+    return poses, beta2016_score_function(device=device, param_db=database)
 
 
 def _score_and_grad(pose_stack, sfxn, coords=None):
@@ -234,7 +234,7 @@ def test_stack_of_sweep_regressions_matches_individual(torch_device):
     the first pose's copy of that block, and an acceptor without a base gave NaN
     gradients."""
     poses, sfxn = _sweep_regression_poses(torch_device)
-    stack = PoseStackBuilder.from_poses(poses, torch_device)
+    stack = PoseStackBuilder.from_poses(poses, device=torch_device)
     energies, grads = _score_and_grad(stack, sfxn)
     _assert_scored_as_alone(poses, sfxn, energies, grads)
     if torch_device.type == "cpu":

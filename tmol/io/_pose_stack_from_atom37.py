@@ -24,6 +24,7 @@ from tmol.pose._pose_stack import PoseStack
 def atom37_slot_map_for_ordering(
     canonical_ordering: CanonicalOrdering,
     atom_names_by_slot: Mapping[str, Sequence[str]],
+    *,
     device: torch.device,
 ) -> torch.Tensor:
     """Map each residue type's Atom37 slots to canonical atom indices.
@@ -49,7 +50,9 @@ def atom37_slot_map_for_ordering(
       where the slot is unused or the atom is not part of that residue type.
 
     Examples:
-      >>> slot_map = atom37_slot_map_for_ordering(co, layout, torch.device("cpu"))
+      >>> slot_map = atom37_slot_map_for_ordering(
+      ...     co, layout, device=torch.device("cpu")
+      ... )
       >>> slot_map.shape[1]
       37
     """
@@ -86,7 +89,7 @@ def _default_slot_map(
     from tmol.io._pose_stack_from_atomworks import ATOMWORKS_ATOM37_NAMES
 
     return atom37_slot_map_for_ordering(
-        canonical_ordering, ATOMWORKS_ATOM37_NAMES, device
+        canonical_ordering, ATOMWORKS_ATOM37_NAMES, device=device
     )
 
 
@@ -251,7 +254,7 @@ def pose_stack_from_atom37(
       A pose whose coordinates carry gradients back to ``atom37_coords``.
 
     Examples:
-      >>> context = build_context_from_atom_array(array, device)
+      >>> context = build_context_from_atom_array(array, device=device)
       >>> pose = pose_stack_from_atom37(coords, res_types, chain_id, context)
       >>> pose.coords.requires_grad
       True

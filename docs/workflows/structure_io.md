@@ -29,7 +29,7 @@ import torch
 from tmol import pose_stack_from_file
 
 device = torch.device("cuda")
-pose_stack = pose_stack_from_file("input.cif", device)
+pose_stack = pose_stack_from_file("input.cif", device=device)
 ```
 
 `pose_stack_from_file()` reads with `atom_array_from_file()` and builds with
@@ -46,7 +46,7 @@ structure = atom_array_from_file("input.cif")
 
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    device=device,
     param_db=ParameterDatabase.get_default(),
     prepare_ligands=True,
     return_context=True,

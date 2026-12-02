@@ -58,7 +58,7 @@ def test_declared_aldehyde_does_not_become_a_carboxylate(
         match=rf"Unsupported terminal hydrogen count at {chain}:{residue}:\w+/C: "
         "supplied 1, database forms support at most 0",
     ):
-        pose_stack_from_atom_array(structure, torch.device("cpu"), no_optH=True)
+        pose_stack_from_atom_array(structure, device=torch.device("cpu"), no_optH=True)
     np.testing.assert_array_equal(structure.coord, original.coord)
     np.testing.assert_array_equal(structure.atom_name, original.atom_name)
     np.testing.assert_array_equal(structure.bonds.as_array(), original.bonds.as_array())
@@ -75,7 +75,7 @@ def test_supplied_neutral_terminus_breaks_a_short_gap(
         terminal_residue = 131
         structure.res_id[structure.res_id == 132] = terminal_residue
     original = structure.copy()
-    pose = pose_stack_from_atom_array(structure, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(structure, device=torch_device, no_optH=True)
     assert _hydrogens_on(pose, "A", terminal_residue)[2]["N"] == 2
     assert pose.inter_residue_connections[0, 0, :, 0].lt(0).all()
     assert pose.inter_residue_connections[0, 1, :, 0].lt(0).all()
@@ -152,8 +152,8 @@ def test_pdb_reader_preserves_supplied_short_gap_termini(
     bonds = structure.bonds.as_array()
     assert (structure.res_id[bonds[:, 0]] == structure.res_id[bonds[:, 1]]).all()
     with pytest.raises(ValueError, match="Unsupported terminal hydrogen count"):
-        pose_stack_from_atom_array(structure, torch_device, no_optH=True)
-    pose = pose_stack_from_atom_array(terminal, torch_device, no_optH=True)
+        pose_stack_from_atom_array(structure, device=torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(terminal, device=torch_device, no_optH=True)
     assert _hydrogens_on(pose, "A", residue)[2]["N"] == 2
     assert pose.inter_residue_connections[0, :, :, 0].lt(0).all()
     block_type = pose.packed_block_types.active_block_types[
@@ -222,7 +222,7 @@ def test_generated_polymer_terminal_names_respect_supplied_parents(torch_device)
     )
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=0,
@@ -258,7 +258,11 @@ def test_generated_polymer_terminal_names_respect_supplied_parents(torch_device)
     o3_h = (named.res_id == 680) & (named.atom_name == "H3")
     named.atom_name[o3_h] = "HO3"
     retained = pose_stack_from_atom_array(
-        named, torch_device, context=context, no_optH=True, ligand_hydrogens="input"
+        named,
+        device=torch_device,
+        context=context,
+        no_optH=True,
+        ligand_hydrogens="input",
     )
     retained_atoms = atom_array_from_pose_stack(retained, context.canonical_ordering)
     actual_h = retained_atoms[
@@ -322,7 +326,7 @@ def test_pocket_terminal_oxygen_survives_unrelated_hydrogen_name(torch_device):
     )
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         no_optH=True,
         ligand_seed=0,

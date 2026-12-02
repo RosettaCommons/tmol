@@ -19,8 +19,10 @@ DATA = Path(__file__).parents[1] / "data"
 
 def heavy_pose_stack(array, device):
     array = array[np.char.upper(array.element.astype(str)) != "H"]
-    context = build_context_from_atom_array(array, device)
-    return pose_stack_from_atom_array(array, device, context=context, no_optH=True)
+    context = build_context_from_atom_array(array, device=device)
+    return pose_stack_from_atom_array(
+        array, device=device, context=context, no_optH=True
+    )
 
 
 def oex_site_5xnl(device):
@@ -85,20 +87,20 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
             [
                 pose_stack_from_file(
                     ubq_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=9,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,
                 ),
                 pose_stack_from_file(
                     pertuzumab_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=100,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,
                 ),
             ],
-            torch_device,
+            device=torch_device,
         )
     elif structure == "oex_5xnl":
         pose_stack = oex_site_5xnl(torch_device)

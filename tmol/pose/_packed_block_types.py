@@ -114,6 +114,7 @@ class PackedBlockTypes:
         chem_db: PatchedChemicalDatabase,
         restype_set: ResidueTypeSet,
         active_block_types: Sequence[RefinedResidueType],
+        *,
         device: torch.device,
     ) -> "PackedBlockTypes":
         """Pack residue-type metadata onto a concrete torch device.
@@ -143,38 +144,42 @@ class PackedBlockTypes:
             )
         device = resolve_device(device)
         max_n_atoms = cls.count_max_n_atoms(active_block_types)
-        n_atoms = cls.count_n_atoms(active_block_types, device)
-        atom_is_real = cls.determine_real_atoms(max_n_atoms, n_atoms, device)
+        n_atoms = cls.count_n_atoms(active_block_types, device=device)
+        atom_is_real = cls.determine_real_atoms(max_n_atoms, n_atoms, device=device)
         atom_is_hydrogen = cls.determine_h_atoms(
-            chem_db, max_n_atoms, n_atoms, active_block_types, device
+            chem_db, max_n_atoms, n_atoms, active_block_types, device=device
         )
         restype_index = pandas.Index([restype.name for restype in active_block_types])
         atom_downstream_of_conn = cls.join_atom_downstream_of_conn(
-            active_block_types, device
+            active_block_types, device=device
         )
-        atom_paths_from_conn = cls.join_atom_paths_from_conn(active_block_types, device)
+        atom_paths_from_conn = cls.join_atom_paths_from_conn(
+            active_block_types, device=device
+        )
         n_torsions, torsion_is_real, torsion_uaids = cls.join_torsion_uaids(
-            active_block_types, device
+            active_block_types, device=device
         )
-        is_torsion_mc = cls.join_is_torsion_mcs(active_block_types, device)
+        is_torsion_mc = cls.join_is_torsion_mcs(active_block_types, device=device)
         n_mc_torsions, mc_torsion_is_real, mc_torsions = cls.join_mc_torsion_inds(
-            active_block_types, device
+            active_block_types, device=device
         )
         n_sc_torsions, sc_torsion_is_real, sc_torsions = cls.join_sc_torsion_inds(
-            active_block_types, device
+            active_block_types, device=device
         )
-        which_mcsc_torsions = cls.join_mcsc_torsion_inds(active_block_types, device)
+        which_mcsc_torsions = cls.join_mcsc_torsion_inds(
+            active_block_types, device=device
+        )
         n_bonds, bond_is_real, bond_indices = cls.join_bond_indices(
-            active_block_types, device
+            active_block_types, device=device
         )
         n_conn, conn_is_real, conn_atom = cls.join_conn_indices(
-            active_block_types, device
+            active_block_types, device=device
         )
         down_conn_inds, up_conn_inds = cls.join_polymeric_connections(
-            active_block_types, device
+            active_block_types, device=device
         )
         def_jumpconn_inds = cls.join_default_jump_connection_atom_inds(
-            active_block_types, device
+            active_block_types, device=device
         )
 
         return cls(
@@ -223,7 +228,7 @@ class PackedBlockTypes:
 
     @classmethod
     def count_n_atoms(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ):
         return torch.tensor(
             [len(restype.atoms) for restype in active_block_types],
@@ -233,7 +238,7 @@ class PackedBlockTypes:
 
     @classmethod
     def determine_real_atoms(
-        cls, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], device: torch.device
+        cls, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], *, device: torch.device
     ):
         n_types = n_atoms.shape[0]
         return torch.arange(max_n_atoms, dtype=torch.int32, device=device).unsqueeze(
@@ -247,6 +252,7 @@ class PackedBlockTypes:
         max_n_atoms: int,
         n_atoms: Tensor[torch.int32][:],
         active_block_types,
+        *,
         device: torch.device,
     ):
         atype_element = {atype.name: atype.element for atype in chem_db.atom_types}
@@ -259,7 +265,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_atom_downstream_of_conn(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ):
         n_restypes = len(active_block_types)
         max_n_conn = max(len(rt.connections) for rt in active_block_types)
@@ -274,7 +280,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_atom_paths_from_conn(
-        clas, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        clas, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ):
         n_restypes = len(active_block_types)
         max_n_conn = max(len(bt.connections) for bt in active_block_types)
@@ -327,7 +333,7 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_torsion_uaids(cls, active_block_types, device):
+    def join_torsion_uaids(cls, active_block_types, *, device):
         # unresolved atom ids are three integers:
         #  1st integer: an atom index, -1 if the atom is unresolved
         #  2nd integer: the connection index for this block that the unresolved atom
@@ -339,7 +345,7 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_is_torsion_mcs(cls, active_block_types, device):
+    def join_is_torsion_mcs(cls, active_block_types, *, device):
         return cls._join_block_type_attribute(
             active_block_types,
             "is_torsion_mc",
@@ -349,15 +355,15 @@ class PackedBlockTypes:
         )[2].to(torch.bool)
 
     @classmethod
-    def join_mc_torsion_inds(cls, active_block_types, device):
+    def join_mc_torsion_inds(cls, active_block_types, *, device):
         return cls._join_block_type_attribute(active_block_types, "mc_torsions", device)
 
     @classmethod
-    def join_sc_torsion_inds(cls, active_block_types, device):
+    def join_sc_torsion_inds(cls, active_block_types, *, device):
         return cls._join_block_type_attribute(active_block_types, "sc_torsions", device)
 
     @classmethod
-    def join_mcsc_torsion_inds(cls, active_block_types, device):
+    def join_mcsc_torsion_inds(cls, active_block_types, *, device):
         # only return the joined tensor of mcsc indices, index 2 of the tuple
         # returned by join_tensors_and_report_real_entries
         return cls._join_block_type_attribute(
@@ -365,13 +371,13 @@ class PackedBlockTypes:
         )[2]
 
     @classmethod
-    def join_bond_indices(cls, active_block_types, device):
+    def join_bond_indices(cls, active_block_types, *, device):
         return cls._join_block_type_attribute(
             active_block_types, "bond_indices", device, dtype=numpy.int32
         )
 
     @classmethod
-    def join_conn_indices(cls, active_block_types, device):
+    def join_conn_indices(cls, active_block_types, *, device):
         return cls._join_block_type_attribute(
             active_block_types,
             "ordered_connection_atoms",
@@ -380,7 +386,7 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_polymeric_connections(cls, active_block_types, device):
+    def join_polymeric_connections(cls, active_block_types, *, device):
         down_conn_inds = torch.tensor(
             [bt.down_connection_ind for bt in active_block_types],
             dtype=torch.int32,
@@ -394,7 +400,7 @@ class PackedBlockTypes:
         return down_conn_inds, up_conn_inds
 
     @classmethod
-    def join_default_jump_connection_atom_inds(cls, active_block_types, device):
+    def join_default_jump_connection_atom_inds(cls, active_block_types, *, device):
         return torch.tensor(
             [bt.default_jump_connection_atom_index for bt in active_block_types],
             dtype=torch.int32,

@@ -80,12 +80,12 @@ def test_tensor_path_matches_the_atom_array_path(source, torch_device):
     tensors; pose construction itself sees no structure object.
     """
     structure = _load(data_path(*source))
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     canonical_ordering = context.canonical_ordering
 
     canonical_form = canonical_form_from_biotite(
         structure,
-        torch_device,
+        device=torch_device,
         canonical_ordering=canonical_ordering,
         missing_density_distance_threshold=0.0,
     )
@@ -94,7 +94,7 @@ def test_tensor_path_matches_the_atom_array_path(source, torch_device):
     )
 
     slot_map = atom37_slot_map_for_ordering(
-        canonical_ordering, _full_atom_layout(canonical_ordering), torch_device
+        canonical_ordering, _full_atom_layout(canonical_ordering), device=torch_device
     )
     slots = _scatter_to_slots(canonical_form.coords, canonical_form.res_types, slot_map)
     slots.requires_grad_(True)
@@ -171,11 +171,13 @@ def test_slot_map_leaves_terminus_atoms_unmapped(torch_device):
     any chemistry the ordering covers rather than for a named list.
     """
     structure = _load(data_path("pdb", "1ubq.pdb"))
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     canonical_ordering = context.canonical_ordering
 
     layout = _full_atom_layout(canonical_ordering)
-    slot_map = atom37_slot_map_for_ordering(canonical_ordering, layout, torch_device)
+    slot_map = atom37_slot_map_for_ordering(
+        canonical_ordering, layout, device=torch_device
+    )
 
     by_class = canonical_ordering.termini_only_atoms_by_class
     assert by_class, "expected the database to define terminus-added atoms"
@@ -196,14 +198,14 @@ def test_slot_map_leaves_terminus_atoms_unmapped(torch_device):
 def test_tensor_path_rejects_more_slots_than_the_map_covers(torch_device):
     """A layout narrower than the coordinates is a caller error, not a crop."""
     structure = _load(data_path("pdb", "1ubq.pdb"))
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     canonical_ordering = context.canonical_ordering
     canonical_form = canonical_form_from_biotite(
-        structure, torch_device, canonical_ordering=canonical_ordering
+        structure, device=torch_device, canonical_ordering=canonical_ordering
     )
 
     slot_map = atom37_slot_map_for_ordering(
-        canonical_ordering, _full_atom_layout(canonical_ordering), torch_device
+        canonical_ordering, _full_atom_layout(canonical_ordering), device=torch_device
     )
     n_res = canonical_form.res_types.shape[1]
     too_many = torch.zeros(
@@ -235,10 +237,10 @@ def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(torch_devi
     from tmol.tests.data import data_path
 
     structure = _load(data_path("pdb", "1ubq.pdb"))
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     co = context.canonical_ordering
     layout = _full_atom_layout(co)
-    slot_map = atom37_slot_map_for_ordering(co, layout, torch_device)
+    slot_map = atom37_slot_map_for_ordering(co, layout, device=torch_device)
 
     # Blank one residue type's row, then ask for a token of that type.
     blanked = int(

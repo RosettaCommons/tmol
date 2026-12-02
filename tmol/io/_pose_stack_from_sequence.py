@@ -83,7 +83,10 @@ def _create_pose_stack_from_sequences(
             packed_block_types = _default_packed_block_types(device)
         else:
             packed_block_types = PackedBlockTypes.from_restype_list(
-                restype_set.chem_db, restype_set, restype_set.residue_types, device
+                restype_set.chem_db,
+                restype_set,
+                restype_set.residue_types,
+                device=device,
             )
 
     pose_stack = PoseStackBuilder.from_block_type_names(
@@ -131,6 +134,7 @@ EXTENDED_BACKBONE_TORSIONS = {
 
 def extended_pose_stack_from_sequences(
     seqs,  # str | Sequence[str]
+    *,
     device: Optional[torch.device] = None,
     param_db=None,
     termini: bool = True,
