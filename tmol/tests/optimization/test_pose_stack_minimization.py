@@ -197,7 +197,7 @@ def _sweep_regression_poses(device):
             ligand_seed=0,
             param_db=database,
             return_context=True,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
         database = context.parameter_database
         # metal donor forms extend the database per pose

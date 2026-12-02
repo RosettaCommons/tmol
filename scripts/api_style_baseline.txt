@@ -437,17 +437,17 @@ API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'hydrogens_regen
 API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'is_ligand_fragment' is positional
 API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'reference_mirrored' is positional
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH' is positional
+API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'optimize_hydrogens' is positional
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH' is positional
+API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'optimize_hydrogens' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'include_virtual_atoms' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'merge_fragments' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'prepare_ligands' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_atom_types' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_ligands' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optH_minimize' is positional
+API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optimize_hydrogens' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'prepare_ligands' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'return_context' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_atom_types' is positional
@@ -469,7 +469,7 @@ API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is p
 API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
 API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'covalently_linked' is positional
 API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'in_polymer_entity' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'skip_protonation' is positional
+API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'protonate' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'input_hydrogen_names' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_cut_partners' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_fragment_definitions' is positional
@@ -619,8 +619,3 @@ API005 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.setup_poses param
 API005 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm.setup_poses parameter 'poses' (PoseStack)
 API005 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm.setup_poses parameter 'poses' (PoseStack)
 API005 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API006 tmol/io/_pose_stack_from_atom37.py::pose_stack_from_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
-API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'

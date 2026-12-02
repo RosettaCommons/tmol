@@ -367,7 +367,11 @@ def test_a_polymer_port_links_only_to_the_complementary_port(
 
     array = atom_array_from_file(data_path("sweep_regressions", stem + ".cif.zst"))
     pose = pose_stack_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=0, no_optH=True
+        array,
+        torch_device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     blocks = pose.block_type_ind64[0].tolist()
@@ -401,5 +405,5 @@ def test_a_ligand_holding_mercury_is_refused_as_a_metal_ligand():
             ligand[ligand.element != "H"],
             torch.device("cpu"),
             prepare_ligands=True,
-            no_optH=True,
+            optimize_hydrogens=False,
         )

@@ -359,6 +359,6 @@ def no_termini_pose_stack_from_pdb(pdb, torch_device, residue_start, residue_end
         residue_start=residue_start,
         residue_end=residue_end,
         res_not_connected=res_not_connected,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

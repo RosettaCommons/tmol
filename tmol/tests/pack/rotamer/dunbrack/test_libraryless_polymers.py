@@ -33,7 +33,7 @@ def own_chi_pose(ubq_pdb, device, expanded=False, n_poses=1, gapped=False):
             device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )

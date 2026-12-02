@@ -24,13 +24,15 @@ def test_build_missing_sidechains_jagged_pose_stack(ubq_pdb, torch_device, dun_s
         pose_stack=pn,
         sfxn=sfxn,
         dunbrack_sampler=dun_sampler,
-        no_optH=False,
+        optimize_hydrogens=True,
         block_has_missing_atoms=block_has_missing_atoms,
         flip_NHQ=False,
     )
 
 
-def test_build_missing_sidechains_no_optH(ubq_pdb, torch_device, dun_sampler):
+def test_build_missing_sidechains_without_optimize_hydrogens(
+    ubq_pdb, torch_device, dun_sampler
+):
     res_50 = [(0, 50)]
     res_30 = [(20, 50)]
     p1 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
@@ -50,7 +52,7 @@ def test_build_missing_sidechains_no_optH(ubq_pdb, torch_device, dun_sampler):
             pose_stack=pn,
             sfxn=sfxn,
             dunbrack_sampler=dun_sampler,
-            no_optH=True,
+            optimize_hydrogens=False,
             block_has_missing_atoms=block_has_missing_atoms,
         )
 
@@ -80,7 +82,7 @@ def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
         pose_stack=pose_stack,
         sfxn=beta2016_score_function(torch_device),
         dunbrack_sampler=dun_sampler,
-        no_optH=True,
+        optimize_hydrogens=False,
         block_has_missing_atoms=block_has_missing_atoms,
         na_sampler=UnexpectedNASampler(),
     )
@@ -111,7 +113,7 @@ def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
         pose_stack=pose_stack,
         sfxn=beta2016_score_function(torch_device),
         dunbrack_sampler=dun_sampler,
-        no_optH=False,
+        optimize_hydrogens=True,
         block_has_missing_atoms=missing,
         flip_NHQ=False,
     )

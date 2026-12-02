@@ -405,7 +405,7 @@ def _weighted_perterm_from_fixtures(
         torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
     )

@@ -191,7 +191,7 @@ def _pose_with(code: str, torch_device):
         param_db=param_db,
         ligand_seed=20250828,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     block_types = poses.packed_block_types.active_block_types
     blocks = [

@@ -90,7 +90,7 @@ def test_tensor_path_matches_the_atom_array_path(source, torch_device):
         missing_density_distance_threshold=0.0,
     )
     reference = _pose_stack_from_canonical_form_and_context(
-        canonical_form, context, no_optH=True, atom37_coords=None
+        canonical_form, context, optimize_hydrogens=False, atom37_coords=None
     )
 
     slot_map = atom37_slot_map_for_ordering(
@@ -109,7 +109,7 @@ def test_tensor_path_matches_the_atom_array_path(source, torch_device):
         cyclic_bonds=canonical_form.cyclic_bonds,
         covalent_bonds=canonical_form.covalent_bonds,
         res_not_connected=canonical_form.res_not_connected,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
 
     assert pose.n_poses == reference.n_poses

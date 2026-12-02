@@ -16,7 +16,7 @@ def test_cpu_pose_total_matches_precise_sum_of_block_pairs(requires_grad):
         device,
         prepare_ligands=True,
         ligand_seed=20250828,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     term = LJLKEnergyTerm(context.parameter_database, device)

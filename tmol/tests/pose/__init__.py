@@ -17,7 +17,7 @@ def ubq_40_60_pose_stack(ubq_pdb, torch_device):
         torch_device,
         residue_start=0,
         residue_end=40,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
@@ -25,7 +25,7 @@ def ubq_40_60_pose_stack(ubq_pdb, torch_device):
         torch_device,
         residue_start=0,
         residue_end=60,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -78,7 +78,7 @@ def distinct_pose_stacks(systems_bysize, torch_device):
         pose_stack_from_file(
             systems_bysize[nres],
             torch_device,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for nres in (40, 75, 150)

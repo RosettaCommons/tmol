@@ -25,7 +25,7 @@ def test_task_limits_apply_when_a_sampler_is_reused(
             torch_device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
@@ -82,7 +82,7 @@ def test_budget_setter_rejects_noninteger_limits_without_partial_update(ubq_pdb)
         torch.device("cpu"),
         residue_start=0,
         residue_end=2,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(pose, PackerPalette())
@@ -106,7 +106,7 @@ def test_combined_task_limit_is_checked_before_merging(
         torch_device,
         residue_start=0,
         residue_end=2,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(pose, PackerPalette())

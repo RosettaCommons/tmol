@@ -80,7 +80,7 @@ def test_only_pdb_and_cif_are_written(ubq_pdb, tmp_path):
 def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
     device = torch.device("cpu")
     for pdb in (ubq_pdb, pertuzumab_pdb):
-        ps = pose_stack_from_file(pdb, device, no_optH=True)
+        ps = pose_stack_from_file(pdb, device, optimize_hydrogens=False)
         path = file_from_pose_stack(ps, tmp_path / f"out.{fmt}")
         text = file_from_pose_stack(ps, file_format=fmt)
         # the text route writes the same structure (the header carries a timestamp)
@@ -88,7 +88,7 @@ def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
         from_path = atom_array_from_file(path)
         numpy.testing.assert_array_equal(from_text.atom_name, from_path.atom_name)
         numpy.testing.assert_array_equal(from_text.coord, from_path.coord)
-        ps2 = pose_stack_from_file(path, device, no_optH=True)
+        ps2 = pose_stack_from_file(path, device, optimize_hydrogens=False)
 
         torch.testing.assert_close(
             ps.inter_residue_connections, ps2.inter_residue_connections

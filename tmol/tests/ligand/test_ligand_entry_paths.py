@@ -74,7 +74,7 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
         smiles, res_name="LG1", protonate=False, seed=47
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=database, no_optH=True
+        info.atom_array, torch_device, param_db=database, optimize_hydrogens=False
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     heavy = info.atom_array[info.atom_array.element != "H"]
@@ -161,7 +161,7 @@ def test_prepare_ligand_from_mol2_registers_residue(fixture, torch_device, tmp_p
     assert len(set(info.atom_names)) == len(info.atom_names)
     names = set(ordering.restypes_ordered_atom_names["LG1"])
     assert set(info.atom_array.atom_name[info.atom_array.element != "H"]) <= names
-    if info.skip_protonation:
+    if not info.protonate:
         charges = {
             p.atom: p.charge
             for p in param_db.scoring.elec.atom_charge_parameters
@@ -170,7 +170,7 @@ def test_prepare_ligand_from_mol2_registers_residue(fixture, torch_device, tmp_p
         for atom in info.atom_array[info.atom_array.element != "H"]:
             assert charges[atom.atom_name] == info.partial_charges[atom.atom_name]
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=param_db, no_optH=True
+        info.atom_array, torch_device, param_db=param_db, optimize_hydrogens=False
     )
     if fixture == "ammonia":
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
@@ -222,7 +222,7 @@ def test_partially_protonated_atom_array_builds_complete_ligand(torch_device):
         param_db=ParameterDatabase.get_default(),
         return_context=True,
         ligand_seed=17,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     residue = next(
         residue
@@ -264,7 +264,7 @@ def test_neutralized_mol2_protonation_workflow(
     path = tmp_path / "neutralized_addH.mol2"
     path.write_text(_build_charged_3d_mol2_mol(smiles, seed=17).write("mol2"))
     source = nonstandard_residue_info_from_mol2(path, res_name="L_1")
-    assert source.skip_protonation  # Auto preserves complete, prepared input.
+    assert not source.protonate  # Auto preserves complete, prepared input.
     assert source.atom_array.charge.sum() == 0
     assert sum(source.partial_charges.values()) == pytest.approx(0, abs=2e-4)
     heavy = source.atom_array[source.atom_array.element != "H"]
@@ -315,7 +315,7 @@ def test_neutralized_mol2_protonation_workflow(
         # Generated ligand types rebuild source H by default, including names
         # that now belong to a different hydrogen after protonation.
         pose = pose_stack_from_atom_array(
-            source.atom_array, torch_device, param_db=database, no_optH=True
+            source.atom_array, torch_device, param_db=database, optimize_hydrogens=False
         )
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
         assert bt.n_atoms == len(source.atom_names) + charge
@@ -399,7 +399,7 @@ def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path
         ordering.restypes_ordered_atom_names["LONG_LIGAND"]
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=database, no_optH=True
+        info.atom_array, torch_device, param_db=database, optimize_hydrogens=False
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     observed = pose.coords[0, [bt.atom_to_idx[name] for name in info.atom_names]]
@@ -820,7 +820,7 @@ def test_a_component_of_unbonded_fragments_builds_scores_packs_and_minimizes(
         prepare_ligands=True,
         return_context=True,
         ligand_seed=0,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     database = context.parameter_database
     (residue,) = [r for r in database.chemical.residues if r.name == "ZZF"]
@@ -841,7 +841,7 @@ def test_a_component_of_unbonded_fragments_builds_scores_packs_and_minimizes(
     # the packer's rotamer tree and the torsion-space minimizer reach both
     #    fragments through the same tree-only edge
     packed = pose_stack_from_atom_array(
-        array, torch_device, param_db=database, no_optH=False
+        array, torch_device, param_db=database, optimize_hydrogens=True
     )
     assert torch.isfinite(packed.coords[packed.real_atoms]).all()
 
@@ -872,7 +872,11 @@ def test_localized_mol2_oxyanions_survive_fallback_reader(torch_device):
     assert source.charge[source.atom_name == "O2P"].tolist() == [-1]
     assert source.charge[source.atom_name == "O3P"].tolist() == [-1]
     pose, context = pose_stack_from_atom_array(
-        source, torch_device, prepare_ligands=True, return_context=True, no_optH=True
+        source,
+        torch_device,
+        prepare_ligands=True,
+        return_context=True,
+        optimize_hydrogens=False,
     )
     block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     heavy = source[source.element != "H"]
