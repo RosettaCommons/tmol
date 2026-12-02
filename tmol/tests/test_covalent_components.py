@@ -283,7 +283,7 @@ def test_attachment_matrix_h_geometry_score_and_gradient(fixture, torch_device):
     atom_array = structure(stem)
     pose, context = pose_stack_from_atom_array(
         atom_array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
         optimize_hydrogens=False,

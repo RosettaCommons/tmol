@@ -59,7 +59,7 @@ def test_noncanonical_parameter_replay_and_minimization(
     for database in (prepared, restored, pinned):
         pose, context = pose_stack_from_atom_array(
             array,
-            torch_device,
+            torch_device=torch_device,
             param_db=database,
             optimize_hydrogens=False,
             return_context=True,

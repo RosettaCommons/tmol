@@ -150,7 +150,7 @@ def test_optH_flips_a_doubly_protonated_histidine_ring_back(torch_device):
     rings = []
     for structure in (array, flipped):
         pose = pose_stack_from_atom_array(
-            structure, torch_device, optimize_hydrogens=True
+            structure, torch_device=torch_device, optimize_hydrogens=True
         )
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
         assert bt.name == "HIS_POS"

@@ -38,7 +38,7 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 
 array = atom_array_from_file("modified_polymer.cif")
 pose, context = pose_stack_from_atom_array(
-    array, torch.device("cuda"), prepare_ligands=True, return_context=True
+    array, torch_device=torch.device("cuda"), prepare_ligands=True, return_context=True
 )
 ```
 
@@ -106,7 +106,7 @@ structure = atom_array_from_file("complex.cif")
 
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,
@@ -157,7 +157,7 @@ from tmol import pose_stack_from_atom_array
 
 context = build_context_from_atom_array(struct0, device, prepare_ligands=True)
 for structure in structures:
-    pose_stack = pose_stack_from_atom_array(structure, device, context=context)
+    pose_stack = pose_stack_from_atom_array(structure, context=context, torch_device=device)
 ```
 
 This skips rebuilding the parameter database, canonical ordering, residue type
@@ -191,7 +191,7 @@ The same prepared files can be passed through IO:
 ```python
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     prepare_ligands=True,
     ligand_params_files=["my_ligands.tmol"],
     return_context=True,

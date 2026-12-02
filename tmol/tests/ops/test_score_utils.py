@@ -191,7 +191,7 @@ def test_interacting_coord_mask_matches_per_pose_reference(
     biotite_1ubq: struc.AtomArray, systems_bysize, torch_device
 ):
     pose = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, optimize_hydrogens=False
+        biotite_1ubq, torch_device=torch_device, optimize_hydrogens=False
     )
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
@@ -282,7 +282,7 @@ def test_build_coord_mask_and_minimize_for_first_residue(
 
     # Convert biotite structure to a PoseStack
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, optimize_hydrogens=False
+        biotite_1ubq, torch_device=torch_device, optimize_hydrogens=False
     )
 
     # Build a mask: True for the first residue (block 0)

@@ -62,7 +62,7 @@ def test_reused_context_matches_prepare_ligands(torch_device):
 
     reference, _ = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=_params_files(),
         param_db=ParameterDatabase.get_default(),
@@ -72,7 +72,7 @@ def test_reused_context_matches_prepare_ligands(torch_device):
 
     context = _build_context(structure, torch_device)
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, context=context, optimize_hydrogens=False
+        structure, torch_device=torch_device, context=context, optimize_hydrogens=False
     )
     _assert_pose_stacks_equal(reference, pose_stack)
 
@@ -83,11 +83,14 @@ def test_repeated_calls_with_same_context_stable(torch_device):
     context = _build_context(structure, torch_device)
 
     first = pose_stack_from_atom_array(
-        structure, torch_device, context=context, optimize_hydrogens=False
+        structure, torch_device=torch_device, context=context, optimize_hydrogens=False
     )
     for _ in range(N_REPEATS):
         pose_stack = pose_stack_from_atom_array(
-            structure, torch_device, context=context, optimize_hydrogens=False
+            structure,
+            torch_device=torch_device,
+            context=context,
+            optimize_hydrogens=False,
         )
         _assert_pose_stacks_equal(first, pose_stack)
 
@@ -108,7 +111,10 @@ def test_context_opth_score_function_omits_invariant_terms(biotite_1ubq, torch_d
     assert score_function.get_weight(ScoreType.hbond) != 0
 
     pose = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, context=context, optimize_hydrogens=False
+        biotite_1ubq,
+        torch_device=torch_device,
+        context=context,
+        optimize_hydrogens=False,
     )
     missing = torch.zeros_like(pose.block_type_ind, dtype=torch.bool)
     expected = _build_missing_sidechains(
@@ -133,7 +139,7 @@ def test_context_and_param_db_mutually_exclusive(torch_device):
     with pytest.raises(ValueError):
         pose_stack_from_atom_array(
             structure,
-            torch_device,
+            torch_device=torch_device,
             context=context,
             param_db=ParameterDatabase.get_default(),
             optimize_hydrogens=False,
@@ -148,7 +154,7 @@ def test_context_and_prepare_ligands_mutually_exclusive(torch_device):
     with pytest.raises(ValueError):
         pose_stack_from_atom_array(
             structure,
-            torch_device,
+            torch_device=torch_device,
             context=context,
             prepare_ligands=True,
             optimize_hydrogens=False,

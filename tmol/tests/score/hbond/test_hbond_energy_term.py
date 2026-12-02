@@ -291,7 +291,7 @@ def test_an_acceptor_without_a_base_has_finite_gradients(torch_device):
     )
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
         return_context=True,

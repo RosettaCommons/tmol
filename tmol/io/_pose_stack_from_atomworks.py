@@ -188,7 +188,7 @@ def pose_stack_from_atom37_and_topology(
 
     return pose_stack_from_atom_array(
         biotite_structure,
-        atom37_coords.device,
+        torch_device=atom37_coords.device,
         context=context,
         missing_density_distance_threshold=0.0,
         atom37_coords=atom37_coords,

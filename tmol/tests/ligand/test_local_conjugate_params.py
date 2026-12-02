@@ -310,7 +310,10 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
     corrected = install(database, result)
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=corrected, optimize_hydrogens=optimize_hydrogens
+        array,
+        torch_device=torch_device,
+        param_db=corrected,
+        optimize_hydrogens=optimize_hydrogens,
     )
     assert torch.isfinite(pose.coords).all()
     old_by_name = {r.name: r for r in database.chemical.residues}
@@ -525,7 +528,7 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
         )
         context = build_context_from_atom_array(array, torch_device, param_db=prepared)
         pose = pose_stack_from_atom_array(
-            array, torch_device, context=context, optimize_hydrogens=False
+            array, torch_device=torch_device, context=context, optimize_hydrogens=False
         )
         used = [
             pose.packed_block_types.active_block_types[index]

@@ -424,13 +424,6 @@ API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'prepare_ligands' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_atom_types' is positional
 API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optH_minimize' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optimize_hydrogens' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'prepare_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'return_context' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_atom_types' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_ligands' is positional
 API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'return_context' is positional
 API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'termini' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump parameter 'value' is positional
@@ -470,7 +463,6 @@ API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
 API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
 API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'torch_device'
 API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'torch_device'
 API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
 API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' after tensor option 'device'
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
@@ -489,7 +481,6 @@ API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parame
 API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' is positional
 API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' is positional
 API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional

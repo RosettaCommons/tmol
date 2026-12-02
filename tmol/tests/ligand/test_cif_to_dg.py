@@ -210,7 +210,7 @@ def test_cif_ligand_pose_scores_finite(variant: str, torch_device) -> None:
     arr = _load_ligand_array("vww", variant)
     pose_stack, context = pose_stack_from_atom_array(
         arr,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,

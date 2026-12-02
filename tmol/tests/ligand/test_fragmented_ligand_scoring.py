@@ -130,7 +130,7 @@ def _build(structure, params_path, torch_device, *, fragmented):
 
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(params_path)],
         optimize_hydrogens=False,
@@ -272,7 +272,7 @@ def test_fragmentation_uses_ligand_already_in_parameter_database(torch_device):
 
     pose = pose_stack_from_atom_array(
         annotated,
-        torch_device,
+        torch_device=torch_device,
         param_db=whole_context.parameter_database,
         prepare_ligands=True,
         optimize_hydrogens=False,
@@ -456,7 +456,7 @@ def test_fragment_mapping_is_stable_for_atom_array_stack(torch_device):
     stack = struc.stack([annotated, annotated])
     pose = pose_stack_from_atom_array(
         stack,
-        torch_device,
+        torch_device=torch_device,
         context=context,
         optimize_hydrogens=False,
     )
@@ -1235,7 +1235,7 @@ def test_unsplit_pose_stack_two_pose_stack(torch_device):
     _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
     stack = struc.stack([annotated, annotated])
     fragmented = pose_stack_from_atom_array(
-        stack, torch_device, context=context, optimize_hydrogens=False
+        stack, torch_device=torch_device, context=context, optimize_hydrogens=False
     )
     assert len(fragmented) == 2
     result = _unsplit_pose_stack(fragmented)

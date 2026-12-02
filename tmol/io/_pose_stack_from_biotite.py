@@ -665,7 +665,7 @@ def build_context_from_atom_array(
 @_validate_args
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    torch_device: torch.device,
+    *,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
     optimize_hydrogens: bool = True,
@@ -683,6 +683,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
+    torch_device: torch.device,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from an AtomArray or AtomArrayStack.
@@ -692,7 +693,9 @@ def pose_stack_from_atom_array(  # noqa: C901
 
         context = build_context_from_atom_array(struct0, dev, prepare_ligands=True)
         for struct in structures:
-            pose_stack = pose_stack_from_atom_array(struct, dev, context=context)
+            pose_stack = pose_stack_from_atom_array(
+                struct, context=context, torch_device=dev
+            )
 
     Reusing a context skips rebuilding the parameter database, canonical
     ordering, residue-type set, and packed block types; only the per-structure
@@ -707,7 +710,6 @@ def pose_stack_from_atom_array(  # noqa: C901
 
     Args:
         biotite_structure: A Biotite AtomArray or AtomArrayStack.
-        torch_device: Target PyTorch device.
         param_db: Optional ParameterDatabase. When provided, conversion and pose
             construction use this database. If prepare_ligands=True, it is
             extended with ligand data. Mutually exclusive with ``context``.
@@ -778,6 +780,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             resulting pose coordinates remain connected to this tensor for
             autograd. Geometry-based missing-density and
             additional-disulfide detection are disabled so topology is fixed.
+        torch_device: Target PyTorch device.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
     Returns:

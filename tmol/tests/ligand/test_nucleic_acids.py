@@ -335,7 +335,10 @@ def test_a_nucleotide_scores(stem: str, torch_device) -> None:
     structure = _structure(stem)
     prepared, _known, _co = _prepared(structure)
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, param_db=prepared, optimize_hydrogens=False
+        structure,
+        torch_device=torch_device,
+        param_db=prepared,
+        optimize_hydrogens=False,
     )
     sfxn = beta2016_score_function(torch_device, param_db=prepared)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)
@@ -405,7 +408,11 @@ def _block_type_names(structure, device):
     from tmol import pose_stack_from_atom_array
 
     pose = pose_stack_from_atom_array(
-        structure, device, prepare_ligands=True, ligand_seed=0, optimize_hydrogens=False
+        structure,
+        torch_device=device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     names = [types[i].name for i in pose.block_type_ind64[0].tolist() if i >= 0]

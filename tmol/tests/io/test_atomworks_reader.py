@@ -156,7 +156,7 @@ def test_isolated_halogen_charge_provenance(
         ):
             pose_stack_from_atom_array(
                 source,
-                torch.device("cpu"),
+                torch_device=torch.device("cpu"),
                 prepare_ligands=True,
                 ligand_seed=17,
                 optimize_hydrogens=False,
@@ -164,7 +164,7 @@ def test_isolated_halogen_charge_provenance(
     else:
         pose, context = pose_stack_from_atom_array(
             source,
-            torch.device("cpu"),
+            torch_device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=17,
             optimize_hydrogens=False,
@@ -678,7 +678,7 @@ def test_known_and_unknown_chemistry_share_file_contract(
             ):
                 pose_stack_from_atom_array(
                     untyped,
-                    torch_device,
+                    torch_device=torch_device,
                     prepare_ligands=True,
                     optimize_hydrogens=False,
                 )
@@ -706,7 +706,10 @@ def test_known_and_unknown_chemistry_share_file_contract(
             _score_and_minimize(reloaded, reloaded_context, max_iter=1)
         with pytest.raises(LigandPreparationError, match="ZZQ.*chemical bond orders"):
             pose_stack_from_atom_array(
-                array, torch_device, prepare_ligands=True, optimize_hydrogens=False
+                array,
+                torch_device=torch_device,
+                prepare_ligands=True,
+                optimize_hydrogens=False,
             )
 
 

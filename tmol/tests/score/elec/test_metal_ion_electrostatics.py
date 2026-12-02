@@ -71,7 +71,7 @@ def test_coordinated_donor_exclusion_changes_when_link_is_removed(
         | ((structure.res_name == "CA") & (structure.res_id == 311))
     ]
     bound = pose_stack_from_atom_array(
-        structure, torch_device, optimize_hydrogens=False
+        structure, torch_device=torch_device, optimize_hydrogens=False
     )
     assert bound.max_n_blocks == 2
     unbound = _remove_metal_coordination(_default_canonical_ordering(), bound, 0, 1, 0)

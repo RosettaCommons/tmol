@@ -21,7 +21,7 @@ def heavy_pose_stack(array, device):
     array = array[np.char.upper(array.element.astype(str)) != "H"]
     context = build_context_from_atom_array(array, device)
     return pose_stack_from_atom_array(
-        array, device, context=context, optimize_hydrogens=False
+        array, torch_device=device, context=context, optimize_hydrogens=False
     )
 
 

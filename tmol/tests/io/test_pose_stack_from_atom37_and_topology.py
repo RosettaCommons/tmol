@@ -410,9 +410,11 @@ def test_atom37_opth_does_not_flip(biotite_1ubq, torch_device):
 
     # a structure loaded from a file has amides flipped
     unflipped = pose_stack_from_atom_array(
-        structure, torch_device, optimize_hydrogens=False
+        structure, torch_device=torch_device, optimize_hydrogens=False
     )
-    loaded = pose_stack_from_atom_array(structure, torch_device, packer_seed=0)
+    loaded = pose_stack_from_atom_array(
+        structure, torch_device=torch_device, packer_seed=0
+    )
     assert torch.any((od1(loaded) - od1(unflipped)).norm(dim=-1) > 0.5)
 
     # the same structure through atom37 keeps every heavy atom and block type
@@ -664,7 +666,7 @@ def test_pose_stack_from_biotite_accepts_atom37_directly(biotite_1ubq, torch_dev
 
     pose = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         context=context,
         atom37_coords=atom37,
         optimize_hydrogens=False,

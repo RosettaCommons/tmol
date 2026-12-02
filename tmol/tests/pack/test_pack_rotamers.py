@@ -399,7 +399,7 @@ def test_seeded_packing_is_reproducible(
     state = torch.random.get_rng_state()
     ubq = biotite_1ubq[~biotite_1ubq.hetero]
     pose_stack_from_atom_array(
-        ubq, torch_device, optimize_hydrogens=True, packer_seed=0
+        ubq, torch_device=torch_device, optimize_hydrogens=True, packer_seed=0
     )
     assert torch.equal(torch.random.get_rng_state(), state)
 
@@ -1251,7 +1251,7 @@ def test_pack_a_capped_structure(stem, torch_device):
     structure = atom_array_from_file(data_path("ncaa_fixtures") / f"{stem}.cif")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,

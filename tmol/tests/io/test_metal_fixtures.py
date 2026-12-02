@@ -57,7 +57,7 @@ def built():
             structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
             pose_stack = pose_stack_from_atom_array(
                 structure,
-                torch.device("cpu"),
+                torch_device=torch.device("cpu"),
                 prepare_ligands=True,
                 optimize_hydrogens=False,
             )
@@ -81,7 +81,10 @@ def test_chelated_iron_keeps_its_stated_oxidation_state(charge, name):
     assert iron.sum() == 1
     structure.charge[iron] = charge
     pose = pose_stack_from_atom_array(
-        structure, torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        torch_device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     used = [
         pose.packed_block_types.active_block_types[i]
@@ -97,7 +100,10 @@ def test_a_ligand_named_with_a_colon_coordinates_and_keeps_its_name():
     structure = atom_array_from_file(FIXTURE_DIR / "heme_myoglobin_5yce.cif.zst")
     structure.res_name[structure.res_name == "HEM"] = "L:0"
     pose = pose_stack_from_atom_array(
-        structure, torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        torch_device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     heme = [types[i].name3 for i in pose.block_type_ind64[0].tolist()].index("L:0")
@@ -299,7 +305,7 @@ def test_donor_forms_accumulate_and_stack():
     def build(stem):
         structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
         return pose_stack_from_atom_array(
-            structure, torch.device("cpu"), optimize_hydrogens=False
+            structure, torch_device=torch.device("cpu"), optimize_hydrogens=False
         )
 
     zinc = build("zn_tetrahedral_3ks3")
@@ -343,7 +349,7 @@ def test_a_stated_thiol_hydrogen_keeps_the_cysteine_off_the_metal():
     )
 
     pose_stack = pose_stack_from_atom_array(
-        with_hg, torch.device("cpu"), optimize_hydrogens=False
+        with_hg, torch_device=torch.device("cpu"), optimize_hydrogens=False
     )
     cys = residue_index(pose_stack, "A", 6)
     names = block_type_names(pose_stack)
@@ -406,7 +412,7 @@ def test_exported_structure_rebuilds_the_same_coordination(built, tmp_path):
     cif.write(str(tmp_path / "out.cif"))
     rebuilt = pose_stack_from_atom_array(
         atom_array_from_file(str(tmp_path / "out.cif")),
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         optimize_hydrogens=False,
     )
@@ -456,7 +462,7 @@ def test_declared_metal_bonds_are_coordination(built, bond_type):
     structure, _ = zinc_with_declared_bonds(EXPECTED_ZINC_DONORS, bond_type)
     rebuilt, context = pose_stack_from_atom_array(
         structure,
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         return_context=True,
         optimize_hydrogens=False,
@@ -515,7 +521,10 @@ def test_declared_bond_beyond_cutoff_is_kept(built):
     structure, _ = zinc_with_declared_bonds([far_donor], struc.BondType.ANY)
 
     rebuilt = pose_stack_from_atom_array(
-        structure, torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        torch_device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     bonds = labeled_metal_bonds(rebuilt)
     assert (("A", 262), ("A", far_donor[0]), "O") in bonds
@@ -538,7 +547,7 @@ def test_a_declared_bond_to_a_hydroxide_ligand_is_kept():
 
     pose_stack = pose_stack_from_atom_array(
         structure,
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         ligand_seed=0,
         find_additional_metal_coordination=False,
@@ -553,7 +562,7 @@ def test_only_declared_bonds_without_detection(built):
     )
     rebuilt = pose_stack_from_atom_array(
         structure,
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         find_additional_metal_coordination=False,
         optimize_hydrogens=False,
@@ -572,7 +581,7 @@ def test_a_donor_whose_given_state_cannot_coordinate_is_left_uncoordinated(caplo
     )
     with caplog.at_level("WARNING"):
         pose_stack = pose_stack_from_atom_array(
-            structure, torch.device("cpu"), optimize_hydrogens=False
+            structure, torch_device=torch.device("cpu"), optimize_hydrogens=False
         )
     types = pose_stack.packed_block_types.active_block_types
     assert [types[i].name for i in pose_stack.block_type_ind64[0]] == [

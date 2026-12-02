@@ -47,7 +47,9 @@ def test_load_score_roundtrip_cif(pdb_code, tmp_path):
     if isinstance(bt_struct, biotite.structure.AtomArrayStack):
         bt_struct = bt_struct[0]
 
-    pose_stack = pose_stack_from_atom_array(bt_struct, device, optimize_hydrogens=False)
+    pose_stack = pose_stack_from_atom_array(
+        bt_struct, torch_device=device, optimize_hydrogens=False
+    )
     sfxn = beta2016_score_function(device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
     scores = scorer.unweighted_scores(pose_stack.coords)
@@ -128,7 +130,7 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
     authored.coord[:] = numpy.round(authored.coord, 3)
 
     before = pose_stack_from_atom_array(
-        authored, torch_device, optimize_hydrogens=False
+        authored, torch_device=torch_device, optimize_hydrogens=False
     )
     before_array = atom_array_from_pose_stack(before)
     assert "HD1" in before_array.atom_name
@@ -290,7 +292,9 @@ def test_pose_stack_from_and_to_biotite_multiple_poses(
     canonical = canonical_form_from_biotite(source, torch_device)
     single = canonical_form_from_biotite(source[0], torch_device)
     torch.testing.assert_close(canonical.coords[0], single.coords[0], equal_nan=True)
-    pose = pose_stack_from_atom_array(source, torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        source, torch_device=torch_device, optimize_hydrogens=False
+    )
     restored = atom_array_from_pose_stack(pose)
     restored_coords = restored.coord
     if restored_coords.ndim == 2:
@@ -434,7 +438,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
 
     pose_stack, context = pose_stack_from_atom_array(
         bt_struct,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
@@ -450,7 +454,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
     assert exported.element[exported.atom_name == "QZ"].tolist() == ["C"]
     rebuilt = pose_stack_from_atom_array(
         exported,
-        torch_device,
+        torch_device=torch_device,
         context=context,
         optimize_hydrogens=False,
         ligand_hydrogens="input",
@@ -501,7 +505,7 @@ def test_ligand_build_from_mol2_bond_orders(torch_device):
 
     pose_on, context_on = pose_stack_from_atom_array(
         bt_struct,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
@@ -548,7 +552,7 @@ def test_a_capped_peptide_builds_a_pose_stack(stem, torch_device):
     structure = atom_array_from_file(data_path("ncaa_fixtures") / f"{stem}.cif")
     pose_stack = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         optimize_hydrogens=False,
@@ -579,7 +583,7 @@ def test_an_amide_cap_places_its_hydrogens_in_the_amide_plane(torch_device):
     )
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
@@ -677,14 +681,14 @@ def test_export_rebuilds_the_pose_exactly(path):
     device = torch.device("cpu")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        device,
+        torch_device=device,
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,
     )
     exported = atom_array_from_pose_stack(pose_stack, context.canonical_ordering)
     rebuilt = pose_stack_from_atom_array(
-        exported, device, context=context, optimize_hydrogens=False
+        exported, torch_device=device, context=context, optimize_hydrogens=False
     )
 
     torch.testing.assert_close(rebuilt.block_type_ind64, pose_stack.block_type_ind64)
@@ -712,7 +716,7 @@ def test_export_keeps_the_input_residue_annotations(path):
     device = torch.device("cpu")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        device,
+        torch_device=device,
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,
@@ -781,7 +785,7 @@ def test_export_without_is_polymer_takes_it_from_block_types(path):
     structure.del_annotation("chain_type")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,
@@ -866,7 +870,7 @@ def test_export_rebuilds_without_its_context(path, route, tmp_path):
     device = torch.device("cpu")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        device,
+        torch_device=device,
         prepare_ligands=True,
         return_context=True,
         optimize_hydrogens=False,
@@ -877,7 +881,7 @@ def test_export_rebuilds_without_its_context(path, route, tmp_path):
             file_from_atom_array(exported, tmp_path / "out.cif")
         )
     rebuilt = pose_stack_from_atom_array(
-        exported, device, prepare_ligands=True, optimize_hydrogens=False
+        exported, torch_device=device, prepare_ligands=True, optimize_hydrogens=False
     )
 
     names = [bt.name for bt in pose_stack.packed_block_types.active_block_types]
@@ -898,11 +902,13 @@ def test_nothing_buildable_is_refused_with_the_reason():
         data_path("sweep_regressions", "ca_trace_1a1d.cif.zst")
     )
     with pytest.raises(ValueError, match="3 polymer residues lack mainchain atoms"):
-        pose_stack_from_atom_array(trace, torch.device("cpu"), optimize_hydrogens=False)
+        pose_stack_from_atom_array(
+            trace, torch_device=torch.device("cpu"), optimize_hydrogens=False
+        )
     with pytest.raises(ValueError, match="no recognized residues"):
         pose_stack_from_atom_array(
             trace[:0],
-            torch.device("cpu"),
+            torch_device=torch.device("cpu"),
             prepare_ligands=True,
             optimize_hydrogens=False,
         )
@@ -911,7 +917,7 @@ def test_nothing_buildable_is_refused_with_the_reason():
 def test_return_block_has_missing_atoms_is_honoured(biotite_1ubq, torch_device):
     pose_stack, extra = pose_stack_from_atom_array(
         biotite_1ubq,
-        torch_device,
+        torch_device=torch_device,
         return_block_has_missing_atoms=True,
         optimize_hydrogens=False,
     )
@@ -919,7 +925,7 @@ def test_return_block_has_missing_atoms_is_honoured(biotite_1ubq, torch_device):
     assert extra["block_has_missing_atoms"].shape == pose_stack.block_type_ind.shape
     alone = pose_stack_from_atom_array(
         biotite_1ubq,
-        torch_device,
+        torch_device=torch_device,
         return_block_has_missing_atoms=False,
         optimize_hydrogens=False,
     )

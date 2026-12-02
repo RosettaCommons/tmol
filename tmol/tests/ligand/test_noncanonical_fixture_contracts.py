@@ -178,7 +178,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
 
     named, named_context = pose_stack_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         optimize_hydrogens=False,
@@ -198,7 +198,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
         with pytest.raises(LigandPreparationError, match="declared but unresolved"):
             pose_stack_from_atom_array(
                 renamed_array,
-                torch_device,
+                torch_device=torch_device,
                 prepare_ligands=True,
                 ligand_seed=SEED,
                 optimize_hydrogens=False,
@@ -209,7 +209,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
 
     renamed, renamed_context = pose_stack_from_atom_array(
         renamed_array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         optimize_hydrogens=False,
