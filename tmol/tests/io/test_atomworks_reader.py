@@ -841,8 +841,8 @@ def test_pdb_without_element_columns_preserves_atom_identities(ubq_pdb):
     without_elements = "\n".join(
         line[:76] if line.startswith(("ATOM  ", "HETATM")) else line for line in lines
     )
-    expected = atom_array_from_file(io.StringIO(ubq_pdb), format="pdb")
-    actual = atom_array_from_file(io.StringIO(without_elements), format="pdb")
+    expected = atom_array_from_file(io.StringIO(ubq_pdb), file_format="pdb")
+    actual = atom_array_from_file(io.StringIO(without_elements), file_format="pdb")
     for annotation in (
         "atom_name",
         "res_name",
