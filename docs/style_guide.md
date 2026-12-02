@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 1
+Version: 2
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -268,9 +268,9 @@ def inverseKin(kinforest, coords, *, requires_grad=False): ...
   `tensor.to(device)`;
 - a function whose only parameter is one of these names.
 
-Not yet decided: whether a function whose purpose is to build something for
-a device, such as `beta2016_score_function(device, param_db=None)`, is also
-exempt.
+Functions that build something for a device are not exempt:
+`beta2016_score_function(*, param_db=None, device)` takes `device` by
+keyword like any other.
 
 <details>
 <summary>Reasoning</summary>
