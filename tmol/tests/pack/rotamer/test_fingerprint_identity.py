@@ -106,7 +106,10 @@ def test_copy_source_is_union_of_nonnested_regions(torch_device):
         )
 
     rt = SimpleNamespace(
-        mc_fingerprints={"left": fingerprint([0, 1]), "right": fingerprint([0, 2])},
+        mainchain_fingerprints={
+            "left": fingerprint([0, 1]),
+            "right": fingerprint([0, 2]),
+        },
         _mc_sampler_labels={"left": ("left", 0), "right": ("right", 1)},
     )
     pbt = SimpleNamespace(active_block_types=[rt], n_types=1, device=torch_device)
@@ -141,7 +144,7 @@ def test_new_equivalent_instances_reuse_tensors_without_retaining_old_samplers(
         current = (DunbrackChiSampler(resolver), FixedAAChiSampler())
         references.extend(weakref.ref(s) for s in current)
         _annotate_everything(default_database.chemical, current, pbt)
-        packed = pbt.mc_fingerprints
+        packed = pbt.mainchain_fingerprints
         observed = tuple(
             getattr(packed, name).data_ptr()
             for name in ("atom_mapping", "source_atom_mapping", "source_fingerprint")
@@ -150,10 +153,10 @@ def test_new_equivalent_instances_reuse_tensors_without_retaining_old_samplers(
             assert observed == pointers
         pointers = observed
         for rt in pbt.active_block_types:
-            assert len(rt.mc_fingerprints) <= len(current)
+            assert len(rt.mainchain_fingerprints) <= len(current)
         assert all(id(s) in packed.sampler_mapping for s in current)
         _annotate_everything(default_database.chemical, current, pbt)
-        assert pbt.mc_fingerprints is packed
+        assert pbt.mainchain_fingerprints is packed
     del current
     gc.collect()
     assert all(ref() is None for ref in references)
@@ -191,7 +194,7 @@ def test_fingerprint_chemical_identity_and_source_expiry(
     observed = []
     for database in (chemical, changed, chemical):
         _annotate_residue_type_with_sampler_fingerprints(rt, (sampler,), database)
-        cached = rt.mc_fingerprints[sampler.sampler_name()]
+        cached = rt.mainchain_fingerprints[sampler.sampler_name()]
         atoms, fingerprints, _ = _create_mainchain_fingerprint(
             rt, sampler.first_sidechain_atoms_for_rt(rt), database
         )

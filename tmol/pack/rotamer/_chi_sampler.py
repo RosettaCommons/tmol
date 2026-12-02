@@ -181,7 +181,7 @@ def _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
     if conf_inds_for_sampler.numel() == 0:
         return conf_inds_for_sampler, conf_inds_for_sampler
     pbt = poses.packed_block_types
-    fingerprints = pbt.mc_fingerprints
+    fingerprints = pbt.mainchain_fingerprints
     if fingerprints.atom_mapping.shape[1] == 0:
         empty = conf_inds_for_sampler[:0]
         return empty, empty

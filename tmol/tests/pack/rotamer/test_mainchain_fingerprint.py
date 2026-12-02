@@ -99,15 +99,15 @@ def test_annotate_rt_w_mainchain_fingerprint(default_database):
         leu_rt, [dun_sampler], default_database.chemical
     )
 
-    assert hasattr(leu_rt, "mc_fingerprints")
-    assert dun_sampler.sampler_name() in leu_rt.mc_fingerprints
+    assert hasattr(leu_rt, "mainchain_fingerprints")
+    assert dun_sampler.sampler_name() in leu_rt.mainchain_fingerprints
 
     non_sc_ats_gold = numpy.array(
         sorted([leu_rt.atom_to_idx[at] for at in ("N", "CA", "C", "HA", "H", "O")]),
         dtype=numpy.int32,
     )
 
-    mc_fingerprint = leu_rt.mc_fingerprints[dun_sampler.sampler_name()]
+    mc_fingerprint = leu_rt.mainchain_fingerprints[dun_sampler.sampler_name()]
 
     numpy.testing.assert_equal(non_sc_ats_gold, mc_fingerprint.mc_ats)
 
@@ -178,9 +178,9 @@ def test_merge_fingerprints(default_database):  # noqa: C901
         default_database.chemical, rts, rt_list, device=torch_device
     )
     _find_unique_fingerprints(pbt)
-    cached_fingerprints = pbt.mc_fingerprints
+    cached_fingerprints = pbt.mainchain_fingerprints
     _find_unique_fingerprints(pbt)
-    assert pbt.mc_fingerprints is cached_fingerprints
+    assert pbt.mainchain_fingerprints is cached_fingerprints
 
     # we should find that the pbt has been annotated
     # we should find that it has discovered two backbone types
@@ -190,7 +190,7 @@ def test_merge_fingerprints(default_database):  # noqa: C901
     # map to each other. Glycine rebuilds both alpha hydrogens, so neither
     # can supply or receive a copied alpha-hydrogen DOF during design.
 
-    assert hasattr(pbt, "mc_fingerprints")
+    assert hasattr(pbt, "mainchain_fingerprints")
 
     standard_mc_atoms = ["N", "H", "CA", "HA", "C", "O"]
     glycine_mc_atoms = ["N", "H", "CA", "C", "O"]
@@ -204,17 +204,19 @@ def test_merge_fingerprints(default_database):  # noqa: C901
             return glycine_mc_atoms
         return standard_mc_atoms
 
-    assert dun_sampler.sampler_name() in pbt.mc_fingerprints.sampler_mapping
-    dun_sampler_ind = pbt.mc_fingerprints.sampler_mapping[dun_sampler.sampler_name()]
+    assert dun_sampler.sampler_name() in pbt.mainchain_fingerprints.sampler_mapping
+    dun_sampler_ind = pbt.mainchain_fingerprints.sampler_mapping[
+        dun_sampler.sampler_name()
+    ]
 
-    assert fixed_sampler.sampler_name() in pbt.mc_fingerprints.sampler_mapping
-    fixed_sampler_ind = pbt.mc_fingerprints.sampler_mapping[
+    assert fixed_sampler.sampler_name() in pbt.mainchain_fingerprints.sampler_mapping
+    fixed_sampler_ind = pbt.mainchain_fingerprints.sampler_mapping[
         fixed_sampler.sampler_name()
     ]
 
     # fd what does the dimensionality of this mean?
     # fd seems like (n_samplers, n_mcs, pbt.n_types, max_n_mc_atoms)
-    assert pbt.mc_fingerprints.atom_mapping.shape == (
+    assert pbt.mainchain_fingerprints.atom_mapping.shape == (
         2,
         3,
         21,
@@ -222,7 +224,7 @@ def test_merge_fingerprints(default_database):  # noqa: C901
     )
 
     for i, rt_orig in enumerate(pbt.active_block_types):
-        orig_max_fp = pbt.mc_fingerprints.source_fingerprint[i]
+        orig_max_fp = pbt.mainchain_fingerprints.source_fingerprint[i]
         orig_mc_ats = which_atoms(rt_orig, rt_orig)
 
         for j, rt_new in enumerate(pbt.active_block_types):
@@ -235,8 +237,8 @@ def test_merge_fingerprints(default_database):  # noqa: C901
             # now the atom mapping:
             # print(rt_new.atom_to_idx)
             for k in range(6):
-                k_orig = pbt.mc_fingerprints.source_atom_mapping[i, k]
-                k_new = pbt.mc_fingerprints.atom_mapping[
+                k_orig = pbt.mainchain_fingerprints.source_atom_mapping[i, k]
+                k_new = pbt.mainchain_fingerprints.atom_mapping[
                     new_rt_sampler, orig_max_fp, j, k
                 ]
 

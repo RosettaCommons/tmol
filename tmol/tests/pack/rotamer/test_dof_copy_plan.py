@@ -69,7 +69,7 @@ def test_empty_selection_needs_no_pose_annotations(torch_device):
 
 def test_no_retained_regions_produce_an_empty_plan(torch_device):
     pbt = SimpleNamespace(
-        mc_fingerprints=SimpleNamespace(atom_mapping=torch.empty(0, 0, 1, 0))
+        mainchain_fingerprints=SimpleNamespace(atom_mapping=torch.empty(0, 0, 1, 0))
     )
     pose = SimpleNamespace(packed_block_types=pbt)
     row = torch.zeros(1, dtype=torch.int64, device=torch_device)

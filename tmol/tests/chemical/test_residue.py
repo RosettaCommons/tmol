@@ -98,7 +98,7 @@ def test_residue_type_set_get_default():
 def test_from_database_caching(default_database):
     """Standard residues are served from a cache, but as independent instances.
 
-    Residue types are annotated in place (samplers setattr mc_fingerprints /
+    Residue types are annotated in place (samplers setattr mainchain_fingerprints /
     rotamer_kinforest onto them), so each ResidueTypeSet must own distinct
     objects or those annotations would leak between sets. The expensive eagerly
     -built fields are still shared, so standard residues are never rebuilt.

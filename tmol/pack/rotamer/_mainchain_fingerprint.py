@@ -326,7 +326,7 @@ def _annotate_residue_type_with_sampler_fingerprints(
             labels[slot] = (name, index)
             aliases[id(sampler)] = slot
     restype._mc_fingerprint_annotations = records
-    restype.mc_fingerprints = fingerprints
+    restype.mainchain_fingerprints = fingerprints
     restype._mc_sampler_labels = labels
     restype._mc_sampler_aliases = aliases
 
@@ -348,7 +348,10 @@ def _find_unique_fingerprints(pbt: PackedBlockTypes):
         {identity: sampler_inds[slot] for identity, slot in aliases.items()}
     )
     rows = [
-        [getattr(rt, "mc_fingerprints", {}).get(sampler) for sampler in sampler_types]
+        [
+            getattr(rt, "mainchain_fingerprints", {}).get(sampler)
+            for sampler in sampler_types
+        ]
         for rt in pbt.active_block_types
     ]
     key = AnnotationKey.from_sources(
@@ -363,7 +366,7 @@ def _find_unique_fingerprints(pbt: PackedBlockTypes):
         # New instances with identical ownership reuse the large tensor plan.
         if cached.sampler_mapping != sampler_mapping:
             cached = attr.evolve(cached, sampler_mapping=sampler_mapping)
-        pbt.mc_fingerprints = cached
+        pbt.mainchain_fingerprints = cached
         return _store_annotation(pbt, "_mc_packed_annotation", key, cached)
 
     sources = []
@@ -411,5 +414,5 @@ def _find_unique_fingerprints(pbt: PackedBlockTypes):
         source_atom_mapping=to_device(source_indices),
         source_fingerprint=to_device(source_fp_indices),
     )
-    pbt.mc_fingerprints = fingerprints
+    pbt.mainchain_fingerprints = fingerprints
     return _store_annotation(pbt, "_mc_packed_annotation", key, fingerprints)
