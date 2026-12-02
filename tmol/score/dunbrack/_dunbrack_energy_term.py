@@ -228,7 +228,7 @@ class DunbrackEnergyTerm(EnergyTerm):
         return cached
 
     def pack_data_keyed_on_block_type(
-        self, active_block_types, field_getter, *, device, default_fill=-1
+        self, active_block_types, field_getter, *, default_fill=-1, device
     ):
         values = [field_getter(bt) for bt in active_block_types]
         arrays = [

@@ -136,10 +136,10 @@ def extended_pose_stack_from_sequences(
     seqs,  # str | Sequence[str]
     *,
     param_db=None,
-    device: Optional[torch.device] = None,
     termini: bool = True,
     context=None,
     return_context: bool = False,
+    device: Optional[torch.device] = None,
 ):
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.

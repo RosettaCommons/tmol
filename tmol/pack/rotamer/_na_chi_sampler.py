@@ -82,17 +82,17 @@ class NaChiRotamerSampler(ChiSampler):
         cls,
         param_db: ParameterDatabase,
         *,
-        device: torch.device,
         chi_sample_level: int = 0,
         sample_syn: bool = True,
+        device: torch.device,
     ) -> "NaChiRotamerSampler":
         """Create a nucleic-acid chi sampler on a concrete device.
 
         Args:
             param_db: Source scoring and chemical parameters.
-            device: Target device. Unindexed CUDA resolves to the current GPU.
             chi_sample_level: Number of standard-deviation expansion levels.
             sample_syn: Include eligible syn rotamers when true.
+            device: Target device. Unindexed CUDA resolves to the current GPU.
 
         Returns:
             A sampler whose parameters and device metadata agree.

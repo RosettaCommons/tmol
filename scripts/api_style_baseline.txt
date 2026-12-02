@@ -454,17 +454,9 @@ API002 tmol/pack/_packer_task.py::PackerPalette parameter 'noncanonical_design' 
 API002 tmol/pose/_constraint_set.py::ConstraintSet.concatenate parameter 'from_multiple_pose_stacks' is positional
 API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
 API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
-API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' after tensor option 'device'
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
 API003 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork primary input 'pose_stack' after 'score_function'
-API003 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'chi_sample_level' after tensor option 'device'
 API003 tmol/relax/_fast_relax.py::KinematicRelaxMinimizer operator 'fold_forest' after 'move_map'
-API003 tmol/score/__init__.py::beta2016_score_function parameter 'param_db' after tensor option 'device'
-API003 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'default_fill' after tensor option 'device'
 API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' doesn't default to None
