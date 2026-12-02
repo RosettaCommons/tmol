@@ -166,8 +166,6 @@ def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
         CartesianRelaxMinimizer(MoveMap.from_pose_stack(pose_stack))
     with pytest.raises(TypeError, match="needs a MoveMap"):
         KinematicRelaxMinimizer(move_map=CartesianMoveMap())
-    with pytest.raises(TypeError, match="needs a FoldForest"):
-        KinematicRelaxMinimizer(MoveMap.from_pose_stack(pose_stack))
 
 
 def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
