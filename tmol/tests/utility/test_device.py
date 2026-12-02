@@ -37,3 +37,43 @@ def test_resolve_device_maps_none_to_the_default_device() -> None:
         assert resolve_device(None) == torch.device("meta")
     finally:
         torch.set_default_device(previous)
+
+def test_check_same_device_accepts_matching_inputs() -> None:
+    from tmol.utility._device import _check_same_device
+
+    cpu = torch.device("cpu")
+    _check_same_device(("a", cpu), ("b", "cpu"), ("c", torch.zeros(1)), ("d", None))
+    _check_same_device(("only", cpu))
+    _check_same_device(("a", None), ("b", None))
+    _check_same_device(("a", torch.device("mps")), ("b", torch.device("mps", 0)))
+
+
+def test_check_same_device_matches_unindexed_cuda_to_current_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tmol.utility._device import _check_same_device
+
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+
+    _check_same_device(("a", torch.device("cuda")), ("b", torch.device("cuda", 0)))
+    with pytest.raises(ValueError, match="b is on device 'cuda:1' but a is on"):
+        _check_same_device(("a", torch.device("cuda")), ("b", torch.device("cuda", 1)))
+
+
+def test_check_same_device_names_both_arguments_and_devices() -> None:
+    from tmol.utility._device import _check_same_device
+
+    with pytest.raises(ValueError) as error:
+        _check_same_device(
+            ("pose_stack", torch.device("cpu")),
+            ("mask", None),
+            ("sfxn", torch.device("meta")),
+        )
+    message = str(error.value)
+    assert "sfxn is on device 'meta'" in message
+    assert "pose_stack is on device 'cpu'" in message
+
+    with pytest.raises(ValueError, match="mask is on device 'meta'"):
+        _check_same_device(
+            ("pose_stack", "cpu"), ("mask", torch.zeros(1, device="meta"))
+        )
