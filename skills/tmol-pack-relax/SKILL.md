@@ -68,7 +68,7 @@ torsion_relaxed = fast_relax(pose, sfxn, minimizer=KinematicRelaxMinimizer())
 
 The `minimizer` carries the mode and its settings:
 `CartesianRelaxMinimizer(cartesian_move_map)` or
-`KinematicRelaxMinimizer(move_map, fold_forest)`; each rejects the other's move
+`KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=move_map)`; each rejects the other's move
 map type. Without a move map the kinematic minimizer frees every torsion and
 jump; a `MoveMap` built with `from_pose_stack` frees nothing until enabled. The
 fold forest defaults to `FoldForest.reasonable_fold_forest`. On

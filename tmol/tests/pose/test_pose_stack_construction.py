@@ -26,7 +26,7 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
         atoms = torch.tensor([[[0, 0, 0], [0, 1, 0]]], dtype=torch.int32)
         params = torch.tensor([[1.5, 0.1]], dtype=torch.float32)
         pose.constraint_set = ConstraintSet.create_empty(
-            pose.device, 1
+            n_poses=1, device=pose.device
         ).add_constraints(
             ConstraintEnergyTerm.harmonic, atoms.to(pose.device), params.to(pose.device)
         )

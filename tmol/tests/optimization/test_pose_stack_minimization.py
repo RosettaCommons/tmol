@@ -156,7 +156,9 @@ def test_kin_network_segment_ids(
         kin_module = PoseStackKinematicsModule(
             pose_stack, FoldForest.reasonable_fold_forest(pose_stack)
         )
-        return KinForestSfxnNetwork(sfxn, pose_stack, kin_module)
+        return KinForestSfxnNetwork(
+            pose_stack=pose_stack, score_function=sfxn, kin_module=kin_module
+        )
 
     network = network_for(stack_of_distinct_poses)
     segment_ids = network.segment_ids
