@@ -219,11 +219,6 @@ class KinematicRelaxMinimizer:
         *,
         cuda_graph: bool | None = None,
     ):
-        if fold_forest is not None and not isinstance(fold_forest, FoldForest):
-            raise TypeError(
-                f"KinematicRelaxMinimizer needs a FoldForest for fold_forest, got "
-                f"{type(fold_forest).__name__}; pass move_map by keyword"
-            )
         if move_map is not None and not isinstance(move_map, MoveMap):
             raise TypeError(
                 f"KinematicRelaxMinimizer needs a MoveMap, got "
