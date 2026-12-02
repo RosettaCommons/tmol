@@ -19,7 +19,7 @@ def test_cpu_aggregate_rotamer_scores_match_serial(ubq_pdb, default_database):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_end=n,
             no_optH=True,
             missing_density_distance_threshold=0.0,

@@ -61,7 +61,10 @@ def test_canonical_protein_scores_no_gen_torsions(
     from tmol import ScoreType
 
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = ScoreFunction(default_database, torch_device)
     sfxn.set_weight(ScoreType.gen_torsions, 1.0)

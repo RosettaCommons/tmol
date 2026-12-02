@@ -124,7 +124,7 @@ write_params_from_mol2(
     "ligand.mol2", "ligand.tmol", res_name="L_1", mode="auto"
 )
 pose_stack, context = pose_stack_from_file(
-    "complex.pdb", device,
+    "complex.pdb", device=device,
     ligand_params_files=["ligand.tmol"],
     return_context=True,
 )

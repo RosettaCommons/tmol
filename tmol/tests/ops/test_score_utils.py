@@ -193,7 +193,7 @@ def test_interacting_coord_mask_matches_per_pose_reference(
     pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )

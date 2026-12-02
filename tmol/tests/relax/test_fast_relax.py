@@ -144,7 +144,10 @@ def test_fast_relax_defaults_to_cartesian(
 ):
     """Without a minimizer, fast_relax minimizes every atom coordinate."""
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     chosen = []
 
@@ -160,7 +163,10 @@ def test_fast_relax_defaults_to_cartesian(
 
 def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     with pytest.raises(TypeError, match="needs a CartesianMoveMap"):
         CartesianRelaxMinimizer(MoveMap.from_pose_stack(pose_stack))
@@ -171,7 +177,10 @@ def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
 def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
     """Without a move map, every mainchain/sidechain torsion and jump moves."""
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     minimizer = KinematicRelaxMinimizer()
     seen = []
@@ -189,7 +198,10 @@ def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
 def test_relax_minimizer_graph_mode(ubq_pdb, torch_device):
     """None replays CUDA graphs on CUDA poses and runs CPU poses eagerly."""
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     assert _graph_mode(None, pose_stack) == (torch_device.type == "cuda")
     assert _graph_mode(True, pose_stack)
@@ -203,7 +215,7 @@ def test_fast_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -254,7 +266,7 @@ def test_kin_fast_relax_ubq(
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -317,7 +329,7 @@ def test_cart_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -370,7 +382,7 @@ def test_fast_relax_releases_minimizer_state_between_packing_stages(
     """Preserve pack/min results while releasing prior minimization storage."""
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=8,
         no_optH=True,
@@ -540,7 +552,7 @@ def test_fast_relax_pertuz(
 
     p = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         res_not_connected=res_not_connected,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -623,7 +635,7 @@ def test_fast_relax_for_different_shapes(
 
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=10,
         residue_end=50,
         res_not_connected=res_not_connected,
@@ -631,7 +643,10 @@ def test_fast_relax_for_different_shapes(
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
 
     res_not_connected3 = torch.zeros(
@@ -642,7 +657,7 @@ def test_fast_relax_for_different_shapes(
 
     p3 = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )  # lets pretend residues 100 and 101 are connected.

@@ -30,7 +30,7 @@ def own_chi_pose(ubq_pdb, device, expanded=False, n_poses=1, gapped=False):
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_start=0,
             residue_end=12,
             no_optH=True,

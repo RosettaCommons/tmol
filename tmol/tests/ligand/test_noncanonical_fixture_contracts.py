@@ -127,7 +127,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
     cif = data_path(*fixture.split("/"))
     prepared, context = pose_stack_from_file(
         cif,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         no_optH=True,
@@ -156,7 +156,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
 
     reloaded = pose_stack_from_file(
         pdb_path,
-        torch_device,
+        device=torch_device,
         param_db=context.parameter_database,
         no_optH=True,
     )

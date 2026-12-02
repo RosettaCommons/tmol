@@ -423,7 +423,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
         cif.write(path)
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         assembly_id=assembly_id,
         prepare_ligands=True,
         ligand_seed=20260909,
@@ -821,7 +821,7 @@ def test_schiff_base_reports_missing_covalent_partner_backbone():
     ):
         pose_stack_from_file(
             DATA / "schiff_base_double_bond.cif",
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=20260909,
             no_optH=True,
@@ -916,7 +916,7 @@ def test_entirely_unresolved_ligand_keeps_its_chemical_identity():
     with pytest.raises(RuntimeError, match="UNL|missing"):
         pose_stack_from_file(
             DATA / "unresolved_unl.cif",
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=20260909,
             no_optH=True,
@@ -932,7 +932,7 @@ def test_backbone_only_and_crosslinked_modified_peptides_build_and_score(
     path = DATA / filename
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         no_optH=True,

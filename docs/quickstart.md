@@ -19,7 +19,7 @@ import torch
 from tmol import file_from_pose_stack, pose_stack_from_file, beta2016_score_function
 
 device = torch.device("cpu")
-pose = pose_stack_from_file("1ubq.pdb", device)
+pose = pose_stack_from_file("1ubq.pdb", device=device)
 sfxn = beta2016_score_function(device)
 scorer = sfxn.render_whole_pose_scoring_module(pose)
 ```

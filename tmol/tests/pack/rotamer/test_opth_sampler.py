@@ -76,7 +76,7 @@ def test_optH_rotamer_sampler_flipNHQ(ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -163,7 +163,7 @@ def test_optH_rotamer_sampler_no_flipNHQ(ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,

@@ -81,7 +81,7 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
     private = replace_libraries(default_database, {source.table_name: shifted})
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=12,
         no_optH=True,

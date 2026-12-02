@@ -15,7 +15,7 @@ from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 def _term_and_pose(pdb, torch_device):
     ps = pose_stack_from_file(
-        pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        pdb, device=torch_device, no_optH=True, missing_density_distance_threshold=0.0
     )
     term = NaTorsionEnergyTerm(ParameterDatabase.get_default(), torch_device)
     for bt in ps.packed_block_types.active_block_types:
@@ -268,7 +268,7 @@ def test_native_cuda_pose_scoring_is_graph_capture_safe(
 
     ps1 = pose_stack_from_file(
         request.getfixturevalue(fixture),
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -324,7 +324,7 @@ def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, torch_device)
 
     ps = pose_stack_from_file(
         protein_dna_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )

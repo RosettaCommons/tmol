@@ -239,7 +239,7 @@ def test_pack_rotamers(
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -285,7 +285,7 @@ def test_raw_rotamer_entries_match_coalesced_interaction_graph(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=20,
         no_optH=True,
@@ -338,7 +338,7 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=20,
         no_optH=True,
@@ -381,7 +381,7 @@ def test_seeded_packing_is_reproducible(
     # Seeded packs agree whatever the C rand() state and the global torch state.
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=40,
         no_optH=True,
@@ -433,7 +433,7 @@ def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -494,7 +494,7 @@ def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -563,7 +563,7 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -753,14 +753,14 @@ def test_bonded_packing_topology_without_scores(
 ):
     short = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     long = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -817,7 +817,7 @@ def test_packing_pages_shared_lk_ball_dispatch(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -926,7 +926,7 @@ def test_pack_rotamers_optH(default_database, ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1012,7 +1012,7 @@ def test_pack_rotamers_w_cst(
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1109,7 +1109,7 @@ def test_pack_rotamers_w_empty_interaction_graph(
     n_poses = 4
     p = pose_stack_from_file(
         disulfide_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1154,7 +1154,7 @@ def test_pack_rotamers_w_dslf(
     n_poses = 4
     p = pose_stack_from_file(
         disulfide_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1199,7 +1199,7 @@ def test_pack_rotamers2(default_database, ubq_pdb, dun_sampler, torch_device):
     n_poses = 10
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1222,7 +1222,7 @@ def test_pack_rotamers_irregular_sized_poses(
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
             no_optH=True,

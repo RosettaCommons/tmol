@@ -474,7 +474,9 @@ def _jagged_stack_with_every_constraint_type(ubq_pdb, torch_device):
     from tmol import PoseStackBuilder
 
     poses = [
-        pose_stack_from_file(ubq_pdb, torch_device, residue_start=0, residue_end=n)
+        pose_stack_from_file(
+            ubq_pdb, device=torch_device, residue_start=0, residue_end=n
+        )
         for n in (12, 20, 16)
     ]
     stack = PoseStackBuilder.from_poses(poses, torch_device)

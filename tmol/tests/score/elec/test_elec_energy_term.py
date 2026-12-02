@@ -44,7 +44,7 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     r2_not_cterm[0, 2, 1] = True
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=3,
         res_not_connected=r2_not_cterm,
         no_optH=True,

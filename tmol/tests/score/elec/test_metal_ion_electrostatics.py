@@ -19,7 +19,7 @@ def ion_pose(residue_names, device):
     ]
     return pose_stack_from_file(
         "\n".join(lines + ["END"]) + "\n",
-        device,
+        device=device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )

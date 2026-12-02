@@ -15,7 +15,7 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
     inputs = [
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_end=n_res,
             no_optH=True,
             missing_density_distance_threshold=0.0,
@@ -60,14 +60,14 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
 def test_concatenate_pose_stacks_ctor(ubq_pdb, default_database, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=40,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=60,
         no_optH=True,
         missing_density_distance_threshold=0.0,

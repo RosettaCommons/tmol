@@ -106,7 +106,7 @@ def test_annotate_restypes(
 def test_build_rotamers_smoke(default_database, ubq_pdb, torch_device, dun_sampler):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=11,
         no_optH=True,
@@ -114,7 +114,7 @@ def test_build_rotamers_smoke(default_database, ubq_pdb, torch_device, dun_sampl
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -325,7 +325,7 @@ def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler)
 
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -387,7 +387,7 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=4,
         no_optH=True,
@@ -775,7 +775,7 @@ def test_measure_original_dofs(default_database, ubq_pdb, torch_device, dun_samp
 
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=25,
         no_optH=True,
@@ -858,7 +858,7 @@ def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sam
 
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=11,
         no_optH=True,
@@ -866,7 +866,7 @@ def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sam
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1100,7 +1100,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
 ):
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=6,
         no_optH=True,
@@ -1180,7 +1180,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
 def test_write_rotamers_pdb(default_database, ubq_pdb, torch_device, dun_sampler):
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=75,
         no_optH=True,
@@ -1215,7 +1215,7 @@ def test_build_some_rotamers(default_database, ubq_pdb, torch_device, dun_sample
 
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=75,
         no_optH=True,
@@ -1266,7 +1266,7 @@ def test_build_lots_of_rotamers(default_database, ubq_pdb, torch_device, dun_sam
     n_poses = 2
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1415,7 +1415,7 @@ def test_create_dofs_for_many_rotamers(
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1566,7 +1566,7 @@ def test_new_rotamer_building_logic1(
     n_poses = 6
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1707,7 +1707,7 @@ def test_new_rotamer_building_logic2(
     n_poses = 6
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1735,7 +1735,7 @@ def test_new_rotamer_building_logic3(
     n_poses = 6
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,

@@ -64,7 +64,7 @@ def test_native_boundary_saved_input_version(ubq_pdb, torch_device):
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,

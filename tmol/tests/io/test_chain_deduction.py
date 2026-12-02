@@ -13,7 +13,7 @@ from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 def test_deduce_chains_for_monomer(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -27,14 +27,14 @@ def test_deduce_chains_for_monomer(ubq_pdb, torch_device):
 def test_deduce_chains_two_monomers(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -51,14 +51,14 @@ def test_deduce_chains_two_monomers(ubq_pdb, torch_device):
 def test_deduce_chains_four_monomers(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         no_optH=True,
         missing_density_distance_threshold=0.0,

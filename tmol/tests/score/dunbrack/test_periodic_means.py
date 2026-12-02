@@ -19,7 +19,7 @@ def test_mean_full_turns_preserve_energies_and_gradients(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=12,
         no_optH=True,

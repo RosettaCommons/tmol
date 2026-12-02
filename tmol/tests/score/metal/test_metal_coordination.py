@@ -544,7 +544,10 @@ def test_block_pair_sums_to_whole_pose(built, default_database, torch_device):
 
 def test_pose_without_metals_is_zero(ubq_pdb, default_database, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     term = MetalCoordinationEnergyTerm(default_database, torch_device)
     render(term, pose_stack)

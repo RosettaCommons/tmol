@@ -18,7 +18,7 @@ from tmol import pose_stack_from_file, beta2016_score_function
 device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose_stack, context = pose_stack_from_file(
     "complex.cif",
-    device,
+    device=device,
     prepare_ligands=True,
     return_context=True,
 )

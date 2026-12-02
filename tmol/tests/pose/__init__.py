@@ -14,7 +14,7 @@ from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 def ubq_40_60_pose_stack(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=40,
         no_optH=True,
@@ -22,7 +22,7 @@ def ubq_40_60_pose_stack(ubq_pdb, torch_device):
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=60,
         no_optH=True,
@@ -77,7 +77,7 @@ def distinct_pose_stacks(systems_bysize, torch_device):
     return [
         pose_stack_from_file(
             systems_bysize[nres],
-            torch_device,
+            device=torch_device,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )

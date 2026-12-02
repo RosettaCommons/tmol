@@ -73,7 +73,7 @@ def main():
     source = ROOT / "tmol/tests/data/pdb/1ubq.pdb"
     pose = pose_stack_from_file(
         source,
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )

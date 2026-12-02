@@ -114,7 +114,7 @@ def test_constraint_set_add_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -156,7 +156,7 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -221,7 +221,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -235,7 +235,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -303,7 +303,7 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
             no_optH=True,

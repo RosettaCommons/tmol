@@ -98,7 +98,7 @@ def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
     path = tmp_path / "hydrogen-roundtrip.cif"
     cif.write(path)
     parsed = atom_array_from_file(path)
-    after = pose_stack_from_file(path, torch_device, no_optH=True)
+    after = pose_stack_from_file(path, device=torch_device, no_optH=True)
     after_array = atom_array_from_pose_stack(after)
 
     numpy.testing.assert_array_equal(parsed.atom_name, before_array.atom_name)
@@ -139,7 +139,7 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
     set_structure(cif, before_array)
     path = tmp_path / "histidine-roundtrip.cif"
     cif.write(path)
-    after = pose_stack_from_file(path, torch_device, no_optH=True)
+    after = pose_stack_from_file(path, device=torch_device, no_optH=True)
     after_array = atom_array_from_pose_stack(after)
     assert "HD1" in after_array.atom_name
     assert "HE2" not in after_array.atom_name

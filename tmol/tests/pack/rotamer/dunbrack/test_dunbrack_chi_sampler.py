@@ -910,7 +910,7 @@ def test_chi_sampler_smoke(ubq_pdb, default_database):
     torch_device = torch.device("cpu")
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=5,
         no_optH=True,
@@ -918,7 +918,7 @@ def test_chi_sampler_smoke(ubq_pdb, default_database):
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=7,
         no_optH=True,
@@ -943,7 +943,7 @@ def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_dev
     n_poses = 10
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,

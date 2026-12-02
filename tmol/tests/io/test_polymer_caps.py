@@ -11,7 +11,7 @@ from tmol.tests.data import data_path
 def test_capped_peptide_builds_bonds_scores_and_gradients(cap, torch_device):
     pose, context = pose_stack_from_file(
         data_path("ncaa_fixtures") / f"capped_peptide_ace_{cap}.cif",
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         no_optH=True,

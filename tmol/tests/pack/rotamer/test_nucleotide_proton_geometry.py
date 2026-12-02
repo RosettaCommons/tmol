@@ -27,7 +27,7 @@ from tmol.tests.data import data_path
 def test_proton_rotamers_and_packing_preserve_heavy_atoms(fixture, torch_device):
     pose, context = pose_stack_from_file(
         data_path("ncaa_fixtures") / f"{fixture}.cif",
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20250828,
         no_optH=True,

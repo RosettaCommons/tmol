@@ -28,13 +28,13 @@ def make_scorer(term_class, ubq_pdb, disulfide_pdb, database, device):
         [
             pose_stack_from_file(
                 disulfide_pdb,
-                device,
+                device=device,
                 no_optH=True,
                 missing_density_distance_threshold=0.0,
             ),
             pose_stack_from_file(
                 ubq_pdb,
-                device,
+                device=device,
                 residue_end=15,
                 no_optH=True,
                 missing_density_distance_threshold=0.0,

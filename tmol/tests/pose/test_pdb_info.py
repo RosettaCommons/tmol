@@ -9,7 +9,7 @@ def test_pdb_info_split(ubq_pdb, torch_device):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
             no_optH=True,

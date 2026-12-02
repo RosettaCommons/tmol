@@ -81,7 +81,7 @@ def test_shared_types_preserve_each_rendered_scorer(
             [
                 pose_stack_from_file(
                     ubq_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=end,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,
@@ -124,7 +124,7 @@ def test_packed_setup_refreshes_shared_block_annotations(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,
@@ -147,7 +147,7 @@ def test_scoring_setup_does_not_read_per_residue_device_scalars(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,
@@ -172,7 +172,7 @@ def test_rendered_scorer_survives_parameter_owner_expiry(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,

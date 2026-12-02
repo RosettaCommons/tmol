@@ -472,7 +472,6 @@ API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parame
 API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co' after tensor option 'torch_device'
 API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'torch_device'
 API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' after tensor option 'device'
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
 API003 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork primary input 'pose_stack' after 'score_function'
 API003 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'chi_sample_level' after tensor option 'device'
@@ -492,7 +491,6 @@ API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter
 API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' is positional
 API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
-API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
 API004 tmol/kinematics/_move_map.py::MoveMap parameter 'device' is positional
 API004 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' doesn't default to None

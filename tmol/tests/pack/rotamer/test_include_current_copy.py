@@ -126,14 +126,14 @@ def test_current_conformers_reconstruct_ragged_pose_coordinates(
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_end=3,
                 no_optH=True,
                 missing_density_distance_threshold=0.0,
             ),
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_end=5,
                 no_optH=True,
                 missing_density_distance_threshold=0.0,

@@ -46,7 +46,7 @@ def _host_and_offloaded(render):
 
 @pytest.fixture
 def ubq_stack(ubq_pdb):
-    one = pose_stack_from_file(ubq_pdb, CPU)
+    one = pose_stack_from_file(ubq_pdb, device=CPU)
     return PoseStackBuilder.from_poses([one] * 3, CPU)
 
 
@@ -108,7 +108,7 @@ def test_float64_coordinates_score_entirely_on_host(
 def test_rotamer_pair_energies_match_host(
     offload, default_database, ubq_pdb, dun_sampler
 ):
-    one = pose_stack_from_file(ubq_pdb, CPU, residue_start=0, residue_end=12)
+    one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
     stack = PoseStackBuilder.from_poses([one, one], CPU)
     task = PackerTask(stack, PackerPalette())
     task.restrict_to_repacking()
@@ -163,7 +163,7 @@ def test_packer_energy_tables_match_host(
     # prefix straight into the interaction-graph builder.
     from tmol.pack._pack_rotamers import _calculate_packer_energies
 
-    one = pose_stack_from_file(ubq_pdb, CPU, residue_start=0, residue_end=12)
+    one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
     stack = PoseStackBuilder.from_poses([one, one], CPU)
     task = PackerTask(stack, PackerPalette())
     task.restrict_to_repacking()

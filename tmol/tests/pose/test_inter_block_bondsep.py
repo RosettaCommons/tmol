@@ -85,14 +85,14 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
             [
                 pose_stack_from_file(
                     ubq_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=9,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,
                 ),
                 pose_stack_from_file(
                     pertuzumab_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=100,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,

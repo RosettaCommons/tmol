@@ -43,7 +43,7 @@ def _separate_unweighted_scores(scorer, coords):
 def test_pose_score_smoke(ubq_pdb, default_database, torch_device):
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -64,7 +64,10 @@ def test_pose_score_smoke(ubq_pdb, default_database, torch_device):
 
 def test_shared_block_neighbors_preserve_scores_and_gradients(ubq_pdb, torch_device):
     pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = beta2016_score_function(torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose)
@@ -96,11 +99,14 @@ def test_fused_compact_specialization_preserves_subsets(
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     single = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     short = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -164,14 +170,14 @@ def test_cpu_compact_neighbors_preserve_pose_accumulation_order(
     device = torch.device("cpu")
     short = pose_stack_from_file(
         ubq_pdb,
-        device,
+        device=device,
         residue_end=3,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     longer = pose_stack_from_file(
         ubq_pdb,
-        device,
+        device=device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -215,11 +221,14 @@ def test_lk_ball_compact_specialization_preserves_subsets(ubq_pdb, torch_device,
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     single_pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     short_pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -257,7 +266,7 @@ def test_shared_block_neighbors_follow_active_terms(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -292,7 +301,7 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -394,7 +403,7 @@ def test_fused_ljlk_elec_weighted_gradient_finite_difference(
         pytest.skip("CPU double-precision finite-difference check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=2,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -426,7 +435,7 @@ def test_fused_ljlk_elec_backward_respects_lane_and_pose_weights(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -469,7 +478,7 @@ def test_cpu_fused_shard_planner_preserves_fallbacks(
         pytest.skip("CPU execution-planner check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -532,7 +541,7 @@ def test_cpu_sharding_covers_every_pair_list_term(
         pytest.skip("CPU execution-planner check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -679,7 +688,7 @@ def test_large_cpu_spatial_neighbor_build_is_deterministic(
         pytest.skip("CPU compact-list determinism check")
     pose = pose_stack_from_file(
         systems_bysize[300],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -722,7 +731,7 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -763,7 +772,7 @@ def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
     with torch.cuda.device(torch_device):
         one = pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=4,
             no_optH=True,
             missing_density_distance_threshold=0.0,
@@ -872,7 +881,7 @@ def test_packed_block_setup_is_reused_and_cross_score_function_safe(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -915,7 +924,7 @@ def test_packed_block_setup_reuses_annotations_for_identical_types(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -961,7 +970,7 @@ def test_packed_block_annotation_reuse_survives_option_changes(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -999,7 +1008,7 @@ def test_replacing_options_restores_default_scores(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1161,7 +1170,7 @@ def test_cpu_parallel_whole_pose_gradient_matches_serial_order(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1520,7 +1529,7 @@ def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
 
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1611,7 +1620,7 @@ def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(
 
     pose = pose_stack_from_file(
         systems_bysize[600],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1660,21 +1669,21 @@ def test_block_pair_scoring_matches_whole_pose(ubq_pdb, default_database, torch_
     # test multiple poses to ensure score is being attributed the same
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     pose_stack2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=20,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     pose_stack3 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=30,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1719,7 +1728,7 @@ def test_large_cuda_compact_scores_match_block_pair_reference(
 
     single_pose = pose_stack_from_file(
         systems_bysize[300],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1769,7 +1778,7 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
 ):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1801,7 +1810,7 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
 def test_score_interactions_validates_block_pairs(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=2,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1827,7 +1836,7 @@ def test_block_pair_gradients_respect_sparse_upstream_weights(
 ):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -2057,7 +2066,10 @@ def _assert_matches_gold(score_map, gold_map, score_types, rtol, atol):
 @pytest.mark.parametrize("weights", ["beta2016", "beta_soft"])
 def test_hydroxyl_torsion_weight(ubq_pdb, default_database, torch_device, weights):
     pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     weights_path = os.path.join(
         os.path.dirname(__file__),
@@ -2085,7 +2097,10 @@ def test_hydroxyl_torsion_weight(ubq_pdb, default_database, torch_device, weight
 
 def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_device):
     ps = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
 
     _weights_path = os.path.join(
@@ -2149,7 +2164,7 @@ def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_de
 def test_score_function_all_score_types(ubq_pdb):
     device = torch.device("cpu")
     ps = pose_stack_from_file(
-        ubq_pdb, device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb, device=device, no_optH=True, missing_density_distance_threshold=0.0
     )
     sfxn = beta2016_score_function(device)
 
@@ -2201,7 +2216,10 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
     """Golden values for a protein-DNA complex."""
     device = torch.device("cpu")
     ps = pose_stack_from_file(
-        protein_dna_pdb, device, no_optH=True, missing_density_distance_threshold=0.0
+        protein_dna_pdb,
+        device=device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = beta2016_score_function(device)
 
@@ -2456,7 +2474,7 @@ def test_whole_pose_gradient_accumulation(ubq_pdb, torch_device, layout):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=n,
             no_optH=True,
             missing_density_distance_threshold=0.0,
@@ -2507,7 +2525,7 @@ def test_whole_pose_accumulation_preserves_term_hooks(
     monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
