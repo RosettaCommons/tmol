@@ -17,7 +17,7 @@ class GenBondedTermCreator(TermCreator):
         import tmol.score.genbonded._genbonded_energy_term
 
         return tmol.score.genbonded._genbonded_energy_term.GenBondedEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

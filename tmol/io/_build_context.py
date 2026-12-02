@@ -46,7 +46,7 @@ class PoseBuildContext:
         from tmol.score import beta2016_score_function
 
         return beta2016_score_function(
-            self.packed_block_types.device,
+            device=self.packed_block_types.device,
             param_db=self.parameter_database,
         )
 
@@ -57,7 +57,7 @@ class PoseBuildContext:
         from tmol.score import beta2016_score_function
 
         score_function = beta2016_score_function(
-            self.packed_block_types.device,
+            device=self.packed_block_types.device,
             param_db=self.parameter_database,
         )
         # OptH changes proton chis and terminal NHQ groups. These terms depend
@@ -82,7 +82,7 @@ class PoseBuildContext:
 
         return create_dunbrack_sampler_from_database(
             self.parameter_database,
-            self.packed_block_types.device,
+            device=self.packed_block_types.device,
         )
 
     @cached_property
@@ -92,5 +92,5 @@ class PoseBuildContext:
 
         return NaChiRotamerSampler.from_database(
             self.parameter_database,
-            self.packed_block_types.device,
+            device=self.packed_block_types.device,
         )

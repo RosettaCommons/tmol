@@ -83,7 +83,9 @@ def constrain_closest_interchain_ca_pair(
         cnstr_params[pose_ind, 1] = std_dev
 
     if constraint_set is None:
-        constraint_set = ConstraintSet.create_empty(device, pose_stack.n_poses)
+        constraint_set = ConstraintSet.create_empty(
+            device=device, n_poses=pose_stack.n_poses
+        )
     constraint_set = constraint_set.add_constraints(
         ConstraintEnergyTerm.harmonic, cnstr_atoms, cnstr_params
     )
@@ -130,7 +132,7 @@ def constrain_all_ca(pose_stack: PoseStack) -> PoseStack:
     cnstr_params[:, 4] = 0.5  # Set standard deviation to 0.5A to match R3 FastRelax
     if constraint_set is None:
         constraint_set = ConstraintSet.create_empty(
-            pose_stack.device, pose_stack.n_poses
+            device=pose_stack.device, n_poses=pose_stack.n_poses
         )
     constraint_set = constraint_set.add_constraints(
         ConstraintEnergyTerm.harmonic_coordinate, cnstr_atoms, cnstr_params
@@ -270,7 +272,7 @@ def create_mainchain_coordinate_constraints(pose_stack: PoseStack) -> PoseStack:
 
     if constraint_set is None:
         constraint_set = ConstraintSet.create_empty(
-            pose_stack.device, pose_stack.n_poses
+            device=pose_stack.device, n_poses=pose_stack.n_poses
         )
     constraint_set = constraint_set.add_constraints(
         ConstraintEnergyTerm.harmonic_coordinate, cnstr_atoms, cnstr_params

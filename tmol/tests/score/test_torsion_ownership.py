@@ -157,9 +157,12 @@ def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, torch_de
     from tmol import ScoreType
 
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     for score_type in (ScoreType.cart_impropers, ScoreType.omega):
         sfxn.set_weight(score_type, 1.0)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)

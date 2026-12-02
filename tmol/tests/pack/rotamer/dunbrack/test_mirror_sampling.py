@@ -25,7 +25,7 @@ def build_mirror_rotamers(database, device, side, expanded=False):
     for sampler in (
         IncludeCurrentSampler(),
         FixedAAChiSampler(),
-        create_dunbrack_sampler_from_database(database, device),
+        create_dunbrack_sampler_from_database(database, device=device),
     ):
         task.add_conformer_sampler(sampler)
     if expanded:
@@ -99,7 +99,9 @@ def test_shared_missing_backbone_resolves_each_library_orientation(
         _table_indices,
     )
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     left_table, right_table = _table_indices(
         sampler.dun_param_resolver, ("ARG", "DARG"), torch_device
     )

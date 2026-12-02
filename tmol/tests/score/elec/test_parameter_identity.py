@@ -35,7 +35,7 @@ def isolated_charge_database(database, first_charge, residue="ALA", atom="CB"):
 
 
 def setup_term(pose, database):
-    term = ElecEnergyTerm(database, pose.device)
+    term = ElecEnergyTerm(database, device=pose.device)
     for bt in pose.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(pose.packed_block_types)
@@ -359,7 +359,7 @@ def test_terminal_conjugate_charge_bundle_energy_gradient(tmp_path, torch_device
     path = tmp_path / "terminal-conjugate.tmol"
     prepared, _ = prepare_ligands(array, seed=20250828, params_output=str(path))
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=prepared, no_optH=True
+        array, torch_device=torch_device, param_db=prepared, no_optH=True
     )
     types = [
         pose.packed_block_types.active_block_types[t]

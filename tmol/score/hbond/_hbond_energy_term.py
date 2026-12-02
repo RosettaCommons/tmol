@@ -17,7 +17,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(HBondEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.tile_size = HBondEnergyTerm.tile_size
         self.hb_param_db = CompactedHBondDatabase.from_database(

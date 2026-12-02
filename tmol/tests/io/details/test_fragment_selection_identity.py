@@ -96,7 +96,7 @@ def test_all_fragment_states_remain_selection_candidates(fragment_case, reverse)
     if reverse:
         types.reverse()
     pbt = PackedBlockTypes.from_restype_list(
-        source.chem_db, source.restype_set, types, source.device
+        source.chem_db, source.restype_set, types, device=source.device
     )
     selection._annotate_packed_block_types_w_canonical_res_order(co, pbt)
     annotation = pbt.canonical_ordering_annotation

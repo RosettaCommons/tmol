@@ -37,7 +37,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
 
     device: torch.device
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(NaTorsionEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.params = NaTorsionParams.from_database(param_db.scoring.na_torsion, device)
         self.element_for_atom_type = {

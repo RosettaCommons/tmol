@@ -64,14 +64,14 @@ def test_native_boundary_saved_input_version(ubq_pdb, torch_device):
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    scorer = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )
+    scorer = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
     coords = pose.coords.clone().requires_grad_(True)
     scores = scorer(coords.view_as(coords))
     with torch.no_grad():

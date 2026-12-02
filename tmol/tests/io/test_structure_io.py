@@ -80,7 +80,7 @@ def test_only_pdb_and_cif_are_written(ubq_pdb, tmp_path):
 def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
     device = torch.device("cpu")
     for pdb in (ubq_pdb, pertuzumab_pdb):
-        ps = pose_stack_from_file(pdb, device, no_optH=True)
+        ps = pose_stack_from_file(pdb, device=device, no_optH=True)
         path = file_from_pose_stack(ps, tmp_path / f"out.{fmt}")
         text = file_from_pose_stack(ps, format=fmt)
         # the text route writes the same structure (the header carries a timestamp)
@@ -88,7 +88,7 @@ def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
         from_path = atom_array_from_file(path)
         numpy.testing.assert_array_equal(from_text.atom_name, from_path.atom_name)
         numpy.testing.assert_array_equal(from_text.coord, from_path.coord)
-        ps2 = pose_stack_from_file(path, device, no_optH=True)
+        ps2 = pose_stack_from_file(path, device=device, no_optH=True)
 
         torch.testing.assert_close(
             ps.inter_residue_connections, ps2.inter_residue_connections
@@ -105,7 +105,7 @@ def test_ligand_hydrogens_mode_is_validated():
     with pytest.raises(ValueError, match="ligand_hydrogens must be one of"):
         pose_stack_from_atom_array(
             atom_array_from_file(MOL2),
-            torch.device("cpu"),
+            torch_device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_hydrogens="trust",
         )
@@ -127,7 +127,7 @@ def test_input_ligand_hydrogens_are_kept_only_on_their_parents():
         return _ligand_hydrogens(
             *pose_stack_from_atom_array(
                 array,
-                device,
+                torch_device=device,
                 prepare_ligands=True,
                 ligand_hydrogens=mode,
                 return_context=True,

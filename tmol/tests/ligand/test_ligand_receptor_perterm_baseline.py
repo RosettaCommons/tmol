@@ -402,7 +402,7 @@ def _weighted_perterm_from_fixtures(
 
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif(target),
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
         no_optH=True,
@@ -411,7 +411,9 @@ def _weighted_perterm_from_fixtures(
     )
     pose_stack.coords = pose_stack.coords.to(dtype=dtype)
     ligand_mask = _ligand_block_mask(pose_stack, torch_device)
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
 
     interface = calculate_block_pair_ddg(
         pose_stack,

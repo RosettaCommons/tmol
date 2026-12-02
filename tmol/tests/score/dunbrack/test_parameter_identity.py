@@ -18,7 +18,7 @@ def fresh_pose(pose):
             if name.startswith(("dunbrack_", "_dunbrack_")):
                 delattr(bt, name)
     pbt = PackedBlockTypes.from_restype_list(
-        old.chem_db, old.restype_set, blocks, pose.device
+        old.chem_db, old.restype_set, blocks, device=pose.device
     )
     return attr.evolve(pose, packed_block_types=pbt)
 
@@ -81,7 +81,7 @@ def test_shared_types_preserve_each_rendered_scorer(
             [
                 pose_stack_from_file(
                     ubq_pdb,
-                    torch_device,
+                    device=torch_device,
                     residue_end=end,
                     no_optH=True,
                     missing_density_distance_threshold=0.0,
@@ -97,12 +97,14 @@ def test_shared_types_preserve_each_rendered_scorer(
     expected = []
     for database in databases:
         fresh = fresh_pose(pose)
-        term = DunbrackEnergyTerm(database, torch_device)
+        term = DunbrackEnergyTerm(database, device=torch_device)
         setup(term, fresh)
         expected.append(evaluate(render(term, fresh, block_pairs), fresh))
     assert not torch.allclose(expected[0][0], expected[1][0])
     assert not torch.allclose(expected[0][1], expected[1][1])
-    terms = [DunbrackEnergyTerm(database, torch_device) for database in databases]
+    terms = [
+        DunbrackEnergyTerm(database, device=torch_device) for database in databases
+    ]
     modules = []
     for index in (0, 1, 0, 1):
         setup(terms[index], pose)
@@ -124,16 +126,16 @@ def test_packed_setup_refreshes_shared_block_annotations(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )
     )
-    first = DunbrackEnergyTerm(default_database, torch_device)
+    first = DunbrackEnergyTerm(default_database, device=torch_device)
     setup(first, pose)
     second = DunbrackEnergyTerm(
-        changed_database(default_database, "remove"), torch_device
+        changed_database(default_database, "remove"), device=torch_device
     )
     second.setup_packed_block_types(pose.packed_block_types)
     for bt in pose.packed_block_types.active_block_types:
@@ -147,13 +149,13 @@ def test_scoring_setup_does_not_read_per_residue_device_scalars(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )
     )
-    term = DunbrackEnergyTerm(default_database, torch_device)
+    term = DunbrackEnergyTerm(default_database, device=torch_device)
 
     def scalar_read(*args, **kwargs):
         raise AssertionError("Scoring setup must use its host metadata")
@@ -172,14 +174,14 @@ def test_rendered_scorer_survives_parameter_owner_expiry(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=8,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )
     )
     database = changed_database(default_database, "remap")
-    term = DunbrackEnergyTerm(database, torch_device)
+    term = DunbrackEnergyTerm(database, device=torch_device)
     setup(term, pose)
     module = render(term, pose, False)
     expected = evaluate(module, pose)
@@ -200,4 +202,4 @@ def test_duplicate_lookup_names_are_rejected(default_database, torch_device):
         default_database, scoring=attr.evolve(default_database.scoring, dun=duplicate)
     )
     with pytest.raises(ValueError, match="lookup names must be unique"):
-        DunbrackEnergyTerm(database, torch_device)
+        DunbrackEnergyTerm(database, device=torch_device)

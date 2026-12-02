@@ -28,7 +28,7 @@ def _mutate_blocks(
     current conformation. The input PoseStack itself is not modified.
     """
     if score_function is None:
-        score_function = beta2016_score_function(pose_stack.device)
+        score_function = beta2016_score_function(device=pose_stack.device)
     if param_db is None:
         param_db = getattr(score_function, "_param_db", None)
 
@@ -47,7 +47,7 @@ def _mutate_blocks(
         single_mask[pose_index, block] = True
         task.restrict_absent_name3s({name3}, single_mask)
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(param_db, pose_stack.device)
+        create_dunbrack_sampler_from_database(param_db, device=pose_stack.device)
     )
     task.add_conformer_sampler(FixedAAChiSampler())
     task.add_conformer_sampler(IncludeCurrentSampler())

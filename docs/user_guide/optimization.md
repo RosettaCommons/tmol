@@ -59,7 +59,7 @@ structures share prepared ligand definitions, explicitly reuse a
 ```python
 pose_stack = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     prepare_ligands=True,
 )
 ```

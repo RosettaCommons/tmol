@@ -92,7 +92,9 @@ def test_annotate_rt_w_mainchain_fingerprint(default_database):
     torch_device = torch.device("cpu")
     rts = ResidueTypeSet.from_database(default_database.chemical)
     leu_rt = rts.restype_map["LEU"][0]
-    dun_sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    dun_sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
 
     _construct_single_residue_kinforest(leu_rt)
     _annotate_residue_type_with_sampler_fingerprints(
@@ -137,7 +139,9 @@ def test_merge_fingerprints(default_database):  # noqa: C901
     torch_device = torch.device("cpu")
     rts = ResidueTypeSet.from_database(default_database.chemical)
 
-    dun_sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    dun_sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     fixed_sampler = FixedAAChiSampler()
 
     canonical_aas = [

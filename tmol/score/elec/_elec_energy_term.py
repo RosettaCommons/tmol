@@ -50,7 +50,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     param_resolver: ElecParamResolver
     global_params: ElecGlobalParams
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         param_resolver = ElecParamResolver.from_database(
             param_db.scoring.elec, device=device
         )

@@ -39,7 +39,7 @@ def _non_memoized_beta2016(
         "score_functions",
         "beta2016.sfxn",
     )
-    return ScoreFunction.from_sfxn_file(_weights_path, param_db, device)
+    return ScoreFunction.from_sfxn_file(_weights_path, param_db, device=device)
 
 
 @toolz.functoolz.memoize
@@ -49,7 +49,7 @@ def _memoized_beta2016(device: torch.device) -> "ScoreFunction":
 
 
 def beta2016_score_function(
-    device: torch.device, param_db: Optional[ParameterDatabase] = None
+    *, device: torch.device, param_db: Optional[ParameterDatabase] = None
 ) -> "ScoreFunction":
     """Return a ScoreFunction implementing the beta_nov2016_cart score function
     of Rosetta3.

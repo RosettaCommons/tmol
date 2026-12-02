@@ -35,7 +35,7 @@ def test_injected_parameters_have_independent_scoring_annotations(
     databases = {"original": default_database, "changed": changed}
     modules = {}
     for name in (("changed", "original") if changed_first else ("original", "changed")):
-        term = CartBondedEnergyTerm(databases[name], torch_device)
+        term = CartBondedEnergyTerm(databases[name], device=torch_device)
         for bt in pbt.active_block_types:
             term.setup_block_type(bt)
         term.setup_packed_block_types(pbt)

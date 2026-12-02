@@ -14,7 +14,9 @@ class HBondTermCreator(TermCreator):
     def create_term(cls, param_db: ParameterDatabase, device: torch.device):
         import tmol.score.hbond._hbond_energy_term
 
-        return tmol.score.hbond._hbond_energy_term.HBondEnergyTerm(param_db, device)
+        return tmol.score.hbond._hbond_energy_term.HBondEnergyTerm(
+            param_db, device=device
+        )
 
     @classmethod
     def score_types(cls):

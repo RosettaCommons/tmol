@@ -926,7 +926,7 @@ class DunbrackChiSampler(ChiSampler):
 
 
 def create_dunbrack_sampler_from_database(
-    param_db: ParameterDatabase, device: torch.device
+    param_db: ParameterDatabase, *, device: torch.device
 ) -> DunbrackChiSampler:
     """Create a DunbrackChiSampler from the default database.
 

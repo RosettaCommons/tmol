@@ -55,7 +55,9 @@ def test_weighted_rama_matches_rosetta(default_database, sfxn_file):
         "score_functions",
         sfxn_file,
     )
-    sfxn = ScoreFunction.from_sfxn_file(path, default_database, torch.device("cpu"))
+    sfxn = ScoreFunction.from_sfxn_file(
+        path, default_database, device=torch.device("cpu")
+    )
     weight = float(sfxn.get_weight(ScoreType.rama))
     tables = {t.table_id: t.table for t in default_database.scoring.rama.rama_tables}
 

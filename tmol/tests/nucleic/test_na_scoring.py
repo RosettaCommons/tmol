@@ -65,7 +65,7 @@ def _unweighted(sfxn, pose_stack):
 def test_beta2016_scores_na_are_finite(fixture, request, torch_device):
     pdb_lines = request.getfixturevalue(fixture)
     pose_stack = _pose_stack(pdb_lines, torch_device)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     scores = _unweighted(sfxn, pose_stack)
     for st, val in scores.items():
@@ -79,7 +79,7 @@ def test_beta2016_scores_na_are_finite(fixture, request, torch_device):
 def test_beta2016_parameterized_terms_see_dna(dna_pdb, torch_device):
     """On a DNA-only pose every term with DNA parameters must be non-zero."""
     pose_stack = _pose_stack(dna_pdb, torch_device)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scores = _unweighted(sfxn, pose_stack)
 
     for st in NA_ACTIVE_TERMS:
@@ -92,7 +92,7 @@ def test_beta2016_parameterized_terms_see_dna(dna_pdb, torch_device):
 def test_beta2016_unparameterized_terms_are_zero_for_dna(dna_pdb, torch_device):
     """Pins the remaining gaps: no DNA ref/rotamer/generic-torsion parameters."""
     pose_stack = _pose_stack(dna_pdb, torch_device)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scores = _unweighted(sfxn, pose_stack)
 
     for st in NA_INACTIVE_TERMS:
@@ -104,7 +104,7 @@ def test_beta2016_protein_dna_is_more_than_parts(protein_dna_pdb, torch_device):
     protein-DNA interface actually contributes."""
     co = _default_canonical_ordering()
     pbt = _default_packed_block_types(torch_device)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     def total(lines):
         cf = _canonical_form_from_pdb(co, lines, torch_device)
@@ -131,7 +131,7 @@ def test_cuda_graphed_na_score_matches_eager_forward_and_backward(
         pytest.skip("CUDA graph test")
 
     pose_stack = _pose_stack(dna_pdb, torch_device)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     eager_coords = pose_stack.coords.detach().clone().requires_grad_(True)
     eager_score = sfxn.render_whole_pose_scoring_module(pose_stack)(eager_coords)

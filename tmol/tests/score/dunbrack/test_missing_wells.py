@@ -87,7 +87,7 @@ def test_missing_well_scores_and_gradients_mirror(
 
     scores, gradients = [], []
     for pose in (left, right):
-        term = DunbrackEnergyTerm(default_database, torch_device)
+        term = DunbrackEnergyTerm(default_database, device=torch_device)
         setup(term, pose)
         coords = pose.coords.detach().double().requires_grad_(True)
         energy = render(term, pose, True)(coords)[:, 0, 1, 1]
