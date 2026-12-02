@@ -41,7 +41,7 @@ class FixedAAChiSampler(ChiSampler):
     ) -> Tensor[torch.bool]:
         return pbt.fixed_aa_chi_sampler_builds_bt[bt_inds]
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         """CA's sidechain branches: the substituents that carry further atoms.
 
         With none (glycine), every non-mainchain CA substituent is rebuilt:

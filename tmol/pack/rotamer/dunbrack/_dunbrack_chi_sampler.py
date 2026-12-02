@@ -464,7 +464,7 @@ class DunbrackChiSampler(ChiSampler):
         self.annotate_packed_block_types(pbt)
         return pbt.dun_sampler_cache.defines_rotamers_for_bts[bt_inds]
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         """The atom chi1 rotates, which is where the sidechain starts.
 
         Read off the residue rather than named, so a noncanonical whose

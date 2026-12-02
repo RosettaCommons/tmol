@@ -209,7 +209,7 @@ class NaChiRotamerSampler(ChiSampler):
     ) -> Tensor[torch.bool]:
         return self.annotate_packed_block_types(pbt)["builds_bt"][bt_inds]
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         return _sc_roots_for_chis(
             rt, ("chi1",) + tuple(cs.chi_dihedral for cs in rt.chi_samples)
         )

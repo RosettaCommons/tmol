@@ -40,7 +40,7 @@ class ChiSampler(ConformerSampler):
         raise NotImplementedError()
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt_name: str) -> tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt_name: str) -> tuple[str, ...]:
         """Return side-chain roots used to transfer main-chain geometry."""
         raise NotImplementedError()
 

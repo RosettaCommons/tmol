@@ -33,7 +33,7 @@ class IncludeCurrentSampler(ConformerSampler):
     ) -> Tensor[torch.bool]:
         return torch.ones_like(bt_inds, dtype=torch.bool)
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         return (rt.default_jump_connection_atom,)
 
     def create_samples_for_poses(

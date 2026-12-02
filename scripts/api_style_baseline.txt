@@ -7,8 +7,6 @@ API001 tmol/chemical/_restypes.py::RefinedResidueType.get_default_jump_connectio
 API001 tmol/chemical/_restypes.py::RefinedResidueType.n_atoms no return annotation
 API001 tmol/chemical/_restypes.py::RefinedResidueType.n_conn no return annotation
 API001 tmol/chemical/_restypes.py::RefinedResidueType.n_icoors no return annotation
-API001 tmol/chemical/_restypes.py::RefinedResidueType.n_mc_torsions no return annotation
-API001 tmol/chemical/_restypes.py::RefinedResidueType.n_sc_torsions no return annotation
 API001 tmol/chemical/_restypes.py::RefinedResidueType.n_torsions no return annotation
 API001 tmol/chemical/_restypes.py::ResidueTypeSet.from_database no return annotation
 API001 tmol/chemical/_restypes.py::ResidueTypeSet.from_restype_list no return annotation
@@ -155,21 +153,9 @@ API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices para
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds no return annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'active_block_types' has no type annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs no return annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'active_block_types' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds no return annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'active_block_types' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds no return annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'active_block_types' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' has no type annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections no return annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'active_block_types' has no type annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds no return annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'active_block_types' has no type annotation
-API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' has no type annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids no return annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'active_block_types' has no type annotation
 API001 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' has no type annotation
@@ -435,15 +421,15 @@ API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences 
 API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'termini' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_root_jump parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks parameter 'value' is positional
+API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mainchain_torsions_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_named_torsions_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sc_tors_for_blocks parameter 'value' is positional
+API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sidechain_torsions_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_atom_dof_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_jumps parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_root_jumps parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks parameter 'value' is positional
+API002 tmol/kinematics/_move_map.py::MoveMap.set_move_mainchain_torsion_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks parameter 'value' is positional
+API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sidechain_torsion_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'input_hydrogen_names' is positional
@@ -468,9 +454,9 @@ API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database p
 API002 tmol/pose/_constraint_set.py::ConstraintSet.concatenate parameter 'from_multiple_pose_stacks' is positional
 API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
 API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
-API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co' after tensor option 'torch_device'
-API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'torch_device'
+API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'device'
+API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co' after tensor option 'device'
+API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'device'
 API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
 API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' after tensor option 'device'
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
@@ -484,12 +470,12 @@ API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappi
 API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' is positional
+API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' doesn't default to None
+API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' is positional
+API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' doesn't default to None
+API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' is positional
+API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' doesn't default to None
+API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
@@ -521,16 +507,16 @@ API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices para
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' is positional
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mainchain parameter 'device' doesn't default to None
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mainchain parameter 'device' is positional
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_or_sidechain_torsion_inds parameter 'device' doesn't default to None
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_or_sidechain_torsion_inds parameter 'device' is positional
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_torsion_inds parameter 'device' doesn't default to None
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' is positional
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sidechain_torsion_inds parameter 'device' doesn't default to None
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sidechain_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' is positional
 API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' doesn't default to None
@@ -595,48 +581,6 @@ API007 tmol/io/_structure_io.py::atom_array_from_file parameter 'format' hides a
 API007 tmol/io/_structure_io.py::file_from_atom_array parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::file_from_pose_stack parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' hides a built-in
-API008 tmol/chemical/_restypes.py::RefinedResidueType field 'is_torsion_mc'
-API008 tmol/chemical/_restypes.py::RefinedResidueType field 'mc_torsions'
-API008 tmol/chemical/_restypes.py::RefinedResidueType field 'sc_torsions'
-API008 tmol/chemical/_restypes.py::RefinedResidueType field 'which_mcsc_torsion'
-API008 tmol/chemical/_restypes.py::RefinedResidueType.n_mc_torsions name 'n_mc_torsions'
-API008 tmol/chemical/_restypes.py::RefinedResidueType.n_sc_torsions name 'n_sc_torsions'
-API008 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device'
-API008 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device'
-API008 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_all_mc'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_all_sc'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_mc'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_mc_mask'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_mcs'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_mcs_mask'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_sc'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_sc_mask'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_scs'
-API008 tmol/kinematics/_move_map.py::MoveMap field 'move_scs_mask'
-API008 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks name 'set_move_all_mc_tors_for_blocks'
-API008 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sc_tors_for_blocks name 'set_move_all_sc_tors_for_blocks'
-API008 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks name 'set_move_mc_tor_for_blocks'
-API008 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks name 'set_move_sc_tor_for_blocks'
-API008 tmol/pack/rotamer/_chi_sampler.py::ChiSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/_fallback_sampler.py::FallbackSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/_opth_sampler.py::OptHSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler.first_sc_atoms_for_rt name 'first_sc_atoms_for_rt'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'is_torsion_mc'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'mc_torsion_is_real'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'mc_torsions'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'n_mc_torsions'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'n_sc_torsions'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'sc_torsion_is_real'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'sc_torsions'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes field 'which_mcsc_torsions'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs name 'join_is_torsion_mcs'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds name 'join_mc_torsion_inds'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds name 'join_mcsc_torsion_inds'
-API008 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds name 'join_sc_torsion_inds'
 API009 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n1'
 API009 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n2'
 API009 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n3'
@@ -653,19 +597,19 @@ API009 tmol/pack/rotamer/_chi_sampler.py::ChiSampler.annotate_residue_type param
 API009 tmol/pack/rotamer/_chi_sampler.py::ChiSampler.defines_rotamers_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/_fallback_sampler.py::FallbackSampler.annotate_residue_type parameter 'rt'
 API009 tmol/pack/rotamer/_fallback_sampler.py::FallbackSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/_fallback_sampler.py::FallbackSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/_fallback_sampler.py::FallbackSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.annotate_residue_type parameter 'rt'
 API009 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.annotate_residue_type parameter 'rt'
 API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/_opth_sampler.py::OptHSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/_opth_sampler.py::OptHSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/_opth_sampler.py::OptHSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler.defines_rotamers_for_rt parameter 'rt'
-API009 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler.first_sc_atoms_for_rt parameter 'rt'
+API009 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler.first_sidechain_atoms_for_rt parameter 'rt'
 API009 tmol/pose/_constraint_set.py::ConstraintSet.add_constraints parameter 'fn'
 API009 tmol/pose/_constraint_set.py::ConstraintSet.add_constraints_to_all_poses parameter 'fn'
 API009 tmol/score/_score_function.py::ScoreFunction.get_weight parameter 'st'

@@ -503,7 +503,7 @@ class OptHSampler(ConformerSampler):
         return pbt.opth_sample_cache.opth_sample_for_bt[bt_inds]
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         """Roots for the chis optH turns: every proton chi, plus the flipped chi."""
         self._annotate_residue_type(rt)
         chis = [cs.chi_dihedral for cs in rt.chi_samples if cs.is_proton]

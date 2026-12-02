@@ -183,7 +183,7 @@ class ConjugatedChiSampler(ChiSampler):
         return builds[bt_inds]
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sidechain_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
         return _sc_roots_for_chis(rt, [cs.chi_dihedral for cs in _heavy_chi(rt)])
 
     def group_conformers(
