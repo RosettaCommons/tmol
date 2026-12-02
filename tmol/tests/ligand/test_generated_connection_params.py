@@ -344,7 +344,7 @@ def test_generated_attachment_energy_and_gradients(
     records = database.scoring.cartbonded.connection_params
     assert records
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=database, no_optH=True
+        array, torch_device=torch_device, param_db=database, no_optH=True
     )
     # Isolate generated terms, so a legacy wildcard cannot mask missing rows.
     isolated = attr.evolve(

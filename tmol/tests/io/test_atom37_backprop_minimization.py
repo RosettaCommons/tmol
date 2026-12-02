@@ -73,7 +73,7 @@ def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, no_optH):
             coords, residue_type, chain_iid, no_optH=no_optH, packer_seed=0
         )
 
-    sfxn = beta2016_score_function(device)
+    sfxn = beta2016_score_function(device=device)
     pose = load(atom37)
     # Loading atom37 neither flips nor retypes, so one rendering scores every
     # pose loaded below.

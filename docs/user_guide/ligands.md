@@ -38,7 +38,7 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 
 array = atom_array_from_file("modified_polymer.cif")
 pose, context = pose_stack_from_atom_array(
-    array, torch.device("cuda"), prepare_ligands=True, return_context=True
+    array, torch_device=torch.device("cuda"), prepare_ligands=True, return_context=True
 )
 ```
 
@@ -106,7 +106,7 @@ structure = atom_array_from_file("complex.cif")
 
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,
@@ -124,7 +124,7 @@ write_params_from_mol2(
     "ligand.mol2", "ligand.tmol", res_name="L_1", mode="auto"
 )
 pose_stack, context = pose_stack_from_file(
-    "complex.pdb", device,
+    "complex.pdb", device=device,
     ligand_params_files=["ligand.tmol"],
     return_context=True,
 )
@@ -155,9 +155,9 @@ the structure-independent context once:
 from tmol.io import build_context_from_atom_array
 from tmol import pose_stack_from_atom_array
 
-context = build_context_from_atom_array(struct0, device, prepare_ligands=True)
+context = build_context_from_atom_array(struct0, torch_device=device, prepare_ligands=True)
 for structure in structures:
-    pose_stack = pose_stack_from_atom_array(structure, device, context=context)
+    pose_stack = pose_stack_from_atom_array(structure, torch_device=device, context=context)
 ```
 
 This skips rebuilding the parameter database, canonical ordering, residue type
@@ -191,7 +191,7 @@ The same prepared files can be passed through IO:
 ```python
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    torch_device=device,
     prepare_ligands=True,
     ligand_params_files=["my_ligands.tmol"],
     return_context=True,
@@ -251,7 +251,7 @@ If a ligand appears to score as zero, make sure the score function was built
 from the ligand-extended database:
 
 ```python
-sfxn = beta2016_score_function(device, param_db=context.parameter_database)
+sfxn = beta2016_score_function(device=device, param_db=context.parameter_database)
 ```
 
 ## Public API

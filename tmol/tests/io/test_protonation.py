@@ -175,7 +175,11 @@ def test_residue_types_take_the_atomworks_state(
     protonation._STATES.clear()
     structure = atom_array_from_file(data_path("sweep_regressions", fixture))
     pose = pose_stack_from_atom_array(
-        structure, torch_device, prepare_ligands=True, ligand_seed=0, no_optH=True
+        structure,
+        torch_device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        no_optH=True,
     )
     model, count, free = reference[0]
     for chain, number in residues:
@@ -211,7 +215,7 @@ def test_residues_without_a_free_resolved_state_keep_their_type(
     structure = atom_array_from_file(data_path("sweep_regressions", fixture))
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
         return_context=True,
@@ -234,7 +238,7 @@ def test_a_capped_peptide_after_an_on_demand_terminus_builds(torch_device):
     for fixture in ("metal_amine_terminus_3ppd.cif.zst", "capped_peptide_1j8z.cif.zst"):
         pose, context = pose_stack_from_atom_array(
             atom_array_from_file(data_path("sweep_regressions", fixture)),
-            torch_device,
+            torch_device=torch_device,
             prepare_ligands=True,
             ligand_seed=0,
             param_db=database,

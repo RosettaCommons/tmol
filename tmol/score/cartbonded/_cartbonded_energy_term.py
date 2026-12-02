@@ -62,7 +62,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
     device: torch.device  # = attr.ib()
     improper_roots: set()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(CartBondedEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         # Find the root of the improper torsions so that we can annotate them in the block types

@@ -19,7 +19,7 @@ class _RefAnnotationSource:
 class RefEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(RefEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.ref_weights = param_db.scoring.ref.weights

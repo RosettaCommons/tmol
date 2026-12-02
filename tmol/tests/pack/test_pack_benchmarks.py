@@ -29,7 +29,7 @@ def test_build_missing_sidechains_benchmark(
         device=torch_device,
     )
     block_has_missing_atoms[:, 40:60] = True
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     def setup():
         torch.manual_seed(0)

@@ -461,7 +461,7 @@ def prepare_atom37_pose_builder(
     )
     canonical_template = canonical_form_from_biotite(
         filtered,
-        device,
+        torch_device=device,
         co=context.canonical_ordering,
         missing_density_distance_threshold=0.0,
         _filter_missing_mainchain=False,
@@ -519,6 +519,7 @@ def prepare_atom37_pose_builder(
 @_validate_args
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
+    *,
     torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
     prepare_ligands: bool = False,
@@ -637,7 +638,7 @@ def build_context_from_atom_array(
 
         rts = _restype_set_sharing_default(param_db.chemical)
         pbt = PackedBlockTypes.from_restype_list(
-            rts.chem_db, rts, rts.residue_types, torch_device
+            rts.chem_db, rts, rts.residue_types, device=torch_device
         )
         return PoseBuildContext(
             cut_covalent_partners=cut_partners,
@@ -664,6 +665,7 @@ def build_context_from_atom_array(
 @_validate_args
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
+    *,
     torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
@@ -818,7 +820,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             )
         context = build_context_from_atom_array(
             biotite_structure,
-            torch_device,
+            torch_device=torch_device,
             param_db=param_db,
             prepare_ligands=prepare_ligands,
             ligand_ph=ligand_ph,
@@ -850,7 +852,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     # given structure (never carried in the reusable context).
     cf = canonical_form_from_biotite(
         biotite_structure,
-        torch_device,
+        torch_device=torch_device,
         co=context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
         atom37_coords=atom37_coords,
@@ -2703,7 +2705,7 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
     )
     cf = canonical_form_from_biotite(
         biotite_structure if known.all() else template[known],
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         co=co,
     )
     if not bool((cf.res_types >= 0).all()):
@@ -2770,6 +2772,7 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
+    *,
     torch_device: torch.device,
     co: CanonicalOrdering | None = None,
     missing_density_distance_threshold: float = 2.4,
@@ -3059,7 +3062,7 @@ def _packed_block_types_for_biotite(device: torch.device) -> PackedBlockTypes:
     ]
 
     return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, active, device
+        restype_set.chem_db, restype_set, active, device=device
     )
 
 
@@ -3073,7 +3076,7 @@ def _packed_block_types_for_biotite_with_metals(
     restype_set = _restype_set_for_biotite()
 
     return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, restype_set.residue_types, device
+        restype_set.chem_db, restype_set, restype_set.residue_types, device=device
     )
 
 
@@ -3127,7 +3130,7 @@ def _derived_types_for_param_db(
     co = CanonicalOrdering.from_chemdb(param_db.chemical)
     rts = _restype_set_sharing_default(param_db.chemical)
     pbt = PackedBlockTypes.from_restype_list(
-        rts.chem_db, rts, rts.residue_types, device
+        rts.chem_db, rts, rts.residue_types, device=device
     )
     return co, rts, pbt
 

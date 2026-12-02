@@ -18,14 +18,14 @@ class SidechainSampler:
 
     Examples:
       >>> task.add_conformer_sampler(
-      ...     SidechainSampler.from_database(database, pose_stack.device)
+      ...     SidechainSampler.from_database(database, device=pose_stack.device)
       ... )
     """
 
     samplers: tuple[ConformerSampler, ...]
 
     @classmethod
-    def from_database(cls, database, device) -> "SidechainSampler":
+    def from_database(cls, database, *, device) -> "SidechainSampler":
         """Bundle the rotamer-library and fixed-chi samplers for ``database``."""
         from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import (
             create_dunbrack_sampler_from_database,
@@ -33,7 +33,7 @@ class SidechainSampler:
 
         return cls(
             (
-                create_dunbrack_sampler_from_database(database, device),
+                create_dunbrack_sampler_from_database(database, device=device),
                 FixedAAChiSampler(),
             )
         )
@@ -56,7 +56,7 @@ class ConjugatedSCSampler:
     Examples:
       >>> task.add_conformer_sampler(
       ...     ConjugatedSCSampler(
-      ...         SidechainSampler.from_database(database, pose_stack.device)
+      ...         SidechainSampler.from_database(database, device=pose_stack.device)
       ...     )
       ... )
     """

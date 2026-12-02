@@ -60,7 +60,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
     omega_tables: Tensor[torch.float32][:, :, :, :]
     omega_table_params: Tensor[torch.float32][:, :, :]
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(BackboneTorsionEnergyTerm, self).__init__(
             param_db=param_db, device=device
         )

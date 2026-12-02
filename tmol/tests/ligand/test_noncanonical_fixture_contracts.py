@@ -127,7 +127,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
     cif = data_path(*fixture.split("/"))
     prepared, context = pose_stack_from_file(
         cif,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         no_optH=True,
@@ -156,7 +156,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
 
     reloaded = pose_stack_from_file(
         pdb_path,
-        torch_device,
+        device=torch_device,
         param_db=context.parameter_database,
         no_optH=True,
     )
@@ -178,7 +178,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
 
     named, named_context = pose_stack_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         no_optH=True,
@@ -198,7 +198,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
         with pytest.raises(LigandPreparationError, match="declared but unresolved"):
             pose_stack_from_atom_array(
                 renamed_array,
-                torch_device,
+                torch_device=torch_device,
                 prepare_ligands=True,
                 ligand_seed=SEED,
                 no_optH=True,
@@ -209,7 +209,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
 
     renamed, renamed_context = pose_stack_from_atom_array(
         renamed_array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
         no_optH=True,

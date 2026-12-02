@@ -60,7 +60,7 @@ def reverse_record(record):
 
 
 def scoring_term(pose, database):
-    term = CartBondedEnergyTerm(database, pose.device)
+    term = CartBondedEnergyTerm(database, device=pose.device)
     for bt in pose.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(pose.packed_block_types)
@@ -264,7 +264,7 @@ def test_rotamer_connection_pairs_and_gradients(
 
     single = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(24, 26)])
     record = peptide_record(single)
-    pose = PoseStackBuilder.from_poses([single, single], torch_device)
+    pose = PoseStackBuilder.from_poses([single, single], device=torch_device)
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     task.set_chi_sample_budget(128, 64)
@@ -395,7 +395,9 @@ def test_connection_records_are_scoped_in_a_mixed_pose_batch(
     matched = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(24, 26)])
     unmatched = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(1, 3)])
     record = peptide_record(matched)
-    pose = PoseStackBuilder.from_poses([matched, unmatched, matched], torch_device)
+    pose = PoseStackBuilder.from_poses(
+        [matched, unmatched, matched], device=torch_device
+    )
     cart = CartBondedDatabase.from_cartres_dict({}, (record,))
     database = attr.evolve(
         default_database, scoring=attr.evolve(default_database.scoring, cartbonded=cart)
@@ -440,7 +442,7 @@ def test_cartesian_minimization_restores_explicit_connection_length(
     database = attr.evolve(
         default_database, scoring=attr.evolve(default_database.scoring, cartbonded=cart)
     )
-    score = ScoreFunction(database, torch_device)
+    score = ScoreFunction(database, device=torch_device)
     score.set_weight(ScoreType.cart_lengths, 1.0)
     score.set_weight(ScoreType.cart_angles, 1.0)
     first, second = [

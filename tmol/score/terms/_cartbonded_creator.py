@@ -21,7 +21,7 @@ class CartBondedTermCreator(TermCreator):
         import tmol.score.cartbonded._cartbonded_energy_term
 
         return tmol.score.cartbonded._cartbonded_energy_term.CartBondedEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

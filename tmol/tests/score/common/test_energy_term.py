@@ -103,7 +103,10 @@ def print_table(table):
 def pose_stack_from_pdb_and_resnums(pdb, torch_device, resnums=None):
     if resnums is None:
         return pose_stack_from_file(
-            pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+            pdb,
+            device=torch_device,
+            no_optH=True,
+            missing_density_distance_threshold=0.0,
         )
 
     atom_records = _parse_pdb(pdb)

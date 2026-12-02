@@ -56,7 +56,7 @@ class ConstraintEnergyTerm(EnergyTerm):
 
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(ConstraintEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.device = device

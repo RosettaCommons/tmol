@@ -86,7 +86,7 @@ class MoveMap:
             ps.max_n_blocks,
             ps.packed_block_types.max_n_torsions,
             ps.max_n_block_atoms,
-            ps.device,
+            device=ps.device,
         )
 
     def set_move_all_jump_dofs_for_jump(
@@ -309,6 +309,7 @@ class MoveMap:
         max_n_blocks: int,
         max_n_named_torsions: int,
         max_n_atoms_per_block: int,
+        *,
         device: torch.device | None = None,
     ) -> None:
         if device is None:
