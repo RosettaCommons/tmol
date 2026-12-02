@@ -318,18 +318,19 @@ class GenBondedDatabase:
         return best_entry
 
     def find_improper_params(  # noqa: C901
-        self, center: str, n1: str, n2: str, n3: str
+        self, center: str, neighbor1: str, neighbor2: str, neighbor3: str
     ) -> Optional[GenBondedImproperEntry]:
-        """Return the best-matching improper entry for (center, n1, n2, n3).
+        """Return the best-matching improper entry for the given atom types.
 
-        The three bonded atoms (n1, n2, n3) are considered unordered: all six
-        permutations are tried.  'Best' is the lowest total hierarchy-position
+        ``center`` is the central atom type; the three bonded atom types
+        (``neighbor1``, ``neighbor2``, ``neighbor3``) are considered unordered:
+        all six permutations are tried.  'Best' is the lowest total hierarchy-position
         score.  Returns None if no match is found.
         """
         hc = self.hierarchy_for(center)
-        h1 = self.hierarchy_for(n1)
-        h2 = self.hierarchy_for(n2)
-        h3 = self.hierarchy_for(n3)
+        h1 = self.hierarchy_for(neighbor1)
+        h2 = self.hierarchy_for(neighbor2)
+        h3 = self.hierarchy_for(neighbor3)
 
         best_entry = None
         best_score = float("inf")

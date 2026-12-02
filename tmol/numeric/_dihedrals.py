@@ -29,22 +29,25 @@ def _numpy_coord_dihedrals(
 
 @_validate_args
 def coord_dihedrals(
-    a: Coord64Array, b: Coord64Array, c: Coord64Array, d: Coord64Array
+    point_a: Coord64Array,
+    point_b: Coord64Array,
+    point_c: Coord64Array,
+    point_d: Coord64Array,
 ) -> Angles:
     """Dihedral angle in [-pi, pi] over the planes defined by {a, b, c} & {b, c, d}.
 
-    Calculate dihedral angle from four coordinate locations, using the
-    "standard" torsion angle definition of two planes defined by the points
-    {a, b, c} and {b, c, d}. For a four-atom bond definition, this corrosponds
-    to rotation about the b-c bond.
+    Calculate dihedral angle from four coordinate locations ``point_a`` through
+    ``point_d``, using the "standard" torsion angle definition of two planes
+    defined by the points {a, b, c} and {b, c, d}. For a four-atom bond
+    definition, this corrosponds to rotation about the b-c bond.
     """
 
     # Implementation derived from the "Praxeolitic" method, described at
     # https://stackoverflow.com/questions/20305272/dihedral-torsion-angle-from-four-points-in-cartesian-coordinates-in-python # noqa
 
-    ba = a - b
-    bc = c - b
-    cd = d - c
+    ba = point_a - point_b
+    bc = point_c - point_b
+    cd = point_d - point_c
 
     ubc = bc / torch.norm(bc, 2, dim=1, keepdim=True)
 
