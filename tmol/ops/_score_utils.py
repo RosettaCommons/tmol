@@ -252,11 +252,11 @@ def per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Te
 
 
 def block_energies(
-    score_function: ScoreFunction,
     pose_stack: PoseStack,
-    score_type: ScoreType,
     pose: int,
     blocks: list,
+    score_function: ScoreFunction,
+    score_type: ScoreType,
 ) -> list:
     """Weighted energy of one term involving each block.
 

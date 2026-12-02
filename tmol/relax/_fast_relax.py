@@ -204,21 +204,26 @@ class KinematicRelaxMinimizer:
     Reuses the rendered scorer while the pose topology is unchanged.
 
     Args:
-        move_map: Torsions and jumps free to move; None frees every mainchain
-            and sidechain torsion and every jump of each minimized pose stack.
         fold_forest: Kinematic tree; None uses
             FoldForest.reasonable_fold_forest of each minimized pose stack.
+        move_map: Torsions and jumps free to move; None frees every mainchain
+            and sidechain torsion and every jump of each minimized pose stack.
         cuda_graph: Capture and replay the CUDA forward/backward scoring path.
             None turns it on for CUDA poses and off on CPU.
     """
 
     def __init__(
         self,
-        move_map: MoveMap | None = None,
         fold_forest: FoldForest | None = None,
+        move_map: MoveMap | None = None,
         *,
         cuda_graph: bool | None = None,
     ):
+        if fold_forest is not None and not isinstance(fold_forest, FoldForest):
+            raise TypeError(
+                f"KinematicRelaxMinimizer needs a FoldForest for fold_forest, got "
+                f"{type(fold_forest).__name__}; pass move_map by keyword"
+            )
         if move_map is not None and not isinstance(move_map, MoveMap):
             raise TypeError(
                 f"KinematicRelaxMinimizer needs a MoveMap, got "
