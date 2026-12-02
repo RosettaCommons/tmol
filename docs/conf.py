@@ -83,6 +83,7 @@ exclude_patterns = [
 ]
 
 myst_enable_extensions = [
+    "alert",  # GitHub-style > [!NOTE] blocks, used in the style guide
     "colon_fence",
     "deflist",
     "linkify",

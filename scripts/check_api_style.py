@@ -9,23 +9,34 @@ of TMol, and runs in well under a second.
 
 Rules (IDs match docs/style_guide.md):
 
-  API001  Public names (functions, methods, parameters, fields) are longer
-          than two characters, apart from the allowlist in SHORT_NAME_ALLOWED.
-  API002  Public names do not use the banned abbreviations in BANNED_TOKENS
-          or BANNED_NAMES.
-  API003  A signature taking both ``param_db`` and ``device`` lists
-          ``param_db`` first.
-  API004  A parameter's name matches its annotated type: ``ParameterDatabase``
+  API001  Public parameters, except ``self``, ``cls``, ``*args`` and
+          ``**kwargs``, and return values, except ``__init__``'s, are
+          annotated.
+  API002  Boolean parameters with a default are keyword-only, except a
+          method's sole parameter and ``_``-prefixed parameters.
+  API003  Arguments follow the standard group order (ORDER_GROUPS), required
+          parameters precede ``param_db``/``device``, a required ``param_db``
+          precedes a required ``device``, and private parameters come last.
+  API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only, except
+          in ``to`` methods and as a function's only parameter.
+  API005  A parameter's name matches its annotated type: ``ParameterDatabase``
           is ``param_db``; ``torch.device`` is ``device`` or ends in
           ``_device``; ``PoseStack`` is ``pose_stack`` or ends in
           ``_pose_stack``.
+  API006  Boolean parameters and fields have positive names: none starts
+          with a prefix in NEGATIVE_PREFIXES.
+  API007  Public parameters don't hide built-in names.
+  API008  Public names do not use the banned abbreviations in BANNED_TOKENS
+          or BANNED_NAMES.
+  API009  Public names (functions, methods, parameters, fields) are longer
+          than two characters, apart from the allowlist in SHORT_NAME_ALLOWED.
 
 Provisional rules (reported only with --extended; never fail, never baselined):
 
-  API005  Boolean parameters with a default are keyword-only, except a
-          method's sole parameter and ``_``-prefixed parameters.
-  API006  Boolean parameters and fields have positive names: none starts
-          with a prefix in NEGATIVE_PREFIXES.
+  API011  Boolean ``return_*`` parameters don't change the return type,
+          unless the function declares ``@overload`` signatures.
+  API013  Public classes that hold tensors, directly or through another
+          tmol class, define or inherit ``to(device)``.
 
 Violations that predate a rule live in scripts/api_style_baseline.txt so the
 check fails only on new ones. Fix a baselined violation, then run with
@@ -49,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import hashlib
 import re
 import sys
@@ -64,21 +76,24 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 7
+STYLE_GUIDE_VERSION = 0
 STYLE_GUIDE_FINGERPRINT = (
-    "262b1d909f49c579860ee1df32a1c999b57397b45118648648dbf44fce2fb90a"
+    "4e342195c080d56425aeb127358563cce975394bc11d226066528dd663a279d5"
 )
 
 # Sections of the guide whose text the fingerprint covers.
 GUIDE_RULE_SECTIONS = ("API rules", "Provisional rules")
 
 # Rules from the guide's Provisional rules section: reported only with --extended.
-PROVISIONAL_RULES = {"API005", "API006", "API007", "API010"}
+PROVISIONAL_RULES = {
+    "API011",
+    "API013",
+}
 
-# API007: names of "the" device. *_device names such as anneal_device are exempt.
+# Names of "the" device. *_device names such as anneal_device are not included.
 DEVICE_NAMES = {"device", "torch_device"}
 
-# API010: argument-order groups for the names whose role is unambiguous. Lower
+# API003: argument-order groups for the names whose role is unambiguous. Lower
 # groups come first. Addressing, values and options are ordered in review.
 ORDER_GROUPS = {
     "pose_stack": (1, "primary input"),
@@ -92,17 +107,31 @@ ORDER_GROUPS = {
 }
 ENVIRONMENT_NAMES = {"param_db"} | DEVICE_NAMES
 
+# API004: tensor-creation options that are keyword-only, as in torch factories.
+TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
+
+# API007: built-in names that a public parameter must not hide.
+BUILTIN_NAMES = {n for n in dir(builtins) if not n.startswith("_")}
+
+# API013: annotations that hold tensors, assignments that create them, and
+# base classes that already provide to().
+TENSOR_ANNOTATION = re.compile(r"\b(Tensor|TensorGroup)\b")
+TENSOR_FACTORY = re.compile(
+    r"^torch\.(zeros|ones|full|empty|tensor|as_tensor|arange|from_numpy)\b"
+)
+BASES_WITH_TO = {"TensorGroup", "Module"}
+
 # API006: leading name parts that make a flag negative. "non" is deliberately
 # absent: non_ideal and noncanonical name properties, not disabled behaviour.
 NEGATIVE_PREFIXES = {"no", "not", "disable", "dont", "without", "skip"}
 
-# API001: two-character names that are the established term, not an abbreviation.
+# API009: two-character names that are the established term, not an abbreviation.
 SHORT_NAME_ALLOWED = {
     "ph",  # pH, the standard chemistry term
     "to",  # .to(device), matching torch.Tensor.to
 }
 
-# API002: banned underscore-separated name parts, mapped to the replacement.
+# API008: banned underscore-separated name parts, mapped to the replacement.
 BANNED_TOKENS = {
     "mc": "mainchain",
     "sc": "sidechain",
@@ -111,7 +140,7 @@ BANNED_TOKENS = {
     "scs": "sidechain_torsions",
 }
 
-# API002: banned whole names, mapped to the replacement.
+# API008: banned whole names, mapped to the replacement.
 BANNED_NAMES = {
     "torch_device": "device",
     "co": "canonical_ordering",
@@ -123,7 +152,7 @@ BANNED_NAMES = {
     "bt": "block_type",
 }
 
-# API004: annotated type -> (exact name, allowed suffix or None, banned names).
+# API005: annotated type -> (exact name, allowed suffix or None, banned names).
 TYPED_NAMES = {
     "ParameterDatabase": ("param_db", None, set()),
     "device": ("device", "_device", {"torch_device"}),
@@ -294,30 +323,29 @@ def _annotation_type(annotation: ast.AST | None) -> str | None:
 
 
 def _name_rules(name: str, what: str):
-    """API001/API002 for one name. Yields (rule, detail, hint)."""
+    """API009/API008 for one name. Yields (rule, detail, hint)."""
     if name.startswith("_"):
         return
     if len(name) <= 2 and name not in SHORT_NAME_ALLOWED:
         hint = BANNED_NAMES.get(name, "spell the name out")
-        yield "API001", f"{what} {name!r}", (
+        yield "API009", f"{what} {name!r}", (
             f"use {hint!r}" if name in BANNED_NAMES else hint
         )
         return
     if name in BANNED_NAMES:
-        yield "API002", f"{what} {name!r}", f"use {BANNED_NAMES[name]!r}"
+        yield "API008", f"{what} {name!r}", f"use {BANNED_NAMES[name]!r}"
         return
     parts = name.split("_")
     bad = [p for p in parts if p in BANNED_TOKENS]
     if bad:
         fixed = "_".join(BANNED_TOKENS.get(p, p) for p in parts)
-        yield "API002", f"{what} {name!r}", f"spell out {', '.join(bad)} (e.g. {fixed!r})"
+        yield "API008", f"{what} {name!r}", f"spell out {', '.join(bad)} (e.g. {fixed!r})"
 
 
 def _check_function(func, owner: str):
     for rule, detail, hint in _name_rules(func.name, "name"):
         yield func.lineno, owner, rule, detail, hint
     params = _parameters(func)
-    names = [p.arg for p in params]
     for p in params:
         for rule, detail, hint in _name_rules(p.arg, "parameter"):
             yield p.lineno, owner, rule, detail, hint
@@ -327,24 +355,73 @@ def _check_function(func, owner: str):
             ok = p.arg == exact or (
                 suffix and p.arg.endswith(suffix) and p.arg not in banned
             )
-            if not ok and p.arg not in BANNED_NAMES:  # API002 already reports those
+            if not ok and p.arg not in BANNED_NAMES:  # API008 already reports those
                 want = repr(exact) + (f" or '*{suffix}'" if suffix else "")
-                yield p.lineno, owner, "API004", f"parameter {p.arg!r} ({type_name})", f"name it {want}"
-    db = next((i for i, n in enumerate(names) if n == "param_db"), None)
-    dev = next(
-        (i for i, n in enumerate(names) if n in ("device", "torch_device")), None
-    )
-    if db is not None and dev is not None and dev < db:
-        yield func.lineno, owner, "API003", "device before param_db", "put param_db first"
+                yield p.lineno, owner, "API005", f"parameter {p.arg!r} ({type_name})", f"name it {want}"
     yield from _check_annotations(func, owner)
     yield from _check_keyword_only_flags(func, owner)
     yield from _check_negative_flags(func, owner)
-    yield from _check_required_device(func, owner)
     yield from _check_argument_order(func, owner)
+    yield from _check_builtin_names(func, owner)
+    yield from _check_return_flags(func, owner)
+    yield from _check_keyword_only_tensor_options(func, owner)
+
+
+def _check_keyword_only_tensor_options(func, owner: str):
+    """API004: device, dtype and requires_grad are keyword-only."""
+    params = _parameters(func)
+    if func.name == "to" or len(params) == 1:
+        return
+    a = func.args
+    for p in a.posonlyargs + a.args:
+        if p.arg in TENSOR_OPTION_NAMES:
+            yield p.lineno, owner, "API004", f"parameter {p.arg!r} is positional", (
+                f"make it keyword-only: put '*' before {p.arg!r}"
+            )
+
+
+def _check_builtin_names(func, owner: str):
+    """API007: public parameters don't hide built-in names."""
+    for p in _parameters(func):
+        if p.arg in BUILTIN_NAMES:
+            yield p.lineno, owner, "API007", f"parameter {p.arg!r} hides a built-in", (
+                f"rename it so {p.arg!r} keeps meaning the built-in"
+            )
+
+
+def _check_return_flags(func, owner: str):
+    """API011 (provisional): no boolean return_* flags that change the return type."""
+    a = func.args
+    positional = a.posonlyargs + a.args
+    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    for p, default in pairs:
+        if p.arg.startswith("return_") and _is_bool_parameter(p, default):
+            yield p.lineno, owner, "API011", (
+                f"parameter {p.arg!r} changes the return type"
+            ), "declare @overload signatures for each value, or split the function"
+
+
+def _is_overload(func) -> bool:
+    return any(
+        (isinstance(d, ast.Name) and d.id == "overload")
+        or (isinstance(d, ast.Attribute) and d.attr == "overload")
+        for d in func.decorator_list
+    )
+
+
+def _overloaded_names(body) -> set[str]:
+    """Names of the functions in ``body`` that declare typing.overload signatures."""
+    return {
+        item.name
+        for item in body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and _is_overload(item)
+    }
 
 
 def _check_argument_order(func, owner: str):
-    """API010 (provisional): arguments follow the standard group order."""
+    """API003: arguments follow the standard group order."""
     a = func.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
@@ -359,7 +436,7 @@ def _check_argument_order(func, owner: str):
             continue
         group, role = ORDER_GROUPS[p.arg]
         if latest and group < latest[0]:
-            yield p.lineno, owner, "API010", (
+            yield p.lineno, owner, "API003", (
                 f"{role} {p.arg!r} after {latest[1]!r}"
             ), f"move {p.arg!r} before {latest[1]!r}"
         elif not latest or group > latest[0]:
@@ -373,73 +450,40 @@ def _check_argument_order(func, owner: str):
             if not (i == 0 and p.arg == "param_db") and environment is None:
                 environment = p.arg
         elif environment and default is None and not p.arg.startswith("_"):
-            yield p.lineno, owner, "API010", (
+            yield p.lineno, owner, "API003", (
                 f"required parameter {p.arg!r} after {environment!r}"
             ), f"move {environment!r} after the other required parameters"
+
+    # A required param_db comes before a required device.
+    required = {p.arg for p, default in pairs if default is None}
+    if "param_db" in required:
+        for p, _ in pairs:
+            if p.arg == "param_db":
+                break
+            if p.arg in DEVICE_NAMES and p.arg in required:
+                yield p.lineno, owner, "API003", (
+                    f"required {p.arg!r} before required 'param_db'"
+                ), "put param_db first"
 
     # Private parameters come last.
     private = next((n for n in names if n.startswith("_")), None)
     if private:
         for p, _ in pairs[names.index(private) + 1 :]:
             if not p.arg.startswith("_"):
-                yield p.lineno, owner, "API010", (
+                yield p.lineno, owner, "API003", (
                     f"parameter {p.arg!r} after private {private!r}"
                 ), "put private parameters last"
 
 
-_DEVICE_DEFAULT_HINT = (
-    "make it required, so a forgotten device fails at the call "
-    "instead of as a device mismatch later"
-)
-
-
-def _check_required_device(func, owner: str):
-    """API007 (provisional): device is required and precedes defaulted parameters."""
-    a = func.args
-    positional = a.posonlyargs + a.args
-    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
-    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
-    first_defaulted = None
-    for p, default in pairs:
-        if p.arg in DEVICE_NAMES:
-            if default is not None:
-                yield p.lineno, owner, "API007", f"parameter {p.arg!r} has a default", _DEVICE_DEFAULT_HINT
-            elif first_defaulted is not None:
-                yield p.lineno, owner, "API007", (
-                    f"parameter {p.arg!r} follows defaulted parameter {first_defaulted!r}"
-                ), f"move {p.arg!r} before {first_defaulted!r}"
-        elif default is not None and first_defaulted is None:
-            first_defaulted = p.arg
-
-
-def _field_has_default(value: ast.AST | None) -> bool:
-    """Whether a class-body annotated assignment gives the field a default."""
-    if value is None:
-        return False
-    if isinstance(value, ast.Call):
-        func = value.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name in (
-            "ib",
-            "attrib",
-            "field",
-        ):  # attr.ib(), attrs.field(), dataclasses.field()
-            return any(
-                k.arg in ("default", "factory", "default_factory")
-                for k in value.keywords
-            )
-    return True
-
-
 def _check_annotations(func, owner: str):
-    """API011: parameters other than *args and **kwargs, and the return value, are annotated."""
+    """API001: parameters other than *args and **kwargs, and the return value, are annotated."""
     for p in _parameters(func):
         if p.annotation is None:
-            yield p.lineno, owner, "API011", (
+            yield p.lineno, owner, "API001", (
                 f"parameter {p.arg!r} has no type annotation"
             ), "annotate it"
     if func.returns is None and func.name != "__init__":
-        yield func.lineno, owner, "API011", "no return annotation", (
+        yield func.lineno, owner, "API001", "no return annotation", (
             "annotate the return type ('-> None' if nothing is returned)"
         )
 
@@ -471,7 +515,7 @@ _NEGATIVE_HINT = "name the behaviour it turns on and flip the default"
 
 
 def _check_negative_flags(func, owner: str):
-    """API006 (provisional): boolean parameters have positive names."""
+    """API006: boolean parameters have positive names."""
     a = func.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
@@ -482,7 +526,7 @@ def _check_negative_flags(func, owner: str):
 
 
 def _check_keyword_only_flags(func, owner: str):
-    """API005 (provisional): defaulted boolean parameters are keyword-only."""
+    """API002: defaulted boolean parameters are keyword-only."""
     a = func.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
@@ -499,9 +543,109 @@ def _check_keyword_only_flags(func, owner: str):
         if default is None or p.arg.startswith("_"):
             continue
         if _is_bool_parameter(p, default):
-            yield p.lineno, owner, "API005", f"parameter {p.arg!r} is positional", (
+            yield p.lineno, owner, "API002", f"parameter {p.arg!r} is positional", (
                 f"put '*' before {p.arg!r} so it must be passed by keyword"
             )
+
+
+# --------------------------------------------------------------------------
+# API013: tensor-holding classes move with to(device)
+# --------------------------------------------------------------------------
+
+
+_CLASS_INDEX: dict[Path, dict[str, ast.ClassDef]] = {}
+
+
+def _class_index(root: Path) -> dict[str, ast.ClassDef]:
+    """Every class defined under tmol/ (outside tests and extern), by name."""
+    if root not in _CLASS_INDEX:
+        index = {}
+        for path in sorted(root.glob("tmol/**/*.py")):
+            if EXCLUDED_DIRS & set(path.relative_to(root).parts):
+                continue
+            try:
+                tree = ast.parse(path.read_text())
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    index.setdefault(node.name, node)
+        _CLASS_INDEX[root] = index
+    return _CLASS_INDEX[root]
+
+
+def _base_names(node: ast.ClassDef) -> list[str]:
+    return [ast.unparse(b).split("[")[0].rpartition(".")[2] for b in node.bases]
+
+
+def _class_fields(node: ast.ClassDef):
+    """(name, annotation text or None, value) for class and self.* fields."""
+    for item in node.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            yield item.target.id, ast.unparse(item.annotation), item.value
+    for item in ast.walk(node):
+        if isinstance(item, ast.AnnAssign):
+            target, annotation, value = (
+                item.target,
+                ast.unparse(item.annotation),
+                item.value,
+            )
+        elif isinstance(item, ast.Assign) and len(item.targets) == 1:
+            target, annotation, value = item.targets[0], None, item.value
+        else:
+            continue
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+        ):
+            yield target.attr, annotation, value
+
+
+def _tensor_field(node: ast.ClassDef, index, seen: frozenset = frozenset()):
+    """The first field of ``node`` that holds a tensor, or None."""
+    seen = seen | {node.name}
+    for name, annotation, value in _class_fields(node):
+        if annotation and TENSOR_ANNOTATION.search(annotation):
+            return name
+        if value is not None and TENSOR_FACTORY.match(ast.unparse(value)):
+            return name
+        if annotation:
+            for word in re.findall(r"\b[A-Z]\w*", annotation):
+                other = index.get(word)
+                if other is not None and word not in seen:
+                    if _tensor_field(other, index, seen):
+                        return name
+    return None
+
+
+def _has_to(node: ast.ClassDef, index, seen: frozenset = frozenset()) -> bool:
+    if any(
+        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "to"
+        for item in node.body
+    ):
+        return True
+    for base in _base_names(node):
+        if base in BASES_WITH_TO:
+            return True
+        other = index.get(base)
+        if (
+            other is not None
+            and base not in seen
+            and _has_to(other, index, seen | {base})
+        ):
+            return True
+    return False
+
+
+def _check_tensor_class_moves(node: ast.ClassDef, root: Path):
+    """API013 (provisional): public classes that hold tensors define to(device)."""
+    index = _class_index(root)
+    field = _tensor_field(node, index)
+    if field and not _has_to(node, index):
+        yield node.lineno, node.name, "API013", (
+            f"holds tensors (field {field!r}) but has no to(device)"
+        ), "add to(device) returning a copy with every tensor on device"
 
 
 def check_definition(path: Path, node, root: Path) -> list[Violation]:
@@ -509,7 +653,14 @@ def check_definition(path: Path, node, root: Path) -> list[Violation]:
     found = []
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         found += list(_check_function(node, node.name))
+        module = ast.parse(path.read_text(), filename=str(path))
+        overloaded = {node.name} & _overloaded_names(module.body)
     else:
+        found += list(_check_tensor_class_moves(node, root))
+        overloaded = {
+            node.name if name == "__init__" else f"{node.name}.{name}"
+            for name in _overloaded_names(node.body)
+        }
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if item.name == "__init__":
@@ -534,19 +685,10 @@ def check_definition(path: Path, node, root: Path) -> list[Violation]:
                             _NEGATIVE_HINT,
                         )
                     )
-                if item.target.id in DEVICE_NAMES and _field_has_default(item.value):
-                    found.append(
-                        (
-                            item.lineno,
-                            node.name,
-                            "API007",
-                            f"field {item.target.id!r} has a default",
-                            _DEVICE_DEFAULT_HINT,
-                        )
-                    )
     return [
         Violation(rule, rel, line, owner, detail, hint)
         for line, owner, rule, detail, hint in found
+        if not (rule == "API011" and owner in overloaded)  # overloads document it
     ]
 
 
