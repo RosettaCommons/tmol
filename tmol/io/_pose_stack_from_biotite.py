@@ -520,8 +520,8 @@ def prepare_atom37_pose_builder(
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
+    torch_device: torch.device,
     prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
     strict_atom_types: bool = False,
@@ -542,11 +542,11 @@ def build_context_from_atom_array(
     Args:
         biotite_structure: Input AtomArray or AtomArrayStack. Used only for
             ligand detection/preparation when ``prepare_ligands=True``.
-        torch_device: Target torch device.
         param_db: Optional parameter database. When provided, canonical ordering,
             residue types, and packed block types are built from this database.
             If prepare_ligands=True, it is extended with ligand data. If None,
             defaults are used.
+        torch_device: Target torch device.
         prepare_ligands: If True, detect and prepare non-standard residues
             (via ``tmol.ligand``, which uses RDKit for atom typing and
             residue-type construction).
@@ -666,8 +666,8 @@ def build_context_from_atom_array(
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
+    torch_device: torch.device,
     missing_density_distance_threshold: float = 2.4,
     no_optH: bool = False,
     optH_minimize: bool = False,
@@ -708,10 +708,10 @@ def pose_stack_from_atom_array(  # noqa: C901
 
     Args:
         biotite_structure: A Biotite AtomArray or AtomArrayStack.
-        torch_device: Target PyTorch device.
         param_db: Optional ParameterDatabase. When provided, conversion and pose
             construction use this database. If prepare_ligands=True, it is
             extended with ligand data. Mutually exclusive with ``context``.
+        torch_device: Target PyTorch device.
         missing_density_distance_threshold: Distance threshold in Angstroms.
             Adjacent polymer residues whose connection atoms exceed this distance
             are disconnected only where topology was inferred. A supplied bond
@@ -2773,8 +2773,8 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    torch_device: torch.device,
     co: CanonicalOrdering | None = None,
+    torch_device: torch.device,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
     _filter_missing_mainchain: bool = True,
@@ -2791,10 +2791,10 @@ def canonical_form_from_biotite(
             AtomArrayStack (multiple structures) containing the molecular data.
             Must contain atom coordinates, residue names, atom names, chain IDs,
             and optionally B-factors and occupancy values.
-        torch_device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
-            where the resulting tensors should be allocated.
         co: A CanonicalForm in case you want to use a non-default database (and thus may need
             a different mapping)
+        torch_device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
+            where the resulting tensors should be allocated.
         missing_density_distance_threshold: Maximum distance in angstroms for
             treating a polymer gap as missing density rather than a chain break.
         atom37_coords: Optional autograd-tracked coordinate tensor
