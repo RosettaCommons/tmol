@@ -25,7 +25,7 @@ class MetalCoordinationEnergyTerm(EnergyTerm):
     well depth; site fans held rigid; metals bridged across residues kept apart.
     """
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super().__init__(param_db=param_db, device=device)
         self.device = device
         self.params = param_db.scoring.metal_coordination

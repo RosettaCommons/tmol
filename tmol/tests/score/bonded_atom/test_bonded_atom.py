@@ -22,7 +22,7 @@ def test_bonded_atom_two_iterations(ubq_pdb, default_database, torch_device):
         missing_density_distance_threshold=0.0,
     )
     pbt = p1.packed_block_types
-    dbt = BondDependentTerm(default_database, torch_device)
+    dbt = BondDependentTerm(default_database, device=torch_device)
     for bt in pbt.active_block_types:
         dbt.setup_block_type(bt)
     dbt.setup_packed_block_types(pbt)

@@ -40,7 +40,9 @@ def test_exact_variant_parameters_are_isolated(
     )
     databases = {"original": default_database, "changed": changed}
     modules = {}
-    AtomTypeDependentTerm(default_database, torch_device).setup_packed_block_types(pbt)
+    AtomTypeDependentTerm(
+        default_database, device=torch_device
+    ).setup_packed_block_types(pbt)
     global_ids = pbt.atom_unique_ids.clone()
     for name in (("changed", "original") if changed_first else ("original", "changed")):
         term = scoring_term(pose, databases[name])

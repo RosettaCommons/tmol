@@ -8,7 +8,7 @@ def test_hbond_dep_term_annotate_block_types_smoke(
     default_database, fresh_default_restype_set, torch_device
 ):
     bt_list = fresh_default_restype_set.residue_types
-    hbdt = HBondDependentTerm(default_database, torch_device)
+    hbdt = HBondDependentTerm(default_database, device=torch_device)
     for bt in bt_list:
         hbdt.setup_block_type(bt)
         assert hasattr(bt, "hbbt_params")
@@ -24,7 +24,7 @@ def test_hbond_dep_term_annotate_packed_block_types_smoke(
         bt_list,
         device=torch_device,
     )
-    hbdt = HBondDependentTerm(default_database, torch_device)
+    hbdt = HBondDependentTerm(default_database, device=torch_device)
     for bt in bt_list:
         hbdt.setup_block_type(bt)
     hbdt.setup_packed_block_types(pbt)
@@ -41,7 +41,7 @@ def test_hbond_dep_term_setup_packed_block_types(
         device=torch_device,
     )
 
-    hbdt = HBondDependentTerm(default_database, torch_device)
+    hbdt = HBondDependentTerm(default_database, device=torch_device)
     for bt in bt_list:
         hbdt.setup_block_type(bt)
 
@@ -54,7 +54,7 @@ def test_hbond_dep_term_setup_ser_block_type(
     bt_list = fresh_default_restype_set.residue_types
     ser_bt = next(bt for bt in bt_list if bt.name == "SER")
 
-    hbdt = HBondDependentTerm(default_database, torch_device)
+    hbdt = HBondDependentTerm(default_database, device=torch_device)
     hbdt.setup_block_type(ser_bt)
 
     assert hasattr(ser_bt, "hbbt_params")
