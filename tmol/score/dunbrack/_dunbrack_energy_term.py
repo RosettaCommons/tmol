@@ -248,8 +248,8 @@ class DunbrackEnergyTerm(EnergyTerm):
             return torch.empty(packed.shape, dtype=torch.int32, device=device)
         return torch.tensor(packed, dtype=torch.int32, device=device)
 
-    def setup_poses(self, poses: PoseStack):
-        super(DunbrackEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(DunbrackEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         from tmol.score.dunbrack.potentials._compiled import _dunbrack_pose_scores
