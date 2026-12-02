@@ -13,6 +13,7 @@ from tmol.pack._packer_task import PackerTask, PackerPalette
 from tmol.pack import ConjugatedSCSampler, IncludeCurrentSampler, SidechainSampler
 from tmol.optimization._minimizers import run_cart_min
 from tmol.types._torch import Tensor
+from tmol.utility._device import _check_same_device
 
 _EINSUM_MIN_BYTES = 512 * 1024 * 1024
 _DEFAULT_INTERACTION_DISTANCE_WORKSPACE_BYTES = 256 * 1024 * 1024
@@ -130,7 +131,17 @@ def calculate_block_pair_ddg(
     Returns:
         Scores shaped ``[n_poses]`` or ``[n_terms, n_poses]``. When requested,
         returns ``(scores, scored_pose_stack)``.
+
+    Raises:
+        ValueError: ``mask``, ``mask2`` or ``sfxn`` is on a different device
+            than ``pose_stack``.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack.device),
+        ("mask", mask),
+        ("mask2", mask2),
+        ("sfxn", None if sfxn is None else sfxn._device),
+    )
     torch_device = pose_stack.device
 
     single_block_indices = None
@@ -139,7 +150,7 @@ def calculate_block_pair_ddg(
             raise TypeError("single-block mask indices must have an integer dtype")
         if mask.shape[0] != pose_stack.n_poses:
             raise ValueError("mask must contain one block index per pose")
-        single_block_indices = mask.to(device=torch_device, dtype=torch.long)
+        single_block_indices = mask.to(dtype=torch.long)
         mask = torch.zeros_like(pose_stack.block_type_ind, dtype=torch.bool)
         mask.scatter_(1, single_block_indices[:, None], True)
 
@@ -263,7 +274,14 @@ def block_energies(
     Each value is that block's row plus column of the block-pair matrix for
     ``score_type``, i.e. every interaction the block participates in
     (including with itself), counted once.
+
+    Raises:
+        ValueError: ``pose_stack`` is on a different device than
+            ``score_function``.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack.device), ("score_function", score_function._device)
+    )
     block_scorer = score_function.render_block_pair_scoring_module(pose_stack)
     terms = block_scorer(pose_stack.coords, sum_terms=False, apply_weights=True)
     pair = terms[score_function.all_score_types().index(score_type), pose]
@@ -285,14 +303,18 @@ def res_mask_to_coord_mask(
 
     Args:
         pose_stack: Poses supplying the block-to-coordinate layout.
-        mask: Selected blocks shaped ``[n_poses, n_blocks]``. It may live on
-            any device; it is moved to the pose's device.
+        mask: Selected blocks shaped ``[n_poses, n_blocks]``, on the pose
+            stack's device.
 
     Returns:
         Selected real atoms shaped ``[n_poses, max_n_atoms]``.
+
+    Raises:
+        ValueError: ``mask`` is on a different device than ``pose_stack``.
     """
+    _check_same_device(("pose_stack", pose_stack.device), ("mask", mask))
     block_for_atom, _, real_atoms = _compact_atom_layout(pose_stack)
-    return mask.to(block_for_atom.device).gather(1, block_for_atom) & real_atoms
+    return mask.gather(1, block_for_atom) & real_atoms
 
 
 _SELECTION_STRING = re.compile(r"^\[[^\[\]]*\](?:\s*,\s*\[[^\[\]]*\])*$")
@@ -642,8 +664,10 @@ def build_coord_mask_for_mask_and_interacting_atoms(
         blocks are included; only side-chain atoms are added from other blocks.
 
     Raises:
-        ValueError: If ``max_workspace_bytes`` is not positive.
+        ValueError: If ``max_workspace_bytes`` is not positive, or ``mask`` is
+            on a different device than ``pose_stack``.
     """
+    _check_same_device(("pose_stack", pose_stack.device), ("mask", mask))
     if max_workspace_bytes is None:
         max_workspace_bytes = _DEFAULT_INTERACTION_DISTANCE_WORKSPACE_BYTES
     if max_workspace_bytes <= 0:
@@ -718,7 +742,6 @@ def _build_coord_mask_for_mask_and_nearby_blocks(
     Returns:
         Coordinate mask shaped ``[n_poses, max_n_atoms]``.
     """
-    mask = mask.to(pose_stack.device)
     coord_mask = res_mask_to_coord_mask(pose_stack, mask)
     sidechain_mask = build_sidechain_coord_mask(pose_stack)  # [n_poses, max_n_atoms]
 
@@ -752,7 +775,14 @@ def compute_block_adjacency(
     Returns:
         Adjacency shaped ``[n_poses, n_blocks, n_blocks]`` with a false
         diagonal and false entries for padding blocks.
+
+    Raises:
+        ValueError: The two tensors are on different devices.
     """
+    _check_same_device(
+        ("block_centroids", block_centroids),
+        ("block_furthest_dist", block_furthest_dist),
+    )
     n_poses, n_blocks, _ = block_centroids.shape
 
     # Pairwise centroid distance [n_poses, n_blocks, n_blocks]

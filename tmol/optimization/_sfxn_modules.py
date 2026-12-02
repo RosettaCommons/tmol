@@ -9,6 +9,7 @@ from tmol.pose._pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
 from tmol.kinematics._fold_forest import FoldForest
 from tmol.kinematics._move_map import MoveMap
+from tmol.utility._device import _check_same_device
 from tmol.kinematics import (
     NodeType,
     BondDOFTypes,
@@ -253,6 +254,13 @@ class KinForestSfxnNetwork(torch.nn.Module):
         move_map: MoveMap | None = None,
     ):
         super(KinForestSfxnNetwork, self).__init__()
+        _check_same_device(
+            ("pose_stack", pose_stack.device),
+            ("score_function", score_function._device),
+            ("kin_module", kin_module.kmd.forest.id.device),
+            ("dof_mask", dof_mask),
+            ("move_map", None if move_map is None else move_map.move_jumps.device),
+        )
 
         torch_device = pose_stack.device
         self.pose_stack = pose_stack

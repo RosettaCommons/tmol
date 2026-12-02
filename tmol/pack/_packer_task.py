@@ -7,6 +7,7 @@ from tmol.types._torch import Tensor
 from tmol.database.chemical import DEPROTONATED_STATE
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility._device import _check_same_device
 from typing import Collection, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -96,10 +97,10 @@ class PackerPalette:
         # the original block type is pre-computed and cached in the PackedBlockTypes
         # object, so all we will do is take the subset of real block types (ind >= 0)
         # and read from the cached logic
+        _check_same_device(("pbt", pbt.device), ("orig", orig))
         dppann = _annotate_packed_block_types_for_default_packer_palette(
             pbt, self.noncanonical_design
         )
-        assert orig.device == pbt.device
 
         allowed_block_types_for_block_type = torch.full(
             (orig.shape[0], orig.shape[1], dppann.max_n_allowed),
@@ -142,6 +143,7 @@ class PackerPalette:
         # object and then looked up here. For the default PackerPalette, the logic is
         # simply to allow only those residue types with the same name3 as the original
         # residue type
+        _check_same_device(("pbt", pbt.device), ("orig", orig))
         dppann = _annotate_packed_block_types_for_default_packer_palette(
             pbt, self.noncanonical_design
         )
@@ -471,7 +473,7 @@ class PackerTask:
         compatibility. Otherwise, only ``True`` pose/block entries are changed.
         """
         if block_mask is not None:
-            assert block_mask.device == self.per_block_is_block_type_allowed.device
+            _check_same_device(("task", self.device), ("block_mask", block_mask))
             assert block_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
             restriction = torch.logical_or(
                 self.restrict_to_repacking_masks, ~block_mask.unsqueeze(-1)
@@ -500,7 +502,7 @@ class PackerTask:
                 bonded to a metal, which only its own variant can replace).
         """
         if block_mask is not None:
-            assert block_mask.device == self.per_block_is_block_type_allowed.device
+            _check_same_device(("task", self.device), ("block_mask", block_mask))
             assert block_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
             had_choice = self.per_block_is_block_type_allowed.any(dim=-1)
 
@@ -555,7 +557,7 @@ class PackerTask:
         assert (
             block_type_mask.shape == self.per_block_n_considered_block_types.shape[:2]
         )
-        assert block_type_mask.device == self.per_block_conformer_sampler_allowed.device
+        _check_same_device(("task", self.device), ("block_type_mask", block_type_mask))
 
         index = self.conformer_sampler_index.get(id(sampler))
         if index is not None:
@@ -588,6 +590,7 @@ class PackerTask:
         self, sampler, block_mask: Tensor[torch.bool][:, :]
     ):
         """Stop one sampler building rotamers for the masked blocks."""
+        _check_same_device(("task", self.device), ("block_mask", block_mask))
         index = self.conformer_sampler_index[id(sampler)]
         self.per_block_conformer_sampler_allowed[:, :, index] = torch.logical_and(
             self.per_block_conformer_sampler_allowed[:, :, index],
@@ -598,7 +601,7 @@ class PackerTask:
         self, block_type_mask: Tensor[torch.bool][:, :]
     ) -> None:
         """Disable packing at selected pose/block entries."""
-        assert block_type_mask.device == self.device
+        _check_same_device(("task", self.device), ("block_type_mask", block_type_mask))
         assert block_type_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
         self.per_block_is_block_type_allowed = torch.logical_and(
             self.per_block_is_block_type_allowed, ~block_type_mask.unsqueeze(-1)

@@ -19,3 +19,49 @@ def _synchronize_device(device: torch.device) -> None:
     device = resolve_device(device)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
+
+
+def _comparable_device(device: torch.device | str) -> torch.device:
+    """Resolve ``device`` so that two spellings of one device compare equal.
+
+    Beyond ``resolve_device``, an unindexed non-CUDA accelerator such as
+    ``mps`` is the same device as its only indexed form, ``mps:0``.
+    """
+    device = resolve_device(device)
+    if device.type not in ("cpu", "cuda") and device.index is None:
+        return torch.device(device.type, 0)
+    return device
+
+
+def _check_same_device(
+    *named: tuple[str, torch.device | str | torch.Tensor | None],
+) -> None:
+    """Raise ``ValueError`` unless every named input is on the same device.
+
+    Args:
+        named: ``(argument name, value)`` pairs. A value is a device, a device
+            string, or a tensor (whose device is used); ``None`` marks an
+            omitted optional argument and is skipped. The first remaining pair
+            is the reference the others are compared with.
+
+    Raises:
+        ValueError: An input's device differs from the reference input's. The
+            message names both arguments and both devices.
+    """
+    reference_name = reference = reference_resolved = None
+    for name, value in named:
+        if value is None:
+            continue
+        device = value.device if isinstance(value, torch.Tensor) else value
+        if reference is None:
+            reference_name, reference = name, device
+            continue
+        if device == reference:
+            continue
+        if reference_resolved is None:
+            reference_resolved = _comparable_device(reference)
+        if _comparable_device(device) != reference_resolved:
+            raise ValueError(
+                f"{name} is on device '{device}' but {reference_name} is on "
+                f"device '{reference}'; pass inputs on the same device"
+            )

@@ -17,7 +17,7 @@ from tmol.pack._packer_task import PackerPalette, PackerTask
 from tmol.pack import FixedAAChiSampler, IncludeCurrentSampler, NaChiRotamerSampler
 from tmol.optimization._minimizers import CartesianMinimizer, KinematicMinimizer
 from tmol.types._torch import Tensor
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 
 RelaxScheduleEntry = float | int | dict[str, float]
 PackerTaskOperation = Callable[[PackerTask], None]
@@ -265,6 +265,16 @@ class KinematicRelaxMinimizer:
         )
 
 
+def _move_map_device(minimizer: RelaxMinimizer | None) -> torch.device | None:
+    """Device of a relax minimizer's move map, or None if it holds no tensors."""
+    move_map = getattr(minimizer, "move_map", None)
+    if isinstance(move_map, MoveMap):
+        return move_map.move_jumps.device
+    if isinstance(move_map, CartesianMoveMap) and move_map.coord_mask is not None:
+        return move_map.coord_mask.device
+    return None
+
+
 def fast_relax(  # noqa: C901
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
@@ -317,7 +327,16 @@ def fast_relax(  # noqa: C901
 
     Returns:
         Best-scoring relaxed poses across all repeats.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and the minimizer's move map are
+            not all on one device.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack.device),
+        ("sfxn", sfxn._device),
+        ("minimizer.move_map", _move_map_device(minimizer)),
+    )
     if schedule is None:
         schedule = DEFAULT_RELAX_SCHEDULE
 

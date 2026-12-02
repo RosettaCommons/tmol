@@ -7,6 +7,7 @@ from tmol.score._score_function import ScoreFunction
 from tmol.score import beta2016_score_function
 from tmol.pack._packer_task import PackerTask, PackerPalette
 from tmol.pack._pack_rotamers import pack_rotamers
+from tmol.utility._device import _check_same_device
 from tmol.pack.rotamer._fixed_aa_chi_sampler import FixedAAChiSampler
 from tmol.pack.rotamer._include_current_sampler import IncludeCurrentSampler
 from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import (
@@ -87,6 +88,10 @@ def mutate_residue(
     Returns:
         A new PoseStack with the requested block mutated.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack.device),
+        ("score_function", None if score_function is None else score_function._device),
+    )
     return _mutate_blocks(
         pose_stack, pose_index, {block: new_identity}, score_function, param_db, seed
     )
@@ -122,6 +127,10 @@ def mutate_to_sequence(
     Returns:
         A new PoseStack with every differing position mutated to match.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack.device),
+        ("score_function", None if score_function is None else score_function._device),
+    )
     pbt = pose_stack.packed_block_types
     block_type_ind = pose_stack.block_type_ind64[pose_index]
     real_blocks = torch.nonzero(block_type_ind >= 0).flatten().tolist()

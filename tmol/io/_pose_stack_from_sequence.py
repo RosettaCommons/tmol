@@ -21,6 +21,7 @@ from tmol.pose._sequence import (
     _tokenize_sequences,
 )
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 
 def _create_pose_stack_from_sequences(
@@ -45,14 +46,9 @@ def _create_pose_stack_from_sequences(
     tokens, chain_lengths = _tokenize_sequences(seqs)
 
     if context is not None:
-        context_device = context.packed_block_types.device
-        if context_device.type != device.type or (
-            context_device.type == "cuda" and context_device.index != device.index
-        ):
-            raise ValueError(
-                f"context was built for device "
-                f"{context.packed_block_types.device} but device is {device}"
-            )
+        _check_same_device(
+            ("device", device), ("context", context.packed_block_types.device)
+        )
         param_db = context.parameter_database
         restype_set = context.restype_set
         ligand_names = context.ligand_names
