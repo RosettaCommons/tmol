@@ -309,6 +309,10 @@ class Thing:
         pass
     def optional_db(self, device, param_db=None):
         pass
+    def tensor(self, pose_stack, *, device, dtype=None, _cache=None, requires_grad=False):
+        pass
+    def good_tensor(self, pose_stack, *, seed=None, _cache=None, dtype=None, device, requires_grad=False):
+        pass
 """
 
 
@@ -319,10 +323,19 @@ def test_reports_argument_order(repo):
     assert _rules(v for v in found if v.rule == "API003") == [
         ("API003", "Thing", "operator 'fold_forest' after 'move_map'"),
         ("API003", "Thing", "primary input 'pose_stack' after 'score_function'"),
-        ("API003", "Thing.create", "required parameter 'n_poses' after 'device'"),
-        ("API003", "Thing.env", "required 'device' before required 'param_db'"),
+        ("API003", "Thing.build", "parameter 'seed' after tensor option 'device'"),
+        ("API003", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
+        ("API003", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
+        ("API003", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
         ("API003", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
         ("API003", "Thing.load", "parameter 'verbose' after private '_filter'"),
+        (
+            "API003",
+            "Thing.optional_db",
+            "parameter 'param_db' after tensor option 'device'",
+        ),
+        ("API003", "Thing.tensor", "parameter '_cache' after tensor option 'device'"),
+        ("API003", "Thing.tensor", "tensor option 'dtype' after 'device'"),
     ]
 
 
@@ -405,7 +418,7 @@ class Thing:
         pass
     def cast(self, coords, dtype=None, requires_grad=False):
         pass
-    def load(self, path, param_db=None, *, device, dtype=None):
+    def load(self, path, param_db=None, *, dtype=None, device):
         pass
     def to(self, device, dtype=None):
         pass

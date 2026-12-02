@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 0
+Version: 1
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -89,11 +89,11 @@ parameter has a type annotation, and so does the return value.
 
 ```python
 # Don't
-def load(path, *, device, verbose=False, **kwargs): ...
+def load(path, *, verbose=False, device, **kwargs): ...
 
 # Do: *args and **kwargs may stay unannotated
 def load(
-    path: str, *, device: torch.device, verbose: bool = False, **kwargs
+    path: str, *, verbose: bool = False, device: torch.device, **kwargs
 ) -> PoseStack: ...
 ```
 
@@ -179,9 +179,10 @@ groups. A signature can skip any group.
 | 2 | Operators, in pipeline order | `score_function` → `task` → `fold_forest` → `move_map` | yes |
 | 3 | Addressing, from coarse to fine | `pose_index` → `block` → atom or torsion; `pose_selection` → `block_selection` → `dof_selection` | review |
 | 4 | The value applied to what was addressed | `value`, `new_identity`, `sequence` | review |
-| 5 | Environment | `param_db`, then `device` | yes |
+| 5 | Environment | `param_db` | yes |
 | 6 | Options, in this order: behaviour, randomness, performance, output | `ph`, `strict_*`, `res_name` → `seed` → `cuda_graph`, `anneal_device` → `verbose`, `return_*` | review |
 | 7 | Private parameters | `_filter_missing_mainchain` | yes |
+| 8 | Tensor options (API004), in PyTorch's order | `dtype` → `device` → `requires_grad` | yes |
 
 ```python
 # Don't
@@ -191,7 +192,14 @@ def block_energies(score_function, pose_stack, score_type, pose, blocks): ...
 def pack_rotamers(pose_stack, sfxn, task, *, verbose=False, seed=None): ...
 def set_move_all_named_torsions_for_blocks(pose_selection, block_selection, value): ...
 def from_sfxn_file(path, param_db, *, device): ...
+def build_coords(pose_stack, *, seed=None, dtype=None, device, requires_grad=False): ...
 ```
+
+Tensor options always come last, after private parameters, in the order
+PyTorch uses: `dtype`, then `device`, then `requires_grad`
+(`torch.zeros(*size, dtype=None, device=None, requires_grad=False)`).
+They are keyword-only (API004), so Python never forces another order.
+Methods named `to` are exempt and follow `torch.Tensor.to(device, dtype)`.
 
 A parameter belongs to the group of its role in that function, so
 `param_db` is the primary input of `inject_params_file(param_db, path)`.
@@ -203,7 +211,8 @@ The order of keyword-only options (API002) affects readability but not
 callers, so group 6 is the weakest part of the rule.
 
 The checker checks only the names it can place with certainty: those listed
-for groups 1 and 2, required names from group 5, and private parameters.
+for groups 1 and 2, a required `param_db`, private parameters and tensor
+options. `torch_device` counts as `device` until it is renamed (API008).
 
 <details>
 <summary>Reasoning</summary>
@@ -247,7 +256,7 @@ pose_stack_from_file("input.pdb", device)
 def inverseKin(kinforest, coords, requires_grad=False): ...
 
 # Do
-def pose_stack_from_file(source, *, device, file_format=None): ...
+def pose_stack_from_file(source, *, file_format=None, device): ...
 pose_stack_from_file("input.pdb", device=device)
 
 def inverseKin(kinforest, coords, *, requires_grad=False): ...
@@ -276,7 +285,7 @@ keyword-only, their position stops mattering.
 
 The cost is that every positional call changes: 46 public parameters are
 positional today, including `pose_stack_from_file(path, device)` in the
-quickstart. Adopting the rule needs a deprecation period (API010).
+quickstart. TMol has no public users yet, so it changes them now.
 
 </details>
 
@@ -363,10 +372,10 @@ as `format`, `type`, `id`, `input`, `filter` or `max`.
 
 ```python
 # Don't
-def pose_stack_from_file(source, *, device, format=None): ...
+def pose_stack_from_file(source, *, format=None, device): ...
 
 # Do
-def pose_stack_from_file(source, *, device, file_format=None): ...
+def pose_stack_from_file(source, *, file_format=None, device): ...
 ```
 
 Fields and methods are exempt: `pose.type` is reached through its object, so
@@ -513,7 +522,7 @@ release that will remove it. Mention the deprecation in the release notes,
 and remove the old name in the release the warning names.
 
 ```python
-def pose_stack_from_file(source, *, device, file_format=None, format=None):
+def pose_stack_from_file(source, *, file_format=None, format=None, device):
     if format is not None:
         warnings.warn(
             "pose_stack_from_file(format=...) is deprecated; use file_format=. "
@@ -555,16 +564,16 @@ overloads.
 
 ```python
 # Don't: returns a PoseStack, or a (PoseStack, PoseBuildContext) tuple
-def extended_pose_stack_from_sequences(seqs, *, device, return_context=False): ...
+def extended_pose_stack_from_sequences(seqs, *, return_context=False, device): ...
 
 # Do
 @overload
 def extended_pose_stack_from_sequences(
-    seqs, *, device, return_context: Literal[False] = False
+    seqs, *, return_context: Literal[False] = False, device
 ) -> PoseStack: ...
 @overload
 def extended_pose_stack_from_sequences(
-    seqs, *, device, return_context: Literal[True]
+    seqs, *, return_context: Literal[True], device
 ) -> tuple[PoseStack, PoseBuildContext]: ...
 ```
 
@@ -681,7 +690,7 @@ devices after `tmol.utility._device.resolve_device`, so that `cuda` and
 
 ```python
 # Don't: fails later inside a kernel, or quietly copies the context
-def build(seqs, *, device, context=None): ...
+def build(seqs, *, context=None, device): ...
 
 # Do
 context_device = context.packed_block_types.device

@@ -15,8 +15,9 @@ Rules (IDs match docs/style_guide.md):
   API002  Boolean parameters with a default are keyword-only, except a
           method's sole parameter and ``_``-prefixed parameters.
   API003  Arguments follow the standard group order (ORDER_GROUPS), required
-          parameters precede ``param_db``/``device``, a required ``param_db``
-          precedes a required ``device``, and private parameters come last.
+          parameters precede ``param_db``, private parameters come next to
+          last, and ``dtype``, ``device``, ``requires_grad`` come last in
+          that order.
   API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only, except
           in ``to`` methods and as a function's only parameter.
   API005  A parameter's name matches its annotated type: ``ParameterDatabase``
@@ -76,9 +77,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 0
+STYLE_GUIDE_VERSION = 1
 STYLE_GUIDE_FINGERPRINT = (
-    "4e342195c080d56425aeb127358563cce975394bc11d226066528dd663a279d5"
+    "79d56063042ee54dc9b96764e87f870a1f95c68e5cf0c6db1eb50a75594622f4"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -105,10 +106,11 @@ ORDER_GROUPS = {
     "fold_forest": (4, "operator"),
     "move_map": (5, "operator"),
 }
-ENVIRONMENT_NAMES = {"param_db"} | DEVICE_NAMES
-
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
+
+# API003: tensor options come last, in torch's order.
+TENSOR_OPTION_RANK = {"dtype": 0, "device": 1, "torch_device": 1, "requires_grad": 2}
 
 # API007: built-in names that a public parameter must not hide.
 BUILTIN_NAMES = {n for n in dir(builtins) if not n.startswith("_")}
@@ -420,6 +422,25 @@ def _overloaded_names(body) -> set[str]:
     }
 
 
+def _check_tensor_options_last(pairs, owner: str):
+    """API003: dtype, device and requires_grad come last, in that order."""
+    first_option = None
+    for p, _ in pairs:
+        if p.arg in TENSOR_OPTION_RANK:
+            first_option = first_option or p.arg
+        elif first_option:
+            yield p.lineno, owner, "API003", (
+                f"parameter {p.arg!r} after tensor option {first_option!r}"
+            ), "put dtype, device and requires_grad last"
+            break
+    options = [p for p, _ in pairs if p.arg in TENSOR_OPTION_RANK]
+    for earlier, later in zip(options, options[1:]):
+        if TENSOR_OPTION_RANK[later.arg] < TENSOR_OPTION_RANK[earlier.arg]:
+            yield later.lineno, owner, "API003", (
+                f"tensor option {later.arg!r} after {earlier.arg!r}"
+            ), "order tensor options dtype, device, requires_grad"
+
+
 def _check_argument_order(func, owner: str):
     """API003: arguments follow the standard group order."""
     a = func.args
@@ -442,37 +463,31 @@ def _check_argument_order(func, owner: str):
         elif not latest or group > latest[0]:
             latest = (group, p.arg)
 
-    # Environment comes after the other required parameters, unless param_db is
-    # itself the primary input (the first parameter).
-    environment = None
-    for i, (p, default) in enumerate(pairs):
-        if p.arg in ENVIRONMENT_NAMES:
-            if not (i == 0 and p.arg == "param_db") and environment is None:
-                environment = p.arg
-        elif environment and default is None and not p.arg.startswith("_"):
-            yield p.lineno, owner, "API003", (
-                f"required parameter {p.arg!r} after {environment!r}"
-            ), f"move {environment!r} after the other required parameters"
+    # param_db comes after the other required parameters, unless it is itself
+    # the primary input (the first parameter).
+    for i, (p, _) in enumerate(pairs):
+        if p.arg == "param_db" and i > 0:
+            for q, d in pairs[i + 1 :]:
+                if d is None and q.arg not in TENSOR_OPTION_RANK:
+                    if not q.arg.startswith("_"):
+                        yield q.lineno, owner, "API003", (
+                            f"required parameter {q.arg!r} after 'param_db'"
+                        ), "move 'param_db' after the other required parameters"
+            break
 
-    # A required param_db comes before a required device.
-    required = {p.arg for p, default in pairs if default is None}
-    if "param_db" in required:
-        for p, _ in pairs:
-            if p.arg == "param_db":
-                break
-            if p.arg in DEVICE_NAMES and p.arg in required:
-                yield p.lineno, owner, "API003", (
-                    f"required {p.arg!r} before required 'param_db'"
-                ), "put param_db first"
+    # Tensor options come last, in the order dtype, device, requires_grad.
+    # to() methods follow torch.Tensor.to(device, dtype) instead.
+    if func.name != "to":
+        yield from _check_tensor_options_last(pairs, owner)
 
-    # Private parameters come last.
+    # Private parameters come after everything but the tensor options.
     private = next((n for n in names if n.startswith("_")), None)
     if private:
         for p, _ in pairs[names.index(private) + 1 :]:
-            if not p.arg.startswith("_"):
+            if not p.arg.startswith("_") and p.arg not in TENSOR_OPTION_RANK:
                 yield p.lineno, owner, "API003", (
                     f"parameter {p.arg!r} after private {private!r}"
-                ), "put private parameters last"
+                ), "put private parameters last, before tensor options"
 
 
 def _check_annotations(func, owner: str):
