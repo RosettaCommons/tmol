@@ -112,7 +112,7 @@ class HBondDependentTerm(BondDependentTerm):
     device: torch.device
     tile_size = 32
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
         super(HBondDependentTerm, self).__init__(param_db=param_db, device=device)
         self.atom_type_resolver = AtomTypeParamResolver.from_database(
             param_db.chemical, torch.device("cpu")
