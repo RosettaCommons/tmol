@@ -521,6 +521,7 @@ def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
+    *,
     prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
     strict_atom_types: bool = False,
@@ -667,6 +668,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     torch_device: torch.device,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
+    *,
     no_optH: bool = False,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
@@ -1315,6 +1317,7 @@ def _assert_no_nan_coords(
 def atom_array_from_pose_stack(
     pose_stack: PoseStack,
     co: CanonicalOrdering | None = None,
+    *,
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:

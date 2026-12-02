@@ -409,6 +409,7 @@ def _rename_atoms_to_cif(
 def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
+    *,
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
@@ -1852,6 +1853,7 @@ def prepare_ligands(  # noqa: C901
     atom_array: struc.AtomArray,
     param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
+    *,
     strict_atom_types: bool = False,
     params_files: list[str] | None = None,
     params_output: str | None = None,

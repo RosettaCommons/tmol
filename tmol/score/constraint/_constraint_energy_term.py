@@ -160,7 +160,7 @@ class ConstraintEnergyTerm(EnergyTerm):
         super(ConstraintEnergyTerm, self).setup_poses(poses)
 
     def get_pose_score_term_function(self):
-        return self.constraint_pose_scores
+        return self._constraint_pose_scores_positional
 
     def get_rotamer_score_term_function(self):
         return self.constraint_rotamer_scores
@@ -171,7 +171,19 @@ class ConstraintEnergyTerm(EnergyTerm):
         The rotamer arg list carries one extra tensor -- which blocks sample in
         lockstep -- that only the pair terms' rotamer-pair enumerator reads.
         """
-        return self.constraint_pose_scores(*args[:12], *args[13:])
+        return self._constraint_pose_scores_positional(*args[:12], *args[13:])
+
+    def _constraint_pose_scores_positional(self, *args):
+        """Adapt the scoring modules' all-positional call to constraint_pose_scores.
+
+        The scoring modules pass the block-pair flag as the last positional
+        argument, as they do for every term; constraint_pose_scores takes it by
+        keyword.
+        """
+        *score_args, output_block_pair_energies = args
+        return self.constraint_pose_scores(
+            *score_args, output_block_pair_energies=output_block_pair_energies
+        )
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         constraint_set = pose_stack.get_constraint_set()
@@ -199,6 +211,7 @@ class ConstraintEnergyTerm(EnergyTerm):
         max_n_rots_per_pose,
         constraint_set,
         plan,
+        *,
         output_block_pair_energies=False,
     ):
         device = coords.device
