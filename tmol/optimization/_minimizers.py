@@ -181,6 +181,7 @@ def run_kin_min(
     move_map: MoveMap,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
+    *,
     verbose: bool = False,
     cuda_graph: bool = False,
     kin_dtype: torch.dtype = torch.float32,
@@ -428,6 +429,7 @@ def run_cart_min(
     coord_mask: Tensor[torch.bool][:, :] | None = None,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
+    *,
     verbose: bool = False,
     cuda_graph: bool = False,
 ) -> PoseStack:

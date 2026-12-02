@@ -83,6 +83,7 @@ class NaChiRotamerSampler(ChiSampler):
         param_db: ParameterDatabase,
         device: torch.device,
         chi_sample_level: int = 0,
+        *,
         sample_syn: bool = True,
     ) -> "NaChiRotamerSampler":
         """Create a nucleic-acid chi sampler on a concrete device.

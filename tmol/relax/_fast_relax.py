@@ -454,7 +454,7 @@ def _relax_pack_min_step(
     if verbose:
         _synchronize_device(pose_stack.device)
     end_time1 = time.perf_counter()
-    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose)
+    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose=verbose)
 
     sfxn.set_weight(ScoreType.fa_ljrep, fa_rep_min_weight)
     if verbose:
