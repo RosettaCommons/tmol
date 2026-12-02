@@ -124,8 +124,8 @@ class RefEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(RefEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(RefEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         return _eval_ref_energy_for_pose

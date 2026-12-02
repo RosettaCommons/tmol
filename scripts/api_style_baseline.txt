@@ -569,23 +569,6 @@ API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' does
 API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' is positional
 API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' doesn't default to None
 API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' is positional
-API005 tmol/kinematics/_move_map.py::MoveMap.from_pose_stack parameter 'ps' (PoseStack)
-API005 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'database' (ParameterDatabase)
-API005 tmol/pack/_packer_task.py::PackerTask parameter 'systems' (PoseStack)
-API005 tmol/pack/rotamer/_build_rotamers.py::build_rotamers parameter 'poses' (PoseStack)
-API005 tmol/pack/rotamer/_chi_sampler.py::ChiSampler.sample_chi_for_poses parameter 'systems' (PoseStack)
-API005 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.sample_chi_for_poses parameter 'poses' (PoseStack)
-API005 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.sample_chi_for_poses parameter 'poses' (PoseStack)
-API005 tmol/score/cartbonded/_cartbonded_energy_term.py::CartBondedEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/disulfide/_disulfide_energy_term.py::DisulfideEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/elec/_elec_energy_term.py::ElecEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/genbonded/_genbonded_energy_term.py::GenBondedEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API005 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses parameter 'poses' (PoseStack)
 API006 tmol/io/_pose_stack_from_atom37.py::pose_stack_from_atom37 parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
@@ -642,7 +625,6 @@ API009 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_para
 API009 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n3'
 API009 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'co'
 API009 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co'
-API009 tmol/kinematics/_move_map.py::MoveMap.from_pose_stack parameter 'ps'
 API009 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'a'
 API009 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'b'
 API009 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'c'

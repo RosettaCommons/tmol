@@ -420,7 +420,7 @@ def _weighted_perterm_from_fixtures(
         sum_terms=False,
         minimize=False,
         pack=False,
-        database=context.parameter_database,
+        param_db=context.parameter_database,
     )
     scorer = sfxn.render_block_pair_scoring_module(pose_stack)
     block_pair_scores = scorer(pose_stack.coords, sum_terms=False)
