@@ -66,7 +66,7 @@ def test_canonical_form_routes_batched_atom37_and_gradients(biotite_1ubq, torch_
 
     cf = canonical_form_from_biotite(
         structure,
-        torch_device,
+        torch_device=torch_device,
         atom37_coords=atom37,
     )
 
@@ -94,7 +94,7 @@ def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(
 
     cf = canonical_form_from_biotite(
         structure,
-        torch_device,
+        torch_device=torch_device,
         atom37_coords=atom37,
     )
 
@@ -741,7 +741,7 @@ def test_atom37_coordinate_mapping_validation(
     with pytest.raises(error, match=message) as exc_info:
         canonical_form_from_biotite(
             structure,
-            torch_device,
+            torch_device=torch_device,
             atom37_coords=atom37,
         )
     assert isinstance(exc_info.value, Atom37MappingError)
@@ -753,7 +753,7 @@ def test_atom37_coordinate_shape_and_pose_count_validation(biotite_1ubq, torch_d
     with pytest.raises(ValueError, match="must have shape"):
         canonical_form_from_biotite(
             structure,
-            torch_device,
+            torch_device=torch_device,
             atom37_coords=atom37[:, :, :36],
         )
 
@@ -761,7 +761,7 @@ def test_atom37_coordinate_shape_and_pose_count_validation(biotite_1ubq, torch_d
     with pytest.raises(ValueError, match="has 3 poses.*has 1"):
         canonical_form_from_biotite(
             stack,
-            torch_device,
+            torch_device=torch_device,
             atom37_coords=atom37,
         )
 
@@ -791,7 +791,9 @@ def test_geometric_gap_drops_bond_inferred_from_consecutive_numbering(
     path = tmp_path / "ubq_gap.pdb"
     path.write_text("\n".join(lines + ["END"]) + "\n")
 
-    cf = canonical_form_from_biotite(atom_array_from_file(path), torch_device)
+    cf = canonical_form_from_biotite(
+        atom_array_from_file(path), torch_device=torch_device
+    )
 
     # residues 4 and 5 (0-based 3 and 4) are the old 4 and 6
     assert bool(cf.res_not_connected[0, 3, 1]) and bool(cf.res_not_connected[0, 4, 0])

@@ -465,7 +465,9 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
         array.chain_id = np.array([name.split("_")[0] for name in array.chain_iid])
         original_chains = array.chain_id.copy()
         canonical = canonical_form_from_biotite(
-            array, torch_device, canonical_ordering=context.canonical_ordering
+            array,
+            torch_device=torch_device,
+            canonical_ordering=context.canonical_ordering,
         )
         assert torch.unique(canonical.chain_id).numel() == 2
         direct = pose_stack_from_atom_array(
@@ -721,7 +723,7 @@ def test_unknown_heavy_atom_is_not_silently_deleted():
     array = pdbx.get_structure(cif, model=1, use_author_fields=False)
     assert np.count_nonzero(array.atom_name == "XYZ") == 1
     with pytest.raises(ValueError, match="Heavy atoms.*ASP.*XYZ"):
-        canonical_form_from_biotite(array, torch.device("cpu"))
+        canonical_form_from_biotite(array, torch_device=torch.device("cpu"))
 
 
 def test_duplicate_canonical_atoms_are_rejected(torch_device):
@@ -735,10 +737,10 @@ def test_duplicate_canonical_atoms_are_rejected(torch_device):
         duplicate = array[array.atom_name == name]
         duplicate.atom_name[:] = alias
         with pytest.raises(ValueError, match="Multiple input atoms map to canonical"):
-            canonical_form_from_biotite(array + duplicate, torch_device)
+            canonical_form_from_biotite(array + duplicate, torch_device=torch_device)
     second = array.copy()
     second.ins_code[:] = "A"
-    canonical = canonical_form_from_biotite(array + second, torch_device)
+    canonical = canonical_form_from_biotite(array + second, torch_device=torch_device)
     assert canonical.res_types.shape == (1, 2)
     assert torch.isfinite(canonical.coords).all(-1).sum() == 2 * len(array)
 

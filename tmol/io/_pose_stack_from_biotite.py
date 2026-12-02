@@ -461,7 +461,7 @@ def prepare_atom37_pose_builder(
     )
     canonical_template = canonical_form_from_biotite(
         filtered,
-        device,
+        torch_device=device,
         canonical_ordering=context.canonical_ordering,
         missing_density_distance_threshold=0.0,
         _filter_missing_mainchain=False,
@@ -850,7 +850,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     # given structure (never carried in the reusable context).
     cf = canonical_form_from_biotite(
         biotite_structure,
-        torch_device,
+        torch_device=torch_device,
         canonical_ordering=context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
         atom37_coords=atom37_coords,
@@ -2703,7 +2703,7 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
     )
     cf = canonical_form_from_biotite(
         biotite_structure if known.all() else template[known],
-        torch.device("cpu"),
+        torch_device=torch.device("cpu"),
         canonical_ordering=co,
     )
     if not bool((cf.res_types >= 0).all()):
@@ -2770,12 +2770,13 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    torch_device: torch.device,
+    *,
     canonical_ordering: CanonicalOrdering | None = None,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
+    torch_device: torch.device,
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
 
@@ -2788,8 +2789,6 @@ def canonical_form_from_biotite(
             AtomArrayStack (multiple structures) containing the molecular data.
             Must contain atom coordinates, residue names, atom names, chain IDs,
             and optionally B-factors and occupancy values.
-        torch_device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
-            where the resulting tensors should be allocated.
         canonical_ordering: A CanonicalOrdering in case you want to use a
             non-default database (and thus may need a different mapping)
         missing_density_distance_threshold: Maximum distance in angstroms for
@@ -2802,6 +2801,8 @@ def canonical_form_from_biotite(
             context. The geometry-based missing-density check is skipped so the
             topology stays fixed and gradients flow. See
             :func:`~tmol.io.pose_stack_from_atom37_and_topology`.
+        torch_device: PyTorch device (e.g., torch.device('cuda') or
+            torch.device('cpu')) where the resulting tensors should be allocated.
 
     Returns:
         CanonicalForm: A data structure containing:

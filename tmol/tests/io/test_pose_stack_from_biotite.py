@@ -281,8 +281,8 @@ def test_pose_stack_from_and_to_biotite_multiple_poses(
     from tmol import beta2016_score_function
 
     source = biotite_1r21[:n_models]
-    canonical = canonical_form_from_biotite(source, torch_device)
-    single = canonical_form_from_biotite(source[0], torch_device)
+    canonical = canonical_form_from_biotite(source, torch_device=torch_device)
+    single = canonical_form_from_biotite(source[0], torch_device=torch_device)
     torch.testing.assert_close(canonical.coords[0], single.coords[0], equal_nan=True)
     pose = pose_stack_from_atom_array(source, torch_device, no_optH=True)
     restored = atom_array_from_pose_stack(pose)
@@ -332,7 +332,7 @@ def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_devic
         restored.coord[1, missing_row], cf.coords[1, 0, missing].detach().cpu().numpy()
     )
     canonical = canonical_form_from_biotite(
-        restored, torch_device, canonical_ordering=co
+        restored, torch_device=torch_device, canonical_ordering=co
     )
     numpy.testing.assert_array_equal(
         canonical.residue_insertion_codes, cf.residue_insertion_codes
@@ -351,7 +351,7 @@ def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_devic
     empty_array = _biotite_from_canonical_form(empty, co)
     assert empty_array.array_length() == 0
     empty_canonical = canonical_form_from_biotite(
-        empty_array, torch_device, canonical_ordering=co
+        empty_array, torch_device=torch_device, canonical_ordering=co
     )
     assert empty_canonical.res_types.shape == (biotite_1r21.stack_depth(), 0)
 
@@ -735,7 +735,9 @@ def test_an_excised_residue_leaves_the_others_their_residue_metadata(path):
     structure = structure[~numpy.isin(structure.res_name, ("HOH", "ACE"))]
     device = torch.device("cpu")
     co = _canonical_ordering_for_biotite()
-    cf = canonical_form_from_biotite(structure, device, canonical_ordering=co)
+    cf = canonical_form_from_biotite(
+        structure, torch_device=device, canonical_ordering=co
+    )
     labels = list(zip(cf.chain_labels[0], cf.res_labels[0]))
     by_label = {
         name: dict(zip(labels, getattr(cf, name)[0].tolist()))

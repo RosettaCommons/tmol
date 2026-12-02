@@ -577,7 +577,7 @@ class ScoreFunction:
 
     def retrieve_term_for_score_type(self, score_type: ScoreType):
         term = ScoreTermFactory.create_term_for_score_type(
-            score_type, self._param_db, self._device
+            score_type, self._param_db, device=self._device
         )
         # sanity check: if the ScoreTermFactory returns the wrong term,
         # we want to know
