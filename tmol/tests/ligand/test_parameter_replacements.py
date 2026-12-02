@@ -275,7 +275,7 @@ def test_native_replacement_bundle_scores_and_builds_identically(
     repeat_values, repeat_gradients = [], []
     for db in (expected, actual):
         pose = pose_stack_from_atom_array(
-            array, torch_device, param_db=db, no_optH=True
+            array, torch_device, param_db=db, optimize_hydrogens=False
         )
         poses.append(pose)
         module = beta2016_score_function(

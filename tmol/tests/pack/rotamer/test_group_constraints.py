@@ -221,7 +221,7 @@ def test_constrained_group_builds_rotamers(topology, torch_device):
         arr,
         torch_device,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_seed=503,
         return_context=True,
     )
@@ -313,7 +313,7 @@ def test_constrained_group_packing_preserves_geometry_and_energy(
         crosslinked_lysines(topology),
         torch_device,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_seed=503,
         return_context=True,
     )

@@ -54,7 +54,10 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     )
     lk_ball_energy = LKBallEnergyTerm(param_db=default_database, device=torch_device)
     p1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     if torch_device.type == "cuda":
         p1 = PoseStackBuilder.from_poses([p1] * 30, torch_device)

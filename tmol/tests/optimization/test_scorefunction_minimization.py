@@ -23,7 +23,7 @@ def test_cart_minimize_w_pose_and_sfxn_smoke(ubq_pdb, default_database, torch_de
         ubq_pdb,
         torch_device,
         residue_end=4,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack5 = PoseStackBuilder.from_poses([pose_stack1] * 5, torch_device)
@@ -61,7 +61,7 @@ def test_cart_network_reset_reuses_topology_and_updates_weights(
         ubq_pdb,
         torch_device,
         residue_end=4,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     sfxn = ScoreFunction(default_database, torch_device)
@@ -102,7 +102,7 @@ def _kin_network_inputs(ubq_pdb, default_database, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=6,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
         ligand_hydrogens="input",
     )
@@ -186,7 +186,10 @@ def test_kin_network_cuda_graph_matches_eager(ubq_pdb, default_database, torch_d
 
 def test_kin_minimize_w_pose_and_sfxn_smoke(ubq_pdb, default_database, torch_device):
     pose_stack1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     pose_stack5 = PoseStackBuilder.from_poses([pose_stack1] * 5, torch_device)
 
@@ -238,7 +241,10 @@ def test_minimize_w_pose_and_sfxn_benchmark(
         return
 
     pose_stack1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     pose_stack = PoseStackBuilder.from_poses([pose_stack1] * n_poses, torch_device)
     start_coords = pose_stack.coords.clone()
@@ -272,7 +278,10 @@ def test_minimize_w_pose_and_sfxn_benchmark(
 
 def test_minimizer(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = beta2016_score_function(torch_device)
 

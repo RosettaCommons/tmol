@@ -30,7 +30,7 @@ PLI_DATA_DIR = data_path("protein_ligand_test")
 LIGAND_RES_NAME = "LG1"
 ROSETTA_DDG_ATOL = 0.11
 
-# Weighted block-pair ddG (beta2016, minimize=False, pack=False, no_optH=True)
+# Weighted block-pair ddG (beta2016, minimize=False, pack=False, optimize_hydrogens=False)
 # captured on CPU from fixture CIF + fixture .tmol params.
 _GOLDEN_DDG: dict[str, float] = {
     "ace": -20.483595,
@@ -137,7 +137,7 @@ def _weighted_ddg_from_fixtures(target: str, torch_device: torch.device) -> floa
         torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(tmol_path)],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
     )

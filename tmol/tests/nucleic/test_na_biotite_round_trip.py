@@ -1,6 +1,6 @@
 """Round-trip DNA-containing structures through the biotite reader/writer.
 
-The round-trip tests read with no_optH=True; OptH repacks hydrogens and flips
+The round-trip tests read with optimize_hydrogens=False; OptH repacks hydrogens and flips
 HIS/ASN/GLN, so the input is only recoverable with it off.
 """
 
@@ -57,7 +57,9 @@ def test_dna_biotite_round_trip(fixture, request, torch_device):
     structure = request.getfixturevalue(fixture)
     co = _default_canonical_ordering()
 
-    pose_stack = pose_stack_from_atom_array(structure, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        structure, torch_device, optimize_hydrogens=False
+    )
     out = atom_array_from_pose_stack(pose_stack)
 
     before, after = _atom_set(co, structure), _atom_set(co, out)
@@ -77,7 +79,9 @@ def test_dna_biotite_round_trip(fixture, request, torch_device):
 def test_dna_biotite_coords_preserved(fixture, request, torch_device):
     structure = request.getfixturevalue(fixture)
     co = _default_canonical_ordering()
-    pose_stack = pose_stack_from_atom_array(structure, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        structure, torch_device, optimize_hydrogens=False
+    )
     out = atom_array_from_pose_stack(pose_stack)
 
     def keyed(s):
@@ -103,7 +107,9 @@ def test_dna_biotite_scores_are_finite(fixture, request, torch_device):
     from tmol import beta2016_score_function
 
     structure = request.getfixturevalue(fixture)
-    pose_stack = pose_stack_from_atom_array(structure, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        structure, torch_device, optimize_hydrogens=False
+    )
     sfxn = beta2016_score_function(torch_device)
     scores = sfxn.render_whole_pose_scoring_module(pose_stack).unweighted_scores(
         pose_stack.coords
@@ -114,7 +120,9 @@ def test_dna_biotite_scores_are_finite(fixture, request, torch_device):
 
 def test_dna_biotite_keeps_all_nucleotides(biotite_dna, torch_device):
     """1BNA is 2 x 12 nt; none may be silently filtered out."""
-    pose_stack = pose_stack_from_atom_array(biotite_dna, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        biotite_dna, torch_device, optimize_hydrogens=False
+    )
     pbt = pose_stack.packed_block_types
     base = [
         pbt.active_block_types[i].name.split(":")[0]

@@ -913,7 +913,7 @@ def test_chi_sampler_smoke(ubq_pdb, default_database):
         torch_device,
         residue_start=0,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
@@ -921,7 +921,7 @@ def test_chi_sampler_smoke(ubq_pdb, default_database):
         torch_device,
         residue_start=0,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -946,7 +946,7 @@ def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_dev
         torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * n_poses, torch_device)

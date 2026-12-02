@@ -119,7 +119,11 @@ def test_covalent_ligand_attachment(torch_device):
         data_path("covalent_fixtures", "lys_biotin_1bdo.cif")
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, prepare_ligands=True, ligand_seed=1, no_optH=True
+        structure,
+        torch_device,
+        prepare_ligands=True,
+        ligand_seed=1,
+        optimize_hydrogens=False,
     )
     smiles = {
         pose_stack.block_type(0, b).name3: smiles_from_pose_stack(pose_stack, 0, b)
@@ -140,7 +144,7 @@ def test_metal_coordination_is_left_out(torch_device):
         data_path("metal_fixtures", "zn_tetrahedral_3ks3.cif.zst")
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, prepare_ligands=True, no_optH=True
+        structure, torch_device, prepare_ligands=True, optimize_hydrogens=False
     )
     partners = pose_stack.inter_residue_connections64[0].tolist()
     zn = next(

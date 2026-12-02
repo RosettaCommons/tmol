@@ -66,7 +66,9 @@ def test_conjugate_params_roundtrip(tmp_path, fixture, torch_device, bundle_copi
         == loaded.scoring.cartbonded.residue_params
     )
     poses = [
-        pose_stack_from_atom_array(array, torch_device, param_db=db, no_optH=True)
+        pose_stack_from_atom_array(
+            array, torch_device, param_db=db, optimize_hydrogens=False
+        )
         for db in (prepared, loaded)
     ]
     for field in ("coords", "inter_residue_connections", "block_coord_offset"):

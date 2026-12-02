@@ -18,7 +18,7 @@ def test_bonded_atom_two_iterations(ubq_pdb, default_database, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=1,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pbt = p1.packed_block_types

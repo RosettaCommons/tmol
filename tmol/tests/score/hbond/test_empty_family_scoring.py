@@ -23,7 +23,10 @@ def test_empty_family_scores_zero(default_database, ubq_pdb, torch_device, empty
         scoring=attr.evolve(default_database.scoring, hbond=attr.evolve(hb, **fields)),
     )
     pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     term = HBondEnergyTerm(database, torch_device)
     term.setup_packed_block_types(pose.packed_block_types)

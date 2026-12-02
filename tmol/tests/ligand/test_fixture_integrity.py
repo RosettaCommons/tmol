@@ -166,7 +166,7 @@ def test_charge_model_no_charges_fails_auto(tmp_path) -> None:
     from tmol.ligand import nonstandard_residue_info_from_mol2, prepare_single_ligand
 
     info = nonstandard_residue_info_from_mol2(mol2)
-    assert info.partial_charges is None and not info.skip_protonation
+    assert info.partial_charges is None and info.protonate
     with pytest.raises(ValueError, match="authoritative partial charges"):
         prepare_single_ligand(info)
 

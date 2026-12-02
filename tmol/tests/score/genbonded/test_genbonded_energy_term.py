@@ -61,7 +61,10 @@ def test_canonical_protein_scores_no_gen_torsions(
     from tmol import ScoreType
 
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = ScoreFunction(default_database, torch_device)
     sfxn.set_weight(ScoreType.gen_torsions, 1.0)
@@ -91,7 +94,7 @@ def test_gradcheck_on_noncanonical_backbones(backbone_class, torch_device):
         structure, param_db=param_db, seed=_CONFORMER_SEED
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, param_db=prepared, no_optH=True
+        structure, torch_device, param_db=prepared, optimize_hydrogens=False
     )
 
     sfxn = ScoreFunction(prepared, torch_device)
@@ -199,7 +202,7 @@ def test_gen_torsions_gradient_is_consistent_through_an_sp_centre(torch_device):
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     sfxn = ScoreFunction(context.parameter_database, torch_device)
     sfxn.set_weight(ScoreType.gen_torsions, 1.0)

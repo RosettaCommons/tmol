@@ -77,7 +77,7 @@ def test_mol2_roundtrip_preserves_delocalized_chemistry_and_scores(
     )
     db = _inject_ligand_preparations(ParameterDatabase.get_default(), [prep])
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=db, no_optH=True
+        info.atom_array, torch_device, param_db=db, optimize_hydrogens=False
     )
     coords = pose.coords.detach().clone().requires_grad_()
     energy = beta2016_score_function(

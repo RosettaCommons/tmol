@@ -110,7 +110,7 @@ def test_round_trip_irregular_pose_stack_and_split(
             torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
@@ -176,7 +176,7 @@ def test_clone_sharing_topology_aliases_only_immutable_tensors(
         torch_device,
         residue_start=0,
         residue_end=20,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     shared = pose_stack.clone_sharing_topology()
