@@ -7,7 +7,7 @@ import torch
 from tmol import beta2016_score_function, pose_stack_from_atom_array
 
 _HYDROGENS = {
-    "no_optH": dict(optimize_hydrogens=False),
+    "build_only": dict(optimize_hydrogens=False),
     "pack": dict(optimize_hydrogens=True, optH_minimize=False),
     "pack_min": dict(optimize_hydrogens=True, optH_minimize=True),
 }
