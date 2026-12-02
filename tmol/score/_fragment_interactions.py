@@ -248,9 +248,9 @@ def calculate_fragment_interactions(
             "sfxn is required and must use the ligand-extended parameter database"
         )
     _check_same_device(
-        ("pose_stack", pose_stack.device),
+        ("pose_stack", pose_stack),
         ("partner_mask", partner_mask),
-        ("sfxn", sfxn._device),
+        ("sfxn", sfxn),
     )
 
     mapping_data = _fragment_mapping_data(pose_stack, mapping)

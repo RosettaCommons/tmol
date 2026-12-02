@@ -39,7 +39,13 @@ def _create_pose_stack_from_sequences(
     (PoseStack, PoseBuildContext) when return_context is set; the context
     carries the database extended with any ligands the sequence names.
     """
-    device = resolve_device(device if device is not None else torch.device("cpu"))
+    if device is None:
+        device = (
+            torch.device("cpu")
+            if context is None
+            else context.packed_block_types.device
+        )
+    device = resolve_device(device)
     if context is not None and param_db is not None:
         raise ValueError("pass either context= or param_db=, not both")
 
@@ -136,8 +142,10 @@ def extended_pose_stack_from_sequences(
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.
 
-    See tmol.pose._sequence for the grammar. Returns
-    (PoseStack, PoseBuildContext) when return_context is set.
+    See tmol.pose._sequence for the grammar. ``device`` defaults to the
+    device of ``context`` when one is given, and to the CPU otherwise; an
+    explicit ``device`` that differs from the context's raises ``ValueError``.
+    Returns (PoseStack, PoseBuildContext) when return_context is set.
     """
     pose_stack, build_context = _create_pose_stack_from_sequences(
         seqs,

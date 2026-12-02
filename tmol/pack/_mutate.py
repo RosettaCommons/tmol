@@ -89,8 +89,8 @@ def mutate_residue(
         A new PoseStack with the requested block mutated.
     """
     _check_same_device(
-        ("pose_stack", pose_stack.device),
-        ("score_function", None if score_function is None else score_function._device),
+        ("pose_stack", pose_stack),
+        ("score_function", score_function),
     )
     return _mutate_blocks(
         pose_stack, pose_index, {block: new_identity}, score_function, param_db, seed
@@ -128,8 +128,8 @@ def mutate_to_sequence(
         A new PoseStack with every differing position mutated to match.
     """
     _check_same_device(
-        ("pose_stack", pose_stack.device),
-        ("score_function", None if score_function is None else score_function._device),
+        ("pose_stack", pose_stack),
+        ("score_function", score_function),
     )
     pbt = pose_stack.packed_block_types
     block_type_ind = pose_stack.block_type_ind64[pose_index]

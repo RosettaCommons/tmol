@@ -540,6 +540,11 @@ class ScoreFunction:
 
         self.term_options = {}
 
+    @property
+    def device(self) -> torch.device:
+        """Device holding the weights and every scorer rendered from this function."""
+        return self._device
+
     def set_weight(self, score_type: ScoreType, weight: float) -> None:
         """Set the weight for one score type.
 
@@ -854,9 +859,7 @@ class ScoreFunction:
             ValueError: ``pose_stack`` is on a different device than the score
                 function.
         """
-        _check_same_device(
-            ("pose_stack", pose_stack.device), ("score function", self._device)
-        )
+        _check_same_device(("pose_stack", pose_stack), ("score function", self))
         # set_options must be first, since some of the logic that follows it
         # may depend on the options
         terms = self.all_terms()

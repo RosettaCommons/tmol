@@ -269,7 +269,7 @@ def _move_map_device(minimizer: RelaxMinimizer | None) -> torch.device | None:
     """Device of a relax minimizer's move map, or None if it holds no tensors."""
     move_map = getattr(minimizer, "move_map", None)
     if isinstance(move_map, MoveMap):
-        return move_map.move_jumps.device
+        return move_map.device
     if isinstance(move_map, CartesianMoveMap) and move_map.coord_mask is not None:
         return move_map.coord_mask.device
     return None
@@ -333,8 +333,8 @@ def fast_relax(  # noqa: C901
             not all on one device.
     """
     _check_same_device(
-        ("pose_stack", pose_stack.device),
-        ("sfxn", sfxn._device),
+        ("pose_stack", pose_stack),
+        ("sfxn", sfxn),
         ("minimizer.move_map", _move_map_device(minimizer)),
     )
     if schedule is None:

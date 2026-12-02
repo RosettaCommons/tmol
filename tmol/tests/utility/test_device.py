@@ -77,3 +77,18 @@ def test_check_same_device_names_both_arguments_and_devices() -> None:
         _check_same_device(
             ("pose_stack", "cpu"), ("mask", torch.zeros(1, device="meta"))
         )
+
+
+def test_check_same_device_reads_device_attributes() -> None:
+    from types import SimpleNamespace
+
+    from tmol.utility._device import _check_same_device
+
+    _check_same_device(
+        ("pose_stack", SimpleNamespace(device=torch.device("cpu"))), ("mask", None)
+    )
+    with pytest.raises(ValueError, match="sfxn is on device 'meta'"):
+        _check_same_device(
+            ("pose_stack", SimpleNamespace(device=torch.device("cpu"))),
+            ("sfxn", SimpleNamespace(device=torch.device("meta"))),
+        )

@@ -130,7 +130,7 @@ def test_calculate_ddg_accepts_single_block_indices(torch_device):
     weights = torch.tensor([0.25, 1.5], device=torch_device).reshape(2, 1, 1, 1)
 
     class ScoreFunction:
-        _device = torch_device
+        device = torch_device
 
         @staticmethod
         def render_block_pair_scoring_module(_pose, *, interaction_only=False):
@@ -175,7 +175,7 @@ def test_calculate_ddg_retains_diagonal_terms_for_overlapping_masks(torch_device
     rendered_modes = []
 
     class ScoreFunction:
-        _device = torch_device
+        device = torch_device
 
         @staticmethod
         def render_block_pair_scoring_module(_pose, *, interaction_only=False):

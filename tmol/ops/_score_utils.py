@@ -137,10 +137,10 @@ def calculate_block_pair_ddg(
             than ``pose_stack``.
     """
     _check_same_device(
-        ("pose_stack", pose_stack.device),
+        ("pose_stack", pose_stack),
         ("mask", mask),
         ("mask2", mask2),
-        ("sfxn", None if sfxn is None else sfxn._device),
+        ("sfxn", sfxn),
     )
     torch_device = pose_stack.device
 
@@ -279,9 +279,7 @@ def block_energies(
         ValueError: ``pose_stack`` is on a different device than
             ``score_function``.
     """
-    _check_same_device(
-        ("pose_stack", pose_stack.device), ("score_function", score_function._device)
-    )
+    _check_same_device(("pose_stack", pose_stack), ("score_function", score_function))
     block_scorer = score_function.render_block_pair_scoring_module(pose_stack)
     terms = block_scorer(pose_stack.coords, sum_terms=False, apply_weights=True)
     pair = terms[score_function.all_score_types().index(score_type), pose]
@@ -312,7 +310,7 @@ def res_mask_to_coord_mask(
     Raises:
         ValueError: ``mask`` is on a different device than ``pose_stack``.
     """
-    _check_same_device(("pose_stack", pose_stack.device), ("mask", mask))
+    _check_same_device(("pose_stack", pose_stack), ("mask", mask))
     block_for_atom, _, real_atoms = _compact_atom_layout(pose_stack)
     return mask.gather(1, block_for_atom) & real_atoms
 
@@ -667,7 +665,7 @@ def build_coord_mask_for_mask_and_interacting_atoms(
         ValueError: If ``max_workspace_bytes`` is not positive, or ``mask`` is
             on a different device than ``pose_stack``.
     """
-    _check_same_device(("pose_stack", pose_stack.device), ("mask", mask))
+    _check_same_device(("pose_stack", pose_stack), ("mask", mask))
     if max_workspace_bytes is None:
         max_workspace_bytes = _DEFAULT_INTERACTION_DISTANCE_WORKSPACE_BYTES
     if max_workspace_bytes <= 0:
