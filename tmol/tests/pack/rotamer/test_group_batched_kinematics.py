@@ -124,7 +124,7 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
 
         first, context = pose_stack_from_atom_array(
             crosslinked_lysines(fixture),
-            torch_device,
+            device=torch_device,
             prepare_ligands=True,
             no_optH=True,
             ligand_seed=503,

@@ -461,7 +461,7 @@ def prepare_atom37_pose_builder(
     )
     canonical_template = canonical_form_from_biotite(
         filtered,
-        device,
+        device=device,
         co=context.canonical_ordering,
         missing_density_distance_threshold=0.0,
         _filter_missing_mainchain=False,
@@ -519,7 +519,7 @@ def prepare_atom37_pose_builder(
 @_validate_args
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    device: torch.device,
+    *,
     param_db: ParameterDatabase | None = None,
     prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
@@ -529,6 +529,7 @@ def build_context_from_atom_array(
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
+    device: torch.device,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
 
@@ -541,7 +542,6 @@ def build_context_from_atom_array(
     Args:
         biotite_structure: Input AtomArray or AtomArrayStack. Used only for
             ligand detection/preparation when ``prepare_ligands=True``.
-        device: Target torch device.
         param_db: Optional parameter database. When provided, canonical ordering,
             residue types, and packed block types are built from this database.
             If prepare_ligands=True, it is extended with ligand data. If None,
@@ -571,6 +571,7 @@ def build_context_from_atom_array(
         ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;
             "input" and "names" take the input's names where its hydrogens pair
             up parent by parent. Only used when prepare_ligands=True.
+        device: Target torch device.
 
     Returns:
         PoseBuildContext containing canonical ordering, packed block
@@ -664,7 +665,7 @@ def build_context_from_atom_array(
 @_validate_args
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    device: torch.device,
+    *,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
     no_optH: bool = False,
@@ -682,6 +683,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
+    device: torch.device,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from an AtomArray or AtomArrayStack.
@@ -689,9 +691,9 @@ def pose_stack_from_atom_array(  # noqa: C901
     To score many structures that share the same ligand(s) efficiently, build
     the (expensive, structure-independent) context once and reuse it::
 
-        context = build_context_from_atom_array(struct0, dev, prepare_ligands=True)
+        context = build_context_from_atom_array(struct0, device=dev, prepare_ligands=True)
         for struct in structures:
-            pose_stack = pose_stack_from_atom_array(struct, dev, context=context)
+            pose_stack = pose_stack_from_atom_array(struct, device=dev, context=context)
 
     Reusing a context skips rebuilding the parameter database, canonical
     ordering, residue-type set, and packed block types; only the per-structure
@@ -706,7 +708,6 @@ def pose_stack_from_atom_array(  # noqa: C901
 
     Args:
         biotite_structure: A Biotite AtomArray or AtomArrayStack.
-        device: Target PyTorch device.
         param_db: Optional ParameterDatabase. When provided, conversion and pose
             construction use this database. If prepare_ligands=True, it is
             extended with ligand data. Mutually exclusive with ``context``.
@@ -776,6 +777,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             resulting pose coordinates remain connected to this tensor for
             autograd. Geometry-based missing-density and
             additional-disulfide detection are disabled so topology is fixed.
+        device: Target PyTorch device.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
     Returns:
@@ -818,7 +820,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             )
         context = build_context_from_atom_array(
             biotite_structure,
-            device,
+            device=device,
             param_db=param_db,
             prepare_ligands=prepare_ligands,
             ligand_ph=ligand_ph,
@@ -850,7 +852,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     # given structure (never carried in the reusable context).
     cf = canonical_form_from_biotite(
         biotite_structure,
-        device,
+        device=device,
         co=context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
         atom37_coords=atom37_coords,
@@ -2705,7 +2707,7 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
     )
     cf = canonical_form_from_biotite(
         biotite_structure if known.all() else template[known],
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         co=co,
     )
     if not bool((cf.res_types >= 0).all()):
@@ -2772,12 +2774,13 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    device: torch.device,
+    *,
     co: CanonicalOrdering | None = None,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
+    device: torch.device,
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
 
@@ -2790,7 +2793,6 @@ def canonical_form_from_biotite(
             AtomArrayStack (multiple structures) containing the molecular data.
             Must contain atom coordinates, residue names, atom names, chain IDs,
             and optionally B-factors and occupancy values.
-        device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
             where the resulting tensors should be allocated.
         co: A CanonicalForm in case you want to use a non-default database (and thus may need
             a different mapping)
@@ -2804,6 +2806,7 @@ def canonical_form_from_biotite(
             context. The geometry-based missing-density check is skipped so the
             topology stays fixed and gradients flow. See
             :func:`~tmol.io.pose_stack_from_atom37_and_topology`.
+        device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
 
     Returns:
         CanonicalForm: A data structure containing:

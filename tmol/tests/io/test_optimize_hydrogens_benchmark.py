@@ -34,7 +34,7 @@ def test_load_with_optH_benchmark(
 
     def run():
         torch.manual_seed(0)
-        pose = pose_stack_from_atom_array(structure, torch_device, **options)
+        pose = pose_stack_from_atom_array(structure, device=torch_device, **options)
         if torch_device.type == "cuda":
             torch.cuda.synchronize(torch_device)
         return pose

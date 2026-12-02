@@ -19,8 +19,10 @@ DATA = Path(__file__).parents[1] / "data"
 
 def heavy_pose_stack(array, device):
     array = array[np.char.upper(array.element.astype(str)) != "H"]
-    context = build_context_from_atom_array(array, device)
-    return pose_stack_from_atom_array(array, device, context=context, no_optH=True)
+    context = build_context_from_atom_array(array, device=device)
+    return pose_stack_from_atom_array(
+        array, device=device, context=context, no_optH=True
+    )
 
 
 def oex_site_5xnl(device):

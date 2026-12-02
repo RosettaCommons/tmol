@@ -122,7 +122,7 @@ class TestDUDScoring:
 
         pose_stack = pose_stack_from_atom_array(
             bt_struct,
-            torch_device,
+            device=torch_device,
             param_db=param_db,
             no_optH=True,
         )

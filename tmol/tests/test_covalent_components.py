@@ -164,7 +164,9 @@ def test_free_oligosaccharide_still_prepares():
 
 
 def assert_canonical_bonds_match_source(atom_array, ordering):
-    form = canonical_form_from_biotite(atom_array, torch.device("cpu"), co=ordering)
+    form = canonical_form_from_biotite(
+        atom_array, device=torch.device("cpu"), co=ordering
+    )
     residue = struc.get_residue_positions(atom_array, range(len(atom_array)))
 
     def source_atom(index):
@@ -283,7 +285,7 @@ def test_attachment_matrix_h_geometry_score_and_gradient(fixture, torch_device):
     atom_array = structure(stem)
     pose, context = pose_stack_from_atom_array(
         atom_array,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
         no_optH=True,

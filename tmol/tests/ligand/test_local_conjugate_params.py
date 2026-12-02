@@ -310,7 +310,7 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
     corrected = install(database, result)
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=corrected, no_optH=not opt_h
+        array, device=torch_device, param_db=corrected, no_optH=not opt_h
     )
     assert torch.isfinite(pose.coords).all()
     old_by_name = {r.name: r for r in database.chemical.residues}
@@ -363,7 +363,9 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         from tmol.io import build_context_from_atom_array
         from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
 
-        context = build_context_from_atom_array(array, torch_device, param_db=corrected)
+        context = build_context_from_atom_array(
+            array, device=torch_device, param_db=corrected
+        )
         _score_and_minimize(pose, context)
 
 
@@ -523,9 +525,11 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
             params_output=str(params_path),
             seed=20260914,
         )
-        context = build_context_from_atom_array(array, torch_device, param_db=prepared)
+        context = build_context_from_atom_array(
+            array, device=torch_device, param_db=prepared
+        )
         pose = pose_stack_from_atom_array(
-            array, torch_device, context=context, no_optH=True
+            array, device=torch_device, context=context, no_optH=True
         )
         used = [
             pose.packed_block_types.active_block_types[index]

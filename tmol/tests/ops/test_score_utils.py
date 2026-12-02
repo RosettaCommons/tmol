@@ -190,7 +190,7 @@ def test_calculate_ddg_retains_diagonal_terms_for_overlapping_masks(torch_device
 def test_interacting_coord_mask_matches_per_pose_reference(
     biotite_1ubq: struc.AtomArray, systems_bysize, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, no_optH=True)
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
         torch_device,
@@ -279,7 +279,9 @@ def test_build_coord_mask_and_minimize_for_first_residue(
     run cart_min on the masked atoms, and convert back to biotite."""
 
     # Convert biotite structure to a PoseStack
-    pose_stack = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, no_optH=True
+    )
 
     # Build a mask: True for the first residue (block 0)
     mask = torch.zeros_like(

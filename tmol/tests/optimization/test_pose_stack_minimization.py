@@ -192,7 +192,7 @@ def _sweep_regression_poses(device):
     ):
         pose, context = pose_stack_from_atom_array(
             atom_array_from_file(data_path("sweep_regressions", name)),
-            device,
+            device=device,
             prepare_ligands=True,
             ligand_seed=0,
             param_db=database,

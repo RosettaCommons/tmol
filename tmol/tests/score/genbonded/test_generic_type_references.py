@@ -174,7 +174,7 @@ def _attached_amide(default_database, torch_device, generic_center, references):
         ),
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=database, no_optH=True
+        array, device=torch_device, param_db=database, no_optH=True
     )
     return pose, database
 

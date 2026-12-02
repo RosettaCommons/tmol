@@ -117,7 +117,7 @@ atom_array.set_annotation("atom37_slot", atom37_slots)
 
 context = build_context_from_atom_array(
     atom_array,
-    atom37_coords.device,
+    device=atom37_coords.device,
     prepare_ligands=True,
 )
 pose_builder = prepare_atom37_pose_builder(atom_array, context)

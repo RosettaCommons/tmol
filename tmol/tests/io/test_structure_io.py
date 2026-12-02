@@ -105,7 +105,7 @@ def test_ligand_hydrogens_mode_is_validated():
     with pytest.raises(ValueError, match="ligand_hydrogens must be one of"):
         pose_stack_from_atom_array(
             atom_array_from_file(MOL2),
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_hydrogens="trust",
         )
@@ -127,7 +127,7 @@ def test_input_ligand_hydrogens_are_kept_only_on_their_parents():
         return _ligand_hydrogens(
             *pose_stack_from_atom_array(
                 array,
-                device,
+                device=device,
                 prepare_ligands=True,
                 ligand_hydrogens=mode,
                 return_context=True,

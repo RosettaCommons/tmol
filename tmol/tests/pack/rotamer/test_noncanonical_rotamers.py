@@ -186,7 +186,7 @@ def _pose_with(code: str, torch_device):
     structure = atom_array_from_file(FIXTURE_DIR / f"{_STRUCTURES[code]}.cif")
     poses, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         param_db=param_db,
         ligand_seed=20250828,

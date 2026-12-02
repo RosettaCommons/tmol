@@ -156,15 +156,19 @@ class PackedBlockTypes:
         n_torsions, torsion_is_real, torsion_uaids = cls.join_torsion_uaids(
             active_block_types, device
         )
-        is_torsion_mainchain = cls.join_is_torsion_mainchain(active_block_types, device)
+        is_torsion_mainchain = cls.join_is_torsion_mainchain(
+            active_block_types, device=device
+        )
         n_mainchain_torsions, mainchain_torsion_is_real, mainchain_torsions = (
-            cls.join_mainchain_torsion_inds(active_block_types, device)
+            cls.join_mainchain_torsion_inds(active_block_types, device=device)
         )
         n_sidechain_torsions, sidechain_torsion_is_real, sidechain_torsions = (
-            cls.join_sidechain_torsion_inds(active_block_types, device)
+            cls.join_sidechain_torsion_inds(active_block_types, device=device)
         )
         which_mainchain_or_sidechain_torsions = (
-            cls.join_mainchain_or_sidechain_torsion_inds(active_block_types, device)
+            cls.join_mainchain_or_sidechain_torsion_inds(
+                active_block_types, device=device
+            )
         )
         n_bonds, bond_is_real, bond_indices = cls.join_bond_indices(
             active_block_types, device
@@ -342,7 +346,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_is_torsion_mainchain(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ) -> torch.Tensor:
         return cls._join_block_type_attribute(
             active_block_types,
@@ -354,7 +358,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_mainchain_torsion_inds(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         return cls._join_block_type_attribute(
             active_block_types, "mainchain_torsions", device
@@ -362,7 +366,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_sidechain_torsion_inds(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         return cls._join_block_type_attribute(
             active_block_types, "sidechain_torsions", device
@@ -370,7 +374,7 @@ class PackedBlockTypes:
 
     @classmethod
     def join_mainchain_or_sidechain_torsion_inds(
-        cls, active_block_types: Sequence[RefinedResidueType], device: torch.device
+        cls, active_block_types: Sequence[RefinedResidueType], *, device: torch.device
     ) -> torch.Tensor:
         # only return the joined tensor of mcsc indices, index 2 of the tuple
         # returned by join_tensors_and_report_real_entries

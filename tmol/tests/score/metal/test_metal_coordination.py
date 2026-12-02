@@ -39,7 +39,7 @@ def built():
         if (stem, device) not in cache:
             structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
             cache[stem, device] = pose_stack_from_atom_array(
-                structure, device, prepare_ligands=True, no_optH=True
+                structure, device=device, prepare_ligands=True, no_optH=True
             )
         return cache[stem, device]
 
@@ -331,7 +331,11 @@ def bridged_sod(device):
     """3F7L with His61 ND1 bonded to both its zinc and the copper."""
     structure = atom_array_from_file(FIXTURE_DIR / "cu_zn_sod_3f7l.cif.zst")
     pose_stack, context = pose_stack_from_atom_array(
-        structure, device, prepare_ligands=True, return_context=True, no_optH=True
+        structure,
+        device=device,
+        prepare_ligands=True,
+        return_context=True,
+        no_optH=True,
     )
     cu, zn, his61, his118 = (
         block_index(pose_stack, "A", r) for r in (201, 203, 61, 118)

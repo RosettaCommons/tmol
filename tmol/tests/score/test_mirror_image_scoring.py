@@ -34,7 +34,7 @@ def _pose(stem, param_db, torch_device, hydrogen_policy="preserve"):
         array = array[~numpy.isin(array.element, ["H", "D"])]
     return pose_stack_from_atom_array(
         array,
-        torch_device,
+        device=torch_device,
         param_db=param_db,
         no_optH=True,
         ligand_hydrogens="input" if hydrogen_policy == "preserve" else "names",
