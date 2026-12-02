@@ -64,9 +64,7 @@ def pack_rotamers(
         ValueError: ``pose_stack``, ``sfxn`` and ``task`` are not all on one
             device.
     """
-    _check_same_device(
-        ("pose_stack", pose_stack.device), ("sfxn", sfxn._device), ("task", task.device)
-    )
+    _check_same_device(("pose_stack", pose_stack), ("sfxn", sfxn), ("task", task))
     if seed is not None:
         cuda = pose_stack.device.type == "cuda"
         with torch.random.fork_rng(devices=[pose_stack.device] if cuda else []):

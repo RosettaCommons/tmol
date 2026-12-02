@@ -255,11 +255,11 @@ class KinForestSfxnNetwork(torch.nn.Module):
     ):
         super(KinForestSfxnNetwork, self).__init__()
         _check_same_device(
-            ("pose_stack", pose_stack.device),
-            ("score_function", score_function._device),
+            ("pose_stack", pose_stack),
+            ("score_function", score_function),
             ("kin_module", kin_module.kmd.forest.id.device),
             ("dof_mask", dof_mask),
-            ("move_map", None if move_map is None else move_map.move_jumps.device),
+            ("move_map", move_map),
         )
 
         torch_device = pose_stack.device

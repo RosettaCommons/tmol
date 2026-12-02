@@ -807,7 +807,7 @@ def build_rotamers(
     Raises:
         ValueError: ``poses`` and ``task`` are on different devices.
     """
-    _check_same_device(("poses", poses.device), ("task", task.device))
+    _check_same_device(("poses", poses), ("task", task))
     # step 1: replace the existing PBT in the Pose w/ a new one in case
     #     there will possibly be new block types in the repacked Pose;
     #     but since PoseStack should not be altered after construction,

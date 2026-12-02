@@ -275,9 +275,9 @@ class KinematicMinimizer:
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
         _check_same_device(
-            ("pose_stack", pose_stack.device),
-            ("sfxn", sfxn._device),
-            ("move_map", move_map.move_jumps.device),
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
+            ("move_map", move_map),
         )
 
         if self.network is None or not self.network._reset(
@@ -407,8 +407,8 @@ class CartesianMinimizer:
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
         _check_same_device(
-            ("pose_stack", pose_stack.device),
-            ("sfxn", sfxn._device),
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
             ("coord_mask", coord_mask),
         )
         from tmol.optimization._sfxn_modules import CartesianSfxnNetwork

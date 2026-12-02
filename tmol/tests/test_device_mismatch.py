@@ -130,3 +130,14 @@ def test_constraint_set_rejects_indices_on_other_device():
     atom_indices = torch.zeros((1, 2, 3), dtype=torch.int32, device=META)
     with pytest.raises(ValueError, match="atom_indices is on device 'meta'"):
         constraint_set.add_constraints(lambda *args: None, atom_indices)
+
+
+def test_score_function_and_move_map_report_their_device(cpu_pose, meta_sfxn):
+    assert meta_sfxn.device == META
+    assert tmol.MoveMap.from_pose_stack(cpu_pose).device == torch.device("cpu")
+
+
+def test_sequence_builder_defaults_to_the_context_device(cpu_pose_and_context):
+    _, context = cpu_pose_and_context
+    pose = tmol.extended_pose_stack_from_sequences("AGA", context=context)
+    assert pose.device == context.packed_block_types.device

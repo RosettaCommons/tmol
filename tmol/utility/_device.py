@@ -33,16 +33,16 @@ def _comparable_device(device: torch.device | str) -> torch.device:
     return device
 
 
-def _check_same_device(
-    *named: tuple[str, torch.device | str | torch.Tensor | None],
-) -> None:
+def _check_same_device(*named: tuple[str, object]) -> None:
     """Raise ``ValueError`` unless every named input is on the same device.
 
     Args:
         named: ``(argument name, value)`` pairs. A value is a device, a device
-            string, or a tensor (whose device is used); ``None`` marks an
-            omitted optional argument and is skipped. The first remaining pair
-            is the reference the others are compared with.
+            string, or anything with a ``device`` attribute (a tensor,
+            ``PoseStack``, ``ScoreFunction``, ``MoveMap``, ``PackerTask``,
+            ``ConstraintSet``, ``PackedBlockTypes``); ``None`` marks an omitted
+            optional argument and is skipped. The first remaining pair is the
+            reference the others are compared with.
 
     Raises:
         ValueError: An input's device differs from the reference input's. The
@@ -52,7 +52,7 @@ def _check_same_device(
     for name, value in named:
         if value is None:
             continue
-        device = value.device if isinstance(value, torch.Tensor) else value
+        device = value if isinstance(value, (torch.device, str)) else value.device
         if reference is None:
             reference_name, reference = name, device
             continue
