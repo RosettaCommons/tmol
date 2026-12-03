@@ -29,7 +29,9 @@ class ConstraintSet:
     constraint_functions: tuple[ConstraintFunction, ...]
 
     @classmethod
-    def create_empty(cls, *, device: torch.device, n_poses: int) -> "ConstraintSet":
+    def create_empty(
+        cls, *, device: torch.device | None = None, n_poses: int
+    ) -> "ConstraintSet":
         """Create an empty constraint set on a concrete device."""
         device = resolve_device(device)
         return ConstraintSet(

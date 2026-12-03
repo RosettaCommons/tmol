@@ -49,7 +49,7 @@ def _memoized_beta2016(device: torch.device) -> "ScoreFunction":
 
 
 def beta2016_score_function(
-    *, device: torch.device, param_db: Optional[ParameterDatabase] = None
+    *, device: torch.device | None = None, param_db: Optional[ParameterDatabase] = None
 ) -> "ScoreFunction":
     """Return a ScoreFunction implementing the beta_nov2016_cart score function
     of Rosetta3.
@@ -60,7 +60,7 @@ def beta2016_score_function(
     of the ProClose energy term (which is not implemented in tmol).
 
     Args:
-        device: Target torch device.
+        device: Target torch device. ``None`` uses PyTorch's default device.
         param_db: Optional parameter database. If omitted, uses the process
             default parameter database and a memoized score function.
 

@@ -25,7 +25,7 @@ class SidechainSampler:
     samplers: tuple[ConformerSampler, ...]
 
     @classmethod
-    def from_database(cls, database, *, device) -> "SidechainSampler":
+    def from_database(cls, database, *, device=None) -> "SidechainSampler":
         """Bundle the rotamer-library and fixed-chi samplers for ``database``."""
         from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import (
             create_dunbrack_sampler_from_database,

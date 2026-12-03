@@ -25,7 +25,11 @@ class ScoreTermFactory:
 
     @classmethod
     def create_term_for_score_type(
-        cls, st: ScoreType, param_db: ParameterDatabase, *, device: torch.device
+        cls,
+        st: ScoreType,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         creator = cls.creator_map[st]
         return creator.create_term(param_db, device)
