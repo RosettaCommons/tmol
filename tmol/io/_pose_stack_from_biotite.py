@@ -2776,7 +2776,7 @@ def canonical_form_from_biotite(
     atom37_coords: torch.Tensor | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
-    torch_device: torch.device,
+    torch_device: torch.device | None = None,
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
 
@@ -2803,6 +2803,8 @@ def canonical_form_from_biotite(
             :func:`~tmol.io.pose_stack_from_atom37_and_topology`.
         torch_device: PyTorch device (e.g., torch.device('cuda') or
             torch.device('cpu')) where the resulting tensors should be allocated.
+            ``None`` uses the device of ``atom37_coords`` when given, otherwise
+            PyTorch's default device.
 
     Returns:
         CanonicalForm: A data structure containing:
@@ -2819,6 +2821,8 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
+    if torch_device is None and atom37_coords is not None:
+        torch_device = atom37_coords.device
     torch_device = resolve_device(torch_device)
     if canonical_ordering is None:
         canonical_ordering = _canonical_ordering_for_biotite()

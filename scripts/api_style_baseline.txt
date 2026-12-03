@@ -485,7 +485,6 @@ API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering paramete
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' is positional
 API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
@@ -565,7 +564,6 @@ API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm par
 API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm parameter 'device' is positional
 API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' doesn't default to None
 API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' is positional
-API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' doesn't default to None
 API005 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'database' (ParameterDatabase)
 API005 tmol/pack/_packer_task.py::PackerTask parameter 'systems' (PoseStack)
 API005 tmol/pack/rotamer/_build_rotamers.py::build_rotamers parameter 'poses' (PoseStack)

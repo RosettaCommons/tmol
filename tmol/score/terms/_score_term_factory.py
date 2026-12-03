@@ -4,6 +4,7 @@ import tmol.score.terms  # noqa: F401, F403 -- force factory registration of sco
 from typing import Dict
 from tmol.database import ParameterDatabase
 from tmol.score._score_types import ScoreType
+from tmol.utility._device import resolve_device
 
 
 class ScoreTermFactory:
@@ -25,7 +26,11 @@ class ScoreTermFactory:
 
     @classmethod
     def create_term_for_score_type(
-        cls, score_type: ScoreType, param_db: ParameterDatabase, *, device: torch.device
+        cls,
+        score_type: ScoreType,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         creator = cls.creator_map[score_type]
-        return creator.create_term(param_db, device)
+        return creator.create_term(param_db, resolve_device(device))
