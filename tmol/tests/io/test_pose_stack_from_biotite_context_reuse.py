@@ -178,3 +178,16 @@ def test_a_database_that_defines_a_name_refuses_a_copy_with_more_atoms(torch_dev
             prepare_ligands=True,
             ligand_seed=0,
         )
+
+
+def test_device_defaults_to_the_context_device(biotite_1ubq, torch_device):
+    """Without torch_device the pose lands on the context's device, and
+    without a context on PyTorch's default device."""
+    context = build_context_from_atom_array(biotite_1ubq, torch_device)
+    pose_stack = pose_stack_from_atom_array(
+        biotite_1ubq, context=context, optimize_hydrogens=False
+    )
+    assert pose_stack.device == context.packed_block_types.device
+
+    default_pose = pose_stack_from_atom_array(biotite_1ubq, optimize_hydrogens=False)
+    assert default_pose.device.type == torch.get_default_device().type

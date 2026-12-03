@@ -683,7 +683,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
-    torch_device: torch.device,
+    torch_device: torch.device | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from an AtomArray or AtomArrayStack.
@@ -693,9 +693,7 @@ def pose_stack_from_atom_array(  # noqa: C901
 
         context = build_context_from_atom_array(struct0, dev, prepare_ligands=True)
         for struct in structures:
-            pose_stack = pose_stack_from_atom_array(
-                struct, context=context, torch_device=dev
-            )
+            pose_stack = pose_stack_from_atom_array(struct, context=context)
 
     Reusing a context skips rebuilding the parameter database, canonical
     ordering, residue-type set, and packed block types; only the per-structure
@@ -767,7 +765,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             side chains; unseeded, it continues torch's global random state.
         return_context: If True, return ``(pose_stack, PoseBuildContext)``.
         context: Reusable context from ``build_context_from_atom_array``. It must
-            be on ``torch_device`` and is mutually exclusive with ``param_db``
+            be on the pose's device and is mutually exclusive with ``param_db``
             and ``prepare_ligands=True``.
         atom37_coords: Optional coordinates shaped ``[pose, token, 37, xyz]``.
             When supplied, mapped coordinates are read from this tensor using
@@ -780,7 +778,9 @@ def pose_stack_from_atom_array(  # noqa: C901
             resulting pose coordinates remain connected to this tensor for
             autograd. Geometry-based missing-density and
             additional-disulfide detection are disabled so topology is fixed.
-        torch_device: Target PyTorch device.
+        torch_device: Target PyTorch device. ``None`` (default) takes the
+            device of ``atom37_coords``, else of ``context``, else PyTorch's
+            default device.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
     Returns:
@@ -790,6 +790,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
+    if torch_device is None:
+        if atom37_coords is not None:
+            torch_device = atom37_coords.device
+        elif context is not None:
+            torch_device = context.packed_block_types.device
     torch_device = resolve_device(torch_device)
 
     if context is not None:
