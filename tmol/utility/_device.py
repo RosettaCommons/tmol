@@ -33,8 +33,12 @@ def _comparable_device(device: torch.device | str) -> torch.device:
     return device
 
 
-def _check_same_device(*named: tuple[str, object]) -> None:
-    """Raise ``ValueError`` unless every named input is on the same device.
+def _check_same_device(*named: tuple[str, object]) -> torch.device:
+    """Return the device shared by the named inputs, or raise if they disagree.
+
+    Pass a function's ``device`` argument as the first pair: when it is
+    ``None`` it is skipped, so the device comes from the other inputs, and
+    only an explicit ``device`` can disagree with them.
 
     Args:
         named: ``(argument name, value)`` pairs. A value is a device, a device
@@ -43,6 +47,10 @@ def _check_same_device(*named: tuple[str, object]) -> None:
             ``ConstraintSet``, ``PackedBlockTypes``); ``None`` marks an omitted
             optional argument and is skipped. The first remaining pair is the
             reference the others are compared with.
+
+    Returns:
+        The reference device, resolved with ``resolve_device``; PyTorch's
+        default device when every value is ``None``.
 
     Raises:
         ValueError: An input's device differs from the reference input's. The
@@ -65,3 +73,4 @@ def _check_same_device(*named: tuple[str, object]) -> None:
                 f"{name} is on device '{device}' but {reference_name} is on "
                 f"device '{reference}'; pass inputs on the same device"
             )
+    return resolve_device(reference)

@@ -38,6 +38,7 @@ def test_resolve_device_maps_none_to_the_default_device() -> None:
     finally:
         torch.set_default_device(previous)
 
+
 def test_check_same_device_accepts_matching_inputs() -> None:
     from tmol.utility._device import _check_same_device
 
@@ -92,3 +93,15 @@ def test_check_same_device_reads_device_attributes() -> None:
             ("pose_stack", SimpleNamespace(device=torch.device("cpu"))),
             ("sfxn", SimpleNamespace(device=torch.device("meta"))),
         )
+
+
+def test_check_same_device_infers_an_omitted_device_from_the_inputs() -> None:
+    from tmol.utility._device import _check_same_device
+
+    meta = torch.device("meta")
+    assert (
+        _check_same_device(("device", None), ("x", torch.zeros(1, device=meta))) == meta
+    )
+    assert _check_same_device(("device", None)) == torch.get_default_device()
+    with pytest.raises(ValueError, match="x is on device 'meta' but device is on"):
+        _check_same_device(("device", "cpu"), ("x", torch.zeros(1, device=meta)))

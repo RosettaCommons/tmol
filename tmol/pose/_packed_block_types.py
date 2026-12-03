@@ -236,7 +236,7 @@ class PackedBlockTypes:
     def determine_real_atoms(
         cls, max_n_atoms: int, n_atoms: Tensor[torch.int32][:], device: torch.device
     ):
-        _check_same_device(("device", device), ("n_atoms", n_atoms))
+        device = _check_same_device(("device", device), ("n_atoms", n_atoms))
         n_types = n_atoms.shape[0]
         return torch.arange(max_n_atoms, dtype=torch.int32, device=device).unsqueeze(
             0

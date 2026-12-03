@@ -20,7 +20,6 @@ from tmol.pose._sequence import (
     _smiles_in_tokens,
     _tokenize_sequences,
 )
-from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
 
 
@@ -39,22 +38,18 @@ def _create_pose_stack_from_sequences(
     (PoseStack, PoseBuildContext) when return_context is set; the context
     carries the database extended with any ligands the sequence names.
     """
-    if device is None:
-        device = (
-            torch.device("cpu")
-            if context is None
-            else context.packed_block_types.device
-        )
-    device = resolve_device(device)
+    if device is None and context is None:
+        device = torch.device("cpu")
+    device = _check_same_device(
+        ("device", device),
+        ("context", None if context is None else context.packed_block_types.device),
+    )
     if context is not None and param_db is not None:
         raise ValueError("pass either context= or param_db=, not both")
 
     tokens, chain_lengths = _tokenize_sequences(seqs)
 
     if context is not None:
-        _check_same_device(
-            ("device", device), ("context", context.packed_block_types.device)
-        )
         param_db = context.parameter_database
         restype_set = context.restype_set
         ligand_names = context.ligand_names

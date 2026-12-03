@@ -786,8 +786,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
-    torch_device = resolve_device(torch_device)
-    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
+    torch_device = _check_same_device(
+        ("torch_device", torch_device),
+        ("context", None if context is None else context.packed_block_types.device),
+        ("atom37_coords", atom37_coords),
+    )
 
     if context is not None:
         if param_db is not None or ligand_params_files:
@@ -800,10 +803,6 @@ def pose_stack_from_atom_array(  # noqa: C901
                 "context= already contains prepared ligands; do not also pass "
                 "prepare_ligands=True."
             )
-        _check_same_device(
-            ("torch_device", torch_device),
-            ("context", context.packed_block_types.device),
-        )
     else:
         if prepare_ligands and atom37_coords is None:
             biotite_structure = _with_input_hydrogens(
@@ -2811,8 +2810,9 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
-    torch_device = resolve_device(torch_device)
-    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
+    torch_device = _check_same_device(
+        ("torch_device", torch_device), ("atom37_coords", atom37_coords)
+    )
     if co is None:
         co = _canonical_ordering_for_biotite()
 
