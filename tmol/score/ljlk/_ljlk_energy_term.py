@@ -175,8 +175,8 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(LJLKEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(LJLKEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores

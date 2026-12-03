@@ -636,8 +636,8 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
             value,
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(CartBondedEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(CartBondedEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         from tmol.score.cartbonded.potentials._compiled import _cartbonded_pose_scores

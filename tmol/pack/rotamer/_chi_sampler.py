@@ -66,7 +66,7 @@ class ChiSampler(ConformerSampler):
         )
 
     def sample_chi_for_poses(
-        self, systems: PoseStack, task: "PackerTask"
+        self, pose_stack: PoseStack, task: "PackerTask"
     ) -> tuple[
         Tensor[torch.int32][:, :, :],  # n_rots_for_rt
         Tensor[torch.int32][:],  # rt_for_rotamer

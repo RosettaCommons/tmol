@@ -709,8 +709,8 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
     # Pose setup
     # ------------------------------------------------------------------
 
-    def setup_poses(self, poses: PoseStack):
-        super(GenBondedEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(GenBondedEnergyTerm, self).setup_poses(pose_stack)
 
     # ------------------------------------------------------------------
     # Scoring
