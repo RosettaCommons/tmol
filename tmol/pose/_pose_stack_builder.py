@@ -58,19 +58,22 @@ class PoseStackBuilder:
     @classmethod
     @_validate_args
     def from_poses(
-        cls, pose_stacks: List[PoseStack], *, device: torch.device
+        cls, pose_stacks: List[PoseStack], *, device: torch.device | None = None
     ) -> PoseStack:
         """Combine one or more pose stacks on a common device.
 
         Args:
             pose_stacks: Pose stacks whose chemical databases are one database
                 or extensions of one another.
-            device: Device for the combined tensors.
+            device: Device for the combined tensors. ``None`` uses the device
+                of the first pose stack.
 
         Returns:
             A padded pose stack containing every input pose in order. Split-
             block mappings are concatenated when present.
         """
+        if device is None:
+            device = pose_stacks[0].device
         device = resolve_device(device)
         pbt0 = cls._widest_packed_block_types(pose_stacks)
         # a grown generation keeps every earlier block type at its index

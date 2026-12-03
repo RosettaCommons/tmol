@@ -520,7 +520,7 @@ def prepare_atom37_pose_builder(
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    device: torch.device,
+    device: torch.device | None = None,
     param_db: ParameterDatabase | None = None,
     prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
@@ -542,7 +542,8 @@ def build_context_from_atom_array(
     Args:
         biotite_structure: Input AtomArray or AtomArrayStack. Used only for
             ligand detection/preparation when ``prepare_ligands=True``.
-        device: Target torch device.
+        device: Target torch device. ``None`` uses PyTorch's default
+            device.
         param_db: Optional parameter database. When provided, canonical ordering,
             residue types, and packed block types are built from this database.
             If prepare_ligands=True, it is extended with ligand data. If None,
@@ -666,7 +667,7 @@ def build_context_from_atom_array(
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    device: torch.device,
+    device: torch.device | None = None,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
     no_optH: bool = False,
@@ -708,7 +709,8 @@ def pose_stack_from_atom_array(  # noqa: C901
 
     Args:
         biotite_structure: A Biotite AtomArray or AtomArrayStack.
-        device: Target PyTorch device.
+        device: Target PyTorch device. ``None`` follows ``context``,
+            then ``atom37_coords``, and otherwise uses PyTorch's default device.
         param_db: Optional ParameterDatabase. When provided, conversion and pose
             construction use this database. If prepare_ligands=True, it is
             extended with ligand data. Mutually exclusive with ``context``.
@@ -787,6 +789,10 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
+    if device is None and context is not None:
+        device = context.packed_block_types.device
+    elif device is None and atom37_coords is not None:
+        device = atom37_coords.device
     device = resolve_device(device)
 
     if context is not None:
@@ -2776,7 +2782,7 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     *,
-    device: torch.device,
+    device: torch.device | None = None,
     canonical_ordering: CanonicalOrdering | None = None,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
@@ -2795,7 +2801,8 @@ def canonical_form_from_biotite(
             Must contain atom coordinates, residue names, atom names, chain IDs,
             and optionally B-factors and occupancy values.
         device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
-            where the resulting tensors should be allocated.
+            where the resulting tensors should be allocated. ``None`` follows
+            ``atom37_coords`` when given, otherwise PyTorch's default device.
         canonical_ordering: A CanonicalOrdering in case you want to use a
             non-default database (and thus may need a different mapping)
         missing_density_distance_threshold: Maximum distance in angstroms for
@@ -2824,6 +2831,8 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
+    if device is None and atom37_coords is not None:
+        device = atom37_coords.device
     device = resolve_device(device)
     if canonical_ordering is None:
         canonical_ordering = _canonical_ordering_for_biotite()

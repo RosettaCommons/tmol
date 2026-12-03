@@ -9,6 +9,7 @@ from tmol.kinematics._datatypes import (
     n_movable_bond_dof_types,
     n_movable_jump_dof_types,
 )
+from tmol.utility import resolve_device
 
 TensorSelection = torch.Tensor | int
 
@@ -312,8 +313,7 @@ class MoveMap:
         *,
         device: torch.device | None = None,
     ) -> None:
-        if device is None:
-            device = torch.device("cpu")
+        device = resolve_device(device)
 
         self.move_all_jumps = False
         self.move_all_root_jumps = False

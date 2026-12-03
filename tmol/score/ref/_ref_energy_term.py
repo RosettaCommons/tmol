@@ -10,6 +10,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.database.chemical import _l_base_name
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class _RefAnnotationSource:
@@ -19,7 +20,10 @@ class _RefAnnotationSource:
 class RefEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super(RefEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.ref_weights = param_db.scoring.ref.weights

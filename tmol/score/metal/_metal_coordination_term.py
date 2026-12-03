@@ -12,6 +12,7 @@ from tmol.pose._pose_stack import PoseStack
 
 from .._annotation_cache import AnnotationKey, _cached_annotation, _store_annotation
 from .._energy_term import EnergyTerm
+from tmol.utility import resolve_device
 
 # kernel sentinels for metal_conn_virt
 NOT_A_SITE = -2
@@ -25,7 +26,10 @@ class MetalCoordinationEnergyTerm(EnergyTerm):
     well depth; site fans held rigid; metals bridged across residues kept apart.
     """
 
-    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
         self.device = device
         self.params = param_db.scoring.metal_coordination

@@ -361,7 +361,7 @@ def file_from_atom_array(
 def pose_stack_from_file(
     source: StructureSource,
     *,
-    device: torch.device,
+    device: torch.device | None = None,
     file_format: Optional[StructureFormat] = None,
     model: int = 1,
     assembly_id: Optional[str] = None,
