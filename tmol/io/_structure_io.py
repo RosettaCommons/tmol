@@ -24,6 +24,7 @@ from tmol.io._pose_stack_from_biotite import (
     pose_stack_from_atom_array,
 )
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility._device import resolve_device
 
 StructureFormat = Literal["pdb", "cif", "mol2", "sdf"]
 READ_FORMATS = ("pdb", "cif", "mol2", "sdf")
@@ -366,14 +367,15 @@ def pose_stack_from_file(
     assembly_id: Optional[str] = None,
     residue_start: Optional[int] = None,
     residue_end: Optional[int] = None,
-    device: torch.device,
+    device: Optional[torch.device] = None,
     **kwargs,
 ):
     """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
 
     Reads with atom_array_from_file and builds with pose_stack_from_atom_array,
     which takes the remaining keyword arguments. residue_start and residue_end
-    select a half-open range of residues.
+    select a half-open range of residues. device None means PyTorch's default
+    device.
     """
     array = atom_array_from_file(
         source, file_format, model=model, assembly_id=assembly_id
@@ -382,7 +384,7 @@ def pose_stack_from_file(
         boundaries = struc.get_residue_starts(array, add_exclusive_stop=True)
         start, stop, _ = slice(residue_start, residue_end).indices(len(boundaries) - 1)
         array = array[boundaries[start] : boundaries[stop]]
-    return pose_stack_from_atom_array(array, device, **kwargs)
+    return pose_stack_from_atom_array(array, resolve_device(device), **kwargs)
 
 
 def file_from_pose_stack(

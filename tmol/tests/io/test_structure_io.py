@@ -101,6 +101,11 @@ def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
         )
 
 
+def test_device_defaults_to_the_torch_default(ubq_pdb):
+    ps = pose_stack_from_file(ubq_pdb, no_optH=True)
+    assert ps.coords.device == torch.get_default_device()
+
+
 def test_ligand_hydrogens_mode_is_validated():
     with pytest.raises(ValueError, match="ligand_hydrogens must be one of"):
         pose_stack_from_atom_array(
