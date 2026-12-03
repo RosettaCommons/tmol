@@ -141,3 +141,23 @@ def test_sequence_builder_defaults_to_the_context_device(cpu_pose_and_context):
     _, context = cpu_pose_and_context
     pose = tmol.extended_pose_stack_from_sequences("AGA", context=context)
     assert pose.device == context.packed_block_types.device
+
+
+def test_atom_array_builder_rejects_context_on_other_device(cpu_pose):
+    from tmol.io import build_context_from_atom_array
+
+    atom_array = tmol.atom_array_from_pose_stack(cpu_pose)
+    context = build_context_from_atom_array(atom_array, torch.device("cpu"))
+    with pytest.raises(
+        ValueError, match="context is on device 'cpu' but device is on device 'meta'"
+    ):
+        tmol.pose_stack_from_atom_array(atom_array, META, context=context)
+
+
+def test_packed_block_types_infers_device_from_atom_counts():
+    from tmol.pose._packed_block_types import PackedBlockTypes
+
+    n_atoms = torch.tensor([2, 3], dtype=torch.int32, device=META)
+    assert PackedBlockTypes.determine_real_atoms(3, n_atoms, None).device == META
+    with pytest.raises(ValueError, match="n_atoms is on device 'meta'"):
+        PackedBlockTypes.determine_real_atoms(3, n_atoms, torch.device("cpu"))
