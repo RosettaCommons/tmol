@@ -14,6 +14,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.chemical._restypes import uaid_t
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
@@ -60,7 +61,10 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
     omega_tables: Tensor[torch.float32][:, :, :, :]
     omega_table_params: Tensor[torch.float32][:, :, :]
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super(BackboneTorsionEnergyTerm, self).__init__(
             param_db=param_db, device=device
         )

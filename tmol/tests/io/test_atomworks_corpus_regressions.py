@@ -62,7 +62,7 @@ def test_partial_sugar_rings_construct_score_and_minimize(torch_device, monkeypa
     array = array[~metal & (array.res_name != "HOH")]
     supplied = array.coord.copy()
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
     last_man = max(
@@ -96,7 +96,7 @@ def test_partial_sugar_rings_construct_score_and_minimize(torch_device, monkeypa
 
     monkeypatch.setattr(leaf, "_build_missing_by_context", record)
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     np.testing.assert_array_equal(array.coord, supplied)
     # the heavy atoms, grown before any hydrogen
@@ -208,7 +208,7 @@ def test_terminal_and_linked_glycans_construct_score_and_minimize(
     array = array[~metal & (array.res_name != "HOH")]
     supplied = array.coord.copy()
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     db = context.parameter_database
     residues = {r.name: r for r in db.chemical.residues}
@@ -220,7 +220,7 @@ def test_terminal_and_linked_glycans_construct_score_and_minimize(
     assert all(p.K == 80 for r in records for p in r.angle_parameters)
     pose = pose_stack_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         context=context,
         no_optH=True,
         find_additional_disulfides=False,
@@ -325,9 +325,9 @@ def test_decreasing_water_author_ids_preserve_full_input(torch_device):
     chain = "A"  # Preserve the author chain ID.
     protein = array[(array.chain_id == chain) & struc.filter_amino_acids(array)]
     assert struc.get_residue_count(protein) > 300
-    context = build_context_from_atom_array(protein, torch_device)
+    context = build_context_from_atom_array(protein, torch_device=torch_device)
     pose = pose_stack_from_atom_array(
-        protein, torch_device, context=context, no_optH=True
+        protein, torch_device=torch_device, context=context, no_optH=True
     )
     _score_and_minimize(pose, context)
 
@@ -345,9 +345,11 @@ def test_a_ligand_whose_only_hydrogens_a_metal_displaces_is_prepared_without_the
     site = array[np.isin(residue, residue[near])]
     site = site[np.char.upper(site.element) != "H"]
     context = build_context_from_atom_array(
-        site, torch_device, prepare_ligands=True, ligand_seed=20260928
+        site, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260928
     )
-    pose = pose_stack_from_atom_array(site, torch_device, context=context, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        site, torch_device=torch_device, context=context, no_optH=True
+    )
 
     types = pose.packed_block_types.active_block_types
     names = {types[i].name: types[i] for i in pose.block_type_ind64[0] if i >= 0}
@@ -382,10 +384,10 @@ def test_af3_cyclic_peptide_resolves_leaving_atoms_and_minimizes(torch_device):
                 retained[chain, residue, name], expected, atol=1e-6
             )
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     assert int((pose.block_type_ind >= 0).sum()) == 8
     assert all(
@@ -423,7 +425,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
         cif.write(path)
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         assembly_id=assembly_id,
         prepare_ligands=True,
         ligand_seed=20260909,
@@ -447,7 +449,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
     if assembly_id == "copies":
         declared = atom_array_from_file(path, assembly_id=assembly_id)
         known = pose_stack_from_atom_array(
-            declared, torch_device, context=context, no_optH=True
+            declared, torch_device=torch_device, context=context, no_optH=True
         )
         torch.testing.assert_close(known.block_type_ind, pose.block_type_ind)
         torch.testing.assert_close(
@@ -465,11 +467,11 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
         array.chain_id = np.array([name.split("_")[0] for name in array.chain_iid])
         original_chains = array.chain_id.copy()
         canonical = canonical_form_from_biotite(
-            array, torch_device, co=context.canonical_ordering
+            array, torch_device=torch_device, co=context.canonical_ordering
         )
         assert torch.unique(canonical.chain_id).numel() == 2
         direct = pose_stack_from_atom_array(
-            array, torch_device, context=context, no_optH=True
+            array, torch_device=torch_device, context=context, no_optH=True
         )
         np.testing.assert_array_equal(array.chain_id, original_chains)
         torch.testing.assert_close(direct.block_type_ind, pose.block_type_ind)
@@ -503,7 +505,9 @@ def _score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
     from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 
     assert torch.isfinite(pose.coords[pose.real_atoms]).all()
-    score = beta2016_score_function(pose.device, param_db=context.parameter_database)
+    score = beta2016_score_function(
+        device=pose.device, param_db=context.parameter_database
+    )
     network = CartesianSfxnNetwork(score, pose)
     initial = network().detach()
     optimizer = LBFGS_Armijo(
@@ -534,7 +538,7 @@ def test_macrocycle_preserves_every_bond_across_residue_order(torch_device):
     # Free magnesium is deferred; waters follow the constructor's usual policy.
     array = array[(np.char.upper(array.element) != "MG") & (array.res_name != "HOH")]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     records = context.parameter_database.scoring.cartbonded.connection_params
     assert any({r.connection1, r.connection2} == {"conj_C", "conj_OG"} for r in records)
@@ -549,7 +553,7 @@ def test_macrocycle_preserves_every_bond_across_residue_order(torch_device):
     for order in (np.arange(18), np.arange(18)[::-1]):
         indices = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in order])
         pose = pose_stack_from_atom_array(
-            array[indices], torch_device, context=context, no_optH=True
+            array[indices], torch_device=torch_device, context=context, no_optH=True
         )
         _assert_all_source_connections(pose, array[indices])
         energies.append(_score_and_minimize(pose, context)[0])
@@ -609,7 +613,7 @@ def test_repeated_glycans_share_transferable_attachment_targets(
     assert_metal_bonds_are_coordination(array, metals)
     array = array[~metals]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     database = context.parameter_database
     if fixture == "terminal_asj_glycans_1iau":
@@ -657,7 +661,7 @@ def test_repeated_glycans_share_transferable_attachment_targets(
         # runner separately exercises the default disulfide-inference policy.
         pose = pose_stack_from_atom_array(
             source,
-            torch_device,
+            torch_device=torch_device,
             context=context,
             no_optH=True,
             find_additional_disulfides=False,
@@ -721,7 +725,7 @@ def test_unknown_heavy_atom_is_not_silently_deleted():
     array = pdbx.get_structure(cif, model=1, use_author_fields=False)
     assert np.count_nonzero(array.atom_name == "XYZ") == 1
     with pytest.raises(ValueError, match="Heavy atoms.*ASP.*XYZ"):
-        canonical_form_from_biotite(array, torch.device("cpu"))
+        canonical_form_from_biotite(array, torch_device=torch.device("cpu"))
 
 
 def test_duplicate_canonical_atoms_are_rejected(torch_device):
@@ -735,10 +739,10 @@ def test_duplicate_canonical_atoms_are_rejected(torch_device):
         duplicate = array[array.atom_name == name]
         duplicate.atom_name[:] = alias
         with pytest.raises(ValueError, match="Multiple input atoms map to canonical"):
-            canonical_form_from_biotite(array + duplicate, torch_device)
+            canonical_form_from_biotite(array + duplicate, torch_device=torch_device)
     second = array.copy()
     second.ins_code[:] = "A"
-    canonical = canonical_form_from_biotite(array + second, torch_device)
+    canonical = canonical_form_from_biotite(array + second, torch_device=torch_device)
     assert canonical.res_types.shape == (1, 2)
     assert torch.isfinite(canonical.coords).all(-1).sum() == 2 * len(array)
 
@@ -783,7 +787,7 @@ def test_generated_amine_attachment_uses_bonded_hydrogen_count(
 
     array = atom_array_from_file(DATA / f"generated_{kind}_attachment.cif")
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260913
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260913
     )
     db = context.parameter_database
     residues = {r.name: r for r in db.chemical.residues}
@@ -807,7 +811,7 @@ def test_generated_amine_attachment_uses_bonded_hydrogen_count(
         sum(_charges(db, base).values()), abs=1e-8
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     _assert_all_source_connections(pose, array)
     _score_and_minimize(pose, context)
@@ -821,7 +825,7 @@ def test_schiff_base_reports_missing_covalent_partner_backbone():
     ):
         pose_stack_from_file(
             DATA / "schiff_base_double_bond.cif",
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=20260909,
             no_optH=True,
@@ -836,7 +840,7 @@ def test_conflicting_myristate_connections_are_reported(torch_device):
     with pytest.raises(ValueError, match=r"MYR\.C1.*multiple declared partners") as exc:
         pose_stack_from_atom_array(
             array,
-            torch_device,
+            torch_device=torch_device,
             prepare_ligands=True,
             ligand_seed=20250828,
             no_optH=True,
@@ -847,7 +851,9 @@ def test_conflicting_myristate_connections_are_reported(torch_device):
 
 def test_a_histidine_bridging_two_zinc_is_the_imidazolate(torch_device):
     array = atom_array_from_file(DATA / "bridging_histidine_6iu8.cif.zst")
-    pose_stack = pose_stack_from_atom_array(array, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        array, torch_device=torch_device, no_optH=True
+    )
     block_types = pose_stack.packed_block_types.active_block_types
     names = [
         block_types[i].name.split(":") for i in pose_stack.block_type_ind64[0] if i >= 0
@@ -864,7 +870,11 @@ def test_a_thioglycine_link_read_as_an_iminothiol_builds_as_the_thioamide(
     """1MRO GL3 445 reads C=N to TYR 446 with an SH; it is the C=S thioamide."""
     array = atom_array_from_file(DATA / "thioglycine_1mro.cif.zst")
     pose = pose_stack_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260928, no_optH=True
+        array,
+        torch_device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=20260928,
+        no_optH=True,
     )
     types = pose.packed_block_types.active_block_types
     (gl3,) = [types[i] for i in pose.block_type_ind64[0] if types[i].name == "GL3"]
@@ -876,7 +886,11 @@ def test_a_thioglycine_link_is_a_backbone_bond_not_a_conjugation(torch_device):
     """1MRO GL3 445 C(=S) bonds TYR 446 N as the backbone: TYR gets no conj_N type."""
     array = atom_array_from_file(DATA / "thioglycine_1mro.cif.zst")
     pose = pose_stack_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260928, no_optH=True
+        array,
+        torch_device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=20260928,
+        no_optH=True,
     )
     names = {bt.name for bt in pose.packed_block_types.active_block_types}
     assert not [n for n in names if n.startswith("TYR") and "conj_N" in n]
@@ -889,10 +903,10 @@ def test_an_ester_oxygen_and_a_metal_bound_oxygen_keep_their_own_forms(torch_dev
     array = atom_array_from_file(DATA / "attachment_contexts_8trb.cif.zst")
     array = array[np.char.upper(array.element) != "H"]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260928
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260928
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     types = pose.packed_block_types.active_block_types
     blocks = pose.block_type_ind64[0].tolist()
@@ -916,7 +930,7 @@ def test_entirely_unresolved_ligand_keeps_its_chemical_identity():
     with pytest.raises(RuntimeError, match="UNL|missing"):
         pose_stack_from_file(
             DATA / "unresolved_unl.cif",
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=20260909,
             no_optH=True,
@@ -932,7 +946,7 @@ def test_backbone_only_and_crosslinked_modified_peptides_build_and_score(
     path = DATA / filename
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         no_optH=True,
@@ -968,7 +982,7 @@ def test_chromophore_imine_junction_retains_generated_restoring_forces(torch_dev
     )
     pose, context = pose_stack_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260914,
         no_optH=True,
@@ -1020,7 +1034,10 @@ def test_a_retinal_conformer_keeps_its_trans_double_bonds(monkeypatch):
     conformers._seeded_conformer.cache_clear()
     array = atom_array_from_file(DATA / "retinyl_lysine_4xxj.cif")
     build_context_from_atom_array(
-        array, torch.device("cpu"), prepare_ligands=True, ligand_seed=20260909
+        array,
+        torch_device=torch.device("cpu"),
+        prepare_ligands=True,
+        ligand_seed=20260909,
     )
     torsions = []
     for smiles, xyz in generated:
@@ -1061,10 +1078,10 @@ def test_random_cif_completion_and_relax(fixture, blocks, missing, torch_device)
     if missing:
         assert np.isnan(array.coord[array.atom_name == missing]).any()
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     assert int((pose.block_type_ind >= 0).sum()) == blocks
     if fixture == "missing_proline_ring_7no8":
@@ -1107,7 +1124,9 @@ def test_random_cif_completion_and_relax(fixture, blocks, missing, torch_device)
             name for a, b, *_ in bt.bonds for name in (a, b)
         }
     _score_and_minimize(pose, context)
-    score = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    score = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     relaxed = fast_relax(
         pose,
         score,
@@ -1163,9 +1182,11 @@ def test_full_9ewf_conjugate_survives_export_and_minimization(torch_device, tmp_
     neighbors, _ = array.bonds.get_all_bonds()
     assert ((array.atom_name == "H10A") & (neighbors[:, 0] < 0)).sum() == 2
 
-    context = build_context_from_atom_array(array, torch_device, param_db=database)
+    context = build_context_from_atom_array(
+        array, torch_device=torch_device, param_db=database
+    )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     assert int((pose.block_type_ind >= 0).sum()) == 1040
     _assert_all_source_connections(pose, array)
@@ -1192,12 +1213,12 @@ def test_full_9ewf_conjugate_survives_export_and_minimization(torch_device, tmp_
 
     loaded = build_context_from_atom_array(
         array,
-        torch_device,
+        torch_device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(output)],
     )
     restored = pose_stack_from_atom_array(
-        array, torch_device, context=loaded, no_optH=True
+        array, torch_device=torch_device, context=loaded, no_optH=True
     )
     torch.testing.assert_close(restored.coords, pose.coords)
     torch.testing.assert_close(restored.block_type_ind, pose.block_type_ind)
@@ -1235,10 +1256,10 @@ def test_small_attachment_frames_and_minimization(fixture, components, torch_dev
         np.repeat(resolved, np.diff(starts)) & (array.res_name != "HOH") & ~metals
     ]
     context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_seed=20260909
+        array, torch_device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     _assert_all_source_connections(pose, array)
     types = pose.packed_block_types.active_block_types
@@ -1311,9 +1332,11 @@ def test_sidechain_substitutions_retain_chemistry(
     ]
     output = tmp_path / "isopeptide.tmol"
     database, _ = prepare_ligands(array, seed=20260914, params_output=output)
-    context = build_context_from_atom_array(array, torch_device, param_db=database)
+    context = build_context_from_atom_array(
+        array, torch_device=torch_device, param_db=database
+    )
     pose = pose_stack_from_atom_array(
-        array, torch_device, context=context, no_optH=True
+        array, torch_device=torch_device, context=context, no_optH=True
     )
     _assert_all_source_connections(pose, array)
     types = pose.packed_block_types.active_block_types
@@ -1353,10 +1376,13 @@ def test_sidechain_substitutions_retain_chemistry(
         )
         assert np.isfinite(bt.compute_ideal_coords()).all()
     loaded = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_params_files=[str(output)]
+        array,
+        torch_device=torch_device,
+        prepare_ligands=True,
+        ligand_params_files=[str(output)],
     )
     restored = pose_stack_from_atom_array(
-        array, torch_device, context=loaded, no_optH=True
+        array, torch_device=torch_device, context=loaded, no_optH=True
     )
     _assert_all_source_connections(restored, array)
     torch.testing.assert_close(restored.coords, pose.coords)
@@ -1386,7 +1412,9 @@ def test_ester_and_thioester_contexts_survive_reuse_and_export(torch_device, tmp
     ]
     output = tmp_path / "contexts.tmol"
     database, _ = prepare_ligands(array, seed=20260914, params_output=output)
-    context = build_context_from_atom_array(array, torch_device, param_db=database)
+    context = build_context_from_atom_array(
+        array, torch_device=torch_device, param_db=database
+    )
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
     reverse = array[
         np.concatenate([np.arange(a, b) for a, b in zip(starts[-2::-1], starts[:0:-1])])
@@ -1395,7 +1423,7 @@ def test_ester_and_thioester_contexts_survive_reuse_and_export(torch_device, tmp
     for source in (array, reverse):
         pose = pose_stack_from_atom_array(
             source,
-            torch_device,
+            torch_device=torch_device,
             context=context,
             no_optH=True,
             find_additional_disulfides=False,
@@ -1449,11 +1477,14 @@ def test_ester_and_thioester_contexts_survive_reuse_and_export(torch_device, tmp
         energies.append(_score_and_minimize(pose, context)[0])
     torch.testing.assert_close(energies[0], energies[1], atol=0.002, rtol=1e-5)
     restored_context = build_context_from_atom_array(
-        array, torch_device, prepare_ligands=True, ligand_params_files=[str(output)]
+        array,
+        torch_device=torch_device,
+        prepare_ligands=True,
+        ligand_params_files=[str(output)],
     )
     restored = pose_stack_from_atom_array(
         reverse,
-        torch_device,
+        torch_device=torch_device,
         context=restored_context,
         no_optH=True,
         find_additional_disulfides=False,
@@ -1484,7 +1515,7 @@ def test_ester_and_thioester_contexts_survive_reuse_and_export(torch_device, tmp
     residues = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
     subset = array[np.isin(residues, residues[pair])]
     reused = pose_stack_from_atom_array(
-        subset, torch_device, context=context, no_optH=True
+        subset, torch_device=torch_device, context=context, no_optH=True
     )
     _assert_all_source_connections(reused, subset)
     plm = next(

@@ -16,7 +16,7 @@ from tmol.pack import (
 task = PackerTask(pose_stack, PackerPalette())
 task.restrict_to_repacking()
 task.add_conformer_sampler(
-    create_dunbrack_sampler_from_database(context.parameter_database, device)
+    create_dunbrack_sampler_from_database(context.parameter_database, device=device)
 )
 task.add_conformer_sampler(FixedAAChiSampler())
 task.add_conformer_sampler(IncludeCurrentSampler())

@@ -55,7 +55,7 @@ def test_movemap_construction_from_init(stack_of_two_six_res_ubqs_no_term):
         pose_stack.max_n_blocks,
         pbt.max_n_torsions,
         pose_stack.max_n_block_atoms,
-        pose_stack.device,
+        device=pose_stack.device,
     )
 
     np = pose_stack.n_poses

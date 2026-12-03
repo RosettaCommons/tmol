@@ -81,7 +81,8 @@ class NaChiRotamerSampler(ChiSampler):
     def from_database(
         cls,
         param_db: ParameterDatabase,
-        device: torch.device,
+        *,
+        device: torch.device | None = None,
         chi_sample_level: int = 0,
         sample_syn: bool = True,
     ) -> "NaChiRotamerSampler":

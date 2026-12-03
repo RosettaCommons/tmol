@@ -186,7 +186,7 @@ def pose_stack_from_atom37_and_topology(
 
     return pose_stack_from_atom_array(
         biotite_structure,
-        atom37_coords.device,
+        torch_device=atom37_coords.device,
         context=context,
         missing_density_distance_threshold=0.0,
         atom37_coords=atom37_coords,
@@ -367,7 +367,7 @@ def _packed_block_types_for_atomworks(device: torch.device) -> PackedBlockTypes:
     by the atomworks UNIFIED_ATOM37_ENCODING."""
     restype_set = _restype_set_for_atomworks()
     return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, restype_set.residue_types, device
+        restype_set.chem_db, restype_set, restype_set.residue_types, device=device
     )
 
 

@@ -500,7 +500,9 @@ class ScoreFunction:
             unindexed CUDA device resolves to the current CUDA device.
     """
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
         device = resolve_device(device)
         self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
 
@@ -577,7 +579,7 @@ class ScoreFunction:
 
     def retrieve_term_for_score_type(self, st: ScoreType):
         term = ScoreTermFactory.create_term_for_score_type(
-            st, self._param_db, self._device
+            st, self._param_db, device=self._device
         )
         # sanity check: if the ScoreTermFactory returns the wrong term,
         # we want to know
@@ -822,7 +824,7 @@ class ScoreFunction:
         score_types = tuple(st for t in plan.gpu_terms for st in t.score_types())
         twin = self._mps_twins.get(score_types)
         if twin is None:
-            twin = ScoreFunction(self._param_db, torch.device("mps"))
+            twin = ScoreFunction(self._param_db, device=torch.device("mps"))
             twin._source_options_version = None
             self._mps_twins[score_types] = twin
         for st in score_types:
@@ -945,7 +947,7 @@ class ScoreFunction:
         return self._weights_tensor
 
     @classmethod
-    def from_sfxn_file(cls, path, param_db, device):
+    def from_sfxn_file(cls, path, param_db, *, device=None):
         """Create a ScoreFunction from a YAML weights file.
 
         Args:
@@ -953,7 +955,8 @@ class ScoreFunction:
                 score type names (as in ``ScoreType``) to their weights, as well
                 as any other options to configure the score function.
             param_db: ParameterDatabase instance.
-            device: Target torch device.
+            device: Target torch device. ``None`` uses PyTorch's default
+                device.
 
         Returns:
             Configured ScoreFunction with all weights from the file applied.
@@ -988,7 +991,7 @@ class ScoreFunction:
                     SFXN_FORMAT_VERSION,
                 )
 
-        sfxn = cls(param_db, device)
+        sfxn = cls(param_db, device=device)
         for name, weight in data["weights"].items():
             sfxn.set_weight(getattr(ScoreType, name), weight)
         if "options" in data:

@@ -18,6 +18,7 @@ from tmol.score._bond_dependent_term import BondDependentTerm
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
+from tmol.utility import resolve_device
 
 
 def _map_hbond_types(mapper, column, type_index, atom_types):
@@ -112,7 +113,10 @@ class HBondDependentTerm(BondDependentTerm):
     device: torch.device
     tile_size = 32
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super(HBondDependentTerm, self).__init__(param_db=param_db, device=device)
         self.atom_type_resolver = AtomTypeParamResolver.from_database(
             param_db.chemical, torch.device("cpu")

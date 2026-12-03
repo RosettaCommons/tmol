@@ -14,7 +14,7 @@ class RefTermCreator(TermCreator):
     def create_term(cls, param_db: ParameterDatabase, device: torch.device):
         import tmol.score.ref._ref_energy_term
 
-        return tmol.score.ref._ref_energy_term.RefEnergyTerm(param_db, device)
+        return tmol.score.ref._ref_energy_term.RefEnergyTerm(param_db, device=device)
 
     @classmethod
     def score_types(cls):

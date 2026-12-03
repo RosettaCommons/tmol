@@ -19,6 +19,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.common._hash_util import _make_hashtable_keys_values, _add_to_hashtable
+from tmol.utility import resolve_device
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,10 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
     device: torch.device  # = attr.ib()
     improper_roots: set()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super(CartBondedEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         # Find the root of the improper torsions so that we can annotate them in the block types

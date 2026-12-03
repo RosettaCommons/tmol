@@ -43,14 +43,16 @@ def _separate_unweighted_scores(scorer, coords):
 def test_pose_score_smoke(ubq_pdb, default_database, torch_device):
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack100 = PoseStackBuilder.from_poses([pose_stack1] * 100, torch_device)
+    pose_stack100 = PoseStackBuilder.from_poses(
+        [pose_stack1] * 100, device=torch_device
+    )
 
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
     sfxn.set_weight(ScoreType.fa_ljrep, 0.55)
     sfxn.set_weight(ScoreType.fa_lk, 0.8)
@@ -64,9 +66,12 @@ def test_pose_score_smoke(ubq_pdb, default_database, torch_device):
 
 def test_shared_block_neighbors_preserve_scores_and_gradients(ubq_pdb, torch_device):
     pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose)
 
     legacy_coords = pose.coords.detach().clone().requires_grad_(True)
@@ -96,16 +101,19 @@ def test_fused_compact_specialization_preserves_subsets(
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     single = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     short = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose = PoseStackBuilder.from_poses([single, short] * 32, torch_device)
+    pose = PoseStackBuilder.from_poses([single, short] * 32, device=torch_device)
     scorer = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(pose)
     term = scorer._execution_modules[scorer._fused_ljlk_elec_module_index]
     assert term.n_valid_rots == 32 * (single.max_n_blocks + short.max_n_blocks)
@@ -164,19 +172,19 @@ def test_cpu_compact_neighbors_preserve_pose_accumulation_order(
     device = torch.device("cpu")
     short = pose_stack_from_file(
         ubq_pdb,
-        device,
+        device=device,
         residue_end=3,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     longer = pose_stack_from_file(
         ubq_pdb,
-        device,
+        device=device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose = PoseStackBuilder.from_poses([short, longer, longer, short], device)
+    pose = PoseStackBuilder.from_poses([short, longer, longer, short], device=device)
     scorer = _non_memoized_beta2016(device).render_whole_pose_scoring_module(pose)
     original_threads = torch.get_num_threads()
     request.addfinalizer(lambda: torch.set_num_threads(original_threads))
@@ -215,16 +223,21 @@ def test_lk_ball_compact_specialization_preserves_subsets(ubq_pdb, torch_device,
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     single_pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     short_pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose = PoseStackBuilder.from_poses([single_pose, short_pose] * 8, torch_device)
+    pose = PoseStackBuilder.from_poses(
+        [single_pose, short_pose] * 8, device=torch_device
+    )
     scorer = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(pose)
     term = next(t for t in scorer.term_modules if t.classname == "LKBall")
     coords = pose.coords.to(dtype).detach().requires_grad_(True)
@@ -257,12 +270,12 @@ def test_shared_block_neighbors_follow_active_terms(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
 
     one_pair_term = sfxn.render_whole_pose_scoring_module(pose)
@@ -292,7 +305,7 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -356,7 +369,7 @@ def test_cuda_fused_pose_accumulation_stability(
     if torch_device.type != "cuda":
         pytest.skip("CUDA block-pair accumulation regression")
     pose = stack_of_distinct_poses if batched else distinct_pose_stacks[-1]
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     for term, weight in (
         (ScoreType.fa_ljatr, 1.0),
         (ScoreType.fa_ljrep, 0.55),
@@ -394,12 +407,12 @@ def test_fused_ljlk_elec_weighted_gradient_finite_difference(
         pytest.skip("CPU double-precision finite-difference check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=2,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     for score_type, weight in (
         (ScoreType.fa_ljatr, 0.7),
         (ScoreType.fa_ljrep, -0.3),
@@ -426,17 +439,17 @@ def test_fused_ljlk_elec_backward_respects_lane_and_pose_weights(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose_batch = PoseStackBuilder.from_poses([pose, pose], torch_device)
+    pose_batch = PoseStackBuilder.from_poses([pose, pose], device=torch_device)
 
     if torch_device.type == "cpu":
         monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
     fused = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose_batch)
     assert fused._execution_modules[0].classname == "LJLK+Elec"
 
@@ -469,14 +482,14 @@ def test_cpu_fused_shard_planner_preserves_fallbacks(
         pytest.skip("CPU execution-planner check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
     fused = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
     assert fused._execution_modules[0].classname == "LJLK+Elec"
     assert fused._cpu_pair_shards == 2
@@ -487,7 +500,7 @@ def test_cpu_fused_shard_planner_preserves_fallbacks(
 
     monkeypatch.setattr(torch, "get_num_threads", lambda: 16)
     wide = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
     assert wide._cpu_pair_shards == 8
     assert not wide._can_use_weighted_fused_default(pose.coords.detach())
@@ -512,15 +525,15 @@ def test_cpu_fused_shard_planner_preserves_fallbacks(
 
     monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
     two_threads = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
     assert two_threads._execution_modules[0].classname == "LJLK+Elec"
     assert two_threads._cpu_pair_shards == 2
 
     monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
-    pose_batch = PoseStackBuilder.from_poses([pose, pose], torch_device)
+    pose_batch = PoseStackBuilder.from_poses([pose, pose], device=torch_device)
     batched = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose_batch)
     assert all(term.classname != "LJLK+Elec" for term in batched._execution_modules)
 
@@ -532,13 +545,13 @@ def test_cpu_sharding_covers_every_pair_list_term(
         pytest.skip("CPU execution-planner check")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     monkeypatch.setattr(torch, "get_num_threads", lambda: 8)
     scorer = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
     sharded = {
         scorer._execution_modules[index].classname
@@ -679,12 +692,12 @@ def test_large_cpu_spatial_neighbor_build_is_deterministic(
         pytest.skip("CPU compact-list determinism check")
     pose = pose_stack_from_file(
         systems_bysize[300],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     scorer = beta2016_score_function(
-        torch_device, param_db=default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
     original_threads = torch.get_num_threads()
     try:
@@ -711,7 +724,7 @@ def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("Requires CUDA")
 
-    sfxn = ScoreFunction(default_database, torch.device("cuda"))
+    sfxn = ScoreFunction(default_database, device=torch.device("cuda"))
 
     assert sfxn._device == torch_device
     assert sfxn._weights.device == torch_device
@@ -722,13 +735,13 @@ def test_whole_pose_gradients_respect_per_pose_upstream_weights(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    stack = PoseStackBuilder.from_poses([pose] * 3, torch_device)
-    sfxn = ScoreFunction(default_database, torch_device)
+    stack = PoseStackBuilder.from_poses([pose] * 3, device=torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
     sfxn.set_weight(ScoreType.fa_ljrep, 0.55)
     sfxn.set_weight(ScoreType.fa_lk, 0.8)
@@ -763,12 +776,12 @@ def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
     with torch.cuda.device(torch_device):
         one = pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=4,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )
-        pose = PoseStackBuilder.from_poses([one, one], torch_device)
+        pose = PoseStackBuilder.from_poses([one, one], device=torch_device)
         scorer = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(
             pose
         )
@@ -817,7 +830,7 @@ def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
 
 
 def test_zero_weight_does_not_construct_energy_term(default_database, torch_device):
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
 
     sfxn.set_weight(ScoreType.constraint, 0.0)
 
@@ -834,7 +847,7 @@ def test_zero_weight_does_not_construct_energy_term(default_database, torch_devi
 def test_zero_weight_removes_term_only_after_last_subterm(
     default_database, torch_device
 ):
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
     sfxn.set_weight(ScoreType.fa_ljrep, 1.0)
 
@@ -848,7 +861,7 @@ def test_zero_weight_removes_term_only_after_last_subterm(
 def test_weight_tensor_refresh_preserves_score_type_order(
     default_database, torch_device
 ):
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
     sfxn.set_weight(ScoreType.fa_ljrep, 2.0)
     sfxn.set_weight(ScoreType.fa_lk, 3.0)
@@ -872,12 +885,12 @@ def test_packed_block_setup_is_reused_and_cross_score_function_safe(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.ref, 1.0)
     term = sfxn.all_terms()[0]
     original = term.setup_block_type
@@ -903,7 +916,7 @@ def test_packed_block_setup_is_reused_and_cross_score_function_safe(
 
     # Packed block types are shared. Another score function may replace
     # option-dependent annotations, so its setup must invalidate this cache.
-    other = ScoreFunction(default_database, torch_device)
+    other = ScoreFunction(default_database, device=torch_device)
     other.set_weight(ScoreType.ref, 1.0)
     other.pre_work_initialization(pose)
     sfxn.pre_work_initialization(pose)
@@ -915,7 +928,7 @@ def test_packed_block_setup_reuses_annotations_for_identical_types(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -926,13 +939,13 @@ def test_packed_block_setup_reuses_annotations_for_identical_types(
             original_pbt.chem_db,
             original_pbt.restype_set,
             list(original_pbt.active_block_types),
-            torch_device,
+            device=torch_device,
         )
         for _ in range(2)
     ]
     packed_block_types[0].unrelated_annotation = object()
     poses = [attr.evolve(pose, packed_block_types=pbt) for pbt in packed_block_types]
-    score_function = ScoreFunction(default_database, torch_device)
+    score_function = ScoreFunction(default_database, device=torch_device)
     score_function.set_weight(ScoreType.ref, 1.0)
 
     score_function.pre_work_initialization(poses[0])
@@ -949,7 +962,7 @@ def test_packed_block_setup_reuses_annotations_for_identical_types(
         original_pbt.chem_db,
         original_pbt.restype_set,
         list(reversed(original_pbt.active_block_types)),
-        torch_device,
+        device=torch_device,
     )
     reversed_pose = attr.evolve(pose, packed_block_types=reversed_pbt)
     score_function.pre_work_initialization(reversed_pose)
@@ -961,7 +974,7 @@ def test_packed_block_annotation_reuse_survives_option_changes(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -973,11 +986,11 @@ def test_packed_block_annotation_reuse_survives_option_changes(
             original_pbt.chem_db,
             original_pbt.restype_set,
             list(original_pbt.active_block_types),
-            torch_device,
+            device=torch_device,
         )
         return attr.evolve(pose, packed_block_types=pbt)
 
-    score_function = ScoreFunction(default_database, torch_device)
+    score_function = ScoreFunction(default_database, device=torch_device)
     score_function.set_weight(ScoreType.ref, 1.0)
     first_pose = equivalent_pose()
     score_function.pre_work_initialization(first_pose)
@@ -999,12 +1012,12 @@ def test_replacing_options_restores_default_scores(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    score_function = ScoreFunction(default_database, torch_device)
+    score_function = ScoreFunction(default_database, device=torch_device)
     score_function.set_weight(score_type, 1.0)
 
     def score():
@@ -1161,13 +1174,13 @@ def test_cpu_parallel_whole_pose_gradient_matches_serial_order(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     scorer = beta2016_score_function(
-        torch_device, default_database
+        device=torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose)
 
     def score_and_gradient():
@@ -1520,7 +1533,7 @@ def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
 
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -1611,13 +1624,13 @@ def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(
 
     pose = pose_stack_from_file(
         systems_bysize[600],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    scorer = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )
+    scorer = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
     coords = pose.coords.detach().clone()
     caller_stream = torch.cuda.Stream()
 
@@ -1652,7 +1665,7 @@ def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(
 def test_block_pair_scoring_matches_whole_pose(ubq_pdb, default_database, torch_device):
     # passing the database bypasses the memoized score function, which the
     # set_weight below would otherwise mutate for the rest of the session
-    sfxn = beta2016_score_function(torch_device, default_database)
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
 
     # set a weight to ensure weights are being handled properly
     sfxn.set_weight(ScoreType.fa_ljrep, 3)
@@ -1660,27 +1673,27 @@ def test_block_pair_scoring_matches_whole_pose(ubq_pdb, default_database, torch_
     # test multiple poses to ensure score is being attributed the same
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     pose_stack2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=20,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     pose_stack3 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=30,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     pose_stack = PoseStackBuilder.from_poses(
-        [pose_stack1, pose_stack2, pose_stack3], torch_device
+        [pose_stack1, pose_stack2, pose_stack3], device=torch_device
     )
 
     full_scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
@@ -1719,14 +1732,14 @@ def test_large_cuda_compact_scores_match_block_pair_reference(
 
     single_pose = pose_stack_from_file(
         systems_bysize[300],
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     # Eight 300-residue poses cross both compact-dispatch thresholds and the
     # higher threshold for differentiable cross-term stream overlap.
-    pose = PoseStackBuilder.from_poses([single_pose] * 8, torch_device)
-    sfxn = beta2016_score_function(torch_device, default_database)
+    pose = PoseStackBuilder.from_poses([single_pose] * 8, device=torch_device)
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
     whole_scorer = sfxn.render_whole_pose_scoring_module(pose)
     block_scorer = sfxn.render_block_pair_scoring_module(pose)
 
@@ -1769,12 +1782,12 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
 ):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(torch_device, default_database)
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
     full_scorer = sfxn.render_block_pair_scoring_module(pose_stack)
     interaction_scorer = sfxn.render_block_pair_scoring_module(
         pose_stack, interaction_only=True
@@ -1801,14 +1814,14 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
 def test_score_interactions_validates_block_pairs(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=2,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    scorer = beta2016_score_function(torch_device).render_block_pair_scoring_module(
-        pose_stack, interaction_only=True
-    )
+    scorer = beta2016_score_function(
+        device=torch_device
+    ).render_block_pair_scoring_module(pose_stack, interaction_only=True)
 
     with pytest.raises(ValueError, match="shape"):
         scorer.score_interactions(
@@ -1827,13 +1840,13 @@ def test_block_pair_gradients_respect_sparse_upstream_weights(
 ):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     scorer = beta2016_score_function(
-        torch_device, default_database
+        device=torch_device, param_db=default_database
     ).render_block_pair_scoring_module(pose_stack)
 
     n_blocks = pose_stack.max_n_blocks
@@ -2016,13 +2029,13 @@ def test_virtual_residue_scoring(ubq_pdb, torch_device):
         return _pose_stack_from_canonical_form(co, pbt, *canonical_form)
 
     ps_wo_vrt = PoseStackBuilder.from_poses(
-        [pose_stack_of_nres(x, False) for x in [4, 6, 5]], torch_device
+        [pose_stack_of_nres(x, False) for x in [4, 6, 5]], device=torch_device
     )
     ps_w_vrt = PoseStackBuilder.from_poses(
-        [pose_stack_of_nres(x, True) for x in [4, 6, 5]], torch_device
+        [pose_stack_of_nres(x, True) for x in [4, 6, 5]], device=torch_device
     )
 
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scorer_wo_vrt = sfxn.render_whole_pose_scoring_module(ps_wo_vrt)
     scores_wo_vrt = scorer_wo_vrt(ps_wo_vrt.coords)
 
@@ -2057,7 +2070,10 @@ def _assert_matches_gold(score_map, gold_map, score_types, rtol, atol):
 @pytest.mark.parametrize("weights", ["beta2016", "beta_soft"])
 def test_hydroxyl_torsion_weight(ubq_pdb, default_database, torch_device, weights):
     pose = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
     weights_path = os.path.join(
         os.path.dirname(__file__),
@@ -2067,7 +2083,9 @@ def test_hydroxyl_torsion_weight(ubq_pdb, default_database, torch_device, weight
         "score_functions",
         f"{weights}.sfxn",
     )
-    sfxn = ScoreFunction.from_sfxn_file(weights_path, default_database, torch_device)
+    sfxn = ScoreFunction.from_sfxn_file(
+        weights_path, default_database, device=torch_device
+    )
     scorer = sfxn.render_whole_pose_scoring_module(pose)
     lane = sfxn.all_score_types().index(ScoreType.cart_hxltorsions)
     coords = pose.coords.clone().requires_grad_(True)
@@ -2085,7 +2103,10 @@ def test_hydroxyl_torsion_weight(ubq_pdb, default_database, torch_device, weight
 
 def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_device):
     ps = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
 
     _weights_path = os.path.join(
@@ -2096,7 +2117,9 @@ def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_de
         "score_functions",
         "beta_soft.sfxn",
     )
-    sfxn = ScoreFunction.from_sfxn_file(_weights_path, default_database, torch_device)
+    sfxn = ScoreFunction.from_sfxn_file(
+        _weights_path, default_database, device=torch_device
+    )
 
     wpsm = sfxn.render_whole_pose_scoring_module(ps)
     term_scores = wpsm(ps.coords, sum_terms=False, apply_weights=False)
@@ -2149,9 +2172,9 @@ def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_de
 def test_score_function_all_score_types(ubq_pdb):
     device = torch.device("cpu")
     ps = pose_stack_from_file(
-        ubq_pdb, device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb, device=device, no_optH=True, missing_density_distance_threshold=0.0
     )
-    sfxn = beta2016_score_function(device)
+    sfxn = beta2016_score_function(device=device)
 
     wpsm = sfxn.render_whole_pose_scoring_module(ps)
     unweighted_scores = wpsm.unweighted_scores(ps.coords)
@@ -2201,9 +2224,12 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
     """Golden values for a protein-DNA complex."""
     device = torch.device("cpu")
     ps = pose_stack_from_file(
-        protein_dna_pdb, device, no_optH=True, missing_density_distance_threshold=0.0
+        protein_dna_pdb,
+        device=device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(device)
+    sfxn = beta2016_score_function(device=device)
 
     wpsm = sfxn.render_whole_pose_scoring_module(ps)
     unweighted_scores = wpsm.unweighted_scores(ps.coords)
@@ -2456,17 +2482,17 @@ def test_whole_pose_gradient_accumulation(ubq_pdb, torch_device, layout):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_end=n,
             no_optH=True,
             missing_density_distance_threshold=0.0,
         )
         for n in (4, 6)
     ]
-    pose = PoseStackBuilder.from_poses(poses, torch_device)
-    scorer = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )
+    pose = PoseStackBuilder.from_poses(poses, device=torch_device)
+    scorer = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
     if scorer._native_score_capture is None:
         pytest.skip("Requires stable native operators")
     coords = pose.coords.detach().clone()
@@ -2507,21 +2533,21 @@ def test_whole_pose_accumulation_preserves_term_hooks(
     monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    scorer = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )
+    scorer = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
     if scorer._native_score_capture is None:
         pytest.skip("Requires stable native operators")
     term = next(t for t in scorer._execution_modules if t.classname == term_name)
     coords = pose.coords.detach().clone().requires_grad_()
-    nested = beta2016_score_function(torch_device).render_whole_pose_scoring_module(
-        pose
-    )
+    nested = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
     # Hooks may transform inputs/outputs and evaluate another rendered scorer.
     with term.register_forward_pre_hook(lambda module, args: (args[0] * 1.001,)):
         with term.register_forward_hook(
