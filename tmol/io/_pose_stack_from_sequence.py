@@ -142,11 +142,14 @@ def extended_pose_stack_from_sequences(
     backbone torsions.
 
     See tmol.pose._sequence for the grammar. Returns
-    (PoseStack, PoseBuildContext) when return_context is set.
+    (PoseStack, PoseBuildContext) when return_context is set. ``device=None``
+    uses the device of ``context`` when one is given, else PyTorch's default.
     """
+    if device is None and context is not None:
+        device = context.packed_block_types.device
     pose_stack, build_context = _create_pose_stack_from_sequences(
         seqs,
-        device=device,
+        device=resolve_device(device),
         param_db=param_db,
         termini=termini,
         context=context,

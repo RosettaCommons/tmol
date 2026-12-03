@@ -529,7 +529,7 @@ def build_context_from_atom_array(
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
-    torch_device: torch.device,
+    torch_device: torch.device | None = None,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
 
@@ -571,7 +571,8 @@ def build_context_from_atom_array(
         ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;
             "input" and "names" take the input's names where its hydrogens pair
             up parent by parent. Only used when prepare_ligands=True.
-        torch_device: Target torch device.
+        torch_device: Target torch device; ``None`` uses PyTorch's default
+            device.
 
     Returns:
         PoseBuildContext containing canonical ordering, packed block
@@ -683,7 +684,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
-    torch_device: torch.device,
+    torch_device: torch.device | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from an AtomArray or AtomArrayStack.
@@ -777,7 +778,8 @@ def pose_stack_from_atom_array(  # noqa: C901
             resulting pose coordinates remain connected to this tensor for
             autograd. Geometry-based missing-density and
             additional-disulfide detection are disabled so topology is fixed.
-        torch_device: Target PyTorch device.
+        torch_device: Target PyTorch device. ``None`` uses the device of
+            ``atom37_coords``, else of ``context``, else PyTorch's default.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
     Returns:
@@ -787,6 +789,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
+    if torch_device is None:
+        if atom37_coords is not None:
+            torch_device = atom37_coords.device
+        elif context is not None:
+            torch_device = context.packed_block_types.device
     torch_device = resolve_device(torch_device)
 
     if context is not None:

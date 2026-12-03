@@ -427,14 +427,11 @@ API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappi
 API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' doesn't default to None
 API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device' doesn't default to None
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
 API004 tmol/kinematics/_move_map.py::MoveMap parameter 'device' is positional
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' doesn't default to None
 API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' doesn't default to None
 API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' is positional
 API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' doesn't default to None
