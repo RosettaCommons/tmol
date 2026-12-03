@@ -21,7 +21,7 @@ from tmol.pack._impose_rotamers import (
     _chosen_rotamer_for_block,
 )
 from tmol.pack.rotamer._build_rotamers import build_rotamers
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol.pack.rotamer._conjugated_groups import _write_group_members
 
 
@@ -59,7 +59,12 @@ def pack_rotamers(
 
     Returns:
         A new pose stack containing the lowest-ranked assignment per pose.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``task`` are not all on one
+            device.
     """
+    _check_same_device(("pose_stack", pose_stack), ("sfxn", sfxn), ("task", task))
     if seed is not None:
         cuda = pose_stack.device.type == "cuda"
         with torch.random.fork_rng(devices=[pose_stack.device] if cuda else []):

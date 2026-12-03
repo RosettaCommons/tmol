@@ -20,7 +20,7 @@ from tmol.pose._sequence import (
     _smiles_in_tokens,
     _tokenize_sequences,
 )
-from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 
 def _create_pose_stack_from_sequences(
@@ -38,21 +38,18 @@ def _create_pose_stack_from_sequences(
     (PoseStack, PoseBuildContext) when return_context is set; the context
     carries the database extended with any ligands the sequence names.
     """
-    device = resolve_device(device if device is not None else torch.device("cpu"))
+    if device is None and context is None:
+        device = torch.device("cpu")
+    device = _check_same_device(
+        ("device", device),
+        ("context", None if context is None else context.packed_block_types.device),
+    )
     if context is not None and param_db is not None:
         raise ValueError("pass either context= or param_db=, not both")
 
     tokens, chain_lengths = _tokenize_sequences(seqs)
 
     if context is not None:
-        context_device = context.packed_block_types.device
-        if context_device.type != device.type or (
-            context_device.type == "cuda" and context_device.index != device.index
-        ):
-            raise ValueError(
-                f"context was built for device "
-                f"{context.packed_block_types.device} but device is {device}"
-            )
         param_db = context.parameter_database
         restype_set = context.restype_set
         ligand_names = context.ligand_names
@@ -140,8 +137,10 @@ def extended_pose_stack_from_sequences(
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.
 
-    See tmol.pose._sequence for the grammar. Returns
-    (PoseStack, PoseBuildContext) when return_context is set.
+    See tmol.pose._sequence for the grammar. ``device`` defaults to the
+    device of ``context`` when one is given, and to the CPU otherwise; an
+    explicit ``device`` that differs from the context's raises ``ValueError``.
+    Returns (PoseStack, PoseBuildContext) when return_context is set.
     """
     pose_stack, build_context = _create_pose_stack_from_sequences(
         seqs,

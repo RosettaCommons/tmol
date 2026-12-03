@@ -284,6 +284,11 @@ class MoveMap:
             ] = True
 
     @property
+    def device(self) -> torch.device:
+        """Device holding every movement tensor."""
+        return self.move_jumps.device
+
+    @property
     def n_poses(self) -> int:
         return self.move_jumps.shape[0]
 

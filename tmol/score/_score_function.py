@@ -33,6 +33,7 @@ from tmol.score._mps_offload import (
     to_mps,
 )
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 # force registration of the terms with the ScoreTermFactory
 from tmol.score.terms import *  # noqa: F401, F403
@@ -539,6 +540,11 @@ class ScoreFunction:
 
         self.term_options = {}
 
+    @property
+    def device(self) -> torch.device:
+        """Device holding the weights and every scorer rendered from this function."""
+        return self._device
+
     def set_weight(self, st: ScoreType, weight: float) -> None:
         """Set the weight for one score type.
 
@@ -846,7 +852,12 @@ class ScoreFunction:
 
         Args:
             pose_stack: Poses whose topology will be scored.
+
+        Raises:
+            ValueError: ``pose_stack`` is on a different device than the score
+                function.
         """
+        _check_same_device(("pose_stack", pose_stack), ("score function", self))
         # set_options must be first, since some of the logic that follows it
         # may depend on the options
         terms = self.all_terms()

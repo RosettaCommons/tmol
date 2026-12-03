@@ -42,6 +42,7 @@ from tmol.pose._pose_stack import PoseStack
 from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from tmol.utility._biotite_util import _get_all_residue_positions
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 logger = logging.getLogger(__name__)
 
@@ -785,7 +786,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
-    torch_device = resolve_device(torch_device)
+    torch_device = _check_same_device(
+        ("torch_device", torch_device),
+        ("context", None if context is None else context.packed_block_types.device),
+        ("atom37_coords", atom37_coords),
+    )
 
     if context is not None:
         if param_db is not None or ligand_params_files:
@@ -797,15 +802,6 @@ def pose_stack_from_atom_array(  # noqa: C901
             raise ValueError(
                 "context= already contains prepared ligands; do not also pass "
                 "prepare_ligands=True."
-            )
-        context_device = context.packed_block_types.device
-        if context_device.type != torch_device.type or (
-            context_device.type == "cuda" and context_device.index != torch_device.index
-        ):
-            raise ValueError(
-                "context was built for device "
-                f"'{context.packed_block_types.device}' but torch_device is "
-                f"'{torch_device}'; they must match."
             )
     else:
         if prepare_ligands and atom37_coords is None:
@@ -2392,11 +2388,7 @@ def _validate_atom37_coords(
         raise TypeError(
             "atom37_coords must have dtype torch.float32; " f"got {atom37_coords.dtype}"
         )
-    if atom37_coords.device != torch_device:
-        raise ValueError(
-            f"atom37_coords is on '{atom37_coords.device}' but torch_device is "
-            f"'{torch_device}'; they must match"
-        )
+    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
 
 
 def _validate_mapped_atom37_triplets(
@@ -2818,7 +2810,9 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
-    torch_device = resolve_device(torch_device)
+    torch_device = _check_same_device(
+        ("torch_device", torch_device), ("atom37_coords", atom37_coords)
+    )
     if co is None:
         co = _canonical_ordering_for_biotite()
 

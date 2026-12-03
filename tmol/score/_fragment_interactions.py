@@ -7,6 +7,7 @@ import torch
 
 from tmol.pose._split_block_mapping import SplitBlockEntry, SplitBlockMapping
 from tmol.types._torch import Tensor
+from tmol.utility._device import _check_same_device
 
 if TYPE_CHECKING:
     from tmol.pose._pose_stack import PoseStack
@@ -242,12 +243,15 @@ def calculate_fragment_interactions(
         )
     if partner_mask.dtype != torch.bool:
         raise TypeError("partner_mask must be a boolean tensor")
-    if partner_mask.device != pose_stack.device:
-        raise ValueError("partner_mask must be on the same device as pose_stack")
     if sfxn is None:
         raise ValueError(
             "sfxn is required and must use the ligand-extended parameter database"
         )
+    _check_same_device(
+        ("pose_stack", pose_stack),
+        ("partner_mask", partner_mask),
+        ("sfxn", sfxn),
+    )
 
     mapping_data = _fragment_mapping_data(pose_stack, mapping)
     if bool(partner_mask.flatten()[mapping_data.record_linear_indices].any()):
