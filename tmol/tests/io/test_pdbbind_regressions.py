@@ -204,6 +204,6 @@ def test_a_mol2_ligand_is_a_non_polymer_whatever_its_name(tmp_path):
         _unpacked(tmp_path, "ligand_named_pro_3uri.mol2.zst"), res_name="PRO"
     )
     back = atom_array_from_file(
-        file_from_atom_array(ligand, path=tmp_path / "l.cif", format="cif")
+        file_from_atom_array(ligand, path=tmp_path / "l.cif", file_format="cif")
     )
     assert set(ligand.chem_comp_type) == set(back.chem_comp_type) == {"NON-POLYMER"}

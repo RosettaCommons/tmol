@@ -50,7 +50,7 @@ def _biotite_to_pdb_string(model: AtomArray | AtomArrayStack) -> str:
     # coordinates and connectivity, so the writer's warnings are noise here.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return file_from_atom_array(model, format="pdb")
+        return file_from_atom_array(model, file_format="pdb")
 
 
 def _pose_stack_to_pdb_string(pose_stack: PoseStack) -> str:

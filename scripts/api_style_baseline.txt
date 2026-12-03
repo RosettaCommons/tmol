@@ -591,10 +591,6 @@ API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topolog
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
 API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
-API007 tmol/io/_structure_io.py::atom_array_from_file parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::file_from_atom_array parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::file_from_pose_stack parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' hides a built-in
 API008 tmol/chemical/_restypes.py::RefinedResidueType field 'is_torsion_mc'
 API008 tmol/chemical/_restypes.py::RefinedResidueType field 'mc_torsions'
 API008 tmol/chemical/_restypes.py::RefinedResidueType field 'sc_torsions'
