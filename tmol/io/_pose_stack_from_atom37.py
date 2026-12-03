@@ -19,13 +19,14 @@ from tmol.io._build_context import PoseBuildContext
 from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 def atom37_slot_map_for_ordering(
     canonical_ordering: CanonicalOrdering,
     atom_names_by_slot: Mapping[str, Sequence[str]],
     *,
-    device: torch.device,
+    device: torch.device | None = None,
 ) -> torch.Tensor:
     """Map each residue type's Atom37 slots to canonical atom indices.
 
@@ -77,7 +78,7 @@ def atom37_slot_map_for_ordering(
             canonical_atom = atom_index.get(atom_name)
             if canonical_atom is not None:
                 slot_map[restype_index, slot] = canonical_atom
-    return slot_map.to(device=device)
+    return slot_map.to(device=resolve_device(device))
 
 
 def _default_slot_map(

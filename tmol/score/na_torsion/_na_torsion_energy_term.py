@@ -25,6 +25,7 @@ from ._potentials import (
     _triple_bin_weights,
     _wrap_degrees,
 )
+from tmol.utility import resolve_device
 
 N_TORSION = len(TORSION_NAMES)
 ALPHA, BETA, GAMMA, DELTA, EPSILON, ZETA = 0, 1, 2, 3, 4, 5
@@ -37,7 +38,10 @@ class NaTorsionEnergyTerm(EnergyTerm):
 
     device: torch.device
 
-    def __init__(self, param_db: ParameterDatabase, *, device: torch.device):
+    def __init__(
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+    ):
+        device = resolve_device(device)
         super(NaTorsionEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.params = NaTorsionParams.from_database(param_db.scoring.na_torsion, device)
         self.element_for_atom_type = {
