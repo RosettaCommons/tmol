@@ -529,7 +529,7 @@ def build_context_from_atom_array(
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
-    device: torch.device,
+    device: torch.device | None = None,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
 
@@ -571,7 +571,7 @@ def build_context_from_atom_array(
         ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;
             "input" and "names" take the input's names where its hydrogens pair
             up parent by parent. Only used when prepare_ligands=True.
-        device: Target torch device.
+        device: Target torch device. Defaults to PyTorch's default device.
 
     Returns:
         PoseBuildContext containing canonical ordering, packed block
@@ -683,7 +683,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
-    device: torch.device,
+    device: torch.device | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from an AtomArray or AtomArrayStack.
@@ -777,7 +777,9 @@ def pose_stack_from_atom_array(  # noqa: C901
             resulting pose coordinates remain connected to this tensor for
             autograd. Geometry-based missing-density and
             additional-disulfide detection are disabled so topology is fixed.
-        device: Target PyTorch device.
+        device: Target PyTorch device. Defaults to the device of ``context``
+            when given, else that of ``atom37_coords``, else PyTorch's default
+            device.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
     Returns:
@@ -787,6 +789,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         Fragmented poses expose their block mapping as
         ``pose_stack.split_block_mapping``.
     """
+    if device is None:
+        if context is not None:
+            device = context.packed_block_types.device
+        elif atom37_coords is not None:
+            device = atom37_coords.device
     device = resolve_device(device)
 
     if context is not None:
@@ -2780,7 +2787,7 @@ def canonical_form_from_biotite(
     atom37_coords: torch.Tensor | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
-    device: torch.device,
+    device: torch.device | None = None,
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
 
@@ -2806,7 +2813,9 @@ def canonical_form_from_biotite(
             context. The geometry-based missing-density check is skipped so the
             topology stays fixed and gradients flow. See
             :func:`~tmol.io.pose_stack_from_atom37_and_topology`.
-        device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu'))
+        device: PyTorch device (e.g., torch.device('cuda') or torch.device('cpu')).
+            Defaults to the device of ``atom37_coords`` when given, otherwise
+            PyTorch's default device.
 
     Returns:
         CanonicalForm: A data structure containing:
@@ -2823,6 +2832,8 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
+    if device is None and atom37_coords is not None:
+        device = atom37_coords.device
     device = resolve_device(device)
     if co is None:
         co = _canonical_ordering_for_biotite()

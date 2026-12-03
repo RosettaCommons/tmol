@@ -161,6 +161,19 @@ def test_pose_stack_from_biotite_1ubq_smoke(biotite_1ubq, torch_device):
     pose_stack_from_atom_array(biotite_1ubq, device=torch_device, no_optH=True)
 
 
+def test_device_defaults(biotite_1ubq, torch_device):
+    default = torch.get_default_device()
+    context = build_context_from_atom_array(biotite_1ubq)
+    assert context.packed_block_types.device.type == default.type
+    cf = canonical_form_from_biotite(biotite_1ubq)
+    assert cf.coords.device.type == default.type
+
+    # With a context and no device, the pose uses the context's device.
+    context = build_context_from_atom_array(biotite_1ubq, device=torch_device)
+    pose_stack = pose_stack_from_atom_array(biotite_1ubq, context=context, no_optH=True)
+    assert pose_stack.device.type == torch_device.type
+
+
 def test_complete_protein_skips_na_sampler_setup(
     biotite_1ubq, torch_device, monkeypatch
 ):

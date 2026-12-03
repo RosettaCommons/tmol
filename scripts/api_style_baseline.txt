@@ -457,9 +457,6 @@ API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappi
 API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' is positional
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' doesn't default to None
 API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
@@ -491,12 +488,8 @@ API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices para
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mainchain parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_or_sidechain_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mainchain_torsion_inds parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sidechain_torsion_inds parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' is positional
 API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' doesn't default to None
