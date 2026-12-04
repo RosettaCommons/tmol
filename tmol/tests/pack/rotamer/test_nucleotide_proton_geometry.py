@@ -30,7 +30,7 @@ def test_proton_rotamers_and_packing_preserve_heavy_atoms(fixture, torch_device)
         torch_device,
         prepare_ligands=True,
         ligand_seed=20250828,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     task = PackerTask(pose, PackerPalette())

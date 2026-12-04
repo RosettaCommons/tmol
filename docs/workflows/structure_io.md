@@ -60,7 +60,7 @@ structures with compatible chemistry.
 
 Set `prepare_ligands=False` when all required nonstandard chemistry has already
 been registered. By default, pose construction packs hydrogens with OptH; pass
-`no_optH=True` to keep finite input hydrogen coordinates instead. See
+`optimize_hydrogens=False` to keep finite input hydrogen coordinates instead. See
 {doc}`Terminology and modeling choices </terminology>` for how preparation
 changes atoms.
 

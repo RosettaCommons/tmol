@@ -53,7 +53,7 @@ def _pose(stem, device):
         device,
         prepare_ligands=True,
         ligand_seed=17,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
 
@@ -282,7 +282,10 @@ def test_default_relax_samples_general_chemistry(
         from tmol import pose_stack_from_file
 
         pose = pose_stack_from_file(
-            dna_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+            dna_pdb,
+            torch_device,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
         )
         database = default_database
     score = beta2016_score_function(torch_device, param_db=database)

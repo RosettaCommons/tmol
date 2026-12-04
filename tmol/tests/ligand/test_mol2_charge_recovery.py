@@ -57,7 +57,7 @@ def test_prepared_charge_recovers_source_resonance_and_scores(code, torch_device
         info.atom_array,
         torch_device,
         param_db=database,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_hydrogens="input",
     )
     block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]

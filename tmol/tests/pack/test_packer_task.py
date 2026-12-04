@@ -90,14 +90,14 @@ def test_packer_task_smoke(ubq_pdb, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         torch_device,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -112,7 +112,10 @@ def test_residue_level_task_his_restrict_to_repacking_backward_compat(
     palette = PackerPalette()
 
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     pbt = pose_stack.packed_block_types
     i, his_res = next(
@@ -172,14 +175,14 @@ def test_packer_task_masked_restrictions(ubq_pdb, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -225,14 +228,14 @@ def test_packer_task_ctor(ubq_pdb, default_restype_set, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         torch_device,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -269,14 +272,14 @@ def test_set_packer_task_ctor(ubq_pdb, torch_device):
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         torch_device,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
@@ -359,7 +362,7 @@ def test_masked_name3_restriction_that_empties_a_block_raises(ubq_pdb, torch_dev
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(poses, PackerPalette())
@@ -390,7 +393,7 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(
         ubq_pdb,
         torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(poses, PackerPalette())

@@ -137,9 +137,9 @@ score.backward()
 A single call handles one sample or a whole same-topology batch. For repeated
 diffusion or search,
 reuse both `pose_builder` and the scoring module for every compatible topology
-and batch shape. By default (`opt_h=True`) the builder keeps finite supplied
+and batch shape. By default (`optimize_hydrogens=True`) the builder keeps finite supplied
 hydrogens where they are, builds missing atoms, and optimizes the placement of
-the hydrogens it built; ASN/GLN/HIS are never flipped. `opt_h=False` keeps
+the hydrogens it built; ASN/GLN/HIS are never flipped. `optimize_hydrogens=False` keeps
 input hydrogens at their input positions and builds missing ones from ideal
 geometry. For one-off conversion,
 `pose_stack_from_atom37_and_topology(atom37_coords, atom_array, context)` remains

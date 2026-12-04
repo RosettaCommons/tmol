@@ -62,7 +62,7 @@ def _used_atom37_slots(atom37, residue_type, chain_iid):
     return used
 
 
-def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, no_optH):
+def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, optimize_hydrogens):
     """(start, minimized pose coords, minimized atom37) energies, and the grad
     of the starting energy with respect to atom37."""
     device = atom37.device
@@ -70,7 +70,11 @@ def _load_and_minimize_both_ways(atom37, residue_type, chain_iid, no_optH):
 
     def load(coords):
         return pose_stack_from_canonical_aa_atom37(
-            coords, residue_type, chain_iid, no_optH=no_optH, packer_seed=0
+            coords,
+            residue_type,
+            chain_iid,
+            optimize_hydrogens=optimize_hydrogens,
+            packer_seed=0,
         )
 
     sfxn = beta2016_score_function(device)
@@ -112,10 +116,10 @@ def test_minimizing_atom37_through_loading_matches_minimizing_the_pose(
     chain_iid = data["chain_iid"].to(torch_device)
 
     start, pose_min, atom37_min, grad = _load_and_minimize_both_ways(
-        atom37, residue_type, chain_iid, no_optH=False
+        atom37, residue_type, chain_iid, optimize_hydrogens=True
     )
     off_start, off_pose_min, off_atom37_min, _ = _load_and_minimize_both_ways(
-        atom37, residue_type, chain_iid, no_optH=True
+        atom37, residue_type, chain_iid, optimize_hydrogens=False
     )
     report = (
         "energies (optH on / off): "

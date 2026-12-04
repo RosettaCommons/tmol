@@ -67,7 +67,7 @@ def test_tmol_keeps_the_hydrogens_atomworks_placed(res_name, torch_device):
     assert len(placed) > 0, f"AtomWorks placed no hydrogen on {res_name}"
 
     pose_stack = pose_stack_from_atom_array(
-        protonated, torch_device=torch_device, no_optH=True
+        protonated, torch_device=torch_device, optimize_hydrogens=False
     )
     kept = _hydrogens(atom_array_from_pose_stack(pose_stack), 2)
 

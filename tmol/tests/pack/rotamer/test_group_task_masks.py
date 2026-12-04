@@ -19,7 +19,7 @@ def group_pose(request, torch_device):
         crosslinked_lysines(request.param),
         torch_device,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_seed=503,
         return_context=True,
     )

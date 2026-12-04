@@ -48,7 +48,7 @@ four-atom torsions.
 
 `pose_stack_from_atom_array()` automatically rebuilds the missing heavy atoms
 of incomplete side chains by packing them. By default it also optimizes
-supported hydrogen positions and NHQ flips. Pass `no_optH=True` to preserve
+supported hydrogen positions and NHQ flips. Pass `optimize_hydrogens=False` to preserve
 finite supplied protein hydrogens and build only missing atoms.
 
 For standard residues and the default parameter database, TMol automatically

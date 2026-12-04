@@ -12,7 +12,7 @@ def test_pdb_info_split(ubq_pdb, torch_device):
             torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)

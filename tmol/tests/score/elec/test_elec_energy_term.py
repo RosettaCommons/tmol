@@ -47,7 +47,7 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
         torch_device,
         residue_end=3,
         res_not_connected=r2_not_cterm,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     for bt in p1.packed_block_types.active_block_types:

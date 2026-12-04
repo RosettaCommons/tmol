@@ -124,7 +124,7 @@ class TestDUDScoring:
             bt_struct,
             torch_device,
             param_db=param_db,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
 
         sfxn = beta2016_score_function(torch_device, param_db=param_db)

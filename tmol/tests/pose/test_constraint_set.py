@@ -117,7 +117,7 @@ def test_constraint_set_add_constraints(torch_device, ubq_pdb):
                 torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses)
@@ -159,7 +159,7 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
                 torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses)
@@ -224,7 +224,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
                 torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses_A)
@@ -238,7 +238,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
                 torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses_B)
@@ -306,7 +306,7 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
             torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
