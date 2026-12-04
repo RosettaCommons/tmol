@@ -114,6 +114,7 @@ def set_named_torsions(
     blocks,
     names,
     values,
+    *,
     degrees: bool = True,
     fold_forest=None,
 ) -> PoseStack:
