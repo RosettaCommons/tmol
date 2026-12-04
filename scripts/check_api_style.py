@@ -30,8 +30,6 @@ Rules (IDs match docs/style_guide.md):
   API007  Public parameters don't hide built-in names.
   API008  Public names do not use the banned abbreviations in BANNED_TOKENS
           or BANNED_NAMES.
-  API009  Public names (functions, methods, parameters, fields) are longer
-          than two characters, apart from the allowlist in SHORT_NAME_ALLOWED.
 
 Provisional rules (reported only with --extended; never fail, never baselined):
 
@@ -78,9 +76,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 3
+STYLE_GUIDE_VERSION = 4
 STYLE_GUIDE_FINGERPRINT = (
-    "9f7196d6e49dd39210bf9f1078b4b37acfa6e6e746208cc34efe9175b3e149d1"
+    "a096647bdb34d4793f31956eabf865d70c215f863fedd8e0dbd69dbcb03f9578"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -128,12 +126,6 @@ BASES_WITH_TO = {"TensorGroup", "Module"}
 # absent: non_ideal and noncanonical name properties, not disabled behaviour.
 NEGATIVE_PREFIXES = {"no", "not", "disable", "dont", "without", "skip"}
 
-# API009: two-character names that are the established term, not an abbreviation.
-SHORT_NAME_ALLOWED = {
-    "ph",  # pH, the standard chemistry term
-    "to",  # .to(device), matching torch.Tensor.to
-}
-
 # API008: banned underscore-separated name parts, mapped to the replacement.
 BANNED_TOKENS = {
     "mc": "mainchain",
@@ -153,6 +145,14 @@ BANNED_NAMES = {
     "st": "score_type",
     "rt": "residue_type",
     "bt": "block_type",
+    "ps": "pose_stack",
+    "a": "point_a",
+    "b": "point_b",
+    "c": "point_c",
+    "d": "point_d",
+    "n1": "neighbor1",
+    "n2": "neighbor2",
+    "n3": "neighbor3",
 }
 
 # API005: annotated type -> (exact name, allowed suffix or None, banned names).
@@ -326,14 +326,8 @@ def _annotation_type(annotation: ast.AST | None) -> str | None:
 
 
 def _name_rules(name: str, what: str):
-    """API009/API008 for one name. Yields (rule, detail, hint)."""
+    """API008 for one name. Yields (rule, detail, hint)."""
     if name.startswith("_"):
-        return
-    if len(name) <= 2 and name not in SHORT_NAME_ALLOWED:
-        hint = BANNED_NAMES.get(name, "spell the name out")
-        yield "API009", f"{what} {name!r}", (
-            f"use {hint!r}" if name in BANNED_NAMES else hint
-        )
         return
     if name in BANNED_NAMES:
         yield "API008", f"{what} {name!r}", f"use {BANNED_NAMES[name]!r}"

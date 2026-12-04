@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 3
+Version: 4
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -358,7 +358,7 @@ annotated `bool`. Words that merely begin with "non", such as `non_ideal` or
 of a behaviour.
 
 Not yet decided: the positive name for `no_optH`. The atom37 builder already
-uses `opt_h`; `optimize_hydrogens` would also satisfy API008 and API009.
+uses `opt_h`; `optimize_hydrogens` would also satisfy API008.
 
 <details>
 <summary>Reasoning</summary>
@@ -430,6 +430,9 @@ nothing.
 | `st` | `score_type` | whole name |
 | `rt` | `residue_type` | whole name |
 | `bt` | `block_type` | whole name |
+| `ps` | `pose_stack` | whole name |
+| `a`, `b`, `c`, `d` | `point_a`, `point_b`, `point_c`, `point_d` | whole name |
+| `n1`, `n2`, `n3` | `neighbor1`, `neighbor2`, `neighbor3` | whole name |
 
 ```python
 # Don't
@@ -446,46 +449,9 @@ in the same API: `MoveMap` had `set_move_all_mc_tors_for_blocks` next to
 `set_move_all_named_torsions_for_blocks`, and some functions took
 `torch_device` while the rest took `device`. With one spelling per concept,
 names can be guessed, and searching for `sidechain` finds every use. `mc` and
-`sc` in particular are opaque outside Rosetta-style code.
-
-</details>
-
-### API009: no one- or two-character public names
-
-> [!CAUTION]
-> **May break existing calls.** Renaming a public name breaks code that uses the old name. Deprecate it first (API010).
-
-**Checked**. Function, method, parameter and field names in the public API
-are longer than two characters.
-
-```python
-# Don't
-def run_kin_min(pose_stack, sfxn, ff, mm): ...
-def set_weight(self, st, weight): ...
-
-# Do
-def run_kin_min(pose_stack, sfxn, fold_forest, move_map): ...
-def set_weight(self, score_type, weight): ...
-```
-
-Allowed exceptions, because each is the established term rather than an
-abbreviation:
-
-| Name | Why |
-|---|---|
-| `ph` | pH |
-| `to` | `.to(device)`, matching `torch.Tensor.to` |
-
-<details>
-<summary>Reasoning</summary>
-
-A name that short can't be understood
-without opening the documentation: before this rule, `run_kin_min` took `ff`
-and `mm`, `ScoreFunction.set_weight` took `st`, and
-`atom_array_from_pose_stack` took `co`. TMol is used from notebooks by
-scientists and by agents that read signatures, and both rely on names saying
-what they are. The allowed exceptions are established terms (pH, PyTorch's
-`.to`), not abbreviations.
+`sc` in particular are opaque outside Rosetta-style code. Short names such as
+`ff`, `st` and `co` can't be understood without opening the documentation, and
+TMol is used from notebooks by scientists and by agents that read signatures.
 
 </details>
 

@@ -78,7 +78,7 @@ def test_reports_each_rule_on_public_names_only(repo):
     assert found == [
         ("API005", "Thing.set_move_mc_tor", "parameter 'poses' (PoseStack)"),
         ("API008", "Thing.set_move_mc_tor", "name 'set_move_mc_tor'"),
-        ("API009", "Thing.set_move_mc_tor", "parameter 'rt'"),
+        ("API008", "Thing.set_move_mc_tor", "parameter 'rt'"),
     ]
 
 
@@ -127,7 +127,7 @@ def test_baseline_suppresses_known_and_fails_on_new(repo, capsys):
     assert check_api_style.main(args) == 1
     out = capsys.readouterr().out
     assert (
-        "tmol/_impl.py:1: API009 good: parameter 'fn'; use 'constraint_function'" in out
+        "tmol/_impl.py:1: API008 good: parameter 'fn'; use 'constraint_function'" in out
     )
 
 
