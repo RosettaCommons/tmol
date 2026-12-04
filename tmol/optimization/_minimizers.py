@@ -64,14 +64,14 @@ def _build_kinforest_network(
     end_time2 = time.perf_counter()
 
     kf_network = KinForestSfxnNetwork(
-        sfxn,
-        pose_stack,
-        kin_module,
-        minimizer_map.dof_mask,
+        pose_stack=pose_stack,
+        score_function=sfxn,
+        kin_module=kin_module,
+        dof_mask=minimizer_map.dof_mask,
         kin_dtype=kin_dtype,
-        cuda_graph=cuda_graph,
         fold_forest=ff,
         move_map=mm,
+        cuda_graph=cuda_graph,
     )
     if verbose:
         _synchronize_device(pose_stack.device)

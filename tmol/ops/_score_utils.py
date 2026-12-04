@@ -252,8 +252,8 @@ def per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Te
 
 
 def block_energies(
-    score_function: ScoreFunction,
     pose_stack: PoseStack,
+    score_function: ScoreFunction,
     score_type: ScoreType,
     pose: int,
     blocks: list,

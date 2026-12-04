@@ -165,7 +165,7 @@ def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
     with pytest.raises(TypeError, match="needs a CartesianMoveMap"):
         CartesianRelaxMinimizer(MoveMap.from_pose_stack(pose_stack))
     with pytest.raises(TypeError, match="needs a MoveMap"):
-        KinematicRelaxMinimizer(CartesianMoveMap())
+        KinematicRelaxMinimizer(move_map=CartesianMoveMap())
 
 
 def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
@@ -288,7 +288,7 @@ def test_kin_fast_relax_ubq(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,
@@ -592,7 +592,7 @@ def test_fast_relax_pertuz(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,
@@ -672,7 +672,7 @@ def test_fast_relax_for_different_shapes(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,
