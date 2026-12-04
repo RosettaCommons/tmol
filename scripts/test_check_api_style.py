@@ -77,7 +77,6 @@ def test_reports_each_rule_on_public_names_only(repo):
     found = _rules(check_api_style.collect_violations(repo))
     assert found == [
         ("API005", "Thing.set_move_mc_tor", "parameter 'poses' (PoseStack)"),
-        ("API008", "Thing.set_move_mc_tor", "name 'set_move_mc_tor'"),
         ("API008", "Thing.set_move_mc_tor", "parameter 'rt'"),
     ]
 
@@ -164,7 +163,7 @@ def test_guide_version_bump_requires_checker_update(repo, capsys):
 
 
 def test_rule_change_without_version_bump_is_an_error(repo, capsys):
-    _edit_guide(repo, "| `bt` | `block_type` | whole name |\n", "")
+    _edit_guide(repo, "| `bt` | `block_type` |\n", "")
     assert check_api_style.main(["--root", str(repo)]) == 2
     assert "Increase the version" in capsys.readouterr().err
 

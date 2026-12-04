@@ -28,8 +28,7 @@ Rules (IDs match docs/style_guide.md):
   API006  Boolean parameters and fields have positive names: none starts
           with a prefix in NEGATIVE_PREFIXES.
   API007  Public parameters don't hide built-in names.
-  API008  Public names do not use the banned abbreviations in BANNED_TOKENS
-          or BANNED_NAMES.
+  API008  Public names are not one of the banned names in BANNED_NAMES.
 
 Provisional rules (reported only with --extended; never fail, never baselined):
 
@@ -76,9 +75,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 4
+STYLE_GUIDE_VERSION = 5
 STYLE_GUIDE_FINGERPRINT = (
-    "a096647bdb34d4793f31956eabf865d70c215f863fedd8e0dbd69dbcb03f9578"
+    "28944cae99f27b7650af3b858371cb681db65773e138a878bbc936c6a2d1f233"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -125,15 +124,6 @@ BASES_WITH_TO = {"TensorGroup", "Module"}
 # API006: leading name parts that make a flag negative. "non" is deliberately
 # absent: non_ideal and noncanonical name properties, not disabled behaviour.
 NEGATIVE_PREFIXES = {"no", "not", "disable", "dont", "without", "skip"}
-
-# API008: banned underscore-separated name parts, mapped to the replacement.
-BANNED_TOKENS = {
-    "mc": "mainchain",
-    "sc": "sidechain",
-    "mcsc": "mainchain_or_sidechain",
-    "mcs": "mainchain_torsions",
-    "scs": "sidechain_torsions",
-}
 
 # API008: banned whole names, mapped to the replacement.
 BANNED_NAMES = {
@@ -331,12 +321,6 @@ def _name_rules(name: str, what: str):
         return
     if name in BANNED_NAMES:
         yield "API008", f"{what} {name!r}", f"use {BANNED_NAMES[name]!r}"
-        return
-    parts = name.split("_")
-    bad = [p for p in parts if p in BANNED_TOKENS]
-    if bad:
-        fixed = "_".join(BANNED_TOKENS.get(p, p) for p in parts)
-        yield "API008", f"{what} {name!r}", f"spell out {', '.join(bad)} (e.g. {fixed!r})"
 
 
 def _check_function(func, owner: str):
