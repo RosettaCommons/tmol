@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 4
+Version: 5
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -414,44 +414,42 @@ nothing.
 > [!CAUTION]
 > **May break existing calls.** Renaming a public name breaks code that uses the old name. Deprecate it first (API010).
 
-**Checked**. These may not appear in a public name:
+**Checked**. These may not be used as a public name:
 
-| Banned | Write instead | Applies to |
-|---|---|---|
-| `mc` | `mainchain` | any underscore-separated part of a name |
-| `sc` | `sidechain` | any part |
-| `mcsc` | `mainchain_or_sidechain` | any part |
-| `mcs`, `scs` | `mainchain_torsions`, `sidechain_torsions` | any part |
-| `torch_device` | `device` | whole name |
-| `co` | `canonical_ordering` | whole name |
-| `ff` | `fold_forest` | whole name |
-| `mm` | `move_map` | whole name |
-| `fn` | `constraint_function` | whole name |
-| `st` | `score_type` | whole name |
-| `rt` | `residue_type` | whole name |
-| `bt` | `block_type` | whole name |
-| `ps` | `pose_stack` | whole name |
-| `a`, `b`, `c`, `d` | `point_a`, `point_b`, `point_c`, `point_d` | whole name |
-| `n1`, `n2`, `n3` | `neighbor1`, `neighbor2`, `neighbor3` | whole name |
+| Banned | Write instead |
+|---|---|
+| `torch_device` | `device` |
+| `co` | `canonical_ordering` |
+| `ff` | `fold_forest` |
+| `mm` | `move_map` |
+| `fn` | `constraint_function` |
+| `st` | `score_type` |
+| `rt` | `residue_type` |
+| `bt` | `block_type` |
+| `ps` | `pose_stack` |
+| `a`, `b`, `c`, `d` | `point_a`, `point_b`, `point_c`, `point_d` |
+| `n1`, `n2`, `n3` | `neighbor1`, `neighbor2`, `neighbor3` |
 
 ```python
 # Don't
-move_map.set_move_all_mc_tors_for_blocks(mask)
+def run_kin_min(pose_stack, sfxn, ff, mm): ...
+def set_weight(self, st, weight): ...
+
 # Do
-move_map.set_move_all_mainchain_torsions_for_blocks(mask)
+def run_kin_min(pose_stack, sfxn, fold_forest, move_map): ...
+def set_weight(self, score_type, weight): ...
 ```
 
 <details>
 <summary>Reasoning</summary>
 
-Each banned form had a spelled-out twin elsewhere
-in the same API: `MoveMap` had `set_move_all_mc_tors_for_blocks` next to
-`set_move_all_named_torsions_for_blocks`, and some functions took
-`torch_device` while the rest took `device`. With one spelling per concept,
-names can be guessed, and searching for `sidechain` finds every use. `mc` and
-`sc` in particular are opaque outside Rosetta-style code. Short names such as
-`ff`, `st` and `co` can't be understood without opening the documentation, and
-TMol is used from notebooks by scientists and by agents that read signatures.
+Each banned name had a spelled-out twin elsewhere in the same API: some
+functions took `torch_device` while the rest took `device`, and `run_kin_min`
+took `ff` and `mm` where other functions took `fold_forest` and `move_map`.
+With one spelling per concept, names can be guessed. Short names such as
+`ff`, `st` and `co` also can't be understood without opening the
+documentation, and TMol is used from notebooks by scientists and by agents
+that read signatures.
 
 </details>
 
@@ -470,7 +468,6 @@ Use these names for these objects in public signatures and fields:
 | `ScoreType` | `score_type` |
 | Constraint scoring function | `constraint_function` |
 | `RefinedResidueType` in sampler methods | `residue_type` |
-| Main chain / side chain | `mainchain` / `sidechain` |
 | Integer chain index tensor | `chain_id` (as on `PoseStack`; don't use it for string chain labels) |
 
 ## Provisional rules
