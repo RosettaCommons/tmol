@@ -776,9 +776,7 @@
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_is_torsion_mainchain</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">join_is_torsion_mainchain</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
             <span class="n">active_block_types</span><span class="p">,</span>
             <span class="s2">"is_torsion_mainchain"</span><span class="p">,</span>
@@ -788,25 +786,19 @@
         <span class="p">)[</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_mainchain_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">join_mainchain_torsion_inds</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
             <span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"mainchain_torsions"</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_sidechain_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">join_sidechain_torsion_inds</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>
             <span class="n">active_block_types</span><span class="p">,</span> <span class="s2">"sidechain_torsions"</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">join_mainchain_or_sidechain_torsion_inds</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">RefinedResidueType</span><span class="p">],</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">join_mainchain_or_sidechain_torsion_inds</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
         <span class="c1"># only return the joined tensor of mcsc indices, index 2 of the tuple</span>
         <span class="c1"># returned by join_tensors_and_report_real_entries</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_join_block_type_attribute</span><span class="p">(</span>

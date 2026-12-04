@@ -476,7 +476,7 @@
 
 <div class="viewcode-block" id="FallbackSampler.annotate_residue_type">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.annotate_residue_type">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
         <span class="k">pass</span></div>
 
 
@@ -488,14 +488,16 @@
 
 <div class="viewcode-block" id="FallbackSampler.defines_rotamers_for_rt">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.defines_rotamers_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
         <span class="k">return</span> <span class="kc">True</span></div>
 
 
 <div class="viewcode-block" id="FallbackSampler.first_sidechain_atoms_for_rt">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.first_sidechain_atoms_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
 
 
 <div class="viewcode-block" id="FallbackSampler.create_samples_for_poses">

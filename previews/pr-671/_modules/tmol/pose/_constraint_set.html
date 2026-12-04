@@ -728,14 +728,14 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ConstraintSet.add_constraints_to_all_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_constraints_to_all_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
-        <span class="n">fn</span><span class="p">:</span> <span class="n">ConstraintFunction</span><span class="p">,</span>
+        <span class="n">constraint_function</span><span class="p">:</span> <span class="n">ConstraintFunction</span><span class="p">,</span>
         <span class="n">atom_indices</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:],</span>
         <span class="n">params</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ConstraintSet"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Add the same constraints to every pose in the batch.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">            fn: Function that scores coordinates and per-constraint parameters.</span>
+<span class="sd">            constraint_function: Function that scores coordinates and per-constraint parameters.</span>
 <span class="sd">            atom_indices: Integer ``[constraint, atom, block/atom]`` indices, or</span>
 <span class="sd">                full ``[constraint, atom, pose/block/atom]`` indices.</span>
 <span class="sd">            params: Optional float ``[constraint, parameter]`` values.</span>
@@ -747,21 +747,21 @@
             <span class="c1"># if we just drop the "which-pose-is-it-from? dimension", then</span>
             <span class="c1"># the normal call to add_constraints will apply it to all poses</span>
             <span class="n">atom_indices</span> <span class="o">=</span> <span class="n">atom_indices</span><span class="p">[:,</span> <span class="p">:,</span> <span class="mi">1</span><span class="p">:</span><span class="mi">3</span><span class="p">]</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">add_constraints</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">atom_indices</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">add_constraints</span><span class="p">(</span><span class="n">constraint_function</span><span class="p">,</span> <span class="n">atom_indices</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="ConstraintSet.add_constraints">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ConstraintSet.add_constraints">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_constraints</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
-        <span class="n">fn</span><span class="p">:</span> <span class="n">ConstraintFunction</span><span class="p">,</span>
+        <span class="n">constraint_function</span><span class="p">:</span> <span class="n">ConstraintFunction</span><span class="p">,</span>
         <span class="n">atom_indices</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:],</span>
         <span class="n">params</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ConstraintSet"</span><span class="p">:</span>  <span class="c1"># noqa: C901</span>
 <span class="w">        </span><span class="sd">"""Return a constraint set containing the existing and new constraints.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">            fn: Function that scores coordinates and per-constraint parameters.</span>
+<span class="sd">            constraint_function: Function that scores coordinates and per-constraint parameters.</span>
 <span class="sd">            atom_indices: Integer ``[constraint, atom, pose/block/atom]`` indices.</span>
 <span class="sd">                Omitting the pose column applies each constraint to every pose.</span>
 <span class="sd">            params: Optional float ``[constraint, parameter]`` values.</span>
@@ -791,9 +791,9 @@
 
         <span class="n">constraint_functions_list</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="n">fn_index</span> <span class="o">=</span> <span class="n">constraint_functions_list</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span>
+            <span class="n">fn_index</span> <span class="o">=</span> <span class="n">constraint_functions_list</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">constraint_function</span><span class="p">)</span>
         <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
-            <span class="n">constraint_functions_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span>
+            <span class="n">constraint_functions_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">constraint_function</span><span class="p">)</span>
             <span class="n">fn_index</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">constraint_functions_list</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
 
         <span class="k">if</span> <span class="p">(</span>

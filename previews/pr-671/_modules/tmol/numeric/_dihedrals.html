@@ -461,22 +461,25 @@
 <a class="viewcode-back" href="../../../api/numeric.html#tmol.numeric.coord_dihedrals">[docs]</a>
 <span class="nd">@_validate_args</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">coord_dihedrals</span><span class="p">(</span>
-    <span class="n">a</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span> <span class="n">d</span><span class="p">:</span> <span class="n">Coord64Array</span>
+    <span class="n">point_a</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">point_b</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">point_c</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
+    <span class="n">point_d</span><span class="p">:</span> <span class="n">Coord64Array</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Angles</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Dihedral angle in [-pi, pi] over the planes defined by {a, b, c} &amp; {b, c, d}.</span>
 
-<span class="sd">    Calculate dihedral angle from four coordinate locations, using the</span>
-<span class="sd">    "standard" torsion angle definition of two planes defined by the points</span>
-<span class="sd">    {a, b, c} and {b, c, d}. For a four-atom bond definition, this corrosponds</span>
-<span class="sd">    to rotation about the b-c bond.</span>
+<span class="sd">    Calculate dihedral angle from four coordinate locations ``point_a`` through</span>
+<span class="sd">    ``point_d``, using the "standard" torsion angle definition of two planes</span>
+<span class="sd">    defined by the points {a, b, c} and {b, c, d}. For a four-atom bond</span>
+<span class="sd">    definition, this corrosponds to rotation about the b-c bond.</span>
 <span class="sd">    """</span>
 
     <span class="c1"># Implementation derived from the "Praxeolitic" method, described at</span>
     <span class="c1"># https://stackoverflow.com/questions/20305272/dihedral-torsion-angle-from-four-points-in-cartesian-coordinates-in-python # noqa</span>
 
-    <span class="n">ba</span> <span class="o">=</span> <span class="n">a</span> <span class="o">-</span> <span class="n">b</span>
-    <span class="n">bc</span> <span class="o">=</span> <span class="n">c</span> <span class="o">-</span> <span class="n">b</span>
-    <span class="n">cd</span> <span class="o">=</span> <span class="n">d</span> <span class="o">-</span> <span class="n">c</span>
+    <span class="n">ba</span> <span class="o">=</span> <span class="n">point_a</span> <span class="o">-</span> <span class="n">point_b</span>
+    <span class="n">bc</span> <span class="o">=</span> <span class="n">point_c</span> <span class="o">-</span> <span class="n">point_b</span>
+    <span class="n">cd</span> <span class="o">=</span> <span class="n">point_d</span> <span class="o">-</span> <span class="n">point_c</span>
 
     <span class="n">ubc</span> <span class="o">=</span> <span class="n">bc</span> <span class="o">/</span> <span class="n">torch</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">bc</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 

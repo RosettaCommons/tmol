@@ -882,7 +882,7 @@
 
 <div class="viewcode-block" id="DunbrackChiSampler.defines_rotamers_for_rt">
 <a class="viewcode-back" href="../../../../../api/pack.html#tmol.pack.DunbrackChiSampler.defines_rotamers_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Whether a rotamer library reaches this residue type.</span>
 
 <span class="sd">        A library resolving answers it for most residues: glycine and alanine</span>
@@ -890,16 +890,16 @@
 <span class="sd">        where a reference names it. A residue that samples heavy chi of its</span>
 <span class="sd">        own is built from those alone.</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">rt</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">is_polymer</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">is_polymer</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="n">rt</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">polymer_type</span> <span class="o">!=</span> <span class="s2">"amino_acid"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">polymer_type</span> <span class="o">!=</span> <span class="s2">"amino_acid"</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_for_rt</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">True</span>
         <span class="c1"># no library, but chi of its own to turn. A proton chi alone is not</span>
         <span class="c1">#    enough: optH samples those, and rotamers varying only hydrogens</span>
         <span class="c1">#    would duplicate its work.</span>
-        <span class="k">return</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_bts</span><span class="p">(</span>
@@ -910,19 +910,23 @@
 
 <div class="viewcode-block" id="DunbrackChiSampler.first_sidechain_atoms_for_rt">
 <a class="viewcode-back" href="../../../../../api/pack.html#tmol.pack.DunbrackChiSampler.first_sidechain_atoms_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""The atom chi1 rotates, which is where the sidechain starts.</span>
 
 <span class="sd">        Read off the residue rather than named, so a noncanonical whose</span>
 <span class="sd">        sidechain does not begin at an atom called CB still transfers its</span>
 <span class="sd">        rotamers correctly. Empty for a residue with no chi to rotate.</span>
 <span class="sd">        """</span>
-        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
         <span class="c1"># Explicit chi can start after an unsampled axis. Copy upstream input</span>
         <span class="c1"># geometry instead of treating the entire chi1 branch as rebuilt.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">))</span>
-        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">torsions</span> <span class="k">if</span> <span class="n">t</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"chi1"</span><span class="p">)</span></div>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_library_for_rt</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span>
+                <span class="n">residue_type</span><span class="p">,</span> <span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">torsions</span> <span class="k">if</span> <span class="n">t</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"chi1"</span><span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
