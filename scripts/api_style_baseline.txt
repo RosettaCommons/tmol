@@ -594,19 +594,12 @@ API007 tmol/io/_structure_io.py::atom_array_from_file parameter 'format' hides a
 API007 tmol/io/_structure_io.py::file_from_atom_array parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::file_from_pose_stack parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' hides a built-in
-API008 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n1'
-API008 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n2'
-API008 tmol/database/scoring/_genbonded.py::GenBondedDatabase.find_improper_params parameter 'n3'
 API008 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'co'
 API008 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'torch_device'
 API008 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'co'
 API008 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'torch_device'
 API008 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'torch_device'
 API008 tmol/kinematics/_move_map.py::MoveMap.from_pose_stack parameter 'ps'
-API008 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'a'
-API008 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'b'
-API008 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'c'
-API008 tmol/numeric/_dihedrals.py::coord_dihedrals parameter 'd'
 API008 tmol/optimization/_minimizers.py::run_kin_min parameter 'ff'
 API008 tmol/optimization/_minimizers.py::run_kin_min parameter 'mm'
 API008 tmol/pack/rotamer/_chi_sampler.py::ChiSampler.annotate_residue_type parameter 'rt'

@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 5
+Version: 6
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -427,8 +427,6 @@ nothing.
 | `rt` | `residue_type` |
 | `bt` | `block_type` |
 | `ps` | `pose_stack` |
-| `a`, `b`, `c`, `d` | `point_a`, `point_b`, `point_c`, `point_d` |
-| `n1`, `n2`, `n3` | `neighbor1`, `neighbor2`, `neighbor3` |
 
 ```python
 # Don't

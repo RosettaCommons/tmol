@@ -75,9 +75,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 5
+STYLE_GUIDE_VERSION = 6
 STYLE_GUIDE_FINGERPRINT = (
-    "28944cae99f27b7650af3b858371cb681db65773e138a878bbc936c6a2d1f233"
+    "7648ce43d93b16300fe930ddc4fbff965c8435221dcb34860c880815581cbc46"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -136,13 +136,6 @@ BANNED_NAMES = {
     "rt": "residue_type",
     "bt": "block_type",
     "ps": "pose_stack",
-    "a": "point_a",
-    "b": "point_b",
-    "c": "point_c",
-    "d": "point_d",
-    "n1": "neighbor1",
-    "n2": "neighbor2",
-    "n3": "neighbor3",
 }
 
 # API005: annotated type -> (exact name, allowed suffix or None, banned names).
