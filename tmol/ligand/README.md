@@ -324,7 +324,7 @@ flowchart TD
     CIF["CIF file"] -->|SMILES from bond table| SM
     SMI["SMILES string"] --> SM
 
-    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 charges (OpenBabel)"] --> CORE
+    SM["Dimorphite-DL protonation\n+ 3D conformer (RDKit distance geometry)\n+ MMFF94 charges (RDKit)"] --> CORE
 
     subgraph CORE [Typing / build / inject]
         T["assign Rosetta atom types (RDKit)"] --> B["build RawResidueType"]
@@ -381,10 +381,11 @@ it into the pose. Failure modes, in order of likelihood:
 | `_detect.py` | `NonStandardResidueInfo`, non-standard residue detection, mol2/SMILES readers |
 | `_structure_to_smiles.py` | SMILES from an AtomArray bond table (no geometry perception, no CCD lookup) |
 | `_fragmentation.py` | Fragment annotations, fragment block types/connections, pose mapping |
-| `_conformer_generation.py` | 3D coordinates via RDKit distance geometry (replaces OpenBabel `make3D`) |
+| `_conformer_generation.py` | 3D coordinates via distance geometry |
 | `_generated_geometry.py` | Corrections to known systematic errors in generated conformers |
-| `_openbabel_compat.py` | SMILES→mol2 (conformer + MMFF94 charges), mol2 read fallbacks |
-| `_mol3d.py` | OpenBabel MMFF94 charges by atom index |
+| `_rdkit_backend.py` | SMILES→mol2 (conformer, MMFF94 charges, Tripos types) |
+| `_mol2_reader.py` | mol2 reader: atoms, bonds, Kekule structure and formal charges |
+| `_mol3d.py` | Generated partial charges by atom index |
 | `_rdkit_mol.py` | AtomArray → RDKit `Mol` |
 | `_mol2_names.py` | Rosetta-style disambiguation of duplicate Tripos atom names |
 | `_atom_typing.py` | Rosetta `generic_potential` atom-type assignment (RDKit) |

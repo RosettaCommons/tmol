@@ -109,8 +109,8 @@ pytest --benchmark-enable --benchmark-only --benchmark-max-time=.1
 ```
 
 Ligand charge generation is intentionally strict. Partial charges come from the
-SMILES to OpenBabel MMFF94 mol2 step and are applied by atom index. There is no
-RDKit/Gasteiger fallback and no charge-mode switch.
+SMILES to mol2 step (MMFF94, or Gasteiger where MMFF94 cannot type the molecule)
+and are applied by atom index. There is no charge-mode switch.
 
 ## Containers
 

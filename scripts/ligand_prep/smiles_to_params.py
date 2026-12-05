@@ -3,7 +3,7 @@
 
 Pipeline (all in tmol.ligand):
   1. nonstandard_residue_info_from_smiles_via_mol2(smiles)
-       normalize [O]->[O-]  ->  Dimorphite protonate (pH)  ->  OpenBabel 3D +
+       normalize [O]->[O-]  ->  Dimorphite protonate (pH)  ->  RDKit 3D +
        MMFF94 mol2  ->  read the mol2 (names/coords/charges/bonds preserved).
   2. prepare_single_ligand(info)  ->  LigandPreparation
        (residue_type + partial_charges + cartbonded_params).

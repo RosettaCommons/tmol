@@ -696,7 +696,7 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
     """Flag, per block type, which added H should be placed from geometry.
 
     An autogen ligand mixes two conformers: heavy atoms come from the input
-    structure, H icoors from the OpenBabel one.
+    structure, H icoors from the generated one.
      - At an invertible center the stored dihedral can aim the H at a neighbor.
      - We flag such "inversion centers" here.
     """

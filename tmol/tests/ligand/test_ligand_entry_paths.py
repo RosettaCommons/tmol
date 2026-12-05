@@ -59,14 +59,16 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
     import numpy as np
     from tmol import pose_stack_from_atom_array
     from tmol.ligand import prepare_ligand_from_smiles
-    from tmol.ligand._conformer_generation import _generate_conformer
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+    from tmol.ligand._rdkit_backend import _conformer
     from tmol.ligand import nonstandard_residue_info_from_smiles_via_mol2
 
-    first = _generate_conformer(smiles, seed=47)
-    expected = first.write("mol2")
-    first.OBMol.GetAtom(1).SetVector(100, 200, 300)
-    first.OBMol.GetAtom(1).SetFormalCharge(0)
-    assert _generate_conformer(smiles, seed=47).write("mol2") == expected
+    first = _conformer(smiles, seed=47)
+    expected = Chem.MolToMolBlock(first)
+    first.GetConformer().SetAtomPosition(0, Point3D(100, 200, 300))
+    first.GetAtomWithIdx(0).SetFormalCharge(0)
+    assert Chem.MolToMolBlock(_conformer(smiles, seed=47)) == expected
     info = nonstandard_residue_info_from_smiles_via_mol2(
         smiles, res_name="LG1", protonate=False, seed=47
     )
@@ -257,12 +259,12 @@ def test_neutralized_mol2_protonation_workflow(
     from tmol.ligand import prepare_ligand_from_cif, prepare_ligand_from_mol2
     from tmol.ligand import write_params_from_mol2
     from tmol.ligand import nonstandard_residue_info_from_mol2
-    from tmol.ligand._openbabel_compat import _build_charged_3d_mol2_mol
+    from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
 
     # Reproduce neutralized phosphate inputs, including the EOP chemistry in
     # 2FZC; this is not the unavailable original PDBbind addH MOL2 file.
     path = tmp_path / "neutralized_addH.mol2"
-    path.write_text(_build_charged_3d_mol2_mol(smiles, seed=17).write("mol2"))
+    path.write_text(smiles_to_charged_mol2(smiles, seed=17).mol2)
     source = nonstandard_residue_info_from_mol2(path, res_name="L_1")
     assert source.skip_protonation  # Auto preserves complete, prepared input.
     assert source.atom_array.charge.sum() == 0
@@ -361,15 +363,26 @@ def test_mol2_rejects_undefined_bonds_and_unparameterized_chemistry(tmp_path):
     ):
         with pytest.raises(ValueError, match="no CS4 atom type"):
             operation()
-    for fixture, message in (
-        ("fxa", "Undefined MOL2 bond order 'un'"),
-        ("parp", "do not define a sanitizable chemical graph"),
-    ):
-        path = DATA / "protein_ligand_test" / f"{fixture}.lig.mol2"
-        with pytest.raises(ValueError, match=message):
-            prepare_ligand_from_mol2(path)
-        with pytest.raises(ValueError, match=message):
-            write_params_from_mol2(path, tmp_path / "ligand.tmol")
+    path = DATA / "protein_ligand_test" / "fxa.lig.mol2"
+    message = "Undefined MOL2 bond order 'un'"
+    with pytest.raises(ValueError, match=message):
+        prepare_ligand_from_mol2(path)
+    with pytest.raises(ValueError, match=message):
+        write_params_from_mol2(path, tmp_path / "ligand.tmol")
+
+
+def test_mol2_missing_an_aromatic_nh_is_reprotonated(tmp_path):
+    """PARP's benzimidazole is drawn without its N-H; preparation restores it."""
+    import yaml
+    from tmol.ligand import write_params_from_mol2
+
+    path = tmp_path / "parp.tmol"
+    write_params_from_mol2(DATA / "protein_ligand_test" / "parp.lig.mol2", path, seed=0)
+    params = yaml.safe_load(path.read_text())
+    charges = params["elec"]["atom_charge_parameters"]
+    assert sum(q["charge"] for q in charges) == pytest.approx(0, abs=1e-3)
+    bonds = params["chemical"]["residues"][0]["bonds"]
+    assert ["N2", "HN2", "SINGLE", False] in bonds
 
 
 def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path):
