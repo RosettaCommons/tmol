@@ -17,7 +17,6 @@ from ._fragmentation import FRAGMENT_ID_ANNOTATION  # noqa: F401
 from . import _generated_geometry  # noqa: F401
 from . import _mol2_names  # noqa: F401
 from . import _mol3d  # noqa: F401
-from . import _openbabel_compat  # noqa: F401
 from ._params_file import (  # noqa: F401
     TMOL_FORMAT_VERSION,
     inject_params_file,

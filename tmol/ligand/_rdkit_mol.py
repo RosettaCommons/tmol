@@ -2,8 +2,8 @@
 
 Builds an RDKit ``Mol`` from a ligand ``AtomArray`` while preserving the
 source's explicit bond orders and aromatic/subtype annotations. Protonation
-and partial-charge generation are handled upstream by the SMILES -> OpenBabel
-mol2 step (:func:`tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2`),
+and partial-charge generation are handled upstream by the SMILES -> mol2
+step (:func:`tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2`),
 so this module does not protonate or recompute chemistry.
 """
 
@@ -22,7 +22,10 @@ from atomworks.io.utils.ccd import get_custom_ccd_entries
 from rdkit import Chem
 
 from tmol.ligand._detect import NonStandardResidueInfo, _strip_metals
-from tmol.ligand._input_repair import _localize_overvalent_centers
+from tmol.ligand._input_repair import (
+    _localize_overvalent_centers,
+    _remove_misplaced_hydrogens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +336,7 @@ def _rdkit_mol_from_ligand_atom_array(
         heavy_arr_indices = [
             i for i, e in enumerate(atom_array.element) if str(e) not in ("H", "D")
         ]
-        mol = _remove_hs_tolerant(mol)
+        mol = _remove_hs_tolerant(_remove_misplaced_hydrogens(mol))
         arr_indices = heavy_arr_indices
 
     _apply_atom_array_annotations(mol, atom_array, arr_indices)

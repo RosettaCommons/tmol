@@ -4,7 +4,7 @@ import pytest
 
 from tmol.ligand import prepare_ligand_from_mol2, nonstandard_residue_info_from_mol2
 from tmol.ligand._input_repair import _deprotonate_overprotonated_oxyacids
-from tmol.ligand._openbabel_compat import _build_charged_3d_mol2_mol
+from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
 from tmol.tests.data import data_path
 
 FIXTURES = data_path("ligand_test", "overprotonated_oxyacids")
@@ -41,7 +41,7 @@ def test_regenerate_deprotonates_overprotonated_oxyacid(stem, charge, form):
 )
 def test_valid_acids_are_not_repaired(smiles, tmp_path):
     path = tmp_path / "acid.mol2"
-    path.write_text(_build_charged_3d_mol2_mol(smiles, seed=17).write("mol2"))
+    path.write_text(smiles_to_charged_mol2(smiles, seed=17).mol2)
     array = nonstandard_residue_info_from_mol2(path, res_name="LIG").atom_array
 
     repaired, promoted = _deprotonate_overprotonated_oxyacids(array)

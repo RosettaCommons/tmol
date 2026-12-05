@@ -1,14 +1,13 @@
-"""Distance-geometry 3D coordinate generation for ligands from a SMILES.
+"""Distance-geometry 3D coordinate generation for ligands.
 
-Replaces OpenBabel's ``make3D`` + rotor search. Pipeline: MMFF ideal geometry
-(RDKit, read-only) -> distance-bounds matrix -> metric-matrix embedding -> a
-torch stress refine (4D chiral annealing with random restarts, then a full-weight
-3D pass) -> OpenBabel force-field cleanup. MMFF-untypeable but modelable ligands
+Pipeline: MMFF ideal geometry (RDKit, read-only) -> distance-bounds matrix ->
+metric-matrix embedding -> a torch stress refine (4D chiral annealing with random
+restarts, then a full-weight 3D pass). MMFF-untypeable but modelable ligands
 (e.g. pentavalent phosphoranes) fall back to covalent-radius / hybridization
 ideals with explicit trigonal-bipyramidal constraints.
 
-The entry point :func:`_generate_conformer` returns a coordinate-carrying pybel
-``Molecule``; partial charges and atom names are assigned by the caller.
+The entry point :func:`_embed_ligand` returns coordinates only; the ligand backend
+parses the SMILES, runs the force-field cleanup, and assigns charges.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-from functools import lru_cache
 from typing import Optional
 
 import numpy as np
@@ -28,7 +26,6 @@ from rdkit import (
 from rdkit.Chem import AllChem
 
 from tmol.ligand._atom_typing import _assign_tmol_atom_types
-from tmol.ligand._openbabel_compat import _OPENBABEL_FORCEFIELD_LOCK
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -95,110 +92,19 @@ _HYB_ANGLE = {
 }
 
 
-def _generate_conformer(
-    smiles: str, *, minimize_steps: int = 50, seed: Optional[int] = None
-):
-    """Conformer generation script SMILES -> pybel.
+def _embed_ligand(rd: Chem.Mol, smiles: str, *, seed: Optional[int] = None):
+    """Distance-geometry coordinates for rd and the atoms a force-field cleanup must hold.
 
-    Uses a custom generation scheme similar to RDKit's ETKDG, where an embedding
-    + minimization in the embedding space is used to generate a very good guess
-    at the initial conformer.  Uses pytorch minimization machinery, followed
-    by a very short MMFF minimization.
+    rd carries hydrogens and stereo tags in the final atom order; smiles shares
+    that order and supplies the double-bond stereo rd may have lost.
 
-    Args:
-        smiles: Ligand SMILES to embed and minimize.
-        minimize_steps: OpenBabel conjugate-gradient steps for the final min.
-        seed: Optional fixed RNG seed for reproducible coordinates.
-
-    Raises:
-        ValueError: Failures in parsing or final min.
+    Returns:
+        (coords, frozen_atoms): an (n, 3) array and a tuple of atom indices.
     """
-    if seed is None:
-        return _generate_conformer_impl(smiles, minimize_steps, seed)
-    ob, pybel = _import_openbabel()
-    # Seeded results are reusable, but callers own their coordinates and charges.
-    return pybel.Molecule(ob.OBMol(_seeded_conformer(smiles, minimize_steps, seed)))
-
-
-@lru_cache(maxsize=128)
-def _seeded_conformer(smiles: str, minimize_steps: int, seed: int):
-    return _generate_conformer_impl(smiles, minimize_steps, seed).OBMol
-
-
-def _generate_conformer_impl(smiles: str, minimize_steps: int, seed: Optional[int]):
-    _, pybel = _import_openbabel()
-    obmol = _smiles_to_obmol(smiles)
-    rd = _obmol_to_rdkit(obmol)
-    if rd is None:
-        raise ValueError(f"could not parse ligand chemistry for SMILES {smiles!r}")
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
     with _flush_denormals():
-        _set_coords(obmol, _embed_coordinates(targets, seed=seed))
-    _forcefield_minimize(obmol, steps=minimize_steps, frozen=targets["frozen_atoms"])
-    return pybel.Molecule(obmol)
-
-
-# OpenBabel / RDKit interop
-def _import_openbabel():
-    from tmol.ligand._openbabel_compat import _import_openbabel as _imp
-
-    return _imp()
-
-
-def _smiles_to_obmol(smiles: str):
-    _, pybel = _import_openbabel()
-    pymol = pybel.readstring("smi", smiles)
-    pymol.addh()
-    return pymol.OBMol
-
-
-def _obmol_to_rdkit(obmol) -> Optional[Chem.Mol]:
-    """OBMol -> sanitized RDKit mol carrying stereo (via OB atom parity)."""
-    from tmol.ligand._openbabel_compat import _obmol_to_rdkit_mol
-
-    mol = _obmol_to_rdkit_mol(obmol, sanitize=True)
-    if mol is not None:
-        Chem.AssignAtomChiralTagsFromMolParity(mol)
-    return mol
-
-
-def _set_coords(obmol, coords: np.ndarray) -> None:
-    for i in range(len(coords)):
-        obmol.GetAtom(i + 1).SetVector(
-            float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])
-        )
-
-
-def _forcefield_minimize(obmol, *, steps: int, frozen=()) -> None:
-    """In-place OpenBabel minimize:
-    mmff94 by default
-    uff fallback (for chemistries mmff94 cannot type)
-    'frozen' atoms are held fixed"""
-    openbabel, _ = _import_openbabel()
-    # OpenBabel shares one mutable force-field instance per model across threads.
-    with _OPENBABEL_FORCEFIELD_LOCK:
-        for name in ("mmff94", "uff"):
-            ff = openbabel.OBForceField.FindForceField(name)
-            if ff is None:
-                continue
-            constraints = openbabel.OBFFConstraints()
-            for i in frozen:
-                constraints.AddAtomConstraint(int(i) + 1)  # OB is 1-indexed
-            # ff is an obabel global
-            # if called consecutively on _isomers_, connectivity of 1st is used
-            #    for both in minimization
-            # setting up an empty molecule invalidates and forces recomputation
-            ff.Setup(openbabel.OBMol())
-            if not ff.IsSetupNeeded(obmol):
-                raise ValueError(
-                    f"{name} setup cache was not invalidated; the ligand would be "
-                    "minimized against another molecule's connectivity"
-                )
-            if ff.Setup(obmol, constraints):
-                ff.ConjugateGradients(steps)
-                ff.GetCoordinates(obmol)
-                return
-        raise ValueError("no force field could minimize the ligand")
+        coords = _embed_coordinates(targets, seed=seed)
+    return coords, targets["frozen_atoms"]
 
 
 # Geometry targets (ideal distances / angles / chirality)

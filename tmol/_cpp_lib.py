@@ -180,12 +180,35 @@ def _ensure_loaded() -> None:
 
 
 def has_cuda() -> bool:
-    """Whether the loaded TMol backend includes CUDA kernels (independent of GPU availability)."""
+    """Whether the TMol backend in use includes CUDA kernels (independent of GPU availability).
+
+    In JIT mode (``TMOL_USE_JIT=1``, or the ``TMOL_JIT_FALLBACK`` fallback) the
+    precompiled library must not be loaded: JIT builds have already registered
+    the same operators, and loading it would register them a second time.
+    JIT compiles CUDA sources exactly when ``torch.cuda.is_available()``, so
+    that is the answer there.
+    """
+    # Imported here because _load_ext imports this module at load time.
+    from tmol._load_ext import _ensure_compiled_or_jit
+
+    if _ensure_compiled_or_jit():
+        return torch.cuda.is_available()
     _ensure_loaded()
     return _native.has_cuda
 
 
 def has_mps() -> bool:
-    """Whether the loaded TMol backend includes Metal kernels (independent of GPU availability)."""
+    """Whether the TMol backend in use includes Metal kernels (independent of GPU availability).
+
+    JIT builds compile only the CPU and CUDA operator sources; the Metal
+    backend exists only in the CMake build (``TMOL_ENABLE_MPS``). So in JIT
+    mode there are no Metal kernels, and the precompiled library must not be
+    loaded to find out: its operators would be registered a second time.
+    """
+    # Imported here because _load_ext imports this module at load time.
+    from tmol._load_ext import _ensure_compiled_or_jit
+
+    if _ensure_compiled_or_jit():
+        return False
     _ensure_loaded()
     return getattr(_native, "has_mps", False)

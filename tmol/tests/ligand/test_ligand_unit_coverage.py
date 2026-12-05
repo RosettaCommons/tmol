@@ -383,75 +383,41 @@ class TestDetectHelpers:
         assert preparation._prepare_mol2(path, mode="auto") == "regenerated"
 
     @pytest.mark.parametrize(
-        "charges, n_atoms, succeeds",
-        [
-            ([0.17, -0.03], 2, True),
-            ([np.nan, 0.0], 2, False),
-            ([0.0], 2, False),
-        ],
-        ids=["nonintegral-net", "nonfinite", "wrong-shape"],
+        "smiles, charge_type",
+        [("CC(=O)[O-]", "MMFF94_CHARGES"), ("OB(O)c1ccccc1", "USER_CHARGES")],
+        ids=["mmff94", "boron-gasteiger"],
     )
-    def test_openbabel_charge_validation(self, charges, n_atoms, succeeds) -> None:
-        from tmol.ligand._openbabel_compat import _compute_charges_with_fallback
+    def test_generated_charge_model(self, smiles, charge_type) -> None:
+        from tmol.ligand._rdkit_backend import _partial_charges, _smiles_to_mol
 
-        class Atom:
-            def __init__(self, charge):
-                self.charge = charge
+        mol = _smiles_to_mol(smiles)
+        chosen, charges = _partial_charges(mol, smiles)
+        assert chosen == charge_type
+        assert sum(charges) == pytest.approx(Chem.GetFormalCharge(mol), abs=1e-3)
 
-            def GetPartialCharge(self):
-                return self.charge
+    @pytest.mark.parametrize(
+        "charges, usable",
+        [
+            ([0.1, -0.1, 0.0, 0.0, 0.0], True),
+            ([0.17, -0.03, 0.0, 0.0, 0.0], False),
+            ([np.nan, 0.0, 0.0, 0.0, 0.0], False),
+            ([0.0], False),
+            (None, False),
+        ],
+        ids=["ok", "wrong-net", "nonfinite", "wrong-shape", "missing"],
+    )
+    def test_generated_charge_validation(self, charges, usable) -> None:
+        from tmol.ligand._rdkit_backend import _smiles_to_mol, _usable
 
-        class Molecule:
-            def __init__(self):
-                self.atoms = [Atom(charge) for charge in charges]
-                self.provenance = []
+        assert _usable(charges, _smiles_to_mol("C")) is usable
 
-            def DeleteData(self, _name):
-                pass
+    def test_no_usable_charges_is_an_error(self, monkeypatch) -> None:
+        import tmol.ligand._rdkit_backend as backend
 
-            def NumAtoms(self):
-                return n_atoms
-
-            def GetTotalCharge(self):
-                return 0
-
-            def CloneData(self, value):
-                self.provenance.append(value)
-
-        class ChargeModel:
-            def ComputeCharges(self, _mol):
-                return True
-
-        class ChargeModels:
-            @staticmethod
-            def FindType(_name):
-                return ChargeModel()
-
-        class PairData:
-            def SetAttribute(self, value):
-                self.attribute = value
-
-            def SetValue(self, value):
-                self.value = value
-
-        class OpenBabel:
-            OBChargeModel = ChargeModels
-            OBPairData = PairData
-
-            @staticmethod
-            def OBMolAtomIter(mol):
-                return iter(mol.atoms)
-
-        pymol = type("PyMol", (), {"OBMol": Molecule()})()
-        if succeeds:
-            assert (
-                _compute_charges_with_fallback(OpenBabel, pymol, "mmff94", "[NH4+]")
-                == "mmff94"
-            )
-            assert len(pymol.OBMol.provenance) == 1
-        else:
-            with pytest.raises(ValueError, match="could not compute"):
-                _compute_charges_with_fallback(OpenBabel, pymol, "mmff94", "[NH4+]")
+        monkeypatch.setattr(backend, "_mmff94_partial_charges", lambda _mol: None)
+        monkeypatch.setattr(backend, "_gasteiger_partial_charges", lambda _mol: None)
+        with pytest.raises(ValueError, match="could not compute partial charges"):
+            backend._partial_charges(backend._smiles_to_mol("C"), "C")
 
     @pytest.mark.parametrize(
         "mode, prepared_input, expected",
