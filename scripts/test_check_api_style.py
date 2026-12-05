@@ -106,6 +106,26 @@ def test_torch_device_reported_once_as_banned_name(repo):
     assert found == [("API008", "good", "parameter 'torch_device'")]
 
 
+def test_banned_names_are_banned_as_name_parts(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        """
+        def good(rt_to_bt, default_torch_device, steps, mmff):
+            pass
+        """,
+    )
+    violations = [
+        v
+        for v in check_api_style.collect_violations(repo)
+        if v.owner == "good" and v.rule == "API008"
+    ]
+    assert [(v.detail, v.hint) for v in violations] == [
+        ("parameter 'default_torch_device'", "use 'default_device'"),
+        ("parameter 'rt_to_bt'", "use 'residue_type_to_block_type'"),
+    ]
+
+
 def test_container_annotations_are_not_typed_names(repo):
     _write(repo, "tmol/_impl.py", "def good(poses: 'list[PoseStack]'):\n    pass\n")
     found = [
