@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 7
+Version: 8
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -414,8 +414,8 @@ nothing.
 > [!CAUTION]
 > **May break existing calls.** Renaming a public name breaks code that uses the old name. Deprecate it first (API010).
 
-**Checked**. These may not be used as a public name, or as an
-underscore-separated part of one (`rt_name`, `defines_rotamers_for_rt`):
+**Checked**. These and their plurals may not be used as a public name, or as
+an underscore-separated part of one (`rt_name`, `defines_rotamers_for_bts`):
 
 | Banned | Write instead |
 |---|---|

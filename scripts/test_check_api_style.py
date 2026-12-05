@@ -111,7 +111,7 @@ def test_banned_names_are_banned_as_name_parts(repo):
         repo,
         "tmol/_impl.py",
         """
-        def good(rt_to_bt, default_torch_device, steps, mmff):
+        def good(rt_to_bt, default_torch_device, steps, mmff, bts, fns_by_rt):
             pass
         """,
     )
@@ -121,7 +121,9 @@ def test_banned_names_are_banned_as_name_parts(repo):
         if v.owner == "good" and v.rule == "API008"
     ]
     assert [(v.detail, v.hint) for v in violations] == [
+        ("parameter 'bts'", "use 'block_types'"),
         ("parameter 'default_torch_device'", "use 'default_device'"),
+        ("parameter 'fns_by_rt'", "use 'constraint_functions_by_residue_type'"),
         ("parameter 'rt_to_bt'", "use 'residue_type_to_block_type'"),
     ]
 

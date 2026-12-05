@@ -75,9 +75,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 7
+STYLE_GUIDE_VERSION = 8
 STYLE_GUIDE_FINGERPRINT = (
-    "9e2297c173244ad10fc9b7f5638c95a44dc1f8cab60341c374a14594ae1c5d47"
+    "e0f46fa0a60ed6a0a9dcff5f858953cec0013ca84ec7bdd7a524bf4313f82ca0"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -309,7 +309,7 @@ def _annotation_type(annotation: ast.AST | None) -> str | None:
 
 
 def _name_rules(name: str, what: str):
-    """API008 for one name or its underscore-separated parts.
+    """API008 for one name or its underscore-separated parts, plurals included.
 
     Yields (rule, detail, hint).
     """
@@ -322,8 +322,14 @@ def _name_rules(name: str, what: str):
         n = len(banned_parts)
         i = 0
         while i <= len(fixed) - n:
-            if fixed[i : i + n] == banned_parts:
+            window = fixed[i : i + n]
+            if window == banned_parts:
                 fixed[i : i + n] = [replacement]
+            elif (
+                window[:-1] == banned_parts[:-1]
+                and window[-1] == banned_parts[-1] + "s"
+            ):
+                fixed[i : i + n] = [replacement + "s"]
             i += 1
     if fixed != parts:
         yield "API008", f"{what} {name!r}", f"use {'_'.join(fixed)!r}"
