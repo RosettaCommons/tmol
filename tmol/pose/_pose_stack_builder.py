@@ -134,7 +134,7 @@ class PoseStackBuilder:
             ],
             from_multiple_pose_stacks=True,
             n_poses=n_poses,
-            ps_offset=ps_offset,
+            pose_stack_offset=ps_offset,
         )
         split_block_mapping = cls._split_block_mapping_from_pose_stacks(
             packed_block_types, pose_stacks

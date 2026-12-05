@@ -170,7 +170,7 @@ def test_member_without_its_own_chi_does_not_add_independent_fallback(group_pose
     )
     pose = attr.evolve(pose, packed_block_types=pbt)
     task, sampler = _task(pose, context.parameter_database, pose.device)
-    assert sampler.defines_rotamers_for_rt(types[linker])
+    assert sampler.defines_rotamers_for_residue_type(types[linker])
     _, rotamers = build_rotamers(
         pose, SetPackerTask.from_packer_task(task), context.parameter_database.chemical
     )

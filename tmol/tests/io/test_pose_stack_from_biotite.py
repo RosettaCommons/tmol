@@ -76,7 +76,7 @@ def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
 ):
     starts = biotite.structure.get_residue_starts(biotite_1ubq)
     initial = pose_stack_from_atom_array(
-        biotite_1ubq[: starts[3]], torch_device=torch_device, no_optH=True
+        biotite_1ubq[: starts[3]], device=torch_device, no_optH=True
     )
     authored = atom_array_from_pose_stack(initial)
     hydrogens = authored.element == "H"
@@ -86,9 +86,7 @@ def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
     )
     authored.coord[:] = numpy.round(authored.coord, 3)
 
-    before = pose_stack_from_atom_array(
-        authored, torch_device=torch_device, no_optH=True
-    )
+    before = pose_stack_from_atom_array(authored, device=torch_device, no_optH=True)
     before_array = atom_array_from_pose_stack(before)
     numpy.testing.assert_array_equal(before_array.atom_name, authored.atom_name)
     numpy.testing.assert_array_equal(before_array.coord, authored.coord)
@@ -151,16 +149,16 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
 
 
 def test_build_context_from_biotite_smoke(biotite_1ubq, torch_device):
-    context = build_context_from_atom_array(biotite_1ubq, torch_device=torch_device)
+    context = build_context_from_atom_array(biotite_1ubq, device=torch_device)
     assert context.packed_block_types.device.type == torch_device.type
 
 
 def test_canonical_form_from_biotite_smoke(biotite_1r21, torch_device):
-    canonical_form_from_biotite(biotite_1r21, torch_device=torch_device)
+    canonical_form_from_biotite(biotite_1r21, device=torch_device)
 
 
 def test_pose_stack_from_biotite_1ubq_smoke(biotite_1ubq, torch_device):
-    pose_stack_from_atom_array(biotite_1ubq, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(biotite_1ubq, device=torch_device, no_optH=True)
 
 
 def test_complete_protein_skips_na_sampler_setup(
@@ -172,14 +170,14 @@ def test_complete_protein_skips_na_sampler_setup(
         raise AssertionError("NA sampler is unnecessary for a complete protein")
 
     monkeypatch.setattr(NaChiRotamerSampler, "from_database", unexpected_na_sampler)
-    pose_stack_from_atom_array(biotite_1ubq, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(biotite_1ubq, device=torch_device, no_optH=True)
 
 
 def test_default_pose_builds_reuse_packing_setup(biotite_1ubq, torch_device):
     torch.manual_seed(0)
     first, context = pose_stack_from_atom_array(
         biotite_1ubq,
-        torch_device=torch_device,
+        device=torch_device,
         return_context=True,
         no_optH=True,
     )
@@ -189,7 +187,7 @@ def test_default_pose_builds_reuse_packing_setup(biotite_1ubq, torch_device):
     torch.manual_seed(0)
     second, second_context = pose_stack_from_atom_array(
         biotite_1ubq,
-        torch_device=torch_device,
+        device=torch_device,
         return_context=True,
         no_optH=True,
     )
@@ -205,12 +203,10 @@ def test_default_pose_builds_reuse_packing_setup(biotite_1ubq, torch_device):
 def test_standard_only_ligand_preparation_reuses_default_context(
     biotite_1ubq, torch_device
 ):
-    default_context = build_context_from_atom_array(
-        biotite_1ubq, torch_device=torch_device
-    )
+    default_context = build_context_from_atom_array(biotite_1ubq, device=torch_device)
     ligand_aware_context = build_context_from_atom_array(
         biotite_1ubq,
-        torch_device=torch_device,
+        device=torch_device,
         prepare_ligands=True,
     )
 
@@ -221,25 +217,23 @@ def test_standard_only_ligand_preparation_reuses_default_context(
 def test_pose_stack_from_biotite_1ubq_err_smoke(biotite_1ubq_err, torch_device):
     starts = biotite.structure.get_residue_starts(biotite_1ubq_err)
     bt = biotite_1ubq_err[starts[-5] : starts[-1]]
-    pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_biotite_1ubq_cif_smoke(biotite_1ubq_cif, torch_device):
-    pose_stack_from_atom_array(
-        biotite_1ubq_cif, torch_device=torch_device, no_optH=True
-    )
+    pose_stack_from_atom_array(biotite_1ubq_cif, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_and_to_biotite_1ubq_smoke(biotite_1ubq, torch_device):
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device=torch_device, no_optH=True
+        biotite_1ubq, device=torch_device, no_optH=True
     )
     atom_array_from_pose_stack(pose_stack)
 
 
 def test_pose_stack_from_and_to_biotite_1ubq_no_opth_smoke(biotite_1ubq, torch_device):
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device=torch_device, no_optH=True
+        biotite_1ubq, device=torch_device, no_optH=True
     )
     atom_array_from_pose_stack(pose_stack)
 
@@ -252,7 +246,7 @@ def test_pose_stack_from_and_to_biotite_1ubq_defaults_absent_metadata(
     biotite_1ubq.del_annotation("occupancy")
     biotite_1ubq.del_annotation("b_factor")
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device=torch_device, no_optH=True
+        biotite_1ubq, device=torch_device, no_optH=True
     )
     restored = atom_array_from_pose_stack(pose_stack)
     numpy.testing.assert_array_equal(restored.occupancy, DEFAULT_ATOM_OCCUPANCY)
@@ -265,7 +259,7 @@ def test_pose_stack_from_and_to_biotite_1ubq_keeps_explicit_occupancy(
     biotite_1ubq.occupancy[:] = 0.5
     biotite_1ubq.occupancy[biotite_1ubq.res_id == 1] = 0.0
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device=torch_device, no_optH=True
+        biotite_1ubq, device=torch_device, no_optH=True
     )
     restored = atom_array_from_pose_stack(pose_stack)
     heavy = restored.element != "H"
@@ -306,7 +300,7 @@ def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_devic
         _canonical_ordering_for_biotite,
     )
 
-    cf = canonical_form_from_biotite(biotite_1r21, torch_device=torch_device)
+    cf = canonical_form_from_biotite(biotite_1r21, device=torch_device)
     co = _canonical_ordering_for_biotite()
     assert cf.atom_b_factor is not None
     assert cf.atom_occupancy is not None
@@ -331,7 +325,9 @@ def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_devic
     numpy.testing.assert_array_equal(
         restored.coord[1, missing_row], cf.coords[1, 0, missing].detach().cpu().numpy()
     )
-    canonical = canonical_form_from_biotite(restored, torch_device, co=co)
+    canonical = canonical_form_from_biotite(
+        restored, torch_device, canonical_ordering=co
+    )
     numpy.testing.assert_array_equal(
         canonical.residue_insertion_codes, cf.residue_insertion_codes
     )
@@ -348,37 +344,39 @@ def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_devic
     empty = attr.evolve(cf, coords=torch.full_like(cf.coords, float("nan")))
     empty_array = _biotite_from_canonical_form(empty, co)
     assert empty_array.array_length() == 0
-    empty_canonical = canonical_form_from_biotite(empty_array, torch_device, co=co)
+    empty_canonical = canonical_form_from_biotite(
+        empty_array, torch_device, canonical_ordering=co
+    )
     assert empty_canonical.res_types.shape == (biotite_1r21.stack_depth(), 0)
 
 
 def test_pose_stack_from_biotite_1ubq_slice_smoke(biotite_1ubq, torch_device):
     starts = biotite.structure.get_residue_starts(biotite_1ubq)
     bt = biotite_1ubq[0 : starts[30]]
-    pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_biotite_n_term_smoke(biotite_1r21, torch_device):
     starts = biotite.structure.get_residue_starts(biotite_1r21)
     bt = biotite_1r21[0][0 : starts[3]]
-    pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_biotite_c_term_smoke(biotite_1r21, torch_device):
     starts = biotite.structure.get_residue_starts(biotite_1r21)
     bt = biotite_1r21[0][starts[-5] : starts[-1]]
-    pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_biotite_his_d_smoke(biotite_1r21, torch_device):
     starts = biotite.structure.get_residue_starts(biotite_1r21)
     bt = biotite_1r21[0][starts[52] : starts[55]]
-    pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
 
 
 def test_pose_stack_from_biotite_missing_sidechain_smoke(biotite_1bl8, torch_device):
     bt = biotite_1bl8
-    pose_stack = pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
     atom_array_from_pose_stack(pose_stack)
 
 
@@ -387,7 +385,7 @@ def test_pose_stack_from_biotite_missing_single_sidechain_smoke(
 ):
     starts = biotite.structure.get_residue_starts(biotite_1bl8)
     bt = biotite_1bl8[starts[0] : starts[6]]
-    pose_stack = pose_stack_from_atom_array(bt, torch_device=torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(bt, device=torch_device, no_optH=True)
     atom_array_from_pose_stack(pose_stack)
 
 
@@ -731,7 +729,7 @@ def test_an_excised_residue_leaves_the_others_their_residue_metadata(path):
     structure = structure[~numpy.isin(structure.res_name, ("HOH", "ACE"))]
     device = torch.device("cpu")
     co = _canonical_ordering_for_biotite()
-    cf = canonical_form_from_biotite(structure, device, co=co)
+    cf = canonical_form_from_biotite(structure, device, canonical_ordering=co)
     labels = list(zip(cf.chain_labels[0], cf.res_labels[0]))
     by_label = {
         name: dict(zip(labels, getattr(cf, name)[0].tolist()))

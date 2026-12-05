@@ -79,14 +79,14 @@ class MoveMap:
     move_atom_dof_mask: Tensor[torch.bool][:, :, :, :]
 
     @classmethod
-    def from_pose_stack(cls, ps: PoseStack) -> "MoveMap":
-        """Construct a move map sized for ``ps`` with all movement disabled."""
+    def from_pose_stack(cls, pose_stack: PoseStack) -> "MoveMap":
+        """Construct a move map sized for ``pose_stack`` with all movement disabled."""
         return cls(
-            ps.n_poses,
-            ps.max_n_blocks,
-            ps.packed_block_types.max_n_torsions,
-            ps.max_n_block_atoms,
-            ps.device,
+            pose_stack.n_poses,
+            pose_stack.max_n_blocks,
+            pose_stack.packed_block_types.max_n_torsions,
+            pose_stack.max_n_block_atoms,
+            pose_stack.device,
         )
 
     def set_move_all_jump_dofs_for_jump(

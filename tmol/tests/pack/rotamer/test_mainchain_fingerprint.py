@@ -227,7 +227,7 @@ def test_merge_fingerprints(default_database):  # noqa: C901
 
         for j, rt_new in enumerate(pbt.active_block_types):
             new_mc_ats = which_atoms(rt_orig, rt_new)
-            if fixed_sampler.defines_rotamers_for_rt(rt_new):
+            if fixed_sampler.defines_rotamers_for_residue_type(rt_new):
                 new_rt_sampler = fixed_sampler_ind
             else:
                 new_rt_sampler = dun_sampler_ind
