@@ -497,7 +497,7 @@ class OptHSampler(ConformerSampler):
         cache = residue_type.opth_sampler_cache
         return cache.has_proton_chi or (self.flip_NHQ and cache.nhq_chi_col >= 0)
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         self._annotate_packed_block_types(pbt)

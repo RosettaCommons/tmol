@@ -28,7 +28,7 @@ class IncludeCurrentSampler(ConformerSampler):
     def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return True
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         return torch.ones_like(block_type_inds, dtype=torch.bool)

@@ -172,7 +172,7 @@ class ConjugatedChiSampler(ChiSampler):
         #    property of the residue type
         return _has_conjugation(rt)
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         builds = torch.tensor(

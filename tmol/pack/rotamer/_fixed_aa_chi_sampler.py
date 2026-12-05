@@ -36,7 +36,7 @@ class FixedAAChiSampler(ChiSampler):
     def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return _is_fixed_aa(residue_type)
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         return pbt.fixed_aa_chi_sampler_builds_bt[block_type_inds]

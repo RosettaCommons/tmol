@@ -207,7 +207,7 @@ class NaChiRotamerSampler(ChiSampler):
     def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return self.annotate_residue_type(residue_type)["base"] >= 0
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         return self.annotate_packed_block_types(pbt)["builds_bt"][block_type_inds]

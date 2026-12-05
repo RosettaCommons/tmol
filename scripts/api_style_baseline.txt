@@ -594,8 +594,3 @@ API007 tmol/io/_structure_io.py::atom_array_from_file parameter 'format' hides a
 API007 tmol/io/_structure_io.py::file_from_atom_array parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::file_from_pose_stack parameter 'format' hides a built-in
 API007 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' hides a built-in
-API008 tmol/pack/rotamer/_fixed_aa_chi_sampler.py::FixedAAChiSampler.defines_rotamers_for_bts name 'defines_rotamers_for_bts'
-API008 tmol/pack/rotamer/_include_current_sampler.py::IncludeCurrentSampler.defines_rotamers_for_bts name 'defines_rotamers_for_bts'
-API008 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.defines_rotamers_for_bts name 'defines_rotamers_for_bts'
-API008 tmol/pack/rotamer/_opth_sampler.py::OptHSampler.defines_rotamers_for_bts name 'defines_rotamers_for_bts'
-API008 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler.defines_rotamers_for_bts name 'defines_rotamers_for_bts'

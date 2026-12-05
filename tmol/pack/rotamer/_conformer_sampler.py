@@ -80,7 +80,7 @@ class ConformerSampler:
         """Return whether this sampler supports a residue type."""
         raise NotImplementedError()
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         raise NotImplementedError()

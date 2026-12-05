@@ -23,7 +23,7 @@ class FallbackSampler(ConformerSampler):
     accumulate an extra current-conformation rotamer.
 
     The trigger is measured rather than declared. A sampler may report through
-    defines_rotamers_for_bts that it handles a block type and still build no
+    defines_rotamers_for_block_types that it handles a block type and still build no
     rotamers for a given block; trusting the declaration would leave that
     position with nothing to pack. Sampling last and counting what was built
     also means a new sampler needs no special registration here.

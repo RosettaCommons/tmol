@@ -458,7 +458,7 @@ class DunbrackChiSampler(ChiSampler):
         #    would duplicate its work.
         return any(not cs.is_proton for cs in residue_type.chi_samples)
 
-    def defines_rotamers_for_bts(
+    def defines_rotamers_for_block_types(
         self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         self.annotate_packed_block_types(pbt)
