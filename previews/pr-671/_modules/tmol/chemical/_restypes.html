@@ -777,10 +777,10 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ordered_torsions</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
-    <span class="n">is_torsion_mainchain</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">is_torsion_mc</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
 
-    <span class="nd">@is_torsion_mainchain</span><span class="o">.</span><span class="n">default</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_is_torsion_mainchain</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="nd">@is_torsion_mc</span><span class="o">.</span><span class="n">default</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_is_torsion_mc</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="c1"># A torsion is a "main chain" torsion if all of its atoms are</span>
         <span class="c1"># listed as main chain atoms, or if they are listed as parts of</span>
         <span class="c1"># other residues. E.g., omega is a main chain torsion because</span>
@@ -809,40 +809,38 @@
 
     <span class="c1"># torsions are either "main chain" or they are "side chain"; if a residue is not</span>
     <span class="c1"># polymeric, then all of its named torsions are side chain.</span>
-    <span class="n">mainchain_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">mc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
 
-    <span class="nd">@mainchain_torsions</span><span class="o">.</span><span class="n">default</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_mainchain_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_torsion_mainchain</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+    <span class="nd">@mc_torsions</span><span class="o">.</span><span class="n">default</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_mc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_torsion_mc</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 
     <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">n_mainchain_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mainchain_torsions</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">n_mc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mc_torsions</span><span class="p">)</span>
 
-    <span class="n">sidechain_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">sc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
 
-    <span class="nd">@sidechain_torsions</span><span class="o">.</span><span class="n">default</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_sidechain_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">logical_not</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_torsion_mainchain</span><span class="p">))[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span>
+    <span class="nd">@sc_torsions</span><span class="o">.</span><span class="n">default</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_sc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">logical_not</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_torsion_mc</span><span class="p">))[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span>
             <span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
         <span class="p">)</span>
 
     <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">n_sidechain_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sidechain_torsions</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">n_sc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sc_torsions</span><span class="p">)</span>
 
-    <span class="n">which_mainchain_or_sidechain_torsion</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">which_mcsc_torsion</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
 
-    <span class="nd">@which_mainchain_or_sidechain_torsion</span><span class="o">.</span><span class="n">default</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_which_mainchain_or_sidechain_torsion</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="n">which_mainchain_or_sidechain_torsion</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">n_torsions</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_mainchain_torsions</span><span class="p">):</span>
-            <span class="n">which_mainchain_or_sidechain_torsion</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">mainchain_torsions</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span> <span class="o">=</span> <span class="n">i</span>
-        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_sidechain_torsions</span><span class="p">):</span>
-            <span class="n">which_mainchain_or_sidechain_torsion</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">sidechain_torsions</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span> <span class="o">=</span> <span class="n">i</span>
-        <span class="k">return</span> <span class="n">which_mainchain_or_sidechain_torsion</span>
+    <span class="nd">@which_mcsc_torsion</span><span class="o">.</span><span class="n">default</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_setup_which_mcsc_torsion</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">which_mcsc_torsion</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_torsions</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_mc_torsions</span><span class="p">):</span>
+            <span class="n">which_mcsc_torsion</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">mc_torsions</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span> <span class="o">=</span> <span class="n">i</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_sc_torsions</span><span class="p">):</span>
+            <span class="n">which_mcsc_torsion</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">sc_torsions</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span> <span class="o">=</span> <span class="n">i</span>
+        <span class="k">return</span> <span class="n">which_mcsc_torsion</span>
 
     <span class="n">path_distance</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
 

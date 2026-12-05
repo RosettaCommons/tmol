@@ -689,8 +689,8 @@
         <span class="n">move_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span>
         <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">move_map</span> <span class="o">=</span> <span class="n">MoveMap</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mainchain_torsions</span> <span class="o">=</span> <span class="kc">True</span>
-            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sidechain_torsions</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="n">fold_forest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span>
         <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>

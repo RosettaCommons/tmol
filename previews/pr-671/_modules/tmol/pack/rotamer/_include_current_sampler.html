@@ -477,9 +477,9 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">bt_inds</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span>
 
-<div class="viewcode-block" id="IncludeCurrentSampler.first_sidechain_atoms_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.IncludeCurrentSampler.first_sidechain_atoms_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span>
+<div class="viewcode-block" id="IncludeCurrentSampler.first_sc_atoms_for_rt">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_rt">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_rt</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
         <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>

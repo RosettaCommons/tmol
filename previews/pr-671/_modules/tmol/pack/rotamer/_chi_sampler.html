@@ -483,10 +483,10 @@
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span></div>
 
 
-<div class="viewcode-block" id="ChiSampler.first_sidechain_atoms_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.ChiSampler.first_sidechain_atoms_for_rt">[docs]</a>
+<div class="viewcode-block" id="ChiSampler.first_sc_atoms_for_rt">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.ChiSampler.first_sc_atoms_for_rt">[docs]</a>
     <span class="nd">@_validate_args</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sidechain_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return side-chain roots used to transfer main-chain geometry."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span></div>
 
@@ -635,7 +635,7 @@
     <span class="k">if</span> <span class="n">conf_inds_for_sampler</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">conf_inds_for_sampler</span><span class="p">,</span> <span class="n">conf_inds_for_sampler</span>
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">poses</span><span class="o">.</span><span class="n">packed_block_types</span>
-    <span class="n">fingerprints</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">mainchain_fingerprints</span>
+    <span class="n">fingerprints</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">mc_fingerprints</span>
     <span class="k">if</span> <span class="n">fingerprints</span><span class="o">.</span><span class="n">atom_mapping</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
         <span class="n">empty</span> <span class="o">=</span> <span class="n">conf_inds_for_sampler</span><span class="p">[:</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">empty</span><span class="p">,</span> <span class="n">empty</span>

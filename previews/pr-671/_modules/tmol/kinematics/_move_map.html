@@ -476,8 +476,8 @@
 
     <span class="n">move_all_jumps</span><span class="p">:</span> <span class="nb">bool</span>
     <span class="n">move_all_root_jumps</span><span class="p">:</span> <span class="nb">bool</span>
-    <span class="n">move_all_mainchain_torsions</span><span class="p">:</span> <span class="nb">bool</span>
-    <span class="n">move_all_sidechain_torsions</span><span class="p">:</span> <span class="nb">bool</span>
+    <span class="n">move_all_mc</span><span class="p">:</span> <span class="nb">bool</span>
+    <span class="n">move_all_sc</span><span class="p">:</span> <span class="nb">bool</span>
     <span class="n">move_all_named_torsions</span><span class="p">:</span> <span class="nb">bool</span>
     <span class="n">non_ideal</span><span class="p">:</span> <span class="nb">bool</span>
 
@@ -487,19 +487,19 @@
     <span class="n">move_jumps_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">move_root_jumps</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">move_root_jumps_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">move_mainchain_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">move_mainchain_torsions_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">move_sidechain_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="n">move_sidechain_torsions_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">move_mcs</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">move_mcs_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">move_scs</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="n">move_scs_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">move_named_torsions</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="n">move_named_torsions_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
 
     <span class="c1"># data members on a per-torsion, per-residue basis; singular,</span>
     <span class="c1"># representing a single torsion of a particular class for a residue</span>
-    <span class="n">move_mainchain_torsion</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
-    <span class="n">move_mainchain_torsion_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
-    <span class="n">move_sidechain_torsion</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
-    <span class="n">move_sidechain_torsion_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
+    <span class="n">move_mc</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
+    <span class="n">move_mc_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
+    <span class="n">move_sc</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
+    <span class="n">move_sc_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
     <span class="n">move_named_torsion</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
     <span class="n">move_named_torsion_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:]</span>
 
@@ -563,9 +563,9 @@
         <span class="p">)</span></div>
 
 
-<div class="viewcode-block" id="MoveMap.set_move_all_mainchain_torsions_for_blocks">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_mainchain_torsions_for_blocks">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_mainchain_torsions_for_blocks</span><span class="p">(</span>
+<div class="viewcode-block" id="MoveMap.set_move_all_mc_tors_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_all_mc_tors_for_blocks">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_mc_tors_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
         <span class="n">block_selection</span><span class="p">:</span> <span class="n">TensorSelection</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -584,21 +584,17 @@
 <span class="sd">          - pose_selection: Tensor[int][N], block_selection: Tensor[int][N] == different blocks on different poses, selected by index</span>
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_assert_valid_pose_block_selection</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_2dim</span><span class="p">(</span>
-            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="s2">"mainchain_torsions"</span><span class="p">,</span> <span class="n">value</span>
-        <span class="p">)</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_2dim</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="s2">"mcs"</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_sidechain_torsions_for_blocks</span><span class="p">(</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_sc_tors_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
         <span class="n">block_selection</span><span class="p">:</span> <span class="n">TensorSelection</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_assert_valid_pose_block_selection</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_2dim</span><span class="p">(</span>
-            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="s2">"sidechain_torsions"</span><span class="p">,</span> <span class="n">value</span>
-        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_2dim</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="s2">"scs"</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_named_torsions_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -611,9 +607,9 @@
             <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="s2">"named_torsions"</span><span class="p">,</span> <span class="n">value</span>
         <span class="p">)</span>
 
-<div class="viewcode-block" id="MoveMap.set_move_mainchain_torsion_for_blocks">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_mainchain_torsion_for_blocks">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_mainchain_torsion_for_blocks</span><span class="p">(</span>
+<div class="viewcode-block" id="MoveMap.set_move_mc_tor_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_mc_tor_for_blocks">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_mc_tor_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
         <span class="n">block_selection</span><span class="p">:</span> <span class="n">TensorSelection</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -631,13 +627,13 @@
             <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_named_torsions</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_3dim</span><span class="p">(</span>
-            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span><span class="p">,</span> <span class="s2">"mainchain_torsion"</span><span class="p">,</span> <span class="n">value</span>
+            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">tor_selection</span><span class="p">,</span> <span class="s2">"mc"</span><span class="p">,</span> <span class="n">value</span>
         <span class="p">)</span></div>
 
 
-<div class="viewcode-block" id="MoveMap.set_move_sidechain_torsion_for_blocks">
-<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_sidechain_torsion_for_blocks">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_sidechain_torsion_for_blocks</span><span class="p">(</span>
+<div class="viewcode-block" id="MoveMap.set_move_sc_tor_for_blocks">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.set_move_sc_tor_for_blocks">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_move_sc_tor_for_blocks</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_selection</span><span class="p">:</span> <span class="n">TensorSelection</span><span class="p">,</span>
         <span class="n">block_selection</span><span class="p">:</span> <span class="n">TensorSelection</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -649,7 +645,7 @@
             <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_named_torsions</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_set_val_and_mask_for_3dim</span><span class="p">(</span>
-            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">,</span> <span class="s2">"sidechain_torsion"</span><span class="p">,</span> <span class="n">value</span>
+            <span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">dof_selection</span><span class="p">,</span> <span class="s2">"sc"</span><span class="p">,</span> <span class="n">value</span>
         <span class="p">)</span></div>
 
 
@@ -762,7 +758,7 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">max_n_blocks</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_mainchain_torsions</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_mcs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">max_n_named_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
@@ -785,8 +781,8 @@
 
         <span class="bp">self</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_all_root_jumps</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_all_mainchain_torsions</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_all_sidechain_torsions</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_all_named_torsions</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">non_ideal</span> <span class="o">=</span> <span class="kc">False</span>
 
@@ -802,19 +798,19 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">move_jumps_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_root_jumps</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_root_jumps_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_mainchain_torsions</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_mainchain_torsions_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_sidechain_torsions</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_sidechain_torsions_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_mcs</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_mcs_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_scs</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_scs_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_named_torsions</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_named_torsions_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">()</span>
 
         <span class="c1"># data members on a per-torsion, per-residue basis; singular,</span>
         <span class="c1"># representing a single torsion of a particular class for a residue</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_mainchain_torsion</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_mainchain_torsion_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_sidechain_torsion</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">move_sidechain_torsion_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_mc</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_mc_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_sc</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">move_sc_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_named_torsion</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_named_torsion_mask</span> <span class="o">=</span> <span class="n">z_bool_pb</span><span class="p">((</span><span class="n">max_n_named_torsions</span><span class="p">,))</span>
 
@@ -932,33 +928,33 @@
             <span class="n">kmd</span><span class="o">.</span><span class="n">keep_atom_fixed</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">n_torsions</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">gen_seg_scan_path_segs</span><span class="o">.</span><span class="n">uaid_for_torsion_by_inconn</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">is_torsion_mainchain</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">which_mainchain_or_sidechain_torsions</span><span class="p">,</span>
+            <span class="n">pbt</span><span class="o">.</span><span class="n">is_torsion_mc</span><span class="p">,</span>
+            <span class="n">pbt</span><span class="o">.</span><span class="n">which_mcsc_torsions</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_all_jumps</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_all_root_jumps</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_all_mainchain_torsions</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_all_sidechain_torsions</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_all_mc</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_all_sc</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_all_named_torsions</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">non_ideal</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_jumps</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_jumps_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_root_jumps</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_root_jumps_mask</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_mainchain_torsions</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_mainchain_torsions_mask</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_sidechain_torsions</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_sidechain_torsions_mask</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_mcs</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_mcs_mask</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_scs</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_scs_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_named_torsions</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_named_torsions_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_jump_dof</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_jump_dof_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_root_jump_dof</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_root_jump_dof_mask</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_mainchain_torsion</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_mainchain_torsion_mask</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_sidechain_torsion</span><span class="p">,</span>
-            <span class="n">mm</span><span class="o">.</span><span class="n">move_sidechain_torsion_mask</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_mc</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_mc_mask</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_sc</span><span class="p">,</span>
+            <span class="n">mm</span><span class="o">.</span><span class="n">move_sc_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_named_torsion</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_named_torsion_mask</span><span class="p">,</span>
             <span class="n">mm</span><span class="o">.</span><span class="n">move_atom_dof</span><span class="p">,</span>
