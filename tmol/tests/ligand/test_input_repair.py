@@ -6,7 +6,10 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Geometry import Point3D
 
-from tmol.ligand._input_repair import _correct_carboxylate_bond_orders
+from tmol.ligand._input_repair import (
+    _correct_carboxylate_bond_orders,
+    _remove_misplaced_hydrogens,
+)
 
 
 def _diol_encoded_acetate(longer_oxygen: int) -> Chem.Mol:
@@ -60,3 +63,28 @@ def test_a_nitro_group_written_with_two_double_bonds_is_localized():
     component = atom_array_from_ccd_code("VYZ")
     mol = _rdkit_mol_from_ligand_atom_array(component[component.element != "H"])
     assert Chem.MolToSmiles(mol) == "CC(=O)Nc1ccc([N+](=O)[O-])cc1"
+
+
+def _with_explicit_hydrogens(smiles: str) -> Chem.Mol:
+    params = Chem.SmilesParserParams()
+    params.removeHs = False
+    params.sanitize = False
+    mol = Chem.MolFromSmiles(smiles, params)
+    for atom in mol.GetAtoms():
+        atom.SetNoImplicit(True)
+    return mol
+
+
+def test_a_proton_drawn_on_sulfinate_sulfur_is_removed():
+    """PDBbind 3OPR: an H on the S of a sulfinic acid gives S valence 5."""
+    mol = _remove_misplaced_hydrogens(
+        _with_explicit_hydrogens("[H]C([H])([H])S([H])(=O)O[H]")
+    )
+    sulfur = next(a for a in mol.GetAtoms() if a.GetSymbol() == "S")
+    assert [n.GetSymbol() for n in sulfur.GetNeighbors()].count("H") == 0
+    assert sum(a.GetAtomicNum() == 1 for a in mol.GetAtoms()) == 4
+
+
+def test_hydrogens_at_allowed_valences_are_kept():
+    mol = _with_explicit_hydrogens("[H]C([H])([H])S(=O)(=O)O[H]")
+    assert _remove_misplaced_hydrogens(mol) is mol

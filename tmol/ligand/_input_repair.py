@@ -263,6 +263,49 @@ def _normalize_radical_oxygens(mol: Chem.Mol) -> Chem.Mol:
     return _sanitized(rw, mol, "Radical-oxygen normalization failed to sanitize mol")
 
 
+def _remove_misplaced_hydrogens(mol: Chem.Mol) -> Chem.Mol:
+    """Drop hydrogens that leave a neutral atom at a valence its element cannot take.
+
+    Only where dropping some of them reaches an allowed valence; the
+    protonation state is assigned afresh later (PDBbind 3OPR draws its
+    sulfinate's proton on S). Atoms with aromatic bonds are left alone.
+    """
+    table = Chem.GetPeriodicTable()
+    rw = Chem.RWMol(mol)
+    drop = []
+    for atom in rw.GetAtoms():
+        if atom.GetAtomicNum() == 1 or atom.GetFormalCharge() != 0:
+            continue
+        allowed = [v for v in table.GetValenceList(atom.GetAtomicNum()) if v >= 0]
+        bonds = atom.GetBonds()
+        if not allowed or any(b.GetBondType() == Chem.BondType.AROMATIC for b in bonds):
+            continue
+        valence = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
+        hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
+        if valence in allowed or not hydrogens:
+            continue
+        k = next(
+            (k for k in range(1, len(hydrogens) + 1) if valence - k in allowed), None
+        )
+        if k is None:
+            continue
+        logger.warning(
+            "atom %d (%s) has valence %d with its hydrogens; removing %d so "
+            "protonation is assigned afresh",
+            atom.GetIdx() + 1,
+            atom.GetSymbol(),
+            valence,
+            k,
+        )
+        drop.extend(hydrogens[-k:])
+        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    if not drop:
+        return mol
+    for index in sorted(drop, reverse=True):
+        rw.RemoveAtom(index)
+    return rw.GetMol()
+
+
 # Valences a neutral oxyacid center takes, lowest (octet) first.
 _OXYACID_CENTER_VALENCES = {"C": (4,), "P": (3, 5), "S": (2, 4, 6)}
 _INTEGER_BOND_ORDER = {
