@@ -1,6 +1,6 @@
-"""Corrections to the generated (OpenBabel) 3D structure.
+"""Corrections to the generated 3D structure.
 
-In some cases, openbabel-generated conformers are incorrect in known,
+In some cases, generated conformers are incorrect in known,
 predicible ways.  This module handles those predictions, correcting
 very specific geometry issues before generating parameters.
 """

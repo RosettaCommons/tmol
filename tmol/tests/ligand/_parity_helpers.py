@@ -21,8 +21,8 @@ def prepare_seed_entry(entry) -> LigandPreparation:
     """Prepare a ligand from a parity manifest entry via the SMILES->mol2 route.
 
     Feeds the entry's *protonated* SMILES (``expected_prot_smiles``) verbatim
-    through the canonical SMILES->mol2->params path: OpenBabel builds a 3D
-    MMFF94 mol2, which is read without an atom-array round-trip. Protonation is
+    through the canonical SMILES->mol2->params path: a generated 3D
+    MMFF94 mol2 which is read without an atom-array round-trip. Protonation is
     pinned (``protonate=False``) so the regression reproduces the ground-truth
     protonation state deterministically. Uses the entry's charge mode so the
     regression is genuinely driven by the manifest.
@@ -46,7 +46,7 @@ def _chi_axes_from_prep(prep) -> set:
 def chi_axes_equivalent(prep, ref, *, view=None) -> bool:
     """Compare prep vs reference CHI axes *name-agnostically*.
 
-    The SMILES->mol2 prep keeps the OpenBabel mol2 atom names, while the Rosetta
+    The SMILES->mol2 prep keeps the generated mol2 atom names, while the Rosetta
     reference renames atoms (``mol2genparams --rename_atoms``), so axis bond
     pairs cannot be matched by raw name. Map the prep's heavy-atom names into
     the reference namespace via the same heavy-atom graph isomorphism used by

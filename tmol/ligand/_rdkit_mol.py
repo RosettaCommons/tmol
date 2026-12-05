@@ -2,8 +2,8 @@
 
 Builds an RDKit ``Mol`` from a ligand ``AtomArray`` while preserving the
 source's explicit bond orders and aromatic/subtype annotations. Protonation
-and partial-charge generation are handled upstream by the SMILES -> OpenBabel
-mol2 step (:func:`tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2`),
+and partial-charge generation are handled upstream by the SMILES -> mol2
+step (:func:`tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2`),
 so this module does not protonate or recompute chemistry.
 """
 
