@@ -1403,9 +1403,12 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">packer_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
         <span class="n">placed</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
                 <span class="n">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-                <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sc_atoms_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)]</span>
+                <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span>
+                    <span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span>
+                    <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sc_atoms_for_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+                <span class="p">]</span>
                 <span class="n">placed</span> <span class="o">|=</span> <span class="n">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">roots</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">placed</span>
 

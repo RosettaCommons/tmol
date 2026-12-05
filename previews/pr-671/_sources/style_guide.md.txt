@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 6
+Version: 8
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -414,7 +414,8 @@ nothing.
 > [!CAUTION]
 > **May break existing calls.** Renaming a public name breaks code that uses the old name. Deprecate it first (API010).
 
-**Checked**. These may not be used as a public name:
+**Checked**. These and their plurals may not be used as a public name, or as
+an underscore-separated part of one (`rt_name`, `defines_rotamers_for_bts`):
 
 | Banned | Write instead |
 |---|---|
@@ -432,10 +433,12 @@ nothing.
 # Don't
 def run_kin_min(pose_stack, sfxn, ff, mm): ...
 def set_weight(self, st, weight): ...
+def first_atom_for_rt(self, rt_name): ...
 
 # Do
 def run_kin_min(pose_stack, sfxn, fold_forest, move_map): ...
 def set_weight(self, score_type, weight): ...
+def first_atom_for_residue_type(self, residue_type_name): ...
 ```
 
 <details>
@@ -447,7 +450,8 @@ took `ff` and `mm` where other functions took `fold_forest` and `move_map`.
 With one spelling per concept, names can be guessed. Short names such as
 `ff`, `st` and `co` also can't be understood without opening the
 documentation, and TMol is used from notebooks by scientists and by agents
-that read signatures.
+that read signatures. An abbreviation inside a longer name is just as
+opaque, so the ban covers name parts too.
 
 </details>
 

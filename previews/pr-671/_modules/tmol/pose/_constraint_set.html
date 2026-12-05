@@ -494,7 +494,7 @@
         <span class="n">constraint_sets</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="s2">"ConstraintSet | None"</span><span class="p">],</span>
         <span class="n">from_multiple_pose_stacks</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">n_poses</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">ps_offset</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">pose_stack_offset</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ConstraintSet | None"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Combine constraint sets while deduplicating their scoring functions.</span>
 
@@ -504,7 +504,7 @@
 <span class="sd">            from_multiple_pose_stacks: Shift pose indices between inputs when</span>
 <span class="sd">                true. When false, all inputs describe the same pose batch.</span>
 <span class="sd">            n_poses: Pose count for the result, inferred when omitted.</span>
-<span class="sd">            ps_offset: Per-input pose offsets, inferred when omitted.</span>
+<span class="sd">            pose_stack_offset: Per-input pose offsets, inferred when omitted.</span>
 
 <span class="sd">        Returns:</span>
 <span class="sd">            The combined constraint set, or ``None`` when every input is</span>
@@ -524,7 +524,7 @@
         <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
 
-        <span class="c1"># now set up n_poses and ps_offset if not provided based on wether these</span>
+        <span class="c1"># now set up n_poses and pose_stack_offset if not provided based on wether these</span>
         <span class="c1"># constraint sets are coming from multiple pose stacks or all from the</span>
         <span class="c1"># same pose stack</span>
         <span class="k">if</span> <span class="n">n_poses</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -532,9 +532,9 @@
                 <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">n_poses</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">constraint_sets</span> <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">cs</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">constraint_sets</span> <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">)</span><span class="o">.</span><span class="n">n_poses</span>
-        <span class="k">if</span> <span class="n">ps_offset</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">pose_stack_offset</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">from_multiple_pose_stacks</span><span class="p">:</span>
-                <span class="n">ps_offset</span> <span class="o">=</span> <span class="n">_exclusive_cumsum1d</span><span class="p">(</span>
+                <span class="n">pose_stack_offset</span> <span class="o">=</span> <span class="n">_exclusive_cumsum1d</span><span class="p">(</span>
                     <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
                         <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">n_poses</span> <span class="k">if</span> <span class="n">cs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">constraint_sets</span><span class="p">],</span>
                         <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
@@ -542,7 +542,7 @@
                     <span class="p">)</span>
                 <span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
-                <span class="n">ps_offset</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+                <span class="n">pose_stack_offset</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
                     <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">constraint_sets</span><span class="p">),),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
                 <span class="p">)</span>
         <span class="n">cs_offset</span> <span class="o">=</span> <span class="n">_exclusive_cumsum1d</span><span class="p">(</span>
@@ -610,7 +610,7 @@
                 <span class="n">constraint_atoms_shifted</span> <span class="o">=</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_atoms</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
                 <span class="n">constraint_atoms_pose</span> <span class="o">=</span> <span class="n">constraint_atoms_shifted</span><span class="p">[:,</span> <span class="p">:,</span> <span class="mi">0</span><span class="p">]</span>
                 <span class="n">is_real_pose</span> <span class="o">=</span> <span class="n">constraint_atoms_pose</span><span class="p">[:,</span> <span class="p">:]</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
-                <span class="n">constraint_atoms_pose</span><span class="p">[</span><span class="n">is_real_pose</span><span class="p">]</span> <span class="o">+=</span> <span class="n">ps_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+                <span class="n">constraint_atoms_pose</span><span class="p">[</span><span class="n">is_real_pose</span><span class="p">]</span> <span class="o">+=</span> <span class="n">pose_stack_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
                 <span class="n">constraint_atoms_shifted</span><span class="p">[:,</span> <span class="p">:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">constraint_atoms_pose</span>
                 <span class="n">new_constraint_atoms</span><span class="p">[</span>
                     <span class="n">cs_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="p">:</span> <span class="n">cs_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">+</span> <span class="n">n_cs_constraints</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:</span>
@@ -627,7 +627,7 @@
                 <span class="p">]</span> <span class="o">=</span> <span class="n">cs</span><span class="o">.</span><span class="n">constraint_unique_blocks</span>
                 <span class="n">new_constraint_unique_blocks</span><span class="p">[</span>
                     <span class="n">cs_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="p">:</span> <span class="n">cs_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">+</span> <span class="n">n_cs_constraints</span><span class="p">,</span> <span class="mi">0</span>
-                <span class="p">]</span> <span class="o">+=</span> <span class="n">ps_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+                <span class="p">]</span> <span class="o">+=</span> <span class="n">pose_stack_offset</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">ConstraintSet</span><span class="p">(</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">n_poses</span><span class="o">=</span><span class="n">n_poses</span><span class="p">,</span>
