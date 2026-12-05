@@ -1,0 +1,515 @@
+"""Tests for scripts/check_api_style.py, run against a synthetic package."""
+
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_api_style  # noqa: E402
+
+
+def _write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text))
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """A fake tmol tree exporting one function, a lazily mapped class, and a private helper."""
+    guide = check_api_style.REPO_ROOT / check_api_style.STYLE_GUIDE
+    _write(tmp_path, check_api_style.STYLE_GUIDE.as_posix(), guide.read_text())
+    _write(
+        tmp_path,
+        "tmol/__init__.py",
+        """
+        __all__ = ["good", "Thing"]
+        from tmol._impl import good
+        _LAZY = {"Thing": "tmol.sub._thing"}
+        """,
+    )
+    _write(
+        tmp_path,
+        "tmol/_impl.py",
+        """
+        def good(pose_stack: "PoseStack", param_db: "ParameterDatabase", *, device=None):
+            pass
+
+        def _private(st, mc):  # private: never checked
+            pass
+        """,
+    )
+    _write(tmp_path, "tmol/sub/__init__.py", "")
+    _write(
+        tmp_path,
+        "tmol/sub/_thing.py",
+        """
+        class Thing:
+            ph: float
+            def __init__(self, param_db, *, device=None):
+                pass
+            def set_move_mc_tor(self, rt, poses: "PoseStack | None"):
+                pass
+            def to(self, device):
+                pass
+        """,
+    )
+    _write(tmp_path, "tmol/tests/__init__.py", '__all__ = ["bad"]\ndef bad(x): pass\n')
+    return tmp_path
+
+
+def _rules(violations, include=()):
+    """(rule, owner, detail) triples, leaving out API001 unless asked for.
+
+    Most fixtures are unannotated on purpose, to keep them short.
+    """
+    return sorted(
+        (v.rule, v.owner, v.detail)
+        for v in violations
+        if v.rule != "API001" or "API001" in include
+    )
+
+
+def test_reports_each_rule_on_public_names_only(repo):
+    found = _rules(check_api_style.collect_violations(repo))
+    assert found == [
+        ("API005", "Thing.set_move_mc_tor", "parameter 'poses' (PoseStack)"),
+        ("API008", "Thing.set_move_mc_tor", "parameter 'rt'"),
+    ]
+
+
+def test_allowed_short_names_and_suffixes(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        """
+        def good(orig_pose_stack: "PoseStack", anneal_device: "torch.device", ph=7.4):
+            pass
+        """,
+    )
+    found = _rules(check_api_style.collect_violations(repo))
+    assert not [f for f in found if f[1] == "good"]
+
+
+def test_torch_device_reported_once_as_banned_name(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def good(param_db, *, torch_device: 'torch.device | None' = None):\n    pass\n",
+    )
+    found = [
+        f for f in _rules(check_api_style.collect_violations(repo)) if f[1] == "good"
+    ]
+    assert found == [("API008", "good", "parameter 'torch_device'")]
+
+
+def test_banned_names_are_banned_as_name_parts(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        """
+        def good(rt_to_bt, default_torch_device, steps, mmff, bts, fns_by_rt):
+            pass
+        """,
+    )
+    violations = [
+        v
+        for v in check_api_style.collect_violations(repo)
+        if v.owner == "good" and v.rule == "API008"
+    ]
+    assert [(v.detail, v.hint) for v in violations] == [
+        ("parameter 'bts'", "use 'block_types'"),
+        ("parameter 'default_torch_device'", "use 'default_device'"),
+        ("parameter 'fns_by_rt'", "use 'constraint_functions_by_residue_type'"),
+        ("parameter 'rt_to_bt'", "use 'residue_type_to_block_type'"),
+    ]
+
+
+def test_container_annotations_are_not_typed_names(repo):
+    _write(repo, "tmol/_impl.py", "def good(poses: 'list[PoseStack]'):\n    pass\n")
+    found = [
+        f for f in _rules(check_api_style.collect_violations(repo)) if f[1] == "good"
+    ]
+    assert found == []
+
+
+def test_baseline_suppresses_known_and_fails_on_new(repo, capsys):
+    baseline = repo / "baseline.txt"
+    args = ["--root", str(repo), "--baseline", str(baseline)]
+    assert check_api_style.main(args) == 1
+    assert check_api_style.main(args + ["--update-baseline"]) == 0
+    assert check_api_style.main(args) == 0
+
+    _write(repo, "tmol/_impl.py", "def good(fn):\n    pass\n")
+    capsys.readouterr()
+    assert check_api_style.main(args) == 1
+    out = capsys.readouterr().out
+    assert (
+        "tmol/_impl.py:1: API008 good: parameter 'fn'; use 'constraint_function'" in out
+    )
+
+
+def test_fixed_baseline_entries_are_reported_but_pass(repo, capsys):
+    baseline = repo / "baseline.txt"
+    args = ["--root", str(repo), "--baseline", str(baseline)]
+    check_api_style.main(args + ["--update-baseline"])
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        "class Thing:\n    def __init__(self, param_db, *, device=None):\n        pass\n",
+    )
+    assert check_api_style.main(args) == 0
+    assert "fixed; run with --update-baseline" in capsys.readouterr().err
+
+
+def _edit_guide(repo, old, new):
+    path = repo / check_api_style.STYLE_GUIDE
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new, 1))
+
+
+def test_guide_version_bump_requires_checker_update(repo, capsys):
+    _edit_guide(
+        repo,
+        f"Version: {check_api_style.STYLE_GUIDE_VERSION}",
+        f"Version: {check_api_style.STYLE_GUIDE_VERSION + 1}",
+    )
+    assert check_api_style.main(["--root", str(repo)]) == 2
+    err = capsys.readouterr().err
+    assert "out of date with style guide" in err
+    assert "Update scripts/check_api_style.py" in err
+
+
+def test_rule_change_without_version_bump_is_an_error(repo, capsys):
+    _edit_guide(repo, "| `bt` | `block_type` |\n", "")
+    assert check_api_style.main(["--root", str(repo)]) == 2
+    assert "Increase the version" in capsys.readouterr().err
+
+
+def test_edits_outside_rule_sections_need_no_bump(repo):
+    _edit_guide(repo, "## Open decisions\n", "## Open decisions\n\nA new note.\n")
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def good(param_db: 'ParameterDatabase', *, device: 'torch.device | None' = None) -> None:\n"
+        "    pass\n",
+    )
+    _write(repo, "tmol/sub/_thing.py", "class Thing:\n    pass\n")
+    assert check_api_style.main(["--root", str(repo)]) == 0
+
+
+def test_edits_inside_reasoning_blocks_need_no_bump(repo):
+    _edit_guide(
+        repo,
+        "<summary>Reasoning</summary>\n\n",
+        "<summary>Reasoning</summary>\n\nMore. ",
+    )
+    check_api_style.check_guide(repo)  # raises GuideMismatch on a mismatch
+
+
+def test_missing_guide_is_an_error(repo, capsys):
+    (repo / check_api_style.STYLE_GUIDE).unlink()
+    assert check_api_style.main(["--root", str(repo)]) == 2
+    assert "not found" in capsys.readouterr().err
+
+
+def test_guide_fingerprint_matches_checker(capsys):
+    assert check_api_style.main(["--guide-fingerprint"]) == 0
+    out = capsys.readouterr().out
+    assert f"STYLE_GUIDE_VERSION = {check_api_style.STYLE_GUIDE_VERSION}" in out
+    assert check_api_style.STYLE_GUIDE_FINGERPRINT in out
+
+
+FLAGS = """
+class Task:
+    def __init__(self, design=False):
+        pass
+    def or_bump_check(self, setting: bool = True):
+        pass
+    def build(self, pose_stack, verbose: bool = False, *, seed=None):
+        pass
+    def run(self, pose_stack, *, verbose: bool = False):
+        pass
+    def ramp(self, pose_stack, ramp: "Optional[bool]" = None, _debug=False):
+        pass
+"""
+
+
+def _flag_repo(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", FLAGS.replace("class Task", "class Thing"))
+    return repo
+
+
+def test_provisional_rules_hidden_by_default(repo):
+    found = check_api_style.collect_violations(_flag_repo(repo))
+    assert not [v for v in found if v.rule in check_api_style.PROVISIONAL_RULES]
+
+
+def test_reports_keyword_only_flags(repo):
+    found = check_api_style.collect_violations(_flag_repo(repo), extended=True)
+    assert _rules(v for v in found if v.rule == "API002") == [
+        ("API002", "Thing", "parameter 'design' is positional"),
+        ("API002", "Thing.build", "parameter 'verbose' is positional"),
+        ("API002", "Thing.ramp", "parameter 'ramp' is positional"),
+    ]
+
+
+def test_extended_never_fails_or_extends_baseline(repo, capsys):
+    _flag_repo(repo)
+    _write(  # API011, a provisional rule
+        repo,
+        "tmol/_impl.py",
+        "def good(param_db, *, return_context=False):\n    pass\n",
+    )
+    baseline = repo / "baseline.txt"
+    args = ["--root", str(repo), "--baseline", str(baseline)]
+    check_api_style.main(args + ["--update-baseline"])  # accept the API001 gaps
+    capsys.readouterr()
+    assert check_api_style.main(args + ["--extended"]) == 0
+    assert "Provisional rules (1; informational" in capsys.readouterr().out
+    check_api_style.main(args + ["--extended", "--update-baseline"])
+    assert "API011" not in baseline.read_text()
+
+
+NEGATIVE = """
+class Thing:
+    skip_protonation: bool
+    non_ideal: bool
+    no_count: int
+    def build(self, pose_stack, *, no_optH: bool = False, optimize: bool = True):
+        pass
+    def load(self, disable_cache=False, non_polar=False, dont_check: "Optional[bool]" = None):
+        pass
+    def size(self, no_atoms: int = 0):
+        pass
+"""
+
+
+def test_reports_negative_flags(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", NEGATIVE)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule == "API006") == [
+        ("API006", "Thing", "field 'skip_protonation'"),
+        ("API006", "Thing.build", "parameter 'no_optH'"),
+        ("API006", "Thing.load", "parameter 'disable_cache'"),
+        ("API006", "Thing.load", "parameter 'dont_check'"),
+    ]
+
+
+def test_provisional_section_change_needs_version_bump(repo, capsys):
+    _edit_guide(repo, "Not yet decided:", "Still not decided:")
+    assert check_api_style.main(["--root", str(repo)]) == 2
+    assert "Increase the version" in capsys.readouterr().err
+
+
+def test_repository_has_no_new_violations():
+    assert check_api_style.main([]) == 0
+
+
+ORDER = """
+class Thing:
+    def __init__(self, score_function, pose_stack, move_map=None, fold_forest=None):
+        pass
+    def create(self, device, n_poses):
+        pass
+    def inject(self, param_db, path, device):
+        pass
+    def build(self, pose_stack, param_db, device, *, seed=None):
+        pass
+    def load(self, atom_array, _filter=False, verbose=False):
+        pass
+    def late(self, path, param_db=None, *, device, pose_stack):
+        pass
+    def env(self, device, param_db):
+        pass
+    def optional_db(self, device, param_db=None):
+        pass
+    def tensor(self, pose_stack, *, device, dtype=None, _cache=None, requires_grad=False):
+        pass
+    def good_tensor(self, pose_stack, *, seed=None, _cache=None, dtype=None, device=None, requires_grad=False):
+        pass
+"""
+
+
+def test_reports_argument_order(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", ORDER)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule == "API003") == [
+        ("API003", "Thing", "operator 'fold_forest' after 'move_map'"),
+        ("API003", "Thing", "primary input 'pose_stack' after 'score_function'"),
+        ("API003", "Thing.build", "parameter 'seed' after tensor option 'device'"),
+        ("API003", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
+        ("API003", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
+        ("API003", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
+        ("API003", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
+        ("API003", "Thing.load", "parameter 'verbose' after private '_filter'"),
+        (
+            "API003",
+            "Thing.optional_db",
+            "parameter 'param_db' after tensor option 'device'",
+        ),
+        ("API003", "Thing.tensor", "parameter '_cache' after tensor option 'device'"),
+        ("API003", "Thing.tensor", "tensor option 'dtype' after 'device'"),
+    ]
+
+
+ANNOTATIONS = """
+class Thing:
+    def __init__(self, n: int, *args, _debug=False, **kwargs):
+        pass
+    def build(self, pose_stack: "PoseStack") -> "PoseStack":
+        pass
+    def run(self, pose_stack) -> None:
+        pass
+    @classmethod
+    def make(cls, n: int):
+        pass
+"""
+
+
+def test_reports_missing_annotations(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", ANNOTATIONS)
+    found = check_api_style.collect_violations(repo)
+    assert _rules((v for v in found if v.rule == "API001"), include=("API001",)) == [
+        ("API001", "Thing", "parameter '_debug' has no type annotation"),
+        ("API001", "Thing.make", "no return annotation"),
+        ("API001", "Thing.run", "parameter 'pose_stack' has no type annotation"),
+        ("API001", "good", "no return annotation"),
+        ("API001", "good", "parameter 'device' has no type annotation"),
+        ("API001", "good", "parameter 'param_db' has no type annotation"),
+    ]
+
+
+BUILTINS_AND_RETURNS = """
+from typing import overload
+
+class Thing:
+    type: str
+    def load(self, path, format=None, *, filter: bool = False):
+        pass
+    def build(self, pose_stack, *, return_context: bool = False):
+        pass
+    def ranked(self, pose_stack, *, return_mode="tuple"):
+        pass
+    @overload
+    def run(self, pose_stack, *, return_context=False): ...
+    @overload
+    def run(self, pose_stack, *, return_context=True): ...
+    def run(self, pose_stack, *, return_context=False):
+        pass
+"""
+
+
+def test_extended_reports_builtin_names_and_return_flags(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", BUILTINS_AND_RETURNS)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule in ("API007", "API011")) == [
+        ("API007", "Thing.load", "parameter 'filter' hides a built-in"),
+        ("API007", "Thing.load", "parameter 'format' hides a built-in"),
+        ("API011", "Thing.build", "parameter 'return_context' changes the return type"),
+    ]
+
+
+def test_module_level_overloads_exempt_return_flags(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "from typing import overload\n"
+        "@overload\n"
+        "def good(pose_stack, *, return_context=False): ...\n"
+        "def good(pose_stack, *, return_context=False):\n"
+        "    pass\n",
+    )
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert not [v for v in found if v.rule == "API011"]
+
+
+TENSOR_OPTIONS = """
+class Thing:
+    def build(self, structure, device=None, *, param_db=None):
+        pass
+    def cast(self, coords, dtype=None, requires_grad=False):
+        pass
+    def load(self, path, param_db=None, *, dtype=None, device=None):
+        pass
+    def required(self, path, *, dtype=torch.float32, device, requires_grad=True):
+        pass
+    def to(self, device, dtype=None):
+        pass
+    def only(self, device):
+        pass
+"""
+
+
+def test_extended_reports_positional_tensor_options(repo):
+    _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
+    _write(repo, "tmol/sub/_thing.py", TENSOR_OPTIONS)
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert _rules(v for v in found if v.rule == "API004") == [
+        ("API004", "Thing.build", "parameter 'device' is positional"),
+        ("API004", "Thing.cast", "parameter 'dtype' is positional"),
+        ("API004", "Thing.cast", "parameter 'requires_grad' is positional"),
+        ("API004", "Thing.required", "parameter 'device' doesn't default to None"),
+        ("API004", "Thing.required", "parameter 'dtype' doesn't default to None"),
+        (
+            "API004",
+            "Thing.required",
+            "parameter 'requires_grad' doesn't default to False",
+        ),
+    ]
+    # A keyword-only device may follow defaulted parameters.
+    assert not [v for v in found if v.owner == "Thing.load" and v.rule != "API001"]
+
+
+def _api017(repo, source):
+    _write(repo, "tmol/sub/_thing.py", source)
+    check_api_style._CLASS_INDEX.clear()
+    found = check_api_style.collect_violations(repo, extended=True)
+    return _rules(v for v in found if v.rule == "API013")
+
+
+def test_extended_reports_tensor_classes_without_to(repo):
+    nested = """
+class Inner:
+    table: Tensor[torch.float32]
+
+class Thing:
+    name: str
+    inner: "Optional[Inner]"
+"""
+    assert _api017(repo, nested) == [
+        ("API013", "Thing", "holds tensors (field 'inner') but has no to(device)")
+    ]
+    created = """
+class Thing:
+    def __init__(self, n):
+        self.mask = torch.zeros(n, dtype=torch.bool)
+"""
+    assert _api017(repo, created) == [
+        ("API013", "Thing", "holds tensors (field 'mask') but has no to(device)")
+    ]
+
+
+def test_inherited_to_satisfies_api017(repo):
+    inherited = """
+class Base:
+    def to(self, device):
+        return self
+
+class Thing(Base):
+    coords: torch.Tensor
+
+class Other(TensorGroup):
+    coords: torch.Tensor
+"""
+    assert _api017(repo, inherited) == []
+    assert _api017(repo, "class Thing:\n    names: list[str]\n") == []

@@ -97,7 +97,7 @@ docs = [
     "tmol[ligand]",  # Ligand preparation in tutorials.
     "sphinx>=8.0,<10",
     "pydata-sphinx-theme>=0.16,<1",
-    "myst-parser>=4.0,<6",
+    "myst-parser>=5.1,<6",
     "nbsphinx>=0.9,<1",
     "sphinx-togglebutton>=0.3,<1",
     "matplotlib>=3.8,<4",
