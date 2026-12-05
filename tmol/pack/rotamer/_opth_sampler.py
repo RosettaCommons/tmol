@@ -410,7 +410,8 @@ class OptHSampler(ConformerSampler):
         # filled on the host and uploaded once: a write per element into a
         #    device tensor costs a kernel launch or a copy each
         opth_sample_for_bt = numpy.array(
-            [self.defines_rotamers_for_rt(bt) for bt in block_types], dtype=bool
+            [self.defines_rotamers_for_residue_type(bt) for bt in block_types],
+            dtype=bool,
         )
         has_proton_chi = numpy.zeros(n_types, dtype=bool)
         n_chi_total = numpy.zeros(n_types, dtype=numpy.int32)
@@ -491,19 +492,19 @@ class OptHSampler(ConformerSampler):
         setattr(packed_block_types, "_opth_sampler_key", key)
 
     @_validate_args
-    def defines_rotamers_for_rt(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         self._annotate_residue_type(residue_type)
         cache = residue_type.opth_sampler_cache
         return cache.has_proton_chi or (self.flip_NHQ and cache.nhq_chi_col >= 0)
 
     def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         self._annotate_packed_block_types(pbt)
-        return pbt.opth_sample_cache.opth_sample_for_bt[bt_inds]
+        return pbt.opth_sample_cache.opth_sample_for_bt[block_type_inds]
 
     @_validate_args
-    def first_sc_atoms_for_rt(
+    def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> Tuple[str, ...]:
         """Roots for the chis optH turns: every proton chi, plus the flipped chi."""

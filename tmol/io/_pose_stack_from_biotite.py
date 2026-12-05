@@ -964,9 +964,12 @@ def _pose_stack_from_canonical_form_and_context(
     def packer_atoms(rt):
         placed = numpy.zeros(rt.n_atoms, dtype=bool)
         for sampler in samplers:
-            if sampler.defines_rotamers_for_rt(rt):
+            if sampler.defines_rotamers_for_residue_type(rt):
                 _construct_single_residue_kinforest(rt)
-                roots = [rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_rt(rt)]
+                roots = [
+                    rt.atom_to_idx[a]
+                    for a in sampler.first_sc_atoms_for_residue_type(rt)
+                ]
                 placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
         return placed
 

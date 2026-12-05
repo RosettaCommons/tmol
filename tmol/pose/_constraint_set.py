@@ -57,7 +57,7 @@ class ConstraintSet:
         constraint_sets: Sequence["ConstraintSet | None"],
         from_multiple_pose_stacks: bool = True,
         n_poses: int | None = None,
-        ps_offset: Tensor[torch.int64][:] | None = None,
+        pose_stack_offset: Tensor[torch.int64][:] | None = None,
     ) -> "ConstraintSet | None":
         """Combine constraint sets while deduplicating their scoring functions.
 
@@ -67,7 +67,7 @@ class ConstraintSet:
             from_multiple_pose_stacks: Shift pose indices between inputs when
                 true. When false, all inputs describe the same pose batch.
             n_poses: Pose count for the result, inferred when omitted.
-            ps_offset: Per-input pose offsets, inferred when omitted.
+            pose_stack_offset: Per-input pose offsets, inferred when omitted.
 
         Returns:
             The combined constraint set, or ``None`` when every input is
@@ -87,7 +87,7 @@ class ConstraintSet:
         if device is None:
             return None
 
-        # now set up n_poses and ps_offset if not provided based on wether these
+        # now set up n_poses and pose_stack_offset if not provided based on wether these
         # constraint sets are coming from multiple pose stacks or all from the
         # same pose stack
         if n_poses is None:
@@ -95,9 +95,9 @@ class ConstraintSet:
                 n_poses = sum(cs.n_poses for cs in constraint_sets if cs is not None)
             else:
                 n_poses = next(cs for cs in constraint_sets if cs is not None).n_poses
-        if ps_offset is None:
+        if pose_stack_offset is None:
             if from_multiple_pose_stacks:
-                ps_offset = _exclusive_cumsum1d(
+                pose_stack_offset = _exclusive_cumsum1d(
                     torch.tensor(
                         [cs.n_poses if cs is not None else 0 for cs in constraint_sets],
                         dtype=torch.int64,
@@ -105,7 +105,7 @@ class ConstraintSet:
                     )
                 )
             else:
-                ps_offset = torch.zeros(
+                pose_stack_offset = torch.zeros(
                     (len(constraint_sets),), dtype=torch.int64, device=device
                 )
         cs_offset = _exclusive_cumsum1d(
@@ -173,7 +173,7 @@ class ConstraintSet:
                 constraint_atoms_shifted = cs.constraint_atoms.detach().clone()
                 constraint_atoms_pose = constraint_atoms_shifted[:, :, 0]
                 is_real_pose = constraint_atoms_pose[:, :] != -1
-                constraint_atoms_pose[is_real_pose] += ps_offset[i]
+                constraint_atoms_pose[is_real_pose] += pose_stack_offset[i]
                 constraint_atoms_shifted[:, :, 0] = constraint_atoms_pose
                 new_constraint_atoms[
                     cs_offset[i] : cs_offset[i] + n_cs_constraints, :, :
@@ -190,7 +190,7 @@ class ConstraintSet:
                 ] = cs.constraint_unique_blocks
                 new_constraint_unique_blocks[
                     cs_offset[i] : cs_offset[i] + n_cs_constraints, 0
-                ] += ps_offset[i]
+                ] += pose_stack_offset[i]
         return ConstraintSet(
             device=device,
             n_poses=n_poses,

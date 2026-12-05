@@ -559,7 +559,9 @@ class ScoreFunction:
             return
         if not self.score_type_covered_by_contained_term(score_type):
             self.retrieve_term_for_score_type(score_type)
-        if weight == 0 and self.term_for_st_has_no_other_non_zero_weights(score_type):
+        if weight == 0 and self.term_for_score_type_has_no_other_non_zero_weights(
+            score_type
+        ):
             self.remove_term_for_score_type(score_type)
         self._weights[score_type.value] = weight
         self._weights_tensor_out_of_date = True
@@ -598,7 +600,7 @@ class ScoreFunction:
             self._multi_body_terms_unordered.append(term)
             self._multi_body_terms_out_of_date = True
 
-    def term_for_st_has_no_other_non_zero_weights(self, score_type: ScoreType):
+    def term_for_score_type_has_no_other_non_zero_weights(self, score_type: ScoreType):
         term = self._term_for_st[score_type.value]
         for st2 in term.score_types():
             if st2 == score_type:

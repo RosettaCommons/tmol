@@ -166,7 +166,7 @@ class ConjugatedChiSampler(ChiSampler):
         return "ConjugatedChiSampler"
 
     @_validate_args
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType):
+    def defines_rotamers_for_residue_type(self, rt: RefinedResidueType):
         # a type-level necessary condition; which blocks are actually sampled is
         #    decided per pose, since being bonded to a sidechain is not a
         #    property of the residue type
@@ -183,7 +183,9 @@ class ConjugatedChiSampler(ChiSampler):
         return builds[bt_inds]
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, rt: RefinedResidueType
+    ) -> Tuple[str, ...]:
         return _sc_roots_for_chis(rt, [cs.chi_dihedral for cs in _heavy_chi(rt)])
 
     def group_conformers(

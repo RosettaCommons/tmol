@@ -204,15 +204,15 @@ class NaChiRotamerSampler(ChiSampler):
         setattr(packed_block_types, "_na_chi_sampler_key", key)
         return cache
 
-    def defines_rotamers_for_rt(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return self.annotate_residue_type(residue_type)["base"] >= 0
 
     def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return self.annotate_packed_block_types(pbt)["builds_bt"][bt_inds]
+        return self.annotate_packed_block_types(pbt)["builds_bt"][block_type_inds]
 
-    def first_sc_atoms_for_rt(
+    def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> Tuple[str, ...]:
         return _sc_roots_for_chis(

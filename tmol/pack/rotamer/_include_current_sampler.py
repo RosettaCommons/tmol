@@ -25,15 +25,15 @@ class IncludeCurrentSampler(ConformerSampler):
     def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
         pass
 
-    def defines_rotamers_for_rt(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return True
 
     def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return torch.ones_like(bt_inds, dtype=torch.bool)
+        return torch.ones_like(block_type_inds, dtype=torch.bool)
 
-    def first_sc_atoms_for_rt(
+    def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> Tuple[str, ...]:
         return (residue_type.default_jump_connection_atom,)

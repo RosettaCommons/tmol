@@ -76,7 +76,7 @@ class ConformerSampler:
         pass
 
     @_validate_args
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType) -> bool:
+    def defines_rotamers_for_residue_type(self, rt: RefinedResidueType) -> bool:
         """Return whether this sampler supports a residue type."""
         raise NotImplementedError()
 
@@ -86,7 +86,9 @@ class ConformerSampler:
         raise NotImplementedError()
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, rt: RefinedResidueType
+    ) -> tuple[str, ...]:
         """Return side-chain roots used to transfer main-chain geometry."""
         raise NotImplementedError()
 

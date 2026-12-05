@@ -33,15 +33,15 @@ class FixedAAChiSampler(ChiSampler):
     def sampler_name(cls):
         return "FixedAAChiSampler"
 
-    def defines_rotamers_for_rt(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
         return _is_fixed_aa(residue_type)
 
     def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return pbt.fixed_aa_chi_sampler_builds_bt[bt_inds]
+        return pbt.fixed_aa_chi_sampler_builds_bt[block_type_inds]
 
-    def first_sc_atoms_for_rt(
+    def first_sc_atoms_for_residue_type(
         self, residue_type: RefinedResidueType
     ) -> Tuple[str, ...]:
         """CA's sidechain branches: the substituents that carry further atoms.
