@@ -263,6 +263,31 @@ def _normalize_radical_oxygens(mol: Chem.Mol) -> Chem.Mol:
     return _sanitized(rw, mol, "Radical-oxygen normalization failed to sanitize mol")
 
 
+def _misplaced_hydrogens(atom: Chem.Atom, valence: int) -> list[int]:
+    """Hydrogens to drop from a neutral atom whose valence its element cannot take.
+
+    The fewest whose removal reaches an allowed valence; none if no count does.
+    """
+    allowed = [
+        v for v in Chem.GetPeriodicTable().GetValenceList(atom.GetAtomicNum()) if v >= 0
+    ]
+    hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
+    if atom.GetFormalCharge() != 0 or not allowed or valence in allowed:
+        return []
+    k = next((k for k in range(1, len(hydrogens) + 1) if valence - k in allowed), None)
+    if k is None:
+        return []
+    logger.warning(
+        "atom %d (%s) has valence %d with its hydrogens; removing %d so "
+        "protonation is assigned afresh",
+        atom.GetIdx() + 1,
+        atom.GetSymbol(),
+        valence,
+        k,
+    )
+    return hydrogens[-k:]
+
+
 def _remove_misplaced_hydrogens(mol: Chem.Mol) -> Chem.Mol:
     """Drop hydrogens that leave a neutral atom at a valence its element cannot take.
 
@@ -270,35 +295,19 @@ def _remove_misplaced_hydrogens(mol: Chem.Mol) -> Chem.Mol:
     protonation state is assigned afresh later (PDBbind 3OPR draws its
     sulfinate's proton on S). Atoms with aromatic bonds are left alone.
     """
-    table = Chem.GetPeriodicTable()
     rw = Chem.RWMol(mol)
     drop = []
     for atom in rw.GetAtoms():
-        if atom.GetAtomicNum() == 1 or atom.GetFormalCharge() != 0:
-            continue
-        allowed = [v for v in table.GetValenceList(atom.GetAtomicNum()) if v >= 0]
         bonds = atom.GetBonds()
-        if not allowed or any(b.GetBondType() == Chem.BondType.AROMATIC for b in bonds):
+        if atom.GetAtomicNum() == 1 or any(
+            b.GetBondType() == Chem.BondType.AROMATIC for b in bonds
+        ):
             continue
         valence = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
-        hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
-        if valence in allowed or not hydrogens:
-            continue
-        k = next(
-            (k for k in range(1, len(hydrogens) + 1) if valence - k in allowed), None
-        )
-        if k is None:
-            continue
-        logger.warning(
-            "atom %d (%s) has valence %d with its hydrogens; removing %d so "
-            "protonation is assigned afresh",
-            atom.GetIdx() + 1,
-            atom.GetSymbol(),
-            valence,
-            k,
-        )
-        drop.extend(hydrogens[-k:])
-        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        misplaced = _misplaced_hydrogens(atom, valence)
+        if misplaced:
+            drop.extend(misplaced)
+            atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
     if not drop:
         return mol
     for index in sorted(drop, reverse=True):

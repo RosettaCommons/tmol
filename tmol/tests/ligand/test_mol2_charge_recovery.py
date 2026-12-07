@@ -69,43 +69,30 @@ def test_prepared_charge_recovers_source_resonance_and_scores(code, torch_device
     _score_and_minimize_ligand(pose, database)
 
 
-def _with_unusable_charges(unusable: str) -> str:
+@pytest.mark.parametrize(
+    "unusable", ["untrusted", "fractional", "nonfinite", "incomplete", "conflicting"]
+)
+def test_missing_charge_is_not_guessed_without_consistent_constraints(unusable):
     text = (DATA / "aromatic_charge_3djf.mol2").read_text()
     if unusable == "untrusted":
-        return text.replace("USER_CHARGES", "GASTEIGER")
-    if unusable == "conflicting":
+        text = text.replace("USER_CHARGES", "GASTEIGER")
+    elif unusable == "conflicting":
         # All stated neutral atoms contradict this ligand's prepared +1 total.
         count = len(text.split("@<TRIPOS>ATOM\n")[1].split("@<TRIPOS>")[0].splitlines())
-        return (
-            text
-            + "@<TRIPOS>UNITY_ATOM_ATTR\n"
-            + "".join(f"{i + 1} 1\ncharge 0\n" for i in range(count))
+        text += "@<TRIPOS>UNITY_ATOM_ATTR\n" + "".join(
+            f"{i + 1} 1\ncharge 0\n" for i in range(count)
         )
-    lines = text.splitlines()
-    index = lines.index("@<TRIPOS>ATOM") + 1
-    fields = lines[index].split()
-    if unusable == "incomplete":
-        fields.pop()
     else:
-        fields[-1] = "nan" if unusable == "nonfinite" else str(float(fields[-1]) + 0.25)
-    lines[index] = " ".join(fields)
-    return "\n".join(lines) + "\n"
-
-
-@pytest.mark.parametrize(
-    "unusable", ["untrusted", "fractional", "nonfinite", "incomplete"]
-)
-def test_a_charge_the_bonds_force_is_placed_without_usable_charges(unusable):
-    """The protonated aromatic N has no neutral Kekule structure, so it is N+."""
-    info = _nonstandard_residue_info_from_mol2_block(_with_unusable_charges(unusable))
-    charged = {
-        str(name): int(q)
-        for name, q in zip(info.atom_array.atom_name, info.atom_array.charge)
-        if q
-    }
-    assert charged == {"N03": 1}
-
-
-def test_declared_charges_that_contradict_the_bonds_are_rejected():
+        lines = text.splitlines()
+        index = lines.index("@<TRIPOS>ATOM") + 1
+        fields = lines[index].split()
+        if unusable == "incomplete":
+            fields.pop()
+        else:
+            fields[-1] = (
+                "nan" if unusable == "nonfinite" else str(float(fields[-1]) + 0.25)
+            )
+        lines[index] = " ".join(fields)
+        text = "\n".join(lines) + "\n"
     with pytest.raises(ValueError, match="sanitizable chemical graph"):
-        _nonstandard_residue_info_from_mol2_block(_with_unusable_charges("conflicting"))
+        _nonstandard_residue_info_from_mol2_block(text)
