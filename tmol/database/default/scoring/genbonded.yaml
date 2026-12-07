@@ -1027,7 +1027,7 @@ torsions:
     offset: -0.000
   - atoms: [CS, OG3, CR, CR]
     bond: "~"
-    K: [0.000, -2.198, 0.000, 0.000]
+    K: [0.000, -0.750, 0.000, 0.000]
     offset: -0.000
   - atoms: [HO, Ohx, CR, C*]
     bond: "~"
