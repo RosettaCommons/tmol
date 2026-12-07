@@ -15,6 +15,7 @@ from tmol.database import ParameterDatabase
 from tmol.dock._batched_lbfgs import BatchedLBFGS
 from tmol.dock._metal_context import (
     ligand_donor_patches,
+    ligand_metal_atom_types,
     ligand_variant_atom_maps,
     reachable_metal_blocks,
     released_ligand,
@@ -325,13 +326,13 @@ class ScoringBackend(ABC):
         """Minimize and return coordinates plus the final freed-DOF gene."""
 
 
-class ContinuousBackend(ScoringBackend):
+class ExactBackend(ScoringBackend):
     """Full continuous beta2016 scoring and kinematic minimization.
 
     The search runs on the whole complex, so every receptor interaction is
     scored exactly; it is slower per evaluation than :class:`GridBackend` and
-    needs no grid. Build it with :meth:`from_pose_stack`, as for the grid
-    backend; the two dock through the same calls and options.
+    needs no grid. Build it with :meth:`from_pose_stack` to dock against a
+    fixed receptor with ``run_docking``.
 
     ``param_db`` should be the ligand-extended parameter database returned by
     ligand preparation; omitted, tmol's default database is used. The backend
@@ -393,7 +394,7 @@ class ContinuousBackend(ScoringBackend):
         bbox_padding: float = 4.0,
         kin_dtype: Optional[torch.dtype] = None,
         value_only_line_search: bool = False,
-    ) -> "ContinuousBackend":
+    ) -> "ExactBackend":
         """Build the backend for one ligand of a complex.
 
         Takes the same arguments as :meth:`GridBackend.from_pose_stack` where
@@ -421,7 +422,7 @@ class ContinuousBackend(ScoringBackend):
 
     def search_view(
         self, pose_stack: PoseStack
-    ) -> tuple[PoseStack, "ContinuousBackend", tuple[int, ...]]:
+    ) -> tuple[PoseStack, "ExactBackend", tuple[int, ...]]:
         """The whole complex, on the block types every bound form needs."""
         return (
             _on_complete_block_types(self, pose_stack),
@@ -1084,8 +1085,8 @@ class GridBackend(ScoringBackend):
     LK-ball grid families when ``lk_ball_grid`` is true. One receptor hbond
     structure, ligand-intra topology, and ligand-water topology are shared by
     every ligand pose; ``lk_ball_grid=False`` retains the exact live LK-ball
-    implementation. Ligand-intra search weights match Rosetta GridScorer's
-    softened ``oneb_wtd_`` objective.
+    implementation. Ligand-intra scoring uses beta2016 weights with the
+    search's repulsive-weight ramp.
 
     Minimization is a batched L-BFGS whose line search evaluates ``n_trials``
     step sizes of every pose at once; with ``cuda_graph`` each iteration is one
@@ -1212,8 +1213,9 @@ class GridBackend(ScoringBackend):
 
         The grids depend on the receptor, the box and the probe atom types, not
         on the ligand: build them once for the union of the ligands' atom types
-        and pass them to every :meth:`from_pose_stack` of a screen
-        (``atom_types`` defaults to the ligand's own types).
+        and pass them to every :meth:`from_pose_stack` of a screen.
+        When ``atom_types`` is omitted, the palette includes the ligand's
+        atom types and those of its possible metal-bound forms.
         """
         block = resolve_ligand_block(pose_stack, ligand)
         flexible = validated_sidechain_blocks(
@@ -1224,6 +1226,7 @@ class GridBackend(ScoringBackend):
             atom_types = [
                 atom.atom_type for atom in block_type.atoms[: block_type.n_atoms]
             ]
+            atom_types += list(ligand_metal_atom_types(block_type, param_db.chemical))
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         return build_grid(
@@ -1261,9 +1264,7 @@ class GridBackend(ScoringBackend):
         bbox_padding: float = 4.0,
         kin_dtype: Optional[torch.dtype] = None,
         lk_ball_grid: bool = True,
-        include_ligand_intra: bool = True,
         cuda_graph: bool = True,
-        ligand_intra_weight_profile: str = "search",
         score_function: Optional[ScoreFunction] = None,
         extra_atom_types: Sequence[str] = (),
         metal_context: bool = True,
@@ -1287,7 +1288,7 @@ class GridBackend(ScoringBackend):
 
         ``lk_ball_grid=True`` selects Rosetta's weighted gridded approximation;
         ``False`` retains the exact live LK-ball path. Ligand-intra scoring is
-        enabled by default with Rosetta's softened search profile.
+        included with beta2016 weights and the repulsive-weight ramp.
         ``cuda_graph`` captures each optimizer iteration as one CUDA graph
         (ignored on CPU).
         """
@@ -1371,6 +1372,11 @@ class GridBackend(ScoringBackend):
             ]
         ]
         ligand_atom_types = tuple(atom_types[i] for i in query.tolist())
+        metal_atom_types = (
+            ligand_metal_atom_types(block_type, param_db.chemical)
+            if metal_blocks
+            else ()
+        )
 
         if grids is None:
             grids = cls.pocket_grids(
@@ -1379,7 +1385,11 @@ class GridBackend(ScoringBackend):
                 param_db,
                 # A search that can deprotonate the ligand retypes a donor, and
                 # a grid without that type cannot score the bound form.
-                atom_types=tuple(ligand_atom_types) + tuple(extra_atom_types),
+                atom_types=(
+                    tuple(ligand_atom_types)
+                    + tuple(metal_atom_types)
+                    + tuple(extra_atom_types)
+                ),
                 flexible_residues=sidechain_blocks,
                 extra_excluded_blocks=metal_blocks,
                 device=grid_device,
@@ -1391,7 +1401,9 @@ class GridBackend(ScoringBackend):
         else:
             # Reused grids may have been built with a different palette.
             _setup_scoring_parameters(reference_pose_stack, param_db)
-        missing = set(ligand_atom_types) - set(grids.atom_type_names)
+        missing = (set(ligand_atom_types) | set(metal_atom_types)) - set(
+            grids.atom_type_names
+        )
         if missing:
             raise ValueError(f"grids lack the ligand atom types {sorted(missing)}")
         ligand_charges = torch.cat(
@@ -1416,17 +1428,12 @@ class GridBackend(ScoringBackend):
             extra_blocks=metal_blocks,
             ligand_atom_maps=ligand_atom_maps,
         )
-        live_ligand_intra = (
-            build_live_ligand_intra_data(
-                reference_pose_stack,
-                ligand_block,
-                param_db,
-                weight_profile=ligand_intra_weight_profile,
-                sidechain_blocks=sidechain_blocks,
-                extra_blocks=metal_blocks,
-            )
-            if include_ligand_intra
-            else None
+        live_ligand_intra = build_live_ligand_intra_data(
+            reference_pose_stack,
+            ligand_block,
+            param_db,
+            sidechain_blocks=sidechain_blocks,
+            extra_blocks=metal_blocks,
         )
         live_lk_ball = build_live_lk_ball_data(
             reference_pose_stack,
@@ -1893,9 +1900,7 @@ class GridBackend(ScoringBackend):
         """Return one grid GA objective energy per pose.
 
         This is the grid ligand-receptor terms (grid LJ/LK/elec + live hbond +
-        live LK-ball) plus, by default, the live ligand-intramolecular energy --
-        NOT a pure interface energy. Disable the intra contribution by building
-        the backend with ``include_ligand_intra=False``.
+        live LK-ball) plus the live ligand-intramolecular energy.
         """
 
         pose_indices = torch.arange(
@@ -1919,6 +1924,53 @@ class GridBackend(ScoringBackend):
                 f"expected {expected_shape}"
             )
         return energies
+
+    def block_pair_energies(self, pose_stack: PoseStack) -> torch.Tensor:
+        """Movable-movable energies per block pair, ``[pose, block, block]``.
+
+        Upper triangle, in compact movable block order, so the entry at
+        ``[.., g, h]`` for two ``sidechain_blocks`` is their pair energy and
+        ``[.., 0, g]`` is that sidechain against the ligand. The receptor
+        terms of :meth:`score` are absent: those are one-body in a rotamer
+        choice and never couple two sidechains.
+        """
+        pose_indices = torch.arange(
+            pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
+        )
+        if self.ligand_variants:
+            atom_indices, _ = self._packed_from_union(pose_stack)
+        else:
+            atom_indices = self._movable_atom_indices(pose_stack, self.ligand_block)
+        coords = pose_stack.coords[pose_indices[:, None], atom_indices]
+        scorer = self._scorer(coords.device, coords.dtype)
+        return scorer.block_pair_energies(coords)
+
+    @contextmanager
+    def receptor_terms_only(self):
+        """Score movable atoms against the fixed receptor and nothing else.
+
+        Leaves out the movable-movable term, which :meth:`block_pair_energies`
+        resolves per block pair; scoring it both ways would be the whole cost.
+        """
+        saved = [
+            (scorer, scorer.live_ligand_intra) for scorer in self._scorers.values()
+        ]
+        existing = set(self._scorers)
+        for scorer, _ in saved:
+            scorer.live_ligand_intra = None
+        # Also on the backend, so a scorer built inside the block omits it too.
+        backend_data = self.live_ligand_intra
+        self.live_ligand_intra = None
+        try:
+            yield
+        finally:
+            self.live_ligand_intra = backend_data
+            for scorer, data in saved:
+                scorer.live_ligand_intra = data
+            # One built inside the block holds no intra data and no intra
+            # topology; drop it rather than cache that state.
+            for key in [k for k in self._scorers if k not in existing]:
+                del self._scorers[key]
 
     def minimize(
         self,

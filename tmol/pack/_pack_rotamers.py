@@ -97,7 +97,7 @@ def pack_rotamers(
         combined_pose_stack = PoseStackBuilder.from_poses(
             packed_chunks, pose_stack.device
         )
-        return combined_pose_stack
+        return _in_caller_dtype(combined_pose_stack, pose_stack)
 
     if verbose:
         _synchronize_device(pose_stack.device)
@@ -174,7 +174,18 @@ def pack_rotamers(
             + f" run SA: {end_time5 - end_time4: .2f} pose ctor: {end_time6 - end_time5: .2f}"
         )
 
-    return new_pose_stack
+    return _in_caller_dtype(new_pose_stack, pose_stack)
+
+
+def _in_caller_dtype(packed: PoseStack, original: PoseStack) -> PoseStack:
+    """Rotamer building is float32 only; give the caller back its precision.
+
+    A packed pose is combined with poses that were never packed, and an
+    indexed assignment between the two rejects a dtype mismatch.
+    """
+    if packed.coords.dtype == original.coords.dtype:
+        return packed
+    return attr.evolve(packed, coords=packed.coords.to(original.coords.dtype))
 
 
 _SMALL_PACKING_POSE_CHUNK = 25

@@ -7,7 +7,7 @@ import pytest
 import torch
 
 import tmol.dock.ga as ga_module
-from tmol.dock import ContinuousBackend, GASchedule
+from tmol.dock import ExactBackend, GASchedule
 from tmol.dock.conformer_seed import generate_conformer_library
 from tmol.dock.ga import run_docking
 from tmol.tests.data import data_path
@@ -86,7 +86,7 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
     )
     result = run_docking(
         reference,
-        ContinuousBackend(ligand_block, param_db, kin_dtype=torch.float64),
+        ExactBackend(ligand_block, param_db, kin_dtype=torch.float64),
         schedule=schedule,
         seed=79,
         initialization="conformer",
@@ -96,7 +96,7 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
 
     independent = run_docking(
         reference,
-        ContinuousBackend(ligand_block, param_db, kin_dtype=torch.float64),
+        ExactBackend(ligand_block, param_db, kin_dtype=torch.float64),
         schedule=schedule,
         seed=79,
         initialization="conformer",

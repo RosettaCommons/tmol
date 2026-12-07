@@ -18,6 +18,13 @@ from tmol.dock.ligand_dofs import (
     _sidechain_logical_torsions_from_coords,
     _wrap_angle,
 )
+from tmol.database import ParameterDatabase
+from tmol.pack import (
+    FixedAAChiSampler,
+    IncludeCurrentSampler,
+    NaChiRotamerSampler,
+    create_dunbrack_sampler_from_database,
+)
 from tmol.pack._packer_task import PackerPalette, PackerTask, SetPackerTask
 from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.pose._pose_stack import PoseStack
@@ -117,12 +124,30 @@ class RotamerGeneLibrary:
 def _rotamer_chis(
     pose_stack: PoseStack,
     docking_dofs: LigandDockingDOFs,
+    param_db: ParameterDatabase | None = None,
 ) -> tuple[list[torch.Tensor], list[int]]:
     """Measure every built rotamer's docking chis, per flexible residue."""
 
     palette = PackerPalette()
     task = PackerTask(pose_stack, palette)
     task.restrict_to_repacking()
+    # The palette's default sampler only rebuilds each residue's input
+    # conformation, so the library needs the same samplers FastRelax packs
+    # with or every residue offers one rotamer and no search can move it.
+    if param_db is None:
+        param_db = ParameterDatabase.get_default()
+    samplers = [
+        create_dunbrack_sampler_from_database(param_db, pose_stack.device),
+        FixedAAChiSampler(),
+        IncludeCurrentSampler(),
+    ]
+    if any(
+        bt.properties.polymer.backbone_type in ("dna", "rna")
+        for bt in pose_stack.packed_block_types.active_block_types
+    ):
+        samplers.append(NaChiRotamerSampler.from_database(param_db, pose_stack.device))
+    for sampler in samplers:
+        task.add_conformer_sampler(sampler)
     mask = torch.zeros(
         (pose_stack.n_poses, pose_stack.max_n_blocks),
         dtype=torch.bool,
@@ -175,6 +200,7 @@ def build_rotamer_gene_library(
     pose_stack: PoseStack,
     docking_dofs: LigandDockingDOFs,
     base_genes: torch.Tensor,
+    param_db: ParameterDatabase | None = None,
 ) -> RotamerGeneLibrary | None:
     """Build the rotamer gene table for one reference pose.
 
@@ -187,7 +213,7 @@ def build_rotamer_gene_library(
     if not mappings or pose_stack.n_poses != 1:
         return None
 
-    chis, counts = _rotamer_chis(pose_stack, docking_dofs)
+    chis, counts = _rotamer_chis(pose_stack, docking_dofs, param_db)
     if not counts or min(counts.values()) == 0:
         return None
 

@@ -331,11 +331,11 @@ def test_a_lone_metal_takes_its_declared_or_default_geometry(
     assert int(variants[0, 0]) == _metal_geometry_variant_index(expected)
 
 
-def _assignment_with_donors(donor_atoms):
+def _assignment_with_donors(donor_atoms, element="Zn", oxidation_state=2):
     return MetalSiteAssignment(
         metal=0,
-        element="Zn",
-        oxidation_state=2,
+        element=element,
+        oxidation_state=oxidation_state,
         geometry="tetrahedral",
         how_chosen="declared",
         donors=tuple(range(len(donor_atoms))),
@@ -422,6 +422,45 @@ def test_protonation_variant_follows_coordination_and_hydrogens(
     )
     assert int(got[0, 1]) == _special_case_variant_index(expected)
     assert torch.equal(variants, given), "the input variants are not modified"
+
+
+@pytest.mark.parametrize(
+    "metal, element, oxidation_state, res, coordinating, expected_base",
+    [
+        # neither strips a hydrogen: TYR and CYS keep theirs and cannot donate
+        ("NA", "Na", 1, "TYR", "OH", "TYR"),
+        ("NA", "Na", 1, "CYS", "SG", "CYS"),
+        ("MG", "Mg", 2, "CYS", "SG", "CYS"),
+        # a tautomer moves a hydrogen without removing one
+        ("MG", "Mg", 2, "HIS", "NE2", "HIS_D"),
+        ("NA", "Na", 1, "SER", "OG", "SER"),
+    ],
+)
+def test_a_metal_that_does_not_deprotonate_keeps_the_donor_hydrogen(
+    default_database: tmol.database.ParameterDatabase,
+    metal,
+    element,
+    oxidation_state,
+    res,
+    coordinating,
+    expected_base,
+):
+    co = canonical_ordering(default_database)
+    index_of = {c: i for i, c in enumerate(co.restype_io_equiv_classes)}
+    res_types = torch.tensor([[index_of[metal], index_of[res]]], dtype=torch.int32)
+    expected = next(
+        r for r in default_database.chemical.residues if r.name == expected_base
+    )
+    j = co.restypes_atom_index_mapping[res][coordinating]
+    got = _select_protonation_variants(
+        co,
+        default_database.chemical,
+        res_types,
+        torch.zeros_like(res_types),
+        _present(co, default_database, [(metal, ()), (res, ())]),
+        [((0, 0), _assignment_with_donors([(1, j)], element, oxidation_state))],
+    )
+    assert int(got[0, 1]) == _special_case_variant_index(expected)
 
 
 def test_deprotonated_forms_are_never_the_default_variant(

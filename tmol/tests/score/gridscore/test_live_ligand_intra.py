@@ -50,7 +50,6 @@ def test_flexible_context_intra_cuda_graph_replays_values_and_gradients():
         reference,
         ligand_block,
         param_db,
-        weight_profile="search",
         sidechain_blocks=_flexible_sidechains(reference, ligand_block),
     ).to("cuda", torch.float32)
     assert data.context_block_indices
@@ -115,9 +114,7 @@ def _full_complex_ligand_intra_oracle(
 def test_full_live_ligand_intra_matches_exact_oracle_native_and_perturbed(target):
     pose_stack, param_db = _load_target_pose(target)
     ligand_block = _ligand_block(pose_stack)
-    data = build_live_ligand_intra_data(
-        pose_stack, ligand_block, param_db, weight_profile="full"
-    )
+    data = build_live_ligand_intra_data(pose_stack, ligand_block, param_db)
     ligand_coords = _perturbed_ligand_coords(pose_stack, ligand_block)
     # All five committed ligand parameter files contain bonds explicitly marked
     # as ring bonds, independently pinning the cart-bonded inclusion decision.
@@ -172,7 +169,6 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
         reference,
         ligand_block,
         param_db,
-        weight_profile="search",
         sidechain_blocks=_flexible_sidechains(reference, ligand_block),
     ).to("cpu", torch.float64)
     pose = data.ligand_pose_stack

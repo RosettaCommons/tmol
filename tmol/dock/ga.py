@@ -27,6 +27,7 @@ import torch
 
 from tmol.dock.conformer_seed import generate_conformer_library
 from tmol.dock.rotamers import RotamerGeneLibrary, build_rotamer_gene_library
+from tmol.dock.rotamer_packing import pack_candidates
 from tmol.dock._diversity import ligand_heavy_atom_rms, select_diverse_low_energy
 from tmol.dock.ligand_aligner import LigandAligner
 from tmol.dock.ligand_dofs import (
@@ -37,12 +38,13 @@ from tmol.dock.ligand_dofs import (
     _sidechain_coordinate_indices,
     _sidechain_coordinate_metadata,
     _sidechain_end_local_atoms,
-    _sidechain_logical_torsions_from_coords,
+    _docking_torsions_from_coords,
     _wrap_angle,
     build_ligand_docking_dofs,
     LigandVariantDOFs,
 )
 from tmol.dock.scoring_backend import (
+    ExactBackend,
     GridBackend,
     MinimizationResult,
     ScoringBackend,
@@ -84,9 +86,15 @@ class DockingPerturbation:
     torsion_radians: float = math.radians(10.0)
 
 
+#: Outer cooling passes per packing temperature stage, at scale 1.
+PACK_OUTER = 10
+#: Inner moves per outer pass, as a multiple of the rotamer total, at scale 1.
+PACK_INNER_MULT = 0.5
+
+
 @dataclass(frozen=True)
 class GASchedule:
-    """Single-stage VSX schedule for the continuous backend."""
+    """Schedule for the docking genetic algorithm."""
 
     generations: int = 10
     npool: int = 800
@@ -102,20 +110,20 @@ class GASchedule:
     metal_weight: float = 1.0
     maxiter: int = 50
     initial_perturbation: DockingPerturbation = DockingPerturbation()
-    #: How flexible sidechains are searched. ``jitter`` perturbs their chis
-    #: with the ligand's operator; ``rotamer`` mutates them to whole Dunbrack
-    #: rotamers; ``packer`` leaves them to an annealed rotamer search before
-    #: each minimization, as Rosetta does; ``minimize`` never samples them
-    #: genetically, so they adapt only through the continuous minimizer and
-    #: the final refinement's repack.
-    sidechain_sampling: Literal["jitter", "rotamer", "packer", "minimize"] = "rotamer"
-    #: Annealing passes per ramp step, for ``packer``.
-    pack_steps: int = 50
-    #: Contact distance biasing which residue a packing pass proposes; None
-    #: draws residues uniformly.
-    pack_contact_cutoff: float | None = None
+    #: Scale on the outer cooling passes per packing temperature stage.
+    pack_outer_scale: float = 1.0
+    #: Scale on the inner moves per outer pass.
+    pack_inner_scale: float = 1.0
     #: Repulsive-weight ramp; each entry packs at that weight, then minimizes.
     ramp: tuple[float, ...] = (0.1, 1.0)
+
+    @property
+    def pack_outer(self) -> int:
+        return max(1, round(PACK_OUTER * self.pack_outer_scale))
+
+    @property
+    def pack_inner_mult(self) -> float:
+        return PACK_INNER_MULT * self.pack_inner_scale
 
 
 @dataclass(frozen=True)
@@ -289,40 +297,49 @@ class LigandGeneLayout:
         return self.index.genes_from_raw_dofs(raw_dofs, previous)
 
     def genes_from_pose_stack(self, pose_stack: PoseStack) -> torch.Tensor:
-        """Extract the starting template gene from its freed raw DOFs.
+        """Recover the gene that reproduces ``pose_stack``.
 
-        This inverse-kinematics path exists only to seed the initial pool. The
-        generation loop receives minimized genes directly from the optimizer.
+        The gene's rotational and torsional columns address redundant raw DOFs:
+        a jump's RBdel against its RB, a torsion's parent phi_c against its
+        child's phi_p. Inverse kinematics canonicalizes each redundant pair onto
+        the half the gene does not use, so both are recovered here instead --
+        the jump as the rotation carrying the template's RB onto the pose's, the
+        torsions as measured dihedrals.
         """
 
         if pose_stack.n_poses != self.template.n_poses:
             raise ValueError("pose stack size does not match the gene layout")
         raw_dofs = _inverse_dofs(pose_stack, self.kin_module)
         genes = self.genes_from_raw_dofs(raw_dofs)
-        n_sidechain_torsions = len(self.docking_dofs.sidechain_torsions)
-        if n_sidechain_torsions:
-            # Recover each sidechain gene from its pose-local named chi delta.
-            # Starting from the base raw-DOF gene preserves the native path's
-            # bit identity while avoiding the cross-pose corruption observed
-            # in batched inverse-kinematics sidechain columns.
-            base_genes = self.genes_from_raw_dofs(self.base_raw_dofs)[
-                :, -n_sidechain_torsions:
-            ]
-            base_chis = _sidechain_logical_torsions_from_coords(
+
+        n_torsions = genes.shape[1] - 6
+        if n_torsions:
+            base_genes = self.genes_from_raw_dofs(self.base_raw_dofs)[:, 6:]
+            base_angles = _docking_torsions_from_coords(
                 self.template, self.docking_dofs
             )
-            chis = _sidechain_logical_torsions_from_coords(
-                pose_stack, self.docking_dofs
-            )
-            sidechain_genes = base_genes + _wrap_angle(chis - base_chis)
-            in_canonical_range = (sidechain_genes > -math.pi) & (
-                sidechain_genes <= math.pi
-            )
-            genes[:, -n_sidechain_torsions:] = torch.where(
+            angles = _docking_torsions_from_coords(pose_stack, self.docking_dofs)
+            torsion_genes = base_genes + _wrap_angle(angles - base_angles)
+            in_canonical_range = (torsion_genes > -math.pi) & (torsion_genes <= math.pi)
+            genes[:, 6:] = torch.where(
                 in_canonical_range,
-                sidechain_genes,
-                _wrap_angle(sidechain_genes),
+                torsion_genes,
+                _wrap_angle(torsion_genes),
             )
+
+        # The jump's frame is built from ligand atoms the torsions move, so the
+        # rotation gene is measured against a pose holding this pose's torsions
+        # and no rotational delta, not against the template.
+        jump_nodes = self.index.jump_nodes
+        reference_genes = genes.clone()
+        reference_genes[:, 3:6] = 0.0
+        reference_dofs = _inverse_dofs(
+            self.pose_stack_from_genes(reference_genes), self.kin_module
+        )
+        genes[:, 3:6] = _rotation_matrix_to_zyx(
+            _zyx_rotation_matrix(reference_dofs[jump_nodes, 6:9]).transpose(-1, -2)
+            @ _zyx_rotation_matrix(raw_dofs[jump_nodes, 6:9])
+        )
         return genes
 
     def raw_dofs_from_genes(self, genes: torch.Tensor) -> torch.Tensor:
@@ -422,29 +439,92 @@ def _has_ring_closed_chi(block_type) -> bool:
     return False
 
 
+#: Smallest ligand semi-axis, so a planar ligand keeps a pocket above its face
+_ELLIPSOID_SEMI_AXIS_FLOOR = 2.0
+
+
+def _ligand_ellipsoid(
+    heavy: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per-pose center, principal axes (rows) and semi-axes of a ligand.
+
+    A point set the SVD cannot factor, fewer than three atoms among them, falls
+    back to a sphere on the global axes.
+    """
+    center = heavy.mean(dim=1)
+    centered = heavy - center[:, None, :]
+    axes = torch.eye(3, dtype=heavy.dtype, device=heavy.device).expand(
+        heavy.shape[0], 3, 3
+    )
+    if heavy.shape[1] >= 3 and bool(torch.isfinite(centered).all()):
+        try:
+            principal = torch.linalg.svd(centered.double(), full_matrices=False)[2]
+        except Exception:  # a degenerate ligand is a sphere, not a failure
+            principal = None
+        if principal is not None and bool(torch.isfinite(principal).all()):
+            axes = principal.to(heavy.dtype)
+    semi = (centered @ axes.transpose(-1, -2)).abs().amax(dim=1)
+    return center, axes, semi.clamp(min=_ELLIPSOID_SEMI_AXIS_FLOOR)
+
+
+def _ellipsoid_coords(
+    points: torch.Tensor,
+    center: torch.Tensor,
+    axes: torch.Tensor,
+    semi: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Radial coordinate (1 on the surface) and outward distance to the surface.
+
+    The distance is measured along the ray from the center, which is exact for
+    a sphere and an overestimate elsewhere.
+    """
+    offsets = (points - center[:, None, :]) @ axes.transpose(-1, -2)
+    rho = torch.linalg.vector_norm(offsets / semi[:, None, :], dim=-1)
+    radius = torch.linalg.vector_norm(points - center[:, None, :], dim=-1)
+    outside = rho > 1
+    distance = torch.where(
+        outside,
+        radius * (1 - 1 / rho.clamp(min=1e-9)),
+        torch.zeros_like(rho),
+    )
+    return rho, distance
+
+
 def select_pocket_residues(
     pose_stack: PoseStack,
     ligand,
-    cutoff: float = 4.0,
+    cutoff: float = 5.0,
 ) -> torch.Tensor:
-    """Return sorted polymer residues (block indices) contacting ligand heavy atoms.
+    """Return sorted polymer residues (block indices) whose sidechain faces the ligand.
 
-    A block is selected when any of its heavy atoms is within ``cutoff`` of a
-    ligand heavy atom in any pose. Non-polymer blocks, including cofactors and
-    solvent, are excluded. Polymer residues carrying a non-polymer covalent
-    connection (e.g. a disulfide-bonded cysteine) are also excluded, because
-    flexible-sidechain kinematics cannot preserve that bond; passing such a
-    residue explicitly is rejected downstream by ``validated_sidechain_blocks``.
-    Chi-less residues (e.g. ALA, GLY) are excluded as well: they have nothing to
-    move, and so are residues whose sidechain closes a ring onto the backbone
-    (e.g. PRO), whose chis no controller can rotate independently. The returned
-    set is directly usable as flexible ``sidechain_blocks``.
+    The ligand's heavy atoms define an ellipsoid: its centroid, the principal
+    axes of their covariance, and semi-axes reaching the furthest atom along
+    each. A block is selected when, in any pose, its chi1 axis points inward
+    (the CB end sits at a smaller ellipsoid radius than the CA end) and its CB
+    lies within ``cutoff`` of the ellipsoid surface. Using the ellipsoid rather
+    than the ligand's own atoms keeps the set independent of the crystal frame;
+    using chi1's axis rather than every heavy atom keeps out residues whose
+    backbone passes the site while their sidechain points away.
+
+    Non-polymer blocks, including cofactors and solvent, are excluded. Polymer
+    residues carrying a non-polymer covalent connection (e.g. a disulfide-bonded
+    cysteine) are also excluded, because flexible-sidechain kinematics cannot
+    preserve that bond; passing such a residue explicitly is rejected downstream
+    by ``validated_sidechain_blocks``. Chi-less residues (e.g. ALA, GLY) are
+    excluded as well: they have nothing to move, and so are residues whose
+    sidechain closes a ring onto the backbone (e.g. PRO), whose chis no
+    controller can rotate independently. The returned set is directly usable as
+    flexible ``sidechain_blocks``.
     """
     ligand_block = resolve_ligand_block(pose_stack, ligand)
     cutoff = float(cutoff)
 
-    ligand_heavy = _block_heavy_coords(pose_stack, ligand_block)
-    selected = []
+    center, axes, semi = _ligand_ellipsoid(
+        _block_heavy_coords(pose_stack, ligand_block)
+    )
+
+    blocks: list[int] = []
+    chi1_axis: list[tuple[int, int]] = []
     for block in range(pose_stack.max_n_blocks):
         if block == ligand_block:
             continue
@@ -464,10 +544,29 @@ def select_pocket_residues(
             continue
         if _has_ring_closed_chi(block_type):
             continue
-        receptor_heavy = _block_heavy_coords(pose_stack, block)
-        if bool(torch.any(torch.cdist(receptor_heavy, ligand_heavy) <= cutoff)):
-            selected.append(block)
-    return torch.tensor(selected, dtype=torch.int64, device=pose_stack.device)
+        try:
+            chi1 = _local_torsion_atoms(block_type, int(block_type.sc_torsions[0]))
+        except ValueError:  # chi1 reaching another block has no local axis
+            continue
+        blocks.append(block)
+        chi1_axis.append((chi1[1], chi1[2]))
+
+    device = pose_stack.device
+    if not blocks:
+        return torch.zeros((0,), dtype=torch.int64, device=device)
+
+    block_indices = torch.tensor(blocks, dtype=torch.int64, device=device)
+    axis_atoms = torch.tensor(chi1_axis, dtype=torch.int64, device=device)
+    offsets = pose_stack.block_coord_offset64[:, block_indices]
+    poses = torch.arange(pose_stack.n_poses, dtype=torch.int64, device=device)[:, None]
+    base = pose_stack.coords[poses, offsets + axis_atoms[None, :, 0]]
+    tip = pose_stack.coords[poses, offsets + axis_atoms[None, :, 1]]
+
+    rho_base, _ = _ellipsoid_coords(base, center, axes, semi)
+    rho_tip, distance = _ellipsoid_coords(tip, center, axes, semi)
+    real = torch.isfinite(base).all(dim=-1) & torch.isfinite(tip).all(dim=-1)
+    facing = real & (rho_tip < rho_base) & (distance <= cutoff)
+    return block_indices[facing.any(dim=0)]
 
 
 @dataclass(frozen=True)
@@ -531,7 +630,7 @@ class SearchLayout:
     """Where a backend's search pose keeps what the reference complex moves.
 
     Backends search on different poses: the grid backend on a compact pose of
-    the ligand and the blocks it moves, the continuous one on the whole
+    the ligand and the blocks it moves, the exact backend on the whole
     complex. This is the one mapping between that pose and the reference, so
     the GA and finalization never assume either layout.
     """
@@ -1194,99 +1293,31 @@ def _rep_scale_of(backend: ScoringBackend, scale: float):
     return backend.rep_scale(scale)
 
 
-def _ligand_contact_weights(
-    pose_stack: PoseStack, layout: LigandGeneLayout, cutoff: float
-) -> torch.Tensor:
-    """Per-pose weight of each flexible residue, by heavy-atom ligand contact.
+#: Poses a table-building scoring call may hold, bounding its memory.
+_TABLE_POSE_BUDGET = 4096
 
-    A uniformly chosen residue is usually one the ligand never touches, so its
-    rotamer makes no difference and the packing pass is spent for nothing.
-    Weighting by contact puts the passes where the ligand actually is.
+
+def _table_layout(
+    search_pose: PoseStack,
+    ligand_block: int,
+    sidechain_blocks: tuple[int, ...],
+    npool: int,
+) -> "LigandGeneLayout | None":
+    """A layout several populations wide, for batched rotamer-table scoring.
+
+    The table builder evaluates one whole population per configuration; a
+    wider layout carries several configurations per scoring call.
     """
-
-    dofs = layout.docking_dofs
-    ligand = _block_heavy_coords(
-        pose_stack, dofs.ligand_block, layout.heavy_local_atoms
+    stride = _TABLE_POSE_BUDGET // max(npool, 1)
+    if stride < 2:
+        return None
+    wide = repeat_pose_stack(search_pose, stride * npool)
+    return LigandGeneLayout.from_pose_stack(
+        wide,
+        build_ligand_docking_dofs(
+            wide, ligand_block, sidechain_blocks=sidechain_blocks
+        ),
     )
-    counts = [
-        torch.count_nonzero(
-            torch.cdist(_block_heavy_coords(pose_stack, block), ligand) <= cutoff,
-            dim=(1, 2),
-        )
-        for block in dofs.sidechain_blocks
-    ]
-    weights = torch.stack(counts, dim=1).to(ligand.dtype)
-    # A residue out of contact in every candidate still needs some weight, or
-    # multinomial has nothing to draw from.
-    return weights + 1.0e-3
-
-
-def anneal_rotamers(
-    genes: torch.Tensor,
-    layout: LigandGeneLayout,
-    backend: ScoringBackend,
-    rotamers: "RotamerGeneLibrary",
-    *,
-    generator: torch.Generator,
-    steps: int,
-    hot: float = 10.0,
-    cold: float = 1.0,
-    contact_cutoff: float | None = None,
-) -> torch.Tensor:
-    """Re-choose flexible sidechain rotamers for a whole population.
-
-    This is Rosetta's ``packer_loop`` step: discrete whole-rotamer moves
-    accepted by Metropolis on a 10-to-1 temperature ramp, recovering the best
-    assignment seen. One pass proposes a move for every candidate at once and
-    costs one population scoring, so the search is batched rather than run
-    candidate by candidate.
-    """
-
-    if steps <= 0 or rotamers.n_groups == 0:
-        return genes
-    current = genes
-    current_energy = backend.score(layout.pose_stack_from_genes(current))
-    best, best_energy = current, current_energy
-    start_energy = current_energy
-    n_accepted = 0
-    contact_weights = (
-        None
-        if contact_cutoff is None
-        else _ligand_contact_weights(
-            layout.pose_stack_from_genes(current), layout, contact_cutoff
-        )
-    )
-    decay = (cold / hot) ** (1.0 / max(steps - 1, 1))
-    temperature = hot
-    for _ in range(steps):
-        group, rotamer_index = rotamers.random_moves(
-            genes.shape[0], generator=generator, weights=contact_weights
-        )
-        proposal = rotamers.substitute(current, group, rotamer_index)
-        energy = backend.score(layout.pose_stack_from_genes(proposal))
-        delta = torch.clamp((current_energy - energy) / temperature, -20.0, 20.0)
-        accept = torch.rand(
-            delta.shape, device=delta.device, generator=generator
-        ) < torch.exp(delta)
-        current = torch.where(accept[:, None], proposal, current)
-        current_energy = torch.where(accept, energy, current_energy)
-        improved = current_energy < best_energy
-        best = torch.where(improved[:, None], current, best)
-        best_energy = torch.where(improved, current_energy, best_energy)
-        temperature *= decay
-        if logger.isEnabledFor(logging.DEBUG):
-            n_accepted += int(torch.count_nonzero(accept))
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "rotamer anneal: %d residues, %d passes, accepted %.1f%%, "
-            "mean energy %.2f -> %.2f",
-            rotamers.n_groups,
-            steps,
-            100.0 * n_accepted / (steps * genes.shape[0]),
-            float(start_energy.mean()),
-            float(best_energy.mean()),
-        )
-    return best
 
 
 def optimize_generation(
@@ -1296,8 +1327,10 @@ def optimize_generation(
     *,
     maxiter: int,
     rotamers: "RotamerGeneLibrary | None" = None,
-    pack_steps: int = 0,
-    pack_contact_cutoff: float | None = None,
+    pack_outer: int = PACK_OUTER,
+    pack_inner_mult: float = PACK_INNER_MULT,
+    pack_table_layout: "LigandGeneLayout | None" = None,
+    pack_table_cache: dict | None = None,
     ramp: tuple[float, ...] = (1.0,),
     generator: torch.Generator | None = None,
 ) -> GAPool:
@@ -1310,21 +1343,31 @@ def optimize_generation(
     full one, as ``GridScorer::optimize`` does.
     """
 
-    packing = rotamers is not None and pack_steps > 0
-    if packing:
+    if rotamers is not None:
         if generator is None:
             raise ValueError("rotamer packing needs a random generator")
         for rep_scale in ramp:
             with _rep_scale_of(backend, rep_scale):
-                genes = anneal_rotamers(
+                # The library pair table depends only on the rotamers and the
+                # repulsive weight, so it is built once per ramp step.
+                cached = (
+                    None
+                    if pack_table_cache is None
+                    else pack_table_cache.get(float(rep_scale))
+                )
+                genes, built = pack_candidates(
                     genes,
                     layout,
                     backend,
                     rotamers,
                     generator=generator,
-                    steps=pack_steps,
-                    contact_cutoff=pack_contact_cutoff,
+                    outer=pack_outer,
+                    inner_mult=pack_inner_mult,
+                    table=cached,
+                    table_layout=pack_table_layout,
                 )
+                if pack_table_cache is not None:
+                    pack_table_cache[float(rep_scale)] = built
             if rep_scale != ramp[-1]:
                 genes = optimize_generation(
                     genes, layout, backend, maxiter=maxiter
@@ -1771,7 +1814,8 @@ def run_docking(
     ``pose_stack`` is the single-pose complex the backend was built from, with
     the ligand in any placement. The backend chooses the ligand and which
     receptor sidechains are flexible; a genetic algorithm (``schedule``) then
-    searches ligand pose, torsions and flexible chis.
+    searches ligand pose, torsions and flexible chis. Flexible sidechain search
+    requires a ``GridBackend``.
 
     ``initialization`` selects the starting population: ``"random"`` places the
     ligand randomly (inside ``pocket_bounds`` if given), ``"jitter"`` perturbs
@@ -1795,6 +1839,11 @@ def run_docking(
 
     if pose_stack.n_poses != 1:
         raise ValueError("pose_stack must contain one reference pose")
+    if isinstance(backend, ExactBackend) and backend.sidechain_blocks:
+        raise ValueError(
+            "Flexible sidechain docking requires GridBackend. "
+            "Use ExactBackend with a fixed receptor."
+        )
     _warn_if_search_device_is_slower(pose_stack, backend)
     if initialization == "aligner" and not isinstance(backend, GridBackend):
         # The aligner scores placements on the grid box itself, so it is the
@@ -1841,17 +1890,24 @@ def run_docking(
             layout.genes_from_pose_stack(layout.template)[
                 0, 6 + layout.n_ligand_torsions :
             ],
+            backend.param_db,
         )
         if compact_sidechains
         else None
     )
     groups = layout.torsion_groups
-    packing = schedule.sidechain_sampling == "packer"
+    table_layout = (
+        _table_layout(search_pose, ligand_block, compact_sidechains, schedule.npool)
+        if rotamers
+        else None
+    )
     generation_kwargs = dict(
         maxiter=schedule.maxiter,
-        rotamers=rotamers if packing else None,
-        pack_steps=schedule.pack_steps,
-        pack_contact_cutoff=schedule.pack_contact_cutoff,
+        rotamers=rotamers,
+        pack_outer=schedule.pack_outer,
+        pack_inner_mult=schedule.pack_inner_mult,
+        pack_table_layout=table_layout,
+        pack_table_cache={},
         ramp=schedule.ramp,
         generator=generator,
     )
@@ -1883,12 +1939,9 @@ def run_docking(
             generator=generator,
             groups=groups,
             n_ligand_groups=layout.n_ligand_torsions,
-            mutable_groups=(
-                layout.n_ligand_torsions
-                if schedule.sidechain_sampling in ("packer", "minimize")
-                else None
-            ),
-            rotamers=(rotamers if schedule.sidechain_sampling == "rotamer" else None),
+            # The packer samples sidechains, while crossover can inherit
+            # minimized sidechain conformations from either parent.
+            mutable_groups=layout.n_ligand_torsions,
             valid=layout.torsion_valid,
         )
         layout = _detected(child_genes, layout)

@@ -26,7 +26,12 @@ from .grid import (
     ixform_rep,
 )
 from .live_hbond import LiveHBondData, score_ligand_hbond_with_gradients
-from .live_ligand_intra import LiveLigandIntraData, score_ligand_intra_with_gradients
+from .live_ligand_intra import (
+    LiveLigandIntraData,
+    score_ligand_intra_with_gradients,
+    _pair_weights as _intra_pair_weights,
+    _scorer_for as _intra_scorer_for,
+)
 from .live_lk_ball import LiveLKBallData, score_ligand_lk_ball_with_gradients
 from .potentials.compiled import (
     grid_score_atoms,
@@ -563,6 +568,15 @@ class GridScorer:
         data = self.live_ligand_intra
         if self._intra_packing is None:
             return score_ligand_intra_with_gradients(data, coords)
+        packed, safe, present = self._packed_intra_coords(coords)
+        energies, gradients = score_ligand_intra_with_gradients(data, packed)
+        spread = gradients.gather(1, safe[..., None].expand(-1, -1, 3))
+        return energies, torch.where(
+            present[..., None], spread, gradients.new_zeros(())
+        )
+
+    def _packed_intra_coords(self, coords: torch.Tensor):
+        """Movable coordinates gathered into block-local intra slot order."""
         index, present = self._intra_packing
         n_poses = coords.shape[0]
         if n_poses % index.shape[0]:
@@ -580,11 +594,29 @@ class GridScorer:
             torch.where(present[..., None], coords, coords.new_zeros(())),
             accumulate=True,
         )
-        energies, gradients = score_ligand_intra_with_gradients(data, packed)
-        spread = gradients.gather(1, safe[..., None].expand(-1, -1, 3))
-        return energies, torch.where(
-            present[..., None], spread, gradients.new_zeros(())
-        )
+        return packed, safe, present
+
+    def block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor:
+        """Weighted movable block-pair energies, ``[pose, block, block]``.
+
+        Upper triangle, in compact movable block order, carrying the diagonal
+        at its own weight: a block's internal energy moves with its chis just
+        as its pair energies do. Summing the matrix, less the context-context
+        corner the scorer leaves incomplete, gives this scorer's intra term.
+        """
+        data = self.live_ligand_intra
+        if data is None:
+            raise ValueError("this scorer has no movable-movable term")
+        packed = coords
+        if self._intra_packing is not None:
+            packed = self._packed_intra_coords(coords)[0]
+        module = _intra_scorer_for(data, packed.shape[0])
+        with torch.no_grad():
+            unweighted = module(
+                packed.contiguous(), sum_terms=False, apply_weights=False
+            )
+        weights = _intra_pair_weights(data, packed.device, packed.dtype)
+        return (weights[:, None, None, None] * unweighted).sum(dim=0)
 
     def _live_terms(self, coords: torch.Tensor) -> list:
         """Weighted (energy, gradient) of each live term, in a fixed order."""

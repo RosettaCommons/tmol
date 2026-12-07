@@ -163,17 +163,17 @@ atom_types:
   - { name: Ca2p, element: Ca, is_metal: true, oxidation_state: 2 }
   - { name: Na1p, element: Na, is_metal: true, oxidation_state: 1 }
   - { name: K1p , element: K , is_metal: true, oxidation_state: 1 }
-  - { name: Mn2p, element: Mn, is_metal: true, oxidation_state: 2 }
-  - { name: Fe2p, element: Fe, is_metal: true, oxidation_state: 2 }
-  - { name: Fe3p, element: Fe, is_metal: true, oxidation_state: 3 }
-  - { name: Co2p, element: Co, is_metal: true, oxidation_state: 2 }
-  - { name: Co3p, element: Co, is_metal: true, oxidation_state: 3 }
-  - { name: Ni2p, element: Ni, is_metal: true, oxidation_state: 2 }
-  - { name: Cu1p, element: Cu, is_metal: true, oxidation_state: 1 }
-  - { name: Cu2p, element: Cu, is_metal: true, oxidation_state: 2 }
-  - { name: Zn2p, element: Zn, is_metal: true, oxidation_state: 2 }
-  - { name: Cd2p, element: Cd, is_metal: true, oxidation_state: 2 }
-  - { name: Hg2p, element: Hg, is_metal: true, oxidation_state: 2 }
+  - { name: Mn2p, element: Mn, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Fe2p, element: Fe, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Fe3p, element: Fe, is_metal: true, oxidation_state: 3, deprotonates_donors: true }
+  - { name: Co2p, element: Co, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Co3p, element: Co, is_metal: true, oxidation_state: 3, deprotonates_donors: true }
+  - { name: Ni2p, element: Ni, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Cu1p, element: Cu, is_metal: true, oxidation_state: 1, deprotonates_donors: true }
+  - { name: Cu2p, element: Cu, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Zn2p, element: Zn, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Cd2p, element: Cd, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Hg2p, element: Hg, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
 
 # an input residue read as another's; the name does not survive input. MSE is
 #    selenomethionine, whose selenium has no parameters of its own and is read

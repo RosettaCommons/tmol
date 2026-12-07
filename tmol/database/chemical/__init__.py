@@ -156,6 +156,8 @@ class AtomType:
     # electrostatic charge and the Lennard-Jones radius: Fe2p is not Fe3p.
     is_metal: bool = False
     oxidation_state: Optional[int] = None
+    # a metal that strips a hydrogen from a donor it binds (a thiol binds as thiolate)
+    deprotonates_donors: bool = False
     # donates a lone pair to a metal; not is_acceptor, which follows Rosetta's hbond
     #    typing and excludes thiolate and thioether sulfur
     is_metal_donor: bool = False

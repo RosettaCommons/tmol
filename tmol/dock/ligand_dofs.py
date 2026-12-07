@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, replace
+from typing import Sequence
 
 import attrs
 import numpy
@@ -913,13 +914,12 @@ def _batched_coord_dihedrals(
     return values.reshape(shape)
 
 
-def _sidechain_logical_torsions_from_coords(
+def _logical_torsions_from_coords(
     pose_stack: PoseStack,
-    docking_dofs: LigandDockingDOFs,
+    mappings: Sequence[tuple[int, int]],
 ) -> torch.Tensor:
-    """Measure selected sidechain chis with explicit per-pose atom indices."""
+    """Measure ``(block, torsion index)`` dihedrals with per-pose atom indices."""
 
-    mappings = docking_dofs.sidechain_torsions
     if not mappings:
         return torch.empty(
             (pose_stack.n_poses, 0),
@@ -928,16 +928,14 @@ def _sidechain_logical_torsions_from_coords(
         )
 
     blocks = torch.tensor(
-        [mapping.block for mapping in mappings],
+        [block for block, _ in mappings],
         dtype=torch.int64,
         device=pose_stack.device,
     )
     torsion_atoms = torch.tensor(
         [
-            _local_torsion_atoms(
-                pose_stack.block_type(0, mapping.block), mapping.torsion_index
-            )
-            for mapping in mappings
+            _local_torsion_atoms(pose_stack.block_type(0, block), torsion_index)
+            for block, torsion_index in mappings
         ],
         dtype=torch.int64,
         device=pose_stack.device,
@@ -954,6 +952,40 @@ def _sidechain_logical_torsions_from_coords(
     return _batched_coord_dihedrals(
         pose_stack.coords.reshape(-1, 3), flat_atom_indices
     ).to(dtype=pose_stack.coords.dtype)
+
+
+def _docking_torsions_from_coords(
+    pose_stack: PoseStack,
+    docking_dofs: LigandDockingDOFs,
+) -> torch.Tensor:
+    """Measure every docking torsion, in gene order: ligand then sidechains."""
+
+    return _logical_torsions_from_coords(
+        pose_stack,
+        [
+            (docking_dofs.ligand_block, torsion.torsion_index)
+            for torsion in docking_dofs.torsions
+        ]
+        + [
+            (mapping.block, mapping.torsion_index)
+            for mapping in docking_dofs.sidechain_torsions
+        ],
+    )
+
+
+def _sidechain_logical_torsions_from_coords(
+    pose_stack: PoseStack,
+    docking_dofs: LigandDockingDOFs,
+) -> torch.Tensor:
+    """Measure the flexible sidechains' chis."""
+
+    return _logical_torsions_from_coords(
+        pose_stack,
+        [
+            (mapping.block, mapping.torsion_index)
+            for mapping in docking_dofs.sidechain_torsions
+        ],
+    )
 
 
 class _TorsionResponseError(ValueError):

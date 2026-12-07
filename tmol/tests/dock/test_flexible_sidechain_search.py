@@ -85,7 +85,6 @@ def test_movable_whole_pose_score_matches_exact_beta2016_fp64(
         reference,
         ligand_block,
         param_db,
-        weight_profile="full",
         sidechain_blocks=sidechain_blocks,
     )
     actual = score_ligand_intra(data, moved.coords)

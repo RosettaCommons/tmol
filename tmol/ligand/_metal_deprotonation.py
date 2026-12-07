@@ -16,7 +16,7 @@ from tmol.database.chemical import (
 )
 from tmol.ligand._atom_typing import _assign_tmol_atom_types
 from tmol.ligand._block_type_smiles import _mol_from_block_type
-from tmol.ligand._terminus_patches import _mmff94_charges
+from tmol.ligand._rdkit_backend import mmff94_charges
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def _metal_deprotonation_charges(restype, atom_types, base_charges):
     neutral, names = _perceived_molecule(restype, atom_types)
     if neutral is None:
         return {}
-    neutral_charges = _mmff94_charges(neutral, neutral.GetNumAtoms())
+    neutral_charges = mmff94_charges(neutral)
     if neutral_charges is None:
         logger.warning(
             "%s: no MMFF94 charges; bound to a metal, its donors keep neutral charges",
@@ -95,7 +95,7 @@ def _metal_deprotonation_charges(restype, atom_types, base_charges):
         )
         if anion is None:
             continue
-        anion_charges = _mmff94_charges(anion, anion.GetNumAtoms())
+        anion_charges = mmff94_charges(anion)
         if anion_charges is None:
             logger.warning(
                 "%s %s: no MMFF94 charges for its conjugate base; bound to a metal "

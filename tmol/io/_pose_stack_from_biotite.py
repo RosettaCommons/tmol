@@ -2009,6 +2009,10 @@ def _validate_filtered_covalent_partners(
 
     This runs only when a non-water residue is removed. Complete structures
     and ordinary water filtering need no extra bond-table scan.
+
+    An unrecognized residue has no type to name its connection atoms, so the
+    retained side alone decides whether the lost bond was an ordinary polymer
+    link.
     """
     if array.bonds is None:
         return
@@ -2039,41 +2043,43 @@ def _validate_filtered_covalent_partners(
         first_name, second_name = array.res_name[[first, second]]
         first_type = type_indices.get(first_name)
         second_type = type_indices.get(second_name)
+
+        def fills(index, res_type, res_name, role):
+            """Whether this side's bonded atom is its own polymer connection atom.
+
+            A residue discarded for being unrecognized has no type to answer
+            with, and places no constraint.
+            """
+            if res_type is None:
+                return True
+            atom = co.restypes_atom_index_mapping[res_name].get(
+                array.atom_name[index], -1
+            )
+            return atom >= 0 and atom == role[res_type]
+
+        up = connections.up_atom_for_co_restype
+        down = connections.down_atom_for_co_restype
         if (
             second_res == first_res + 1
             and array.chain_id[first] == array.chain_id[second]
-            and first_type is not None
-            and second_type is not None
-        ):
-            first_atom = co.restypes_atom_index_mapping[first_name].get(
-                array.atom_name[first], -1
-            )
-            second_atom = co.restypes_atom_index_mapping[second_name].get(
-                array.atom_name[second], -1
-            )
-            if (
-                first_atom >= 0
-                and second_atom >= 0
-                and (
-                    (
-                        first_atom == connections.up_atom_for_co_restype[first_type]
-                        and second_atom
-                        == connections.down_atom_for_co_restype[second_type]
-                    )
-                    or (
-                        # Reordering an explicitly numbered chain does not turn
-                        # an ordinary gap into a cyclic/crosslinked attachment.
-                        # Require the source sequence direction; a backward link
-                        # in forward residue order still closes a cycle.
-                        first_atom == connections.down_atom_for_co_restype[first_type]
-                        and second_atom
-                        == connections.up_atom_for_co_restype[second_type]
-                        and (array.res_id[first], array.ins_code[first])
-                        > (array.res_id[second], array.ins_code[second])
-                    )
+            and (
+                (
+                    fills(first, first_type, first_name, up)
+                    and fills(second, second_type, second_name, down)
                 )
-            ):
-                continue
+                or (
+                    # Reordering an explicitly numbered chain does not turn
+                    # an ordinary gap into a cyclic/crosslinked attachment.
+                    # Require the source sequence direction; a backward link
+                    # in forward residue order still closes a cycle.
+                    fills(first, first_type, first_name, down)
+                    and fills(second, second_type, second_name, up)
+                    and (array.res_id[first], array.ins_code[first])
+                    > (array.res_id[second], array.ins_code[second])
+                )
+            )
+        ):
+            continue
 
         def label(index):
             return (

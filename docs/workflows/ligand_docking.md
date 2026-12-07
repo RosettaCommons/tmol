@@ -42,30 +42,24 @@ Grids depend on the receptor, the box, and the probe atom types, not on the
 ligand. For a screen, build one set with `GridBackend.pocket_grids()` for the
 union of the ligands' atom types and pass it to every `from_pose_stack()`.
 
-`ContinuousBackend` scores the whole complex with beta2016 instead, so no grid
+`ExactBackend` scores the whole complex with beta2016 instead, so no grid
 is built and no receptor interaction is approximated, at a **much higher cost
-per evaluation**. It is the reference the grid is checked against, and the backend to
-use when a receptor moves in ways a fixed grid cannot carry.
-
-The two are interchangeable: both are built with `from_pose_stack()` and take
-the same `flexible_residues`, and `run_docking()` drives either one with the
-same arguments. Only grid-specific options differ --- `pocket_grids()`,
-`lk_ball_grid`, and `initialization="aligner"`, which places the ligand in the
-grid box.
+per evaluation**. Both backends support docking against a fixed receptor.
+Flexible sidechain packing and `initialization="aligner"` require `GridBackend`.
 
 ```python
-from tmol.dock import ContinuousBackend
+from tmol.dock import ExactBackend
 
-backend = ContinuousBackend.from_pose_stack(
+backend = ExactBackend.from_pose_stack(
     complex_pose, "BTN", context.parameter_database
 )
 ```
 
 ## Flexible sidechains
 
-Pass `flexible_residues` to let pocket sidechains move. Their chis become part of
-the genetic algorithm's search alongside the ligand's own degrees of freedom, and
-the refinement stage repacks and minimizes them.
+Pass `flexible_residues` to `GridBackend.from_pose_stack()` to let pocket
+sidechains move. The search optimizes their chis alongside the ligand's degrees
+of freedom, and the refinement stage repacks and minimizes them.
 
 ```python
 from tmol.dock import select_pocket_residues
@@ -76,11 +70,13 @@ backend = GridBackend.from_pose_stack(
 )
 ```
 
-`select_pocket_residues()` returns the polymer residues whose heavy atoms come
-within a cutoff (default 4.0 A) of a ligand heavy atom. It leaves out residues
-whose sidechain cannot move independently: those with no chis, those whose
-sidechain closes a ring onto the backbone, and those carrying a non-polymer
-covalent connection. Any sequence of block indices works in its place.
+`select_pocket_residues()` fits an ellipsoid to the ligand's heavy atoms and
+returns the polymer residues that face it: those whose chi1 axis points inward
+and whose CB lies within a cutoff (default 5.0 A) of the ellipsoid surface. It
+leaves out residues whose sidechain cannot move independently: those with no
+chis, those whose sidechain closes a ring onto the backbone, and those carrying
+a non-polymer covalent connection. Any sequence of block indices works in its
+place.
 
 ## Controlling the search
 
@@ -95,9 +91,9 @@ schedule = GASchedule(generations=20, npool=1600)
 A larger pool and more generations find more; runtime grows with both. How much
 is needed depends on the site: an enclosed pocket converges with a small
 population, an open or shallow one does not. Check by docking the same complex
-under several `seed` values and seeing whether they agree. The
-`sidechain_sampling` option chooses how flexible chis are searched, whole
-Dunbrack rotamers by default.
+under several `seed` values and seeing whether they agree. Flexible chis are
+repacked from a rotamer library before every minimization; `pack_outer_scale`
+and `pack_inner_scale` scale how much packing each one does.
 
 `run_docking()` takes the other search controls: `seed`, and `initialization`,
 which selects the starting population. `"random"` places the ligand randomly in

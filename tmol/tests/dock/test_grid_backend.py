@@ -10,7 +10,7 @@ import torch
 
 import tmol.dock.ga as ga_module
 import tmol.dock.scoring_backend as scoring_backend_module
-from tmol.dock import ContinuousBackend, GASchedule, GridBackend, run_docking
+from tmol.dock import ExactBackend, GASchedule, GridBackend, run_docking
 from tmol.dock.ga import LigandGeneLayout
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
@@ -474,7 +474,7 @@ def test_random_initial_placement_is_seeded_and_bounded(cpu_grid_case, explicit_
     assert torch.all(placed_centroids <= bounds[1] + 1.0e-9)
 
 
-@pytest.mark.parametrize("backend_kind", ["continuous", "grid"])
+@pytest.mark.parametrize("backend_kind", ["exact", "grid"])
 @pytest.mark.parametrize(
     "device_name",
     [
@@ -498,8 +498,8 @@ def test_run_docking_returns_ranked_single_cdk2_output(
     else:
         reference, param_db = _load_cdk2_pose_on_device(device)
     ligand_block = _ligand_block(reference)
-    if backend_kind == "continuous":
-        backend = ContinuousBackend(ligand_block, param_db, kin_dtype=dtype)
+    if backend_kind == "exact":
+        backend = ExactBackend(ligand_block, param_db, kin_dtype=dtype)
     else:
         backend = GridBackend(
             case.backend.grids,
@@ -612,6 +612,25 @@ def test_shared_pocket_grids_match_per_ligand_grids():
     narrow = GridBackend.pocket_grids(reference, block, param_db, atom_types=("CH1",))
     with pytest.raises(ValueError, match="lack the ligand atom types"):
         GridBackend.from_pose_stack(reference, block, param_db, grids=narrow)
+
+
+def test_default_pocket_grid_palette_includes_metal_bound_types(
+    cdk2_pose_and_db, monkeypatch
+):
+    import tmol.dock.scoring_backend as backend_module
+
+    reference, param_db = cdk2_pose_and_db
+    block = _ligand_block(reference)
+    ligand_types = {atom.atom_type for atom in reference.block_type(0, block).atoms}
+    assert "Ont" not in ligand_types
+    monkeypatch.setattr(backend_module, "ligand_metal_atom_types", lambda *_: ("Ont",))
+    monkeypatch.setattr(
+        backend_module,
+        "build_grid",
+        lambda pose, atom_types, *args, **kwargs: atom_types,
+    )
+    palette = GridBackend.pocket_grids(reference, block, param_db, device="cpu")
+    assert set(palette) == ligand_types | {"Ont"}
 
 
 def test_grid_minimize_lowers_every_energy_and_returns_consistent_genes(

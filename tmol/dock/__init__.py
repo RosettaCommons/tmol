@@ -29,10 +29,10 @@ from .ga import (
 )
 from .finalization import FLEX_REFINE, RIGID_REFINE, RefineProtocol
 from .ligand_aligner import LigandAligner
-from .scoring_backend import ContinuousBackend, GridBackend
+from .scoring_backend import ExactBackend, GridBackend
 
 __all__ = [
-    "ContinuousBackend",
+    "ExactBackend",
     "DockingResult",
     "FLEX_REFINE",
     "RIGID_REFINE",
