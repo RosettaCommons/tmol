@@ -316,11 +316,12 @@ def _without_metal_coordination(
     blocks,
     canonical_ordering: Optional[CanonicalOrdering] = None,
 ) -> PoseStack:
-    """A pose stack with every metal bond to ``blocks`` opened, in one rebuild.
+    """A pose stack with every metal bond at ``blocks`` opened, in one rebuild.
 
-    The unbound state of a ligand that coordinates a receptor metal, and the
-    free ligand that grid docking starts from, are the same structure: one whose
-    donor has let go.
+    A block is released from both sides: as a donor letting go of a receptor
+    metal, and as a metal letting go of the receptor's donors. The unbound state
+    of a ligand that coordinates a receptor metal, and the free ligand that grid
+    docking starts from, are the same structure.
     """
     if not _holds_a_metal(pose_stack):
         return pose_stack
@@ -335,7 +336,8 @@ def _without_metal_coordination(
         canonical_ordering, pose_stack, chain_id=pose_stack.chain_id
     )
     rows = _rows(cf.metal_coordination)
-    kept = [row for row in rows if row[3] not in set(blocks)]
+    released = {int(block) for block in blocks}
+    kept = [row for row in rows if row[1] not in released and row[3] not in released]
     if len(kept) == len(rows):
         out = pose_stack
     else:

@@ -3,6 +3,7 @@
 import torch
 
 from tmol.database.chemical import _metal_table
+from tmol.io._metal_coordination import _without_metal_coordination
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.gridscore.grid import compute_grid_geometry
 
@@ -64,6 +65,17 @@ def _bridging_metal_pairs(pose_stack: PoseStack, metal_blocks) -> bool:
             if float((first - second).norm()) <= reach:
                 return True
     return False
+
+
+def released_ligand(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
+    """``pose_stack`` with the docked ligand's metal bonds opened.
+
+    Docking starts from a free ligand: the search re-forms metal bonds from its
+    own geometry and finalization deprotonates what binds. A ligand that arrives
+    coordinated is in a bound form whose atoms are a subset of the free one every
+    gene column is laid out on, and which finalization cannot cut loose.
+    """
+    return _without_metal_coordination(pose_stack, [ligand_block])
 
 
 def ligand_donor_patches(pose_stack: PoseStack, ligand_block: int, chemical_db):
@@ -207,7 +219,7 @@ def reachable_metal_blocks(
             start + block_type.atom_to_idx[site.metal_atom]
             for site in block_type.metal_sites
         ]
-        xyz = pose_stack.coords[0, metal_atoms].to(torch.float64)
+        xyz = pose_stack.coords[0, metal_atoms].to(lower.device, torch.float64)
         if bool(((xyz >= lower) & (xyz <= upper)).all(dim=1).any()):
             reachable.append(block)
     return tuple(reachable)

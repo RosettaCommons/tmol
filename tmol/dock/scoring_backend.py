@@ -17,6 +17,7 @@ from tmol.dock._metal_context import (
     ligand_donor_patches,
     ligand_variant_atom_maps,
     reachable_metal_blocks,
+    released_ligand,
 )
 from tmol.dock.ligand_dofs import (
     GeneIndex,
@@ -184,6 +185,7 @@ def _docking_site(
     if reference_pose_stack.n_poses != 1:
         raise ValueError("a docking backend is built from one reference pose")
     ligand_block = resolve_ligand_block(reference_pose_stack, ligand)
+    reference_pose_stack = released_ligand(reference_pose_stack, ligand_block)
     sidechain_blocks = validated_sidechain_blocks(
         reference_pose_stack,
         ligand_block,

@@ -53,7 +53,7 @@ from tmol.kinematics._move_map import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.pose._pose_stack import PoseStack
 from tmol.database.chemical import _is_metal_cluster
-from tmol.dock._metal_context import _max_metal_donor_distance
+from tmol.dock._metal_context import _max_metal_donor_distance, released_ligand
 from tmol.pose import metal_blocks, repeat_pose_stack, replace_poses, select_poses
 from tmol.score.gridscore._movable import (
     has_nonpolymer_connection,
@@ -1803,7 +1803,7 @@ def run_docking(
             'initialization="aligner" needs a GridBackend; the other '
             "initializations work with any backend"
         )
-    reference = pose_stack
+    reference = released_ligand(pose_stack, backend.ligand_block)
     view = search_layout(reference, backend)
     search_pose, search_backend = view.pose_stack, view.backend
     compact_sidechains = view.sidechain_blocks

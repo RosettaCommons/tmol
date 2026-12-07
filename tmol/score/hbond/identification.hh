@@ -36,36 +36,39 @@ struct RotamerCentricAcceptorBases {
     BlockCentricAtom<Int> B({-1, -1, -1});
     BlockCentricAtom<Int> B0({-1, -1, -1});
 
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-      if (other_atom.atom < 0) {
+    // The plane needs both bases, so a candidate base that carries no second
+    // one is passed over: a diatomic acceptor's other atom is a dead end, while
+    // the metal it coordinates is not.
+    for (BlockCentricAtom<Int> candidate : bonds.bound_to(A)) {
+      if (candidate.atom < 0) {
         continue;  // an unfilled connection has no atom
       }
-      if (!bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        B = other_atom;
-        break;
-      }
-    }
-
-    if (B.atom == -1) {
-      return {A, {-1, -1, -1}, {-1, -1, -1}};
-    }
-
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(B)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      // If we have left the starting residue, then
-      // skip other_atom if it has walked back to the
-      // starting residue. It may very well be that other_atom != A
-      // but only because A.block is being redesigned and we
-      // are trying to define the hydrogen bond / lk-ball
-      // energy for a block type that's not the one on the Pose
-      if (B.block != A.block && other_atom.block == A.block) {
+      if (bt_atom_is_hydrogen[candidate.block_type][candidate.atom]) {
         continue;
       }
 
-      if (other_atom != A) {
-        B0 = other_atom;
+      for (BlockCentricAtom<Int> other_atom : bonds.bound_to(candidate)) {
+        if (other_atom.atom < 0) {
+          continue;  // an unfilled connection has no atom
+        }
+        // If we have left the starting residue, then
+        // skip other_atom if it has walked back to the
+        // starting residue. It may very well be that other_atom != A
+        // but only because A.block is being redesigned and we
+        // are trying to define the hydrogen bond / lk-ball
+        // energy for a block type that's not the one on the Pose
+        if (candidate.block != A.block && other_atom.block == A.block) {
+          continue;
+        }
+
+        if (other_atom != A) {
+          B = candidate;
+          B0 = other_atom;
+          break;
+        }
+      }
+
+      if (B0.atom != -1) {
         break;
       }
     }
