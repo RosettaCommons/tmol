@@ -6,7 +6,7 @@ import numpy
 import torch
 
 from tmol.pose._pose_stack import PoseStack
-from tmol.score._score_function import ScoreFunction
+from tmol.score._score_function import ScoreFunction, _normalized_movable_blocks
 from tmol.kinematics._fold_forest import FoldForest
 from tmol.kinematics._move_map import MoveMap
 from tmol.kinematics import (
@@ -16,6 +16,33 @@ from tmol.kinematics import (
     PoseStackKinematicsModule,
 )
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+
+
+class _FrozenCoordinates:
+    """Snapshot the atoms whose cached score must remain constant on reuse."""
+
+    def __init__(self, pose_stack, movable_blocks):
+        if movable_blocks is None:
+            self.indices = torch.empty(0, dtype=torch.int64, device=pose_stack.device)
+        else:
+            blocks = _normalized_movable_blocks(pose_stack, movable_blocks)
+            local = torch.arange(pose_stack.max_n_block_atoms, device=pose_stack.device)
+            frozen = (blocks == 0)[:, :, None] & (
+                local < pose_stack.n_ats_per_block[:, :, None]
+            )
+            pose = torch.arange(pose_stack.n_poses, device=pose_stack.device)
+            flat = (
+                pose[:, None, None] * pose_stack.max_n_pose_atoms
+                + pose_stack.block_coord_offset64[:, :, None]
+                + local
+            )
+            self.indices = flat[frozen]
+        self.coords = pose_stack.coords.reshape(-1, 3)[self.indices].detach().clone()
+
+    def matches(self, pose_stack):
+        return self.indices.numel() == 0 or torch.equal(
+            self.coords, pose_stack.coords.reshape(-1, 3)[self.indices]
+        )
 
 
 class CartesianSfxnNetwork(torch.nn.Module):
@@ -36,6 +63,7 @@ class CartesianSfxnNetwork(torch.nn.Module):
             pose_stack, cuda_graph=cuda_graph, movable_blocks=coord_mask
         )
         self.whole_pose_scoring_module = wpsm
+        self._frozen_coordinates = _FrozenCoordinates(pose_stack, coord_mask)
         self._score_function = score_function
         self._score_function_versions = (
             score_function._terms_version,
@@ -86,8 +114,8 @@ class CartesianSfxnNetwork(torch.nn.Module):
     ) -> bool:
         """Return whether this network can score another pose without rendering."""
         # Check cheap Python identity and shape predicates before any tensor
-        # comparison. The normal repeated-topology path shares these tensors,
-        # so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.
+        # comparison. Repeated-topology calls share these tensors, avoiding
+        # redundant topology comparisons and rebuilding ``real_atoms``.
         if not (
             score_function is self._score_function
             and self._score_function_versions
@@ -113,12 +141,18 @@ class CartesianSfxnNetwork(torch.nn.Module):
             return False
 
         return (
-            pose_stack.block_type_ind is self.pose_stack.block_type_ind
-            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
-        ) and (
-            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-            or torch.equal(
-                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
+            self._frozen_coordinates.matches(pose_stack)
+            and (
+                pose_stack.block_type_ind is self.pose_stack.block_type_ind
+                or torch.equal(
+                    pose_stack.block_type_ind, self.pose_stack.block_type_ind
+                )
+            )
+            and (
+                pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
+                or torch.equal(
+                    pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
+                )
             )
         )
 
@@ -272,6 +306,7 @@ class KinForestSfxnNetwork(torch.nn.Module):
         self.mm_copy = None if move_map is None else deepcopy(move_map)
         self.kin_module = kin_module
         self.whole_pose_scoring_module = wpsm
+        self._frozen_coordinates = _FrozenCoordinates(pose_stack, movable_blocks)
         self.kin_dtype = kin_dtype
 
         self._score_function = score_function
@@ -448,12 +483,18 @@ class KinForestSfxnNetwork(torch.nn.Module):
             return False
 
         return (
-            pose_stack.block_type_ind is self.pose_stack.block_type_ind
-            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
-        ) and (
-            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-            or torch.equal(
-                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
+            self._frozen_coordinates.matches(pose_stack)
+            and (
+                pose_stack.block_type_ind is self.pose_stack.block_type_ind
+                or torch.equal(
+                    pose_stack.block_type_ind, self.pose_stack.block_type_ind
+                )
+            )
+            and (
+                pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
+                or torch.equal(
+                    pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
+                )
             )
         )
 

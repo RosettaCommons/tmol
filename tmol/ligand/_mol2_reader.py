@@ -96,8 +96,16 @@ def _states(atom: Chem.Atom, fixed: float, n_aromatic: int, pinned: Optional[int
     for q in charges:
         for v in _valences(atom, q):
             need = v - fixed - n_aromatic
+            # An unsubstituted aromatic C/N may be missing a hydrogen. Keep
+            # its charge rather than using a charge to fill that valence.
+            if atom.GetAtomicNum() in (6, 7) and fixed == 0 and n_aromatic == 2:
+                need = min(need, 1)
             if need in (0, 1) and need <= n_aromatic and (q, need) not in states:
                 states.append((q, int(need)))
+        # A neutral pyrrole-like N can contribute its lone pair and lack H.
+        # Prefer the pyridine-like state when both give a neutral Kekule form.
+        if q == 0 and atom.GetAtomicNum() == 7 and fixed == 0 and n_aromatic == 2:
+            states.append((0, 0))
     return states
 
 

@@ -397,6 +397,8 @@ def test_known_distortions(built, default_database):
     scorer = render(term, pose_stack)
     coords, site_rows = idealized(default_database, pose_stack)
     sd_radial, sd_lateral = default_database.scoring.metal_coordination.widths("Zn2p")
+    # Ideal sites retain their binding well depth; compare distortion costs.
+    baseline = float(scorer(coords).sum())
 
     pose, mblock, matom, _, dblock, datom = site_rows[0]
     metal = coords[pose, global_index(pose_stack, pose, mblock, matom)]
@@ -407,7 +409,7 @@ def test_known_distortions(built, default_database):
 
     radial = coords.clone()
     radial[pose, donor] += 0.05 * u
-    assert float(scorer(radial).sum()) == pytest.approx(
+    assert float(scorer(radial).sum()) - baseline == pytest.approx(
         (0.05 / sd_radial) ** 2, rel=1e-5
     )
 
@@ -417,7 +419,7 @@ def test_known_distortions(built, default_database):
     d0 = float((coords[pose, donor] - metal).norm())
     stretch = (d0**2 + 0.01) ** 0.5 - d0
     expected = (0.1 / sd_lateral) ** 2 + (stretch / sd_radial) ** 2
-    assert float(scorer(lateral).sum()) == pytest.approx(expected, rel=1e-5)
+    assert float(scorer(lateral).sum()) - baseline == pytest.approx(expected, rel=1e-5)
 
 
 def test_well_depth_counts_once_per_site(built, default_database):

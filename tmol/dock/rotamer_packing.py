@@ -99,11 +99,8 @@ def _reduce(matrix: torch.Tensor, flex: torch.Tensor) -> tuple[torch.Tensor, ...
     return pairs, own
 
 
-def _score_rows(
-    layout, backend, flex: torch.Tensor, genes: torch.Tensor, chunk: int
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Receptor energy, flex pair energies and own-block totals of gene rows."""
-    receptor, pairs, own = [], [], []
+def _score_rows(layout, backend, flex: torch.Tensor, genes: torch.Tensor, chunk: int):
+    """Yield row offset, receptor energies, flex pair energies and block totals."""
     for start in range(0, genes.shape[0], chunk):
         rows = genes[start : start + chunk]
         keep = rows.shape[0]
@@ -116,36 +113,46 @@ def _score_rows(
         with backend.receptor_terms_only():
             energies = backend.score(pose)
         row_pairs, row_own = _reduce(matrix, flex)
-        receptor.append(energies[:keep].double())
-        pairs.append(row_pairs[:keep])
-        own.append(row_own[:keep])
-    return torch.cat(receptor), torch.cat(pairs), torch.cat(own)
+        yield start, energies[:keep].double(), row_pairs[:keep], row_own[:keep]
 
 
-def _score_configs(
-    layout,
-    table_layout,
-    backend,
-    library: RotamerGeneLibrary,
-    flex: torch.Tensor,
-    genes: torch.Tensor,
-    configs: list[torch.Tensor],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per-config measurements of a whole population, leading axis ``config``.
+def _score_configs(layout, table_layout, backend, library, flex, genes, configs):
+    """Yield a bounded batch of (group, rotamer) configurations at a time.
 
-    ``table_layout`` holds a multiple of the population, so one scoring call
-    covers several configurations; without it this falls back to one call each.
+    None measures each candidate's current conformation. A configuration moves
+    just one sidechain, so only its row of the pair matrix needs to be retained.
     """
     n_cand = genes.shape[0]
-    rows = torch.cat([_assignment_genes(genes, library, a) for a in configs], dim=0)
     wide = table_layout if table_layout is not None else layout
-    receptor, pairs, own = _score_rows(wide, backend, flex, rows, wide.template.n_poses)
-    n = len(configs)
-    return (
-        receptor.reshape(n, n_cand),
-        pairs.reshape(n, n_cand, *pairs.shape[1:]),
-        own.reshape(n, n_cand, own.shape[1]),
-    )
+    per_batch = max(1, wide.template.n_poses // n_cand)
+    # Unselected columns only need valid indices; substitute writes one group.
+    current = (library.n_rotamers - 1)[None, :].expand(n_cand, -1)
+    for start in range(0, len(configs), per_batch):
+        batch = configs[start : start + per_batch]
+        rows = []
+        for config in batch:
+            if config is None:
+                rows.append(genes)
+            else:
+                group, rotamer = config
+                assignment = current.clone()
+                assignment[:, group] = rotamer
+                rows.append(
+                    library.substitute(
+                        genes,
+                        torch.full((n_cand,), group, device=genes.device),
+                        assignment,
+                    )
+                )
+        _, receptor, pairs, own = next(
+            _score_rows(wide, backend, flex, torch.cat(rows), wide.template.n_poses)
+        )
+        yield (
+            batch,
+            receptor.reshape(len(batch), n_cand),
+            pairs.reshape(len(batch), n_cand, *pairs.shape[1:]),
+            own.reshape(len(batch), n_cand, own.shape[1]),
+        )
 
 
 def build_pair_table(
@@ -172,20 +179,29 @@ def build_pair_table(
     pairs: dict[tuple[int, int], torch.Tensor] = {}
     for g in range(groups):
         for h in range(g + 1, groups):
-            rows = torch.zeros(
-                (n_rot[g] * n_rot[h], groups), dtype=torch.int64, device=device
+            measured = torch.empty(
+                n_rot[g] * n_rot[h], dtype=torch.float64, device=device
             )
-            index = torch.arange(n_rot[g] * n_rot[h], device=device)
-            rows[:, g] = index // n_rot[h]
-            rows[:, h] = index % n_rot[h]
-            _, measured, _ = _score_rows(
-                wide,
-                backend,
-                flex,
-                _assignment_genes(base, library, rows),
-                chunk,
-            )
-            pairs[(g, h)] = measured[:, g, h].reshape(n_rot[g], n_rot[h])
+            for start in range(0, measured.numel(), chunk):
+                index = torch.arange(
+                    start, min(start + chunk, measured.numel()), device=device
+                )
+                rows = torch.zeros(
+                    (index.numel(), groups), dtype=torch.int64, device=device
+                )
+                rows[:, g] = index // n_rot[h]
+                rows[:, h] = index % n_rot[h]
+                _, _, values, _ = next(
+                    _score_rows(
+                        wide,
+                        backend,
+                        flex,
+                        _assignment_genes(base, library, rows),
+                        chunk,
+                    )
+                )
+                measured[start : start + index.numel()] = values[:, g, h]
+            pairs[(g, h)] = measured.reshape(n_rot[g], n_rot[h])
     return RotamerPairTable(pairs=pairs, n_rotamers=tuple(n_rot))
 
 
@@ -209,49 +225,41 @@ def build_candidate_tables(
     n_cand = genes.shape[0]
     groups = table.n_groups
     flex = _flex_blocks(backend, library).to(device)
-    current = torch.tensor(table.n_rotamers, dtype=torch.int64, device=device)
-
-    reference = current[None, :].expand(n_cand, -1).clone()
-    configs = [reference]
-    spans: list[tuple[int, int]] = []
-    for g in range(groups):
-        start = len(configs)
-        for r in range(table.n_rotamers[g]):
-            a = reference.clone()
-            a[:, g] = r
-            configs.append(a)
-        spans.append((start, len(configs)))
-    receptor, pairs, own = _score_configs(
-        layout, table_layout, backend, library, flex, genes, configs
-    )
-
-    # Each group's configs are contiguous, so a whole table column lands in
-    # one slice assignment rather than one per rotamer.
-    one_body = []
-    for g, (start, stop) in enumerate(spans):
-        terms = torch.zeros(
-            (n_cand, table.n_rotamers[g] + 1), dtype=torch.float64, device=device
-        )
-        terms[:, : table.n_rotamers[g]] = (
-            (receptor[start:stop] - receptor[0])
-            + (own[start:stop, :, g] - own[0, :, g])
-        ).transpose(0, 1)
-        one_body.append(terms)
-
+    one_body = [
+        torch.zeros((n_cand, n + 1), dtype=torch.float64, device=device)
+        for n in table.n_rotamers
+    ]
     blocks = {}
     for (g, h), shared in table.pairs.items():
         n_g, n_h = table.n_rotamers[g], table.n_rotamers[h]
-        block = torch.zeros(
+        block = torch.empty(
             (n_cand, n_g + 1, n_h + 1), dtype=torch.float64, device=device
         )
         block[:, :n_g, :n_h] = shared[None]
-        block[:, n_g, n_h] = pairs[0][:, g, h]
-        # Moving g alone leaves h current, and the other way round.
-        g_start, g_stop = spans[g]
-        h_start, h_stop = spans[h]
-        block[:, :n_g, n_h] = pairs[g_start:g_stop, :, g, h].transpose(0, 1)
-        block[:, n_g, :n_h] = pairs[h_start:h_stop, :, g, h].transpose(0, 1)
-        blocks[(g, h)] = block
+        blocks[g, h] = block
+
+    configs = [None] + [
+        (g, r) for g in range(groups) for r in range(table.n_rotamers[g])
+    ]
+    for batch, receptor, pairs, own in _score_configs(
+        layout, table_layout, backend, library, flex, genes, configs
+    ):
+        for i, config in enumerate(batch):
+            if config is None:
+                # Clone: views would retain this batch's full measurement storage.
+                base_receptor, base_own = receptor[i].clone(), own[i].clone()
+                for (g, h), block in blocks.items():
+                    block[:, -1, -1] = pairs[i, :, g, h]
+                continue
+            group, rotamer = config
+            one_body[group][:, rotamer] = (receptor[i] - base_receptor) + (
+                own[i, :, group] - base_own[:, group]
+            )
+            for (g, h), block in blocks.items():
+                if group == g:
+                    block[:, rotamer, -1] = pairs[i, :, g, h]
+                elif group == h:
+                    block[:, -1, rotamer] = pairs[i, :, g, h]
     return one_body, blocks
 
 
@@ -276,9 +284,11 @@ def _delta(
     one_body: list[torch.Tensor],
     blocks: dict[tuple[int, int], torch.Tensor],
     n_groups: int,
+    rows=None,
 ) -> torch.Tensor:
     """Energy change from moving ``group`` to ``proposal`` in every candidate."""
-    rows = torch.arange(assignment.shape[0], device=assignment.device)
+    if rows is None:
+        rows = torch.arange(assignment.shape[0], device=assignment.device)
     current = assignment[:, group]
     delta = one_body[group][rows, proposal] - one_body[group][rows, current]
     for (g, h), block in blocks.items():
@@ -394,25 +404,30 @@ def anneal_tables(
     current_energy = _assignment_energy(current, one_body, blocks, groups)
     best, best_energy = current.clone(), current_energy.clone()
 
+    rows = torch.arange(n_cand, device=device)
+
     def run(hot: float, cold: float, n_outer: int) -> None:
-        nonlocal current_energy, best_energy
-        for i in range(n_outer):
+        nonlocal current_energy, best, best_energy
+        # One host transfer per stage, rather than a GPU sync for every move.
+        choices = (
+            torch.randint(groups, (n_outer, inner), generator=generator, device=device)
+            .cpu()
+            .tolist()
+        )
+        for i, group_choices in enumerate(choices):
             temperature = (hot - cold) * math.exp(-(i + 1)) + cold
-            for _ in range(inner):
-                group = int(
-                    torch.randint(groups, (1,), generator=generator, device=device)
-                )
+            for group in group_choices:
                 n_r = table.n_rotamers[group]
                 if n_r < 2:
                     continue
                 proposal = torch.randint(
                     n_r + 1, (n_cand,), generator=generator, device=device
                 )
-                delta = _delta(current, group, proposal, one_body, blocks, groups)
+                delta = _delta(
+                    current, group, proposal, one_body, blocks, groups, rows=rows
+                )
                 # Rosetta raises acceptance when the current rotamer is bad.
-                prev = one_body[group][
-                    torch.arange(n_cand, device=device), current[:, group]
-                ]
+                prev = one_body[group][rows, current[:, group]]
                 scaled = torch.where(prev > 1, delta / prev.clamp(min=1e-6), delta)
                 accept = (delta < 0) | (
                     torch.rand((n_cand,), generator=generator, device=device).double()
@@ -423,7 +438,7 @@ def anneal_tables(
                     accept, delta, torch.zeros_like(delta)
                 )
                 improved = current_energy < best_energy
-                best[improved] = current[improved]
+                best = torch.where(improved[:, None], current, best)
                 best_energy = torch.where(improved, current_energy, best_energy)
 
     run(HIGH_TEMP, LOW_TEMP, outer)
@@ -443,6 +458,6 @@ def anneal_tables(
                 take, delta, torch.zeros_like(delta)
             )
         improved = current_energy < best_energy
-        best[improved] = current[improved]
+        best = torch.where(improved[:, None], current, best)
         best_energy = torch.where(improved, current_energy, best_energy)
     return best

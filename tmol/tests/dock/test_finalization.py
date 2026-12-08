@@ -650,3 +650,78 @@ def test_finalize_without_top_k_uses_protocol_count_capped_by_pool():
     )
     assert result.finalization.pose_stack.n_poses == 2
     assert torch.isfinite(result.finalization.dG).all()
+
+
+@pytest.mark.parametrize(
+    "backend_flex, selection, space",
+    [
+        (True, "none", "torsion"),
+        (True, "other", "cartesian"),
+        (False, "other", "cartesian"),
+        (True, "backend", "torsion"),
+    ],
+)
+def test_refinement_uses_requested_freedoms(
+    cdk2_pose_and_db, monkeypatch, backend_flex, selection, space
+):
+    reference, db = cdk2_pose_and_db
+    ligand = _ligand_block(reference)
+    choices = _flexible_sidechains(reference, ligand, count=2)
+    assert len(choices) == 2
+    backend_blocks = choices[:1] if backend_flex else ()
+    requested = {"none": (), "other": choices[1:], "backend": "backend"}[selection]
+    expected_blocks = backend_blocks if requested == "backend" else requested
+    backend = _CompactStubBackend(db, ligand, backend_blocks)
+    layout = search_layout(reference, backend)
+    protocol = RefineProtocol(
+        steps=(), space=space, sidechains=requested, redetect_metal=False
+    )
+    observed = {}
+
+    class StopProbe(Exception):
+        pass
+
+    def cartesian(pose, sfxn, db, mask, protocol, blocks):
+        observed.update(space="cartesian", mask=mask, blocks=blocks)
+        raise StopProbe
+
+    def torsion(*args, **kwargs):
+        observed.update(
+            space="torsion", mask=args[5], blocks=kwargs["sidechain_blocks"]
+        )
+        raise StopProbe
+
+    monkeypatch.setattr(finalization_module, "_refine_cartesian", cartesian)
+    monkeypatch.setattr(finalization_module, "_refine_torsion", torsion)
+    monkeypatch.setattr(finalization_module, "_score_pose_stack", lambda *args: None)
+    with pytest.raises(StopProbe):
+        finalization_module._finalize_promoted(
+            reference, backend, protocol, "score", reference, None, layout
+        )
+    assert observed["space"] == space
+    assert observed["blocks"] == expected_blocks
+    mask = observed["mask"][0]
+    for block in choices:
+        start = int(reference.block_coord_offset64[0, block])
+        bt = reference.block_type(0, block)
+        assert bool(mask[start : start + bt.n_atoms].any()) == (
+            block in expected_blocks
+        )
+        for atom in ("N", "CA", "C", "O"):
+            assert not bool(mask[start + bt.atom_to_idx[atom]])
+    assert bool(mask[_ligand_atom_indices(reference, ligand)[0]].all())
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"opt_h": True},
+        {"backbone_neighbors": 1},
+        {"space": "unknown"},
+        {"space": "torsion", "repack": True},
+        {"sidechains": "unknown"},
+    ],
+)
+def test_unsupported_refinement_options_fail_explicitly(kwargs):
+    with pytest.raises(ValueError):
+        RefineProtocol(steps=(), **kwargs)

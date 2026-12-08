@@ -71,9 +71,9 @@ def released_ligand(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
     """``pose_stack`` with the docked ligand's metal bonds opened.
 
     Docking starts from a free ligand: the search re-forms metal bonds from its
-    own geometry and finalization deprotonates what binds. A ligand that arrives
-    coordinated is in a bound form whose atoms are a subset of the free one every
-    gene column is laid out on, and which finalization cannot cut loose.
+    own geometry and removes or restores donor hydrogens as coordination
+    changes. A ligand that arrives coordinated may lack atoms of its free form;
+    release it before laying out the gene columns and their reference frame.
     """
     return _without_metal_coordination(pose_stack, [ligand_block])
 
