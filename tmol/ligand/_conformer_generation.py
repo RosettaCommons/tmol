@@ -118,8 +118,11 @@ _TB_SITES = (
 
 
 def _tb_neighbors(atom: Chem.Atom) -> tuple[int, ...] | None:
-    """Declared TB neighbors in axial/equatorial/equatorial/equatorial/axial order."""
-    if atom.GetChiralTag() != Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL:
+    """Five declared TB neighbors in axial/equatorial/equatorial/equatorial/axial order."""
+    if (
+        atom.GetDegree() != 5
+        or atom.GetChiralTag() != Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL
+    ):
         return None
     permutation = (
         atom.GetIntProp("_chiralPermutation")
@@ -128,8 +131,10 @@ def _tb_neighbors(atom: Chem.Atom) -> tuple[int, ...] | None:
     )
     if permutation == 0:
         return None
-    if atom.GetDegree() != 5 or not 1 <= permutation <= len(_TB_SITES):
-        raise ValueError("Declared trigonal-bipyramidal stereo requires five neighbors")
+    if not 1 <= permutation <= len(_TB_SITES):
+        raise ValueError(
+            f"Invalid trigonal-bipyramidal stereo permutation {permutation}"
+        )
     neighbors = [n.GetIdx() for n in atom.GetNeighbors()]
     sites = _TB_SITES[permutation - 1]
     return tuple(neighbors[sites.index(site)] for site in range(5))
