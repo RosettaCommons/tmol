@@ -51,7 +51,7 @@ dependencies = [
     "biotite==2.0.0",
     # AtomWorks 3.1 requires exactly Biotite 2.0.0 at import time.
     # Upgrade this pair together after validating structure/ligand I/O.
-    "atomworks>=3.1.0",
+    "atomworks>=3.1.1",
     # Structure and ligand chemistry
     "rdkit>=2024.3.5",
 ]
