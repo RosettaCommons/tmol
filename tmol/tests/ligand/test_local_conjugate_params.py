@@ -256,14 +256,14 @@ def test_attached_asparagine_is_not_flipped_independently(conjugate_input):
     free = ResidueTypeSet._refine(base)
     sampler._annotate_residue_type(free)
     assert free.opth_sampler_cache.nhq_chi_col == 1
-    assert sampler.defines_rotamers_for_rt(free)
+    assert sampler.defines_rotamers_for_residue_type(free)
     for rt in database.chemical.residues:
         if rt.base_name == "ASN" and "conj_ND2" in rt.name:
             refined = ResidueTypeSet._refine(rt)
             sampler._annotate_residue_type(refined)
             assert refined.opth_sampler_cache.nhq_chi_col == -1
             assert refined.opth_sampler_cache.nhq_chi_atom == -1
-            assert sampler.defines_rotamers_for_rt(refined) == any(
+            assert sampler.defines_rotamers_for_residue_type(refined) == any(
                 cs.is_proton for cs in refined.chi_samples
             )
 

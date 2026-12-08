@@ -57,7 +57,7 @@ class ConstraintSet:
         constraint_sets: Sequence["ConstraintSet | None"],
         from_multiple_pose_stacks: bool = True,
         n_poses: int | None = None,
-        ps_offset: Tensor[torch.int64][:] | None = None,
+        pose_stack_offset: Tensor[torch.int64][:] | None = None,
     ) -> "ConstraintSet | None":
         """Combine constraint sets while deduplicating their scoring functions.
 
@@ -67,7 +67,7 @@ class ConstraintSet:
             from_multiple_pose_stacks: Shift pose indices between inputs when
                 true. When false, all inputs describe the same pose batch.
             n_poses: Pose count for the result, inferred when omitted.
-            ps_offset: Per-input pose offsets, inferred when omitted.
+            pose_stack_offset: Per-input pose offsets, inferred when omitted.
 
         Returns:
             The combined constraint set, or ``None`` when every input is
@@ -87,7 +87,7 @@ class ConstraintSet:
         if device is None:
             return None
 
-        # now set up n_poses and ps_offset if not provided based on wether these
+        # now set up n_poses and pose_stack_offset if not provided based on wether these
         # constraint sets are coming from multiple pose stacks or all from the
         # same pose stack
         if n_poses is None:
@@ -95,9 +95,9 @@ class ConstraintSet:
                 n_poses = sum(cs.n_poses for cs in constraint_sets if cs is not None)
             else:
                 n_poses = next(cs for cs in constraint_sets if cs is not None).n_poses
-        if ps_offset is None:
+        if pose_stack_offset is None:
             if from_multiple_pose_stacks:
-                ps_offset = _exclusive_cumsum1d(
+                pose_stack_offset = _exclusive_cumsum1d(
                     torch.tensor(
                         [cs.n_poses if cs is not None else 0 for cs in constraint_sets],
                         dtype=torch.int64,
@@ -105,7 +105,7 @@ class ConstraintSet:
                     )
                 )
             else:
-                ps_offset = torch.zeros(
+                pose_stack_offset = torch.zeros(
                     (len(constraint_sets),), dtype=torch.int64, device=device
                 )
         cs_offset = _exclusive_cumsum1d(
@@ -173,7 +173,7 @@ class ConstraintSet:
                 constraint_atoms_shifted = cs.constraint_atoms.detach().clone()
                 constraint_atoms_pose = constraint_atoms_shifted[:, :, 0]
                 is_real_pose = constraint_atoms_pose[:, :] != -1
-                constraint_atoms_pose[is_real_pose] += ps_offset[i]
+                constraint_atoms_pose[is_real_pose] += pose_stack_offset[i]
                 constraint_atoms_shifted[:, :, 0] = constraint_atoms_pose
                 new_constraint_atoms[
                     cs_offset[i] : cs_offset[i] + n_cs_constraints, :, :
@@ -190,7 +190,7 @@ class ConstraintSet:
                 ] = cs.constraint_unique_blocks
                 new_constraint_unique_blocks[
                     cs_offset[i] : cs_offset[i] + n_cs_constraints, 0
-                ] += ps_offset[i]
+                ] += pose_stack_offset[i]
         return ConstraintSet(
             device=device,
             n_poses=n_poses,
@@ -276,14 +276,14 @@ class ConstraintSet:
 
     def add_constraints_to_all_poses(
         self,
-        fn: ConstraintFunction,
+        constraint_function: ConstraintFunction,
         atom_indices: Tensor[torch.int32][:, :, :],
         params: Tensor[torch.float32][:, :] | None = None,
     ) -> "ConstraintSet":
         """Add the same constraints to every pose in the batch.
 
         Args:
-            fn: Function that scores coordinates and per-constraint parameters.
+            constraint_function: Function that scores coordinates and per-constraint parameters.
             atom_indices: Integer ``[constraint, atom, block/atom]`` indices, or
                 full ``[constraint, atom, pose/block/atom]`` indices.
             params: Optional float ``[constraint, parameter]`` values.
@@ -295,18 +295,18 @@ class ConstraintSet:
             # if we just drop the "which-pose-is-it-from? dimension", then
             # the normal call to add_constraints will apply it to all poses
             atom_indices = atom_indices[:, :, 1:3]
-        return self.add_constraints(fn, atom_indices, params)
+        return self.add_constraints(constraint_function, atom_indices, params)
 
     def add_constraints(
         self,
-        fn: ConstraintFunction,
+        constraint_function: ConstraintFunction,
         atom_indices: Tensor[torch.int32][:, :, :],
         params: Tensor[torch.float32][:, :] | None = None,
     ) -> "ConstraintSet":  # noqa: C901
         """Return a constraint set containing the existing and new constraints.
 
         Args:
-            fn: Function that scores coordinates and per-constraint parameters.
+            constraint_function: Function that scores coordinates and per-constraint parameters.
             atom_indices: Integer ``[constraint, atom, pose/block/atom]`` indices.
                 Omitting the pose column applies each constraint to every pose.
             params: Optional float ``[constraint, parameter]`` values.
@@ -336,9 +336,9 @@ class ConstraintSet:
 
         constraint_functions_list = list(self.constraint_functions)
         try:
-            fn_index = constraint_functions_list.index(fn)
+            fn_index = constraint_functions_list.index(constraint_function)
         except ValueError:
-            constraint_functions_list.append(fn)
+            constraint_functions_list.append(constraint_function)
             fn_index = len(constraint_functions_list) - 1
 
         if (

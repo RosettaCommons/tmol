@@ -87,7 +87,7 @@ def _build_missing_sidechains(
     if na_sampler is not None and has_missing_atoms:
         block_type_ind = pose_stack.block_type_ind64
         real_blocks = block_type_ind >= 0
-        na_blocks = na_sampler.defines_rotamers_for_bts(
+        na_blocks = na_sampler.defines_rotamers_for_block_types(
             pose_stack.packed_block_types, block_type_ind.clamp_min(0)
         )
         missing_na_blocks = block_has_missing_atoms & real_blocks & na_blocks
@@ -98,7 +98,7 @@ def _build_missing_sidechains(
         block_type_ind = pose_stack.block_type_ind64
         real_blocks = block_type_ind >= 0
         complete_blocks = block_does_not_have_missing_atoms & real_blocks
-        opth_blocks = complete_blocks & opth_sampler.defines_rotamers_for_bts(
+        opth_blocks = complete_blocks & opth_sampler.defines_rotamers_for_block_types(
             pose_stack.packed_block_types, block_type_ind.clamp_min(0)
         )
         task.add_conformer_sampler_by_block_mask(opth_sampler, opth_blocks)

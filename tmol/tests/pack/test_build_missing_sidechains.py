@@ -66,7 +66,7 @@ def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
     )
 
     class UnexpectedNASampler:
-        def defines_rotamers_for_bts(self, *_args, **_kwargs):
+        def defines_rotamers_for_block_types(self, *_args, **_kwargs):
             raise AssertionError(
                 "NA sampler should not run for a complete protein pose"
             )
@@ -117,7 +117,7 @@ def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
     )
 
     real = pose_stack.block_type_ind64 >= 0
-    supported = real & OptHSampler(flip_NHQ=False).defines_rotamers_for_bts(
+    supported = real & OptHSampler(flip_NHQ=False).defines_rotamers_for_block_types(
         pose_stack.packed_block_types,
         pose_stack.block_type_ind64.clamp_min(0),
     )
