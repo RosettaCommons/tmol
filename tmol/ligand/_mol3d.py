@@ -1,7 +1,7 @@
 """Authoritative partial-charge mapping for prepared ligands.
 
 The unified ligand path derives every ligand's partial charges from its SMILES
-(MMFF94, or Gasteiger where MMFF94 cannot type the molecule; see
+(MMFF94, or EEM where MMFF94 cannot type the molecule; see
 :func:`tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2`). Those
 charges arrive on the detected ligand as an ``{atom_name: charge}`` map in
 source-atom order. This module maps them onto the prepared molecule purely by

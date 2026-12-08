@@ -7,7 +7,10 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from tmol.ligand import ligand_smiles_from_atom_array
-from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
+from tmol.ligand._detect import (
+    _nonstandard_residue_info_from_mol2_block,
+    nonstandard_residue_info_from_smiles_via_mol2,
+)
 from tmol.ligand._mol2_reader import _kekulize_with_charges, _mol2_skeleton
 from tmol.ligand._rdkit_backend import _smiles_to_mol, _write_mol2
 
@@ -71,6 +74,12 @@ def test_pinned_charges_are_kept():
     mol = _read(block, 1, pinned={nitrogens[1]: 1})
     assert mol.GetAtomWithIdx(nitrogens[1]).GetFormalCharge() == 1
     assert mol.GetAtomWithIdx(nitrogens[0]).GetFormalCharge() == 0
+
+
+def test_a_net_charge_two_charge_changes_away_is_reached():
+    """Pyrazine with H on both ring nitrogens reads neutral first; +2 needs both N+."""
+    mol = _read(_mol2("c1c[nH+]cc[nH+]1"), 2)
+    assert _canonical(mol) == Chem.CanonSmiles("c1c[nH+]cc[nH+]1")
 
 
 def test_an_unreachable_net_charge_warns_and_places_the_fewest_charges(caplog):
@@ -195,6 +204,20 @@ def test_an_n4_without_its_hydrogens_is_the_ammonium():
 
 def test_a_trusted_total_overrules_a_mistyped_n4():
     assert _completed_smiles(_methylamine(2, "USER_CHARGES", 0.0)) == "CN"
+
+
+def test_a_declared_charge_allows_the_hydrogens_it_needs():
+    """S+ takes five bonds, so the H of C[SH+](C)=O is not misplaced."""
+    info = _nonstandard_residue_info_from_mol2_block(_mol2("C[SH+](C)=O"))
+    assert len(info.atom_array) == 11
+    assert info.atom_array.charge.tolist().count(1) == 1
+
+
+def test_a_generated_mol2_keeps_every_generated_atom():
+    info = nonstandard_residue_info_from_smiles_via_mol2(
+        "C[SH+](C)=O", protonate=False, seed=0
+    )
+    assert len(info.atom_array) == 11
 
 
 def test_aromatic_bonds_become_single_or_double():

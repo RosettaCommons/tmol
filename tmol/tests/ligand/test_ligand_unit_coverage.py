@@ -384,13 +384,18 @@ class TestDetectHelpers:
 
     @pytest.mark.parametrize(
         "smiles, charge_type",
-        [("CC(=O)[O-]", "MMFF94_CHARGES"), ("OB(O)c1ccccc1", "USER_CHARGES")],
-        ids=["mmff94", "boron-gasteiger"],
+        [
+            ("CC(=O)[O-]", "MMFF94_CHARGES"),
+            ("OB(O)c1ccccc1", "USER_CHARGES"),
+            ("OP(O)(O)(O)O", "USER_CHARGES"),
+            ("C[SH+](C)=O", "USER_CHARGES"),
+        ],
+        ids=["mmff94", "boron-eem", "phosphorane-eem", "sulfonium-eem"],
     )
     def test_generated_charge_model(self, smiles, charge_type) -> None:
-        from tmol.ligand._rdkit_backend import _partial_charges, _smiles_to_mol
+        from tmol.ligand._rdkit_backend import _conformer, _partial_charges
 
-        mol = _smiles_to_mol(smiles)
+        mol = _conformer(smiles, seed=0)
         chosen, charges = _partial_charges(mol, smiles)
         assert chosen == charge_type
         assert sum(charges) == pytest.approx(Chem.GetFormalCharge(mol), abs=1e-3)
@@ -411,11 +416,47 @@ class TestDetectHelpers:
 
         assert _usable(charges, _smiles_to_mol("C")) is usable
 
+    def test_eem_charges_match_the_reference_model(self) -> None:
+        from tmol.ligand._rdkit_backend import _eem_partial_charges
+
+        water = Chem.MolFromMolBlock(
+            "\n  water\n\n"
+            "  3  2  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    0.0000    0.0000 O   0  0\n"
+            "    0.9572    0.0000    0.0000 H   0  0\n"
+            "   -0.2400    0.9266    0.0000 H   0  0\n"
+            "  1  2  1  0\n"
+            "  1  3  1  0\n"
+            "M  END\n",
+            removeHs=False,
+        )
+        assert _eem_partial_charges(water) == pytest.approx(
+            [-0.641178, 0.320585, 0.320593], abs=1e-6
+        )
+        assert _eem_partial_charges(Chem.MolFromSmiles("O")) is None
+
+    def test_an_atom_no_force_field_types_keeps_its_built_geometry(self) -> None:
+        """The octahedral S of SF5 has no MMFF94 or UFF type."""
+        from tmol.ligand._rdkit_backend import _conformer
+
+        mol = _conformer("FS(F)(F)(F)(F)c1ccccc1", seed=0)
+        xyz = mol.GetConformer().GetPositions()
+        sulfur = mol.GetAtomWithIdx(1)
+        bonds = [xyz[n.GetIdx()] - xyz[1] for n in sulfur.GetNeighbors()]
+        units = [b / np.linalg.norm(b) for b in bonds]
+        angles = [
+            np.degrees(np.arccos(np.clip(np.dot(u, v), -1, 1)))
+            for k, u in enumerate(units)
+            for v in units[k + 1 :]
+        ]
+        assert all(1.5 < np.linalg.norm(b) < 2.0 for b in bonds)
+        assert sorted(round(a / 90) for a in angles) == [1] * 12 + [2] * 3
+
     def test_no_usable_charges_is_an_error(self, monkeypatch) -> None:
         import tmol.ligand._rdkit_backend as backend
 
         monkeypatch.setattr(backend, "_mmff94_partial_charges", lambda _mol: None)
-        monkeypatch.setattr(backend, "_gasteiger_partial_charges", lambda _mol: None)
+        monkeypatch.setattr(backend, "_eem_partial_charges", lambda _mol: None)
         with pytest.raises(ValueError, match="could not compute partial charges"):
             backend._partial_charges(backend._smiles_to_mol("C"), "C")
 

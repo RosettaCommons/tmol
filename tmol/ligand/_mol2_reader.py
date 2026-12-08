@@ -96,6 +96,25 @@ def _mol2_atom_rows(mol2_block: str) -> list[list[str]]:
     return rows
 
 
+def _mol2_formal_charges(mol2_block: str) -> dict[int, int]:
+    """{Tripos atom ID: formal charge} from the UNITY_ATOM_ATTR records."""
+    charges = {}
+    section = ""
+    atom_id = None
+    for line in mol2_block.splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if fields[0].startswith("@<TRIPOS>"):
+            section = fields[0]
+        elif section == "@<TRIPOS>UNITY_ATOM_ATTR":
+            if fields[0].isdigit():
+                atom_id = int(fields[0])
+            elif fields[0] == "charge":
+                charges[atom_id] = int(fields[1])
+    return charges
+
+
 def _drop_mol2_atoms(mol2_block: str, drop: set[int]) -> str:
     """The block without the atoms whose Tripos IDs are in drop, or their bonds."""
     out = []
@@ -200,14 +219,26 @@ def _has_perfect_matching(graph: nx.Graph, needy: set[int]) -> Optional[set]:
     return matching if 2 * len(matching) == len(needy) else None
 
 
-def _component_solutions(atoms, states, graph):
+def _component_solutions(atoms, states, graph, exhaustive=False):
     """{net charge change: (cost, charges, double bonds)} for one aromatic system.
 
     Starts from each atom's preferred state and changes at most
     _MAX_CHARGE_CHANGES atoms, keeping the cheapest solution per charge change.
+    Unless exhaustive, stops at the first change count past zero once a
+    neutral solution is found. An exhaustive search, as RDKit, gives no
+    carbon a new charge.
     """
     base = {i: states[i][0] for i in atoms}
-    alternatives = [(i, s) for i in atoms for s in states[i][1:]]
+    alternatives = [
+        (i, s)
+        for i in atoms
+        for s in states[i][1:]
+        if not (
+            exhaustive
+            and s[0] != base[i][0]
+            and graph.nodes[i]["atom"].GetAtomicNum() == 6
+        )
+    ]
     best: dict[int, tuple] = {}
     for k in range(_MAX_CHARGE_CHANGES + 1):
         for changes in itertools.combinations(alternatives, k):
@@ -229,7 +260,7 @@ def _component_solutions(atoms, states, graph):
                     {i: q for i, (q, _, _) in chosen.items()},
                     matching,
                 )
-        if 0 in best and k > 0:
+        if 0 in best and k > 0 and not exhaustive:
             break
     return best
 
@@ -275,19 +306,26 @@ def _kekulize_with_charges(
                 "aromatic bonds"
             )
 
-    components = [
-        _component_solutions(sorted(c), states, graph)
-        for c in nx.connected_components(graph)
-    ]
-    components.extend(_isolated_atom_solutions(mol, set(graph.nodes), pinned))
-    if any(not c for c in components):
-        raise ValueError("an aromatic system has no Kekule structure")
+    def solutions(exhaustive):
+        components = [
+            _component_solutions(sorted(c), states, graph, exhaustive)
+            for c in nx.connected_components(graph)
+        ]
+        components.extend(_isolated_atom_solutions(mol, set(graph.nodes), pinned))
+        if any(not c for c in components):
+            raise ValueError("an aromatic system has no Kekule structure")
+        return components
+
+    components = solutions(exhaustive=False)
     fixed_charge = sum(
         a.GetFormalCharge() for a in mol.GetAtoms() if a.GetIdx() not in graph.nodes
     )
     base_charge = fixed_charge + sum(states[i][0][0] for i in graph.nodes)
     target = None if net_charge is None else net_charge - base_charge
     chosen = _combine(components, target)
+    if chosen is None and target is not None:
+        components = solutions(exhaustive=True)
+        chosen = _combine(components, target)
     if chosen is None:
         logger.warning(
             "no Kekule structure gives the declared net charge %+d; placing the "

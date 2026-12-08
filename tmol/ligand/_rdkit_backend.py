@@ -21,7 +21,7 @@ from typing import Optional
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import AllChem, rdPartialCharges
+from rdkit.Chem import AllChem
 
 from tmol.ligand._conformer_generation import _embed_ligand
 
@@ -81,22 +81,47 @@ def _smiles_to_mol(smiles: str) -> Chem.Mol:
 
 # Conformer generation
 def _forcefield(mol: Chem.Mol):
-    """MMFF94 force field where it types mol, else UFF; None if neither applies."""
+    """(force field, atoms it cannot type): MMFF94 where it types mol, else UFF.
+
+    UFF leaves out the terms of atoms it cannot type (e.g. the octahedral S of
+    SF5); None if it types no atom or cannot be set up without them.
+    """
     props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
     if props is not None:
-        return AllChem.MMFFGetMoleculeForceField(mol, props)
-    if AllChem.UFFHasAllMoleculeParams(mol):
-        return AllChem.UFFGetMoleculeForceField(mol)
-    return None
+        return AllChem.MMFFGetMoleculeForceField(mol, props), set()
+    untyped = {
+        i
+        for i in range(mol.GetNumAtoms())
+        if AllChem.GetUFFVdWParams(mol, i, i) is None
+    }
+    if len(untyped) == mol.GetNumAtoms():
+        return None, untyped
+    try:
+        return AllChem.UFFGetMoleculeForceField(mol), untyped
+    except RuntimeError:
+        return None, untyped
 
 
 def _forcefield_minimize(mol: Chem.Mol, *, steps: int, frozen=()) -> None:
-    """In-place minimize of mol's conformer with frozen atoms held fixed."""
-    ff = _forcefield(mol)
+    """In-place minimize of mol's conformer with frozen atoms held fixed.
+
+    Atoms the force field cannot type are held too, with their bonded
+    neighbors, so their built geometry stands.
+    """
+    ff, untyped = _forcefield(mol)
     if ff is None:
         raise ValueError("no force field could minimize the ligand")
-    for i in frozen:
-        ff.AddFixedPoint(int(i))
+    held = set(untyped)
+    for i in untyped:
+        held.update(n.GetIdx() for n in mol.GetAtomWithIdx(i).GetNeighbors())
+    if untyped:
+        logger.warning(
+            "no force field types atoms %s; holding them and their neighbors at "
+            "their built positions",
+            sorted(i + 1 for i in untyped),
+        )
+    for i in held | {int(i) for i in frozen}:
+        ff.AddFixedPoint(i)
     ff.Initialize()
     ff.Minimize(maxIts=steps)
 
@@ -141,10 +166,60 @@ def _mmff94_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
     return [props.GetMMFFPartialCharge(i) for i in range(mol.GetNumAtoms())]
 
 
-def _gasteiger_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
-    work = Chem.Mol(mol)
-    rdPartialCharges.ComputeGasteigerCharges(work)
-    return [a.GetDoubleProp("_GasteigerCharge") for a in work.GetAtoms()]
+# Electronegativity equalization (Bultinck et al., J. Phys. Chem. A 2002, 106,
+# 7895): per element (A, B); elements without their own row take the default.
+_EEM_KAPPA = 0.529176
+_EEM_DEFAULT = (0.20606, 1.31942)
+_EEM_PARAMETERS = {
+    "H": (0.20606, 1.31942),
+    "Li": (0.36237, 0.65932),
+    "B": (0.36237, 0.65932),
+    "C": (0.36237, 0.65932),
+    "N": (0.49279, 0.69038),
+    "O": (0.73013, 1.08856),
+    "F": (0.72052, 1.45328),
+    "Na": (0.36237, 0.65932),
+    "Mg": (0.36237, 0.65932),
+    "Si": (0.36237, 0.65932),
+    "P": (0.36237, 0.65932),
+    "S": (0.62020, 0.41280),
+    "Cl": (0.36237, 0.65932),
+    "K": (0.36237, 0.65932),
+    "Ca": (0.36237, 0.65932),
+    "Fe": (0.36237, 0.65932),
+    "Cu": (0.36237, 0.65932),
+    "Zn": (0.36237, 0.65932),
+    "Br": (0.70052, 1.09108),
+    "I": (0.68052, 0.61328),
+}
+
+
+def _eem_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
+    """EEM charges on the molecule's conformer, summing to its formal charge.
+
+    Solves A_i + B_i q_i + kappa sum_j q_j / r_ij = chi for every atom i, with
+    the q_i summing to the formal charge; None without a conformer.
+    """
+    if mol.GetNumConformers() == 0:
+        return None
+    n = mol.GetNumAtoms()
+    xyz = mol.GetConformer().GetPositions()
+    a, b = np.array(
+        [_EEM_PARAMETERS.get(atom.GetSymbol(), _EEM_DEFAULT) for atom in mol.GetAtoms()]
+    ).T
+    distance = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
+    np.fill_diagonal(distance, 1.0)
+    system = np.zeros((n + 1, n + 1))
+    with np.errstate(divide="ignore"):
+        system[:n, :n] = _EEM_KAPPA / distance
+    np.fill_diagonal(system[:n, :n], b)
+    system[:n, n] = -1.0
+    system[n, :n] = 1.0
+    rhs = np.append(-a, Chem.GetFormalCharge(mol))
+    try:
+        return np.linalg.solve(system, rhs)[:n].tolist()
+    except np.linalg.LinAlgError:
+        return None
 
 
 def _usable(charges, mol: Chem.Mol) -> bool:
@@ -158,9 +233,9 @@ def _usable(charges, mol: Chem.Mol) -> bool:
 
 
 def _partial_charges(mol: Chem.Mol, smiles: str) -> tuple[str, list[float]]:
-    """(mol2 charge_type, charges): MMFF94 where it types the molecule, else Gasteiger.
+    """(mol2 charge_type, charges): MMFF94 where it types the molecule, else EEM.
 
-    Gasteiger charges are labelled USER_CHARGES: they are this generator's own
+    EEM charges are labelled USER_CHARGES: they are this generator's own
     charges and downstream must keep them, as it does MMFF94.
 
     Raises:
@@ -169,10 +244,10 @@ def _partial_charges(mol: Chem.Mol, smiles: str) -> tuple[str, list[float]]:
     charges = _mmff94_partial_charges(mol)
     if _usable(charges, mol):
         return "MMFF94_CHARGES", charges
-    charges = _gasteiger_partial_charges(mol)
+    charges = _eem_partial_charges(mol)
     if _usable(charges, mol):
         logger.warning(
-            "MMFF94 cannot charge SMILES %r; using Gasteiger charges, which are "
+            "MMFF94 cannot charge SMILES %r; using EEM charges, which are "
             "not directly comparable to MMFF94 charges.",
             smiles,
         )
@@ -482,7 +557,7 @@ def smiles_to_charged_mol2(smiles: str, *, seed: Optional[int] = None) -> Charge
 
     Coordinates come from the distance-geometry builder plus a short MMFF94 (or
     UFF) cleanup; MMFF94 charges are topological, so the conformer does not
-    affect them. Atoms keep SMILES order with hydrogens appended.
+    affect them, but the EEM fallback's do. Atoms keep SMILES order with hydrogens appended.
 
     Args:
         seed: Fixed RNG seed for reproducible coordinates; None is random.
