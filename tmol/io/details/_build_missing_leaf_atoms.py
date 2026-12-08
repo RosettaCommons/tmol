@@ -646,6 +646,12 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
         return
     cap_phi_offsets = {}
     torsion_defining_atoms = set(bt.ordered_torsions[:, 3, 0])
+    # chi-ending atom -> its sibling, for siblings that are not leaves
+    partner_of_nonleaf_sibling = {
+        int(sibling): x
+        for x, sibling in enumerate(bt.leaf_atom_ann.terminal_chi_sibling)
+        if sibling != -1 and not bt.leaf_atom_ann.is_leaf[sibling]
+    }
     for j, at in enumerate(bt.atoms):
         atname = at.name
         j_icoor_ind = bt.icoors_index[atname]
@@ -738,6 +744,27 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
                 seen_backup.add(ggp_ind_backup)
                 j_icoor = bt.icoors[ggp_ind_backup]
                 phi_backup += j_icoor.phi
+
+        cycle_partner = partner_of_nonleaf_sibling.get(j, -1)
+        if cycle_partner != -1:
+            # j is the non-leaf sibling (NE2) of a chi-ending atom (OE1) that is
+            # built from j. Anchor j on the partner's own reference atoms
+            # instead (CB), so the pair is not each other's frame: the NHQ-flip
+            # rebuild places moved atoms in dependency order, and a cycle leaves
+            # both unplaced. The two stored dihedrals compose into j's dihedral
+            # about that frame. j is not a leaf, so the leaf build never targets
+            # it and the change only affects how a flip re-places it.
+            own = bt.icoors[bt.icoors_index[atname]]
+            partner = bt.icoors[bt.icoors_index[bt.atoms[cycle_partner].name]]
+            icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 2] = numpy.array(
+                _uaid_for_at(bt, partner.great_grand_parent), dtype=numpy.int32
+            )
+            icoor_geom[j, 0] = own.phi + partner.phi
+            icoor_geom[j, 1] = numpy.pi - own.theta
+            icoor_geom[j, 2] = own.d
+            continue
 
         sibling = bt.leaf_atom_ann.terminal_chi_sibling[j]
         if sibling != -1:
