@@ -472,7 +472,7 @@ API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parame
 API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'canonical_ordering' after tensor option 'device'
 API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'device'
 API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' after tensor option 'device'
+API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'file_format' after tensor option 'device'
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
 API003 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork primary input 'pose_stack' after 'score_function'
 API003 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'chi_sample_level' after tensor option 'device'
@@ -590,7 +590,3 @@ API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topolog
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
 API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
-API007 tmol/io/_structure_io.py::atom_array_from_file parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::file_from_atom_array parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::file_from_pose_stack parameter 'format' hides a built-in
-API007 tmol/io/_structure_io.py::pose_stack_from_file parameter 'format' hides a built-in

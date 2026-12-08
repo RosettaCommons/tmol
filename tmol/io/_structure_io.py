@@ -108,7 +108,7 @@ def _infer_format(source) -> str:
     fmt = _format_from_contents(contents)
     if fmt is None:
         raise ValueError(
-            "Cannot infer the structure format; pass format= as one of "
+            "Cannot infer the structure format; pass file_format= as one of "
             f"{READ_FORMATS}"
         )
     return fmt
@@ -116,12 +116,12 @@ def _infer_format(source) -> str:
 
 def _validate_format(fmt, allowed):
     if fmt not in allowed:
-        raise ValueError(f"format must be one of {allowed}, not {fmt!r}")
+        raise ValueError(f"file_format must be one of {allowed}, not {fmt!r}")
 
 
 def atom_array_from_file(
     source: StructureSource,
-    format: Optional[StructureFormat] = None,
+    file_format: Optional[StructureFormat] = None,
     *,
     model: int = 1,
     assembly_id: Optional[str] = None,
@@ -137,13 +137,13 @@ def atom_array_from_file(
     Args:
         source: A path, the file's text, or a stream. CIF paths may be gzip or
             Zstandard compressed, or binary CIF.
-        format: One of "pdb", "cif", "mol2", "sdf". Inferred from the extension,
-            or else the contents, when None.
+        file_format: One of "pdb", "cif", "mol2", "sdf". Inferred from the
+            extension, or else the contents, when None.
         model: Model to read from a PDB/CIF.
         assembly_id: Biological assembly to build from a CIF.
         res_name: Component code for a MOL2/SDF molecule; the file's when None.
     """
-    fmt = format or _infer_format(source)
+    fmt = file_format or _infer_format(source)
     _validate_format(fmt, READ_FORMATS)
     if (
         isinstance(source, (str, Path))
@@ -333,7 +333,7 @@ _WRITERS = {"pdb": _pdb_text, "cif": _cif_text}
 def file_from_atom_array(
     atom_array: Union[struc.AtomArray, struc.AtomArrayStack],
     path: Optional[Union[str, Path]] = None,
-    format: Optional[Literal["pdb", "cif"]] = None,
+    file_format: Optional[Literal["pdb", "cif"]] = None,
 ) -> Union[str, Path]:
     """Write an AtomArray as PDB or CIF; return the text when path is None.
 
@@ -343,14 +343,14 @@ def file_from_atom_array(
     Args:
         atom_array: Structure to write.
         path: Where to write.
-        format: "pdb" or "cif". Inferred from path's extension when None.
+        file_format: "pdb" or "cif". Inferred from path's extension when None.
     """
-    if format is None:
+    if file_format is None:
         if path is None:
-            raise ValueError("Pass format= when writing without a path")
-        format = _format_from_extension(path)
-    _validate_format(format, WRITE_FORMATS)
-    text = _WRITERS[format](atom_array)
+            raise ValueError("Pass file_format= when writing without a path")
+        file_format = _format_from_extension(path)
+    _validate_format(file_format, WRITE_FORMATS)
+    text = _WRITERS[file_format](atom_array)
     if path is None:
         return text
     path = Path(path)
@@ -361,7 +361,7 @@ def file_from_atom_array(
 def pose_stack_from_file(
     source: StructureSource,
     device: torch.device,
-    format: Optional[StructureFormat] = None,
+    file_format: Optional[StructureFormat] = None,
     *,
     model: int = 1,
     assembly_id: Optional[str] = None,
@@ -375,7 +375,9 @@ def pose_stack_from_file(
     which takes the remaining keyword arguments. residue_start and residue_end
     select a half-open range of residues.
     """
-    array = atom_array_from_file(source, format, model=model, assembly_id=assembly_id)
+    array = atom_array_from_file(
+        source, file_format, model=model, assembly_id=assembly_id
+    )
     if residue_start is not None or residue_end is not None:
         boundaries = struc.get_residue_starts(array, add_exclusive_stop=True)
         start, stop, _ = slice(residue_start, residue_end).indices(len(boundaries) - 1)
@@ -386,7 +388,7 @@ def pose_stack_from_file(
 def file_from_pose_stack(
     pose_stack: PoseStack,
     path: Optional[Union[str, Path]] = None,
-    format: Optional[Literal["pdb", "cif"]] = None,
+    file_format: Optional[Literal["pdb", "cif"]] = None,
     **kwargs,
 ) -> Union[str, Path]:
     """Write a PoseStack as PDB or CIF; return the text when path is None.
@@ -395,5 +397,5 @@ def file_from_pose_stack(
     arguments, and writes with file_from_atom_array.
     """
     return file_from_atom_array(
-        atom_array_from_pose_stack(pose_stack, **kwargs), path, format
+        atom_array_from_pose_stack(pose_stack, **kwargs), path, file_format
     )

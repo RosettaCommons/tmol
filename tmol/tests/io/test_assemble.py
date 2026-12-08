@@ -56,12 +56,12 @@ def test_the_written_cif_parses_back_into_the_same_ligand(
     path = tmp_path / "complex.cif"
     if route == "text":
         path.write_text(
-            file_from_atom_array(_assemble_input(protein, ligand), format="cif")
+            file_from_atom_array(_assemble_input(protein, ligand), file_format="cif")
         )
     else:
         assert (
             file_from_atom_array(
-                _assemble_input(protein, ligand), path=path, format="cif"
+                _assemble_input(protein, ligand), path=path, file_format="cif"
             )
             == path
         )
