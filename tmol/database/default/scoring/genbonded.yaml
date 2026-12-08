@@ -57,6 +57,8 @@ atoms:
   Ont: [Ont, OG2, O*, X]
   OG2: [OG2, O*, X]
   OG3: [OG3, O*, X]
+  OS2: [OS2, OG2, O*, X]
+  OS3: [OS3, OG3, O*, X]
   OG31: [OG31, OG3, O*, X]
   Sth: [Sth, S*, X]
   Ssl: [Ssl, SG3, S*, X]

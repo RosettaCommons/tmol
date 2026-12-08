@@ -80,7 +80,7 @@ atom_types:
   # tmol splits them so the DNA-specific LK values do not perturb protein scores.
   - { name: Pdna, element: P }
   - { name: OOP , element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # phosphate OP1/OP2
-  - { name: Oet2, element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # phosphate ester O5'/O3'
+  - { name: Oet2, element: O, is_acceptor : true, acceptor_hybridization: sp2 } # phosphate ester O5'/O3'; metals bind the non-bridging OOP instead
   - { name: Oet3, element: O, is_acceptor : true, acceptor_hybridization: sp3, is_donor : true } # ribose ring O4'; should not be a donor, but matching rosetta
   - { name: Obacc   , element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # pyrimidine O2/O4
   - { name: ObaccG, element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # guanine O6; hbacc_CXL where Obacc is hbacc_CXA
@@ -135,6 +135,10 @@ atom_types:
   - { name: Ont , element: O }
   - { name: OG2 , element: O, is_acceptor: true, acceptor_hybridization: sp2, is_metal_donor: true }
   - { name: OG3 , element: O, is_acceptor: true, acceptor_hybridization: sp3, is_metal_donor: true }
+  # sulfur's oxygens: OG2/OG3 in every parameter, but a sulfonyl oxygen does not
+  #    coordinate metals, while the phosphoryl oxygens sharing those types do
+  - { name: OS2 , element: O, is_acceptor: true, acceptor_hybridization: sp2 }
+  - { name: OS3 , element: O, is_acceptor: true, acceptor_hybridization: sp3 }
   - { name: OG31, element: O, is_acceptor: true, acceptor_hybridization: sp3, is_metal_donor: true, deprotonates_on_metal_binding: true } # hydroxamate N-OH binds as its anion
   # Sulfur
   - { name: SR  , element: S }
@@ -148,7 +152,8 @@ atom_types:
   - { name: PG5 , element: P }
   - { name: Phos, element: P }
   # Halogens
-  - { name: F   , element: F, acceptor_hybridization: sp3, is_metal_donor: true }
+  # fluorine bonded to carbon is not a ligand; fluoride, which is, needs its own type
+  - { name: F   , element: F, acceptor_hybridization: sp3 }
   - { name: Cl  , element: Cl, acceptor_hybridization: sp3 }
   - { name: Br  , element: Br, acceptor_hybridization: sp3 }
   - { name: I   , element: I, acceptor_hybridization: sp3 }

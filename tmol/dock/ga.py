@@ -2011,10 +2011,15 @@ def run_docking(
         refine=None if finalize is True else finalize,
         top_k=top_k,
     )
+    # The best candidate keeps the chemistry finalization gave it: a ligand that
+    # coordinates a receptor metal is returned in the bound form it was scored
+    # in, not rebuilt on the free reference, which would drop that bond.
+    best = select_poses(
+        finalization.pose_stack,
+        torch.zeros(1, dtype=torch.int64, device=finalization.pose_stack.device),
+    )
     return DockingResult(
-        best_pose_stack=attr.evolve(
-            reference, coords=finalization.pose_stack.coords[:1].detach().clone()
-        ),
+        best_pose_stack=attr.evolve(best, coords=best.coords.detach().clone()),
         best_energies=finalization.dG[:, 0],
         best_genes=finalization.genes[:, 0],
         ranked_energies=finalization.dG,

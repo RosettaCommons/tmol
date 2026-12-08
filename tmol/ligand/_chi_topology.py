@@ -94,6 +94,7 @@ _CONJUGATING_ACLASSES = frozenset(
         "Nad3",
         "Ofu",
         "OG2",
+        "OS2",
         "Ssl",
         "SG2",
     }
