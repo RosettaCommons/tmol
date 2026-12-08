@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 8
+Version: 9
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -176,24 +176,38 @@ groups. A signature can skip any group.
 | # | Group | Typical names | Checked |
 |---|---|---|---|
 | 1 | Primary input: what the function operates on or converts | `pose_stack`, `biotite_structure`, `atom_array`, `source`, `path`, `seqs`, `smiles` | `pose_stack`, `biotite_structure`, `atom_array` |
-| 2 | Operators, in pipeline order | `score_function` → `task` → `fold_forest` → `move_map` | yes |
-| 3 | Addressing, from coarse to fine | `pose_index` → `block` → atom or torsion; `pose_selection` → `block_selection` → `dof_selection` | review |
-| 4 | The value applied to what was addressed | `value`, `new_identity`, `sequence` | review |
-| 5 | Environment | `param_db` | yes |
-| 6 | Options, in this order: behaviour, randomness, performance, output | `ph`, `strict_*`, `res_name` → `seed` → `cuda_graph`, `anneal_device` → `verbose`, `return_*` | review |
-| 7 | Private parameters | `_filter_missing_mainchain` | yes |
-| 8 | Tensor options (API004), in PyTorch's order | `dtype` → `device` → `requires_grad` | yes |
+| 2 | Addressing of the primary input, from coarse to fine | `pose_index` → `block` → atom or torsion; `pose_selection` → `block_selection` → `dof_selection` | review |
+| 3 | The value applied to what was addressed | `value`, `new_identity`, `sequence` | review |
+| 4 | Configuration: how the function acts on the input, in sub-groups 4a–4c | | |
+| 4a | Operators: objects that configure the work, in pipeline order | `score_function` → `task` → `fold_forest` → `move_map` | yes |
+| 4b | Environment | `param_db` | yes |
+| 4c | Options, in this order: behaviour, randomness, performance, output | `ph`, `strict_*`, `res_name` → `seed` → `cuda_graph`, `anneal_device` → `verbose`, `return_*` | review |
+| 5 | Private parameters | `_filter_missing_mainchain` | yes |
+| 6 | Tensor options (API004), in PyTorch's order | `dtype` → `device` → `requires_grad` | yes |
 
 ```python
 # Don't
 def block_energies(score_function, pose_stack, score_type, pose, blocks): ...
+def block_energies(pose_stack, score_function, score_type, pose, blocks): ...
 
 # Do
+def block_energies(pose_stack, pose, blocks, score_function, score_type): ...
+def mutate_residue(pose_stack, pose_index, block, new_identity, score_function=None, *, param_db=None, seed=None): ...
 def pack_rotamers(pose_stack, sfxn, task, *, verbose=False, seed=None): ...
 def set_move_all_named_torsions_for_blocks(pose_selection, block_selection, value): ...
 def from_sfxn_file(path, param_db, *, device=None): ...
 def build_coords(pose_stack, *, seed=None, dtype=None, device=None, requires_grad=False): ...
 ```
+
+Operators, the environment and options are all configuration: they say how
+the function acts on what was addressed, not what it acts on. Operators are
+the structured objects among them, often required and positional; options
+are mostly keyword-only settings with defaults (API002).
+
+Addressing follows the object it addresses. Groups 2 and 3 address the
+primary input; an index into an operator comes right after that operator.
+`score_type` indexes the score function's terms, not the input, so it follows
+`score_function`: `block_energies(pose_stack, pose, blocks, score_function, score_type)`.
 
 Tensor options always come last, after private parameters, in the order
 PyTorch uses: `dtype`, then `device`, then `requires_grad`
@@ -208,11 +222,13 @@ defaults, and keyword-only parameters (API002, API004) to come after the
 `*`; where either conflicts with the group order, Python wins.
 
 The order of keyword-only options (API002) affects readability but not
-callers, so group 6 is the weakest part of the rule.
+callers, so sub-group 4c is the weakest part of the rule.
 
 The checker checks only the names it can place with certainty: those listed
-for groups 1 and 2, a required `param_db`, private parameters and tensor
-options. `torch_device` counts as `device` until it is renamed (API008).
+for groups 1 and 4a, `score_type` right after `score_function`, `param_db`
+after required parameters and operators,
+private parameters and tensor options. `torch_device` counts as `device`
+until it is renamed (API008).
 
 <details>
 <summary>Reasoning</summary>
@@ -226,12 +242,20 @@ when the rule was written, not invented:
 - `pose_stack` is the first parameter in 73 of 75 signatures that take it.
 - Operators follow the pipeline: `pack_rotamers(pose_stack, sfxn, task)` and
   `run_kin_min(pose_stack, sfxn, fold_forest, move_map)`.
+- Where a signature has both, operators come after addressing and values:
+  `mutate_residue`, `mutate_to_sequence`, `set_named_torsions` and
+  `calculate_block_pair_ddg` all put the operator after them.
 - All 11 `MoveMap` setters take `pose_selection`, then `block_selection`, then
   `dof_selection`, then `value`.
 - `param_db` comes before `device` in 17 of 19 signatures, and `device` comes
   after the other required parameters in all 15 `PackedBlockTypes` helpers.
 - Among options, `ph` comes before `seed` in all 6 ligand helpers, and
   `verbose` and `return_*` come last.
+
+The order also matches PyTorch: the input comes first, addressing before the
+value (`masked_fill(input, mask, value)`, `scatter(input, dim, index, src)`),
+and objects that configure the work sit among the options
+(`torch.multinomial(input, num_samples, replacement=False, *, generator=None)`).
 
 The checked part covers only names whose role is unambiguous. Addressing,
 values and options are left to review, because the same name (`path`,

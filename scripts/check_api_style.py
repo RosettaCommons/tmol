@@ -15,8 +15,8 @@ Rules (IDs match docs/style_guide.md):
   API002  Boolean parameters with a default are keyword-only, except a
           method's sole parameter and ``_``-prefixed parameters.
   API003  Arguments follow the standard group order (ORDER_GROUPS), required
-          parameters precede ``param_db``, private parameters come next to
-          last, and ``dtype``, ``device``, ``requires_grad`` come last in
+          parameters and operators precede ``param_db``, private parameters
+          come next to last, and ``dtype``, ``device``, ``requires_grad`` come last in
           that order.
   API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only and
           default to ``None``, ``None`` and ``False``, except in ``to``
@@ -75,9 +75,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 8
+STYLE_GUIDE_VERSION = 9
 STYLE_GUIDE_FINGERPRINT = (
-    "e0f46fa0a60ed6a0a9dcff5f858953cec0013ca84ec7bdd7a524bf4313f82ca0"
+    "b09629317bdad75340c94ba4ed632863a5d0a948a687531a6de35a04654c0ba2"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -92,17 +92,20 @@ PROVISIONAL_RULES = {
 # Names of "the" device. *_device names such as anneal_device are not included.
 DEVICE_NAMES = {"device", "torch_device"}
 
-# API003: argument-order groups for the names whose role is unambiguous. Lower
-# groups come first. Addressing, values and options are ordered in review.
+# API003: argument-order ranks for the names whose role is unambiguous: the
+# primary input, then the operators (sub-group 4a) in pipeline order, with
+# score_type right after the score function it addresses. Lower ranks come
+# first. Other addressing, values and options are ordered in review.
 ORDER_GROUPS = {
     "pose_stack": (1, "primary input"),
     "biotite_structure": (1, "primary input"),
     "atom_array": (1, "primary input"),
     "score_function": (2, "operator"),
     "sfxn": (2, "operator"),
-    "task": (3, "operator"),
-    "fold_forest": (4, "operator"),
-    "move_map": (5, "operator"),
+    "score_type": (3, "score type"),  # addresses the score function
+    "task": (4, "operator"),
+    "fold_forest": (5, "operator"),
+    "move_map": (6, "operator"),
 }
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
@@ -465,12 +468,17 @@ def _check_argument_order(func, owner: str):
         elif not latest or group > latest[0]:
             latest = (group, p.arg)
 
-    # param_db comes after the other required parameters, unless it is itself
-    # the primary input (the first parameter).
+    # param_db comes after the other required parameters and the operators,
+    # unless it is itself the primary input (the first parameter).
     for i, (p, _) in enumerate(pairs):
         if p.arg == "param_db" and i > 0:
             for q, d in pairs[i + 1 :]:
-                if d is None and q.arg not in TENSOR_OPTION_RANK:
+                role = ORDER_GROUPS.get(q.arg, (0, None))[1]
+                if role in ("operator", "score type"):
+                    yield q.lineno, owner, "API003", (
+                        f"{role} {q.arg!r} after 'param_db'"
+                    ), "move 'param_db' after the operators"
+                elif d is None and q.arg not in TENSOR_OPTION_RANK:
                     if not q.arg.startswith("_"):
                         yield q.lineno, owner, "API003", (
                             f"required parameter {q.arg!r} after 'param_db'"
