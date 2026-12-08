@@ -1,22 +1,14 @@
 """Declared phosphorane stereo survives conformer generation and H rebuilding."""
 
-import json
-from pathlib import Path
-
-import biotite.structure as struc
 import numpy as np
 import pytest
-import torch
 from rdkit import Chem
 
-from tmol import (
-    atom_array_from_pose_stack,
-    beta2016_score_function,
-    pose_stack_from_atom_array,
-)
+from tmol import atom_array_from_file, pose_stack_from_atom_array
 from tmol.ligand import prepare_ligands
 from tmol.ligand._rdkit_backend import _conformer
 from tmol.tests.data import data_path
+from tmol.tests.ligand.test_ligand_entry_paths import _score_and_minimize_ligand
 
 
 @pytest.mark.parametrize("permutation", range(1, 21))
@@ -47,49 +39,23 @@ def test_declared_tb_stereo_survives_conformer_generation(permutation, reordered
 def test_phosphorane_pose_preserves_heavy_atoms_and_p_h_direction(
     hydrogens, torch_device
 ):
-    data = json.loads(
-        Path(data_path("phosphorus/phosphorane-0594f821.json")).read_text()
-    )
-    atoms = struc.AtomArray(len(data["atom_name"]))
-    for field in ("atom_name", "element", "coord"):
-        setattr(atoms, field, np.array(data[field]))
-    atoms.chain_id[:] = "A"
-    atoms.res_name[:] = "X_"
-    atoms.res_id[:] = 1
-    atoms.hetero[:] = True
-    atoms.set_annotation("charge", np.array(data["charge"], dtype=np.int8))
-    atoms.bonds = struc.BondList(len(atoms), np.array(data["bonds"], dtype=np.uint32))
+    atoms = atom_array_from_file(data_path("phosphorus/phosphorane-0594f821.cif.zst"))
     database, _ = prepare_ligands(atoms, seed=11)
     pose = pose_stack_from_atom_array(
         atoms, torch_device, param_db=database, no_optH=True, ligand_hydrogens=hydrogens
     )
-    rebuilt = atom_array_from_pose_stack(pose)
-    if isinstance(rebuilt, struc.AtomArrayStack):
-        rebuilt = rebuilt[0]
-    by_name = dict(zip(rebuilt.atom_name, rebuilt.coord))
-    for atom in atoms[atoms.element != "H"]:
-        np.testing.assert_array_equal(by_name[atom.atom_name], atom.coord)
-    parent = np.flatnonzero(rebuilt.atom_name == "P1").item()
-    neighbors, _ = rebuilt.bonds.get_bonds(parent)
-    ph = neighbors[rebuilt.element[neighbors] == "H"]
-    assert len(ph) == 1
-    expected = atoms.coord[atoms.atom_name == "H7"][0] - by_name["P1"]
-    actual = rebuilt.coord[ph[0]] - by_name["P1"]
-    angle = np.degrees(
-        np.arccos(
-            np.clip(
-                expected @ actual / np.linalg.norm(expected) / np.linalg.norm(actual),
-                -1,
-                1,
-            )
-        )
+    bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+    rebuilt = (
+        pose.coords[0, [bt.atom_to_idx[name] for name in atoms.atom_name]].cpu().numpy()
     )
-    assert angle < 5
+    heavy = atoms.element != "H"
+    np.testing.assert_array_equal(rebuilt[heavy], atoms.coord[heavy])
+    parent = np.flatnonzero(atoms.element == "P").item()
+    neighbors, _ = atoms.bonds.get_bonds(parent)
+    hydrogen = neighbors[atoms.element[neighbors] == "H"].item()
+    expected = atoms.coord[hydrogen] - atoms.coord[parent]
+    actual = rebuilt[hydrogen] - rebuilt[parent]
+    cosine = expected @ actual / np.linalg.norm(expected) / np.linalg.norm(actual)
+    assert cosine > np.cos(np.deg2rad(5))
     assert np.linalg.norm(actual) == pytest.approx(1.42, abs=0.05)
-    coords = pose.coords.detach().clone().requires_grad_()
-    energy = beta2016_score_function(
-        torch_device, param_db=database
-    ).render_whole_pose_scoring_module(pose)(coords)
-    energy.sum().backward()
-    assert torch.isfinite(energy).all()
-    assert torch.isfinite(coords.grad).all()
+    _score_and_minimize_ligand(pose, database)
