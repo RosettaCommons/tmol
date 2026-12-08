@@ -330,6 +330,14 @@ class Thing:
         pass
     def optional_db(self, device, param_db=None):
         pass
+    def mutate(self, pose_stack, block, value, score_function=None, *, param_db=None, seed=None):
+        pass
+    def operator_late(self, pose_stack, block, param_db=None, sfxn=None):
+        pass
+    def energies(self, pose_stack, blocks, score_type, score_function):
+        pass
+    def late_type(self, pose_stack, sfxn, task, score_type):
+        pass
     def tensor(self, pose_stack, *, device, dtype=None, _cache=None, requires_grad=False):
         pass
     def good_tensor(self, pose_stack, *, seed=None, _cache=None, dtype=None, device=None, requires_grad=False):
@@ -346,10 +354,13 @@ def test_reports_argument_order(repo):
         ("API003", "Thing", "primary input 'pose_stack' after 'score_function'"),
         ("API003", "Thing.build", "parameter 'seed' after tensor option 'device'"),
         ("API003", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
+        ("API003", "Thing.energies", "operator 'score_function' after 'score_type'"),
         ("API003", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
         ("API003", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
         ("API003", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
+        ("API003", "Thing.late_type", "score type 'score_type' after 'task'"),
         ("API003", "Thing.load", "parameter 'verbose' after private '_filter'"),
+        ("API003", "Thing.operator_late", "operator 'sfxn' after 'param_db'"),
         (
             "API003",
             "Thing.optional_db",
