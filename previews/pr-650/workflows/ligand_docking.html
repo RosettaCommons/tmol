@@ -26,8 +26,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/togglebutton.css?v=9c3e77be" />
@@ -35,10 +35,10 @@
     <link rel="stylesheet" type="text/css" href="../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../_static/documentation_options.js?v=8d563738"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
@@ -521,18 +521,13 @@ live and exactly instead.</p>
 <p>Grids depend on the receptor, the box, and the probe atom types, not on the
 ligand. For a screen, build one set with <code class="docutils literal notranslate"><span class="pre">GridBackend.pocket_grids()</span></code> for the
 union of the ligands’ atom types and pass it to every <code class="docutils literal notranslate"><span class="pre">from_pose_stack()</span></code>.</p>
-<p><code class="docutils literal notranslate"><span class="pre">ContinuousBackend</span></code> scores the whole complex with beta2016 instead, so no grid
+<p><code class="docutils literal notranslate"><span class="pre">ExactBackend</span></code> scores the whole complex with beta2016 instead, so no grid
 is built and no receptor interaction is approximated, at a <strong>much higher cost
-per evaluation</strong>. It is the reference the grid is checked against, and the backend to
-use when a receptor moves in ways a fixed grid cannot carry.</p>
-<p>The two are interchangeable: both are built with <code class="docutils literal notranslate"><span class="pre">from_pose_stack()</span></code> and take
-the same <code class="docutils literal notranslate"><span class="pre">flexible_residues</span></code>, and <code class="docutils literal notranslate"><span class="pre">run_docking()</span></code> drives either one with the
-same arguments. Only grid-specific options differ — <code class="docutils literal notranslate"><span class="pre">pocket_grids()</span></code>,
-<code class="docutils literal notranslate"><span class="pre">lk_ball_grid</span></code>, and <code class="docutils literal notranslate"><span class="pre">initialization=&quot;aligner&quot;</span></code>, which places the ligand in the
-grid box.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContinuousBackend</span>
+per evaluation</strong>. Both backends support docking against a fixed receptor.
+Flexible sidechain packing and <code class="docutils literal notranslate"><span class="pre">initialization=&quot;aligner&quot;</span></code> require <code class="docutils literal notranslate"><span class="pre">GridBackend</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExactBackend</span>
 
-<span class="n">backend</span> <span class="o">=</span> <span class="n">ContinuousBackend</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span>
+<span class="n">backend</span> <span class="o">=</span> <span class="n">ExactBackend</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span>
     <span class="n">complex_pose</span><span class="p">,</span> <span class="s2">"BTN"</span><span class="p">,</span> <span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span>
 <span class="p">)</span>
 </pre></div>
@@ -540,9 +535,9 @@ grid box.</p>
 </section>
 <section id="flexible-sidechains">
 <h2>Flexible sidechains<a class="headerlink" href="#flexible-sidechains" title="Link to this heading">#</a></h2>
-<p>Pass <code class="docutils literal notranslate"><span class="pre">flexible_residues</span></code> to let pocket sidechains move. Their chis become part of
-the genetic algorithm’s search alongside the ligand’s own degrees of freedom, and
-the refinement stage repacks and minimizes them.</p>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">flexible_residues</span></code> to <code class="docutils literal notranslate"><span class="pre">GridBackend.from_pose_stack()</span></code> to let pocket
+sidechains move. The search optimizes their chis alongside the ligand’s degrees
+of freedom, and the refinement stage repacks and minimizes them.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock</span><span class="w"> </span><span class="kn">import</span> <span class="n">select_pocket_residues</span>
 
 <span class="n">flexible</span> <span class="o">=</span> <span class="n">select_pocket_residues</span><span class="p">(</span><span class="n">complex_pose</span><span class="p">,</span> <span class="s2">"BTN"</span><span class="p">)</span>
@@ -551,11 +546,13 @@ the refinement stage repacks and minimizes them.</p>
 <span class="p">)</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">select_pocket_residues()</span></code> returns the polymer residues whose heavy atoms come
-within a cutoff (default 4.0 A) of a ligand heavy atom. It leaves out residues
-whose sidechain cannot move independently: those with no chis, those whose
-sidechain closes a ring onto the backbone, and those carrying a non-polymer
-covalent connection. Any sequence of block indices works in its place.</p>
+<p><code class="docutils literal notranslate"><span class="pre">select_pocket_residues()</span></code> fits an ellipsoid to the ligand’s heavy atoms and
+returns the polymer residues that face it: those whose chi1 axis points inward
+and whose CB lies within a cutoff (default 5.0 A) of the ellipsoid surface. It
+leaves out residues whose sidechain cannot move independently: those with no
+chis, those whose sidechain closes a ring onto the backbone, and those carrying
+a non-polymer covalent connection. Any sequence of block indices works in its
+place.</p>
 </section>
 <section id="controlling-the-search">
 <h2>Controlling the search<a class="headerlink" href="#controlling-the-search" title="Link to this heading">#</a></h2>
@@ -568,9 +565,9 @@ repulsive-weight ramp:</p>
 <p>A larger pool and more generations find more; runtime grows with both. How much
 is needed depends on the site: an enclosed pocket converges with a small
 population, an open or shallow one does not. Check by docking the same complex
-under several <code class="docutils literal notranslate"><span class="pre">seed</span></code> values and seeing whether they agree. The
-<code class="docutils literal notranslate"><span class="pre">sidechain_sampling</span></code> option chooses how flexible chis are searched, whole
-Dunbrack rotamers by default.</p>
+under several <code class="docutils literal notranslate"><span class="pre">seed</span></code> values and seeing whether they agree. Flexible chis are
+repacked from a rotamer library before every minimization; <code class="docutils literal notranslate"><span class="pre">pack_outer_scale</span></code>
+and <code class="docutils literal notranslate"><span class="pre">pack_inner_scale</span></code> scale how much packing each one does.</p>
 <p><code class="docutils literal notranslate"><span class="pre">run_docking()</span></code> takes the other search controls: <code class="docutils literal notranslate"><span class="pre">seed</span></code>, and <code class="docutils literal notranslate"><span class="pre">initialization</span></code>,
 which selects the starting population. <code class="docutils literal notranslate"><span class="pre">&quot;random&quot;</span></code> places the ligand randomly in
 the box, <code class="docutils literal notranslate"><span class="pre">&quot;jitter&quot;</span></code> perturbs the input placement, which makes the run a local
@@ -757,8 +754,8 @@ rather than position.</p>
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -791,7 +788,7 @@ rather than position.</p>
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

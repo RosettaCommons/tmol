@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -445,8 +445,10 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._batched_lbfgs</span><span class="w"> </span><span class="kn">import</span> <span class="n">BatchedLBFGS</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._metal_context</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ligand_donor_patches</span><span class="p">,</span>
+    <span class="n">ligand_metal_atom_types</span><span class="p">,</span>
     <span class="n">ligand_variant_atom_maps</span><span class="p">,</span>
     <span class="n">reachable_metal_blocks</span><span class="p">,</span>
+    <span class="n">released_ligand</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.ligand_dofs</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">GeneIndex</span><span class="p">,</span>
@@ -614,6 +616,7 @@
     <span class="k">if</span> <span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"a docking backend is built from one reference pose"</span><span class="p">)</span>
     <span class="n">ligand_block</span> <span class="o">=</span> <span class="n">resolve_ligand_block</span><span class="p">(</span><span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">ligand</span><span class="p">)</span>
+    <span class="n">reference_pose_stack</span> <span class="o">=</span> <span class="n">released_ligand</span><span class="p">(</span><span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">)</span>
     <span class="n">sidechain_blocks</span> <span class="o">=</span> <span class="n">validated_sidechain_blocks</span><span class="p">(</span>
         <span class="n">reference_pose_stack</span><span class="p">,</span>
         <span class="n">ligand_block</span><span class="p">,</span>
@@ -753,15 +756,15 @@
 <span class="w">        </span><span class="sd">"""Minimize and return coordinates plus the final freed-DOF gene."""</span>
 
 
-<div class="viewcode-block" id="ContinuousBackend">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">ContinuousBackend</span><span class="p">(</span><span class="n">ScoringBackend</span><span class="p">):</span>
+<div class="viewcode-block" id="ExactBackend">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">ExactBackend</span><span class="p">(</span><span class="n">ScoringBackend</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Full continuous beta2016 scoring and kinematic minimization.</span>
 
 <span class="sd">    The search runs on the whole complex, so every receptor interaction is</span>
 <span class="sd">    scored exactly; it is slower per evaluation than :class:`GridBackend` and</span>
-<span class="sd">    needs no grid. Build it with :meth:`from_pose_stack`, as for the grid</span>
-<span class="sd">    backend; the two dock through the same calls and options.</span>
+<span class="sd">    needs no grid. Build it with :meth:`from_pose_stack` to dock against a</span>
+<span class="sd">    fixed receptor with ``run_docking``.</span>
 
 <span class="sd">    ``param_db`` should be the ligand-extended parameter database returned by</span>
 <span class="sd">    ligand preparation; omitted, tmol's default database is used. The backend</span>
@@ -810,8 +813,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">LigandVariantDOFs</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_single_variant_dofs</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
 
-<div class="viewcode-block" id="ContinuousBackend.from_pose_stack">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.from_pose_stack">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.from_pose_stack">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.from_pose_stack">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_pose_stack</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span>
@@ -825,7 +828,7 @@
         <span class="n">bbox_padding</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">4.0</span><span class="p">,</span>
         <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">value_only_line_search</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ContinuousBackend"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ExactBackend"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Build the backend for one ligand of a complex.</span>
 
 <span class="sd">        Takes the same arguments as :meth:`GridBackend.from_pose_stack` where</span>
@@ -852,11 +855,11 @@
         <span class="p">)</span></div>
 
 
-<div class="viewcode-block" id="ContinuousBackend.search_view">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.search_view">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.search_view">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.search_view">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">search_view</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="s2">"ContinuousBackend"</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="s2">"ExactBackend"</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
 <span class="w">        </span><span class="sd">"""The whole complex, on the block types every bound form needs."""</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="n">_on_complete_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
@@ -899,8 +902,8 @@
             <span class="p">),</span>
         <span class="p">)</span>
 
-<div class="viewcode-block" id="ContinuousBackend.rep_scale">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.rep_scale">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.rep_scale">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.rep_scale">[docs]</a>
     <span class="nd">@contextmanager</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">rep_scale</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="nb">float</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Scale fa_rep for the duration of the block, as the grid backend does."""</span>
@@ -916,8 +919,8 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">_apply_weights</span><span class="p">(</span><span class="n">sfxn</span><span class="p">)</span></div>
 
 
-<div class="viewcode-block" id="ContinuousBackend.set_metal_term">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.set_metal_term">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.set_metal_term">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.set_metal_term">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_metal_term</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">weight</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Score the ligand's metal bonds at the search's ``weight``.</span>
 
@@ -928,8 +931,8 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_apply_weights</span><span class="p">(</span><span class="n">sfxn</span><span class="p">)</span></div>
 
 
-<div class="viewcode-block" id="ContinuousBackend.set_ligand_variants">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.set_ligand_variants">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.set_ligand_variants">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.set_ligand_variants">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">set_ligand_variants</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">variants</span><span class="p">:</span> <span class="s2">"LigandVariantDOFs"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -960,8 +963,8 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"ligand block types </span><span class="si">{</span><span class="n">unknown</span><span class="si">}</span><span class="s2"> have no docking DOFs"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variant_dofs</span>
 
-<div class="viewcode-block" id="ContinuousBackend.score">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.score">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.score">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.score">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">score</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Score a PoseStack with the weighted continuous beta2016 function."""</span>
 
@@ -978,8 +981,8 @@
         <span class="k">return</span> <span class="n">energies</span></div>
 
 
-<div class="viewcode-block" id="ContinuousBackend.minimize">
-<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ContinuousBackend.minimize">[docs]</a>
+<div class="viewcode-block" id="ExactBackend.minimize">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.ExactBackend.minimize">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">minimize</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1538,8 +1541,8 @@
 <span class="sd">    LK-ball grid families when ``lk_ball_grid`` is true. One receptor hbond</span>
 <span class="sd">    structure, ligand-intra topology, and ligand-water topology are shared by</span>
 <span class="sd">    every ligand pose; ``lk_ball_grid=False`` retains the exact live LK-ball</span>
-<span class="sd">    implementation. Ligand-intra search weights match Rosetta GridScorer's</span>
-<span class="sd">    softened ``oneb_wtd_`` objective.</span>
+<span class="sd">    implementation. Ligand-intra scoring uses beta2016 weights with the</span>
+<span class="sd">    search's repulsive-weight ramp.</span>
 
 <span class="sd">    Minimization is a batched L-BFGS whose line search evaluates ``n_trials``</span>
 <span class="sd">    step sizes of every pose at once; with ``cuda_graph`` each iteration is one</span>
@@ -1674,8 +1677,9 @@
 
 <span class="sd">        The grids depend on the receptor, the box and the probe atom types, not</span>
 <span class="sd">        on the ligand: build them once for the union of the ligands' atom types</span>
-<span class="sd">        and pass them to every :meth:`from_pose_stack` of a screen</span>
-<span class="sd">        (``atom_types`` defaults to the ligand's own types).</span>
+<span class="sd">        and pass them to every :meth:`from_pose_stack` of a screen.</span>
+<span class="sd">        When ``atom_types`` is omitted, the palette includes the ligand's</span>
+<span class="sd">        atom types and those of its possible metal-bound forms.</span>
 <span class="sd">        """</span>
         <span class="n">block</span> <span class="o">=</span> <span class="n">resolve_ligand_block</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">ligand</span><span class="p">)</span>
         <span class="n">flexible</span> <span class="o">=</span> <span class="n">validated_sidechain_blocks</span><span class="p">(</span>
@@ -1686,6 +1690,7 @@
             <span class="n">atom_types</span> <span class="o">=</span> <span class="p">[</span>
                 <span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atoms</span><span class="p">[:</span> <span class="n">block_type</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">]</span>
             <span class="p">]</span>
+            <span class="n">atom_types</span> <span class="o">+=</span> <span class="nb">list</span><span class="p">(</span><span class="n">ligand_metal_atom_types</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">))</span>
         <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">device</span> <span class="o">=</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span>
         <span class="k">return</span> <span class="n">build_grid</span><span class="p">(</span>
@@ -1726,9 +1731,7 @@
         <span class="n">bbox_padding</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">4.0</span><span class="p">,</span>
         <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">lk_ball_grid</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">include_ligand_intra</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">ligand_intra_weight_profile</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"search"</span><span class="p">,</span>
         <span class="n">score_function</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ScoreFunction</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">extra_atom_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
         <span class="n">metal_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
@@ -1752,7 +1755,7 @@
 
 <span class="sd">        ``lk_ball_grid=True`` selects Rosetta's weighted gridded approximation;</span>
 <span class="sd">        ``False`` retains the exact live LK-ball path. Ligand-intra scoring is</span>
-<span class="sd">        enabled by default with Rosetta's softened search profile.</span>
+<span class="sd">        included with beta2016 weights and the repulsive-weight ramp.</span>
 <span class="sd">        ``cuda_graph`` captures each optimizer iteration as one CUDA graph</span>
 <span class="sd">        (ignored on CPU).</span>
 <span class="sd">        """</span>
@@ -1836,6 +1839,11 @@
             <span class="p">]</span>
         <span class="p">]</span>
         <span class="n">ligand_atom_types</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">atom_types</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">query</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+        <span class="n">metal_atom_types</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">ligand_metal_atom_types</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">metal_blocks</span>
+            <span class="k">else</span> <span class="p">()</span>
+        <span class="p">)</span>
 
         <span class="k">if</span> <span class="n">grids</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">grids</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">pocket_grids</span><span class="p">(</span>
@@ -1844,7 +1852,11 @@
                 <span class="n">param_db</span><span class="p">,</span>
                 <span class="c1"># A search that can deprotonate the ligand retypes a donor, and</span>
                 <span class="c1"># a grid without that type cannot score the bound form.</span>
-                <span class="n">atom_types</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">)</span> <span class="o">+</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">extra_atom_types</span><span class="p">),</span>
+                <span class="n">atom_types</span><span class="o">=</span><span class="p">(</span>
+                    <span class="nb">tuple</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">)</span>
+                    <span class="o">+</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">metal_atom_types</span><span class="p">)</span>
+                    <span class="o">+</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">extra_atom_types</span><span class="p">)</span>
+                <span class="p">),</span>
                 <span class="n">flexible_residues</span><span class="o">=</span><span class="n">sidechain_blocks</span><span class="p">,</span>
                 <span class="n">extra_excluded_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
                 <span class="n">device</span><span class="o">=</span><span class="n">grid_device</span><span class="p">,</span>
@@ -1856,7 +1868,9 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="c1"># Reused grids may have been built with a different palette.</span>
             <span class="n">_setup_scoring_parameters</span><span class="p">(</span><span class="n">reference_pose_stack</span><span class="p">,</span> <span class="n">param_db</span><span class="p">)</span>
-        <span class="n">missing</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="n">grids</span><span class="o">.</span><span class="n">atom_type_names</span><span class="p">)</span>
+        <span class="n">missing</span> <span class="o">=</span> <span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">)</span> <span class="o">|</span> <span class="nb">set</span><span class="p">(</span><span class="n">metal_atom_types</span><span class="p">))</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span>
+            <span class="n">grids</span><span class="o">.</span><span class="n">atom_type_names</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="n">missing</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"grids lack the ligand atom types </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="n">ligand_charges</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
@@ -1881,17 +1895,12 @@
             <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
             <span class="n">ligand_atom_maps</span><span class="o">=</span><span class="n">ligand_atom_maps</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">build_live_ligand_intra_data</span><span class="p">(</span>
-                <span class="n">reference_pose_stack</span><span class="p">,</span>
-                <span class="n">ligand_block</span><span class="p">,</span>
-                <span class="n">param_db</span><span class="p">,</span>
-                <span class="n">weight_profile</span><span class="o">=</span><span class="n">ligand_intra_weight_profile</span><span class="p">,</span>
-                <span class="n">sidechain_blocks</span><span class="o">=</span><span class="n">sidechain_blocks</span><span class="p">,</span>
-                <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">include_ligand_intra</span>
-            <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="n">build_live_ligand_intra_data</span><span class="p">(</span>
+            <span class="n">reference_pose_stack</span><span class="p">,</span>
+            <span class="n">ligand_block</span><span class="p">,</span>
+            <span class="n">param_db</span><span class="p">,</span>
+            <span class="n">sidechain_blocks</span><span class="o">=</span><span class="n">sidechain_blocks</span><span class="p">,</span>
+            <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">live_lk_ball</span> <span class="o">=</span> <span class="n">build_live_lk_ball_data</span><span class="p">(</span>
             <span class="n">reference_pose_stack</span><span class="p">,</span>
@@ -2376,9 +2385,7 @@
 <span class="w">        </span><span class="sd">"""Return one grid GA objective energy per pose.</span>
 
 <span class="sd">        This is the grid ligand-receptor terms (grid LJ/LK/elec + live hbond +</span>
-<span class="sd">        live LK-ball) plus, by default, the live ligand-intramolecular energy --</span>
-<span class="sd">        NOT a pure interface energy. Disable the intra contribution by building</span>
-<span class="sd">        the backend with ``include_ligand_intra=False``.</span>
+<span class="sd">        live LK-ball) plus the live ligand-intramolecular energy.</span>
 <span class="sd">        """</span>
 
         <span class="n">pose_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
@@ -2402,6 +2409,59 @@
                 <span class="sa">f</span><span class="s2">"expected </span><span class="si">{</span><span class="n">expected_shape</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">energies</span></div>
+
+
+<div class="viewcode-block" id="GridBackend.block_pair_energies">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.GridBackend.block_pair_energies">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">block_pair_energies</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Movable-movable energies per block pair, ``[pose, block, block]``.</span>
+
+<span class="sd">        Upper triangle, in compact movable block order, so the entry at</span>
+<span class="sd">        ``[.., g, h]`` for two ``sidechain_blocks`` is their pair energy and</span>
+<span class="sd">        ``[.., 0, g]`` is that sidechain against the ligand. The receptor</span>
+<span class="sd">        terms of :meth:`score` are absent: those are one-body in a rotamer</span>
+<span class="sd">        choice and never couple two sidechains.</span>
+<span class="sd">        """</span>
+        <span class="n">pose_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_variants</span><span class="p">:</span>
+            <span class="n">atom_indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_from_union</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">atom_indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_movable_atom_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">)</span>
+        <span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">atom_indices</span><span class="p">]</span>
+        <span class="n">scorer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorer</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">scorer</span><span class="o">.</span><span class="n">block_pair_energies</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="GridBackend.receptor_terms_only">
+<a class="viewcode-back" href="../../../api/dock.html#tmol.dock.GridBackend.receptor_terms_only">[docs]</a>
+    <span class="nd">@contextmanager</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">receptor_terms_only</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Score movable atoms against the fixed receptor and nothing else.</span>
+
+<span class="sd">        Leaves out the movable-movable term, which :meth:`block_pair_energies`</span>
+<span class="sd">        resolves per block pair; scoring it both ways would be the whole cost.</span>
+<span class="sd">        """</span>
+        <span class="n">saved</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_ligand_intra</span><span class="p">)</span> <span class="k">for</span> <span class="n">scorer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+        <span class="p">]</span>
+        <span class="n">existing</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">scorer</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">saved</span><span class="p">:</span>
+            <span class="n">scorer</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1"># Also on the backend, so a scorer built inside the block omits it too.</span>
+        <span class="n">backend_data</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">yield</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="n">backend_data</span>
+            <span class="k">for</span> <span class="n">scorer</span><span class="p">,</span> <span class="n">data</span> <span class="ow">in</span> <span class="n">saved</span><span class="p">:</span>
+                <span class="n">scorer</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="n">data</span>
+            <span class="c1"># One built inside the block holds no intra data and no intra</span>
+            <span class="c1"># topology; drop it rather than cache that state.</span>
+            <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">[</span><span class="n">k</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span> <span class="k">if</span> <span class="n">k</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">existing</span><span class="p">]:</span>
+                <span class="k">del</span> <span class="bp">self</span><span class="o">.</span><span class="n">_scorers</span><span class="p">[</span><span class="n">key</span><span class="p">]</span></div>
 
 
 <div class="viewcode-block" id="GridBackend.minimize">
@@ -2604,8 +2664,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -2638,7 +2698,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="_static/documentation_options.js?v=8d563738"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
@@ -509,12 +509,14 @@
 </li>
       <li><a href="api/top_level.html#tmol.PoseStack.block_identity_map">block_identity_map() (tmol.PoseStack method)</a>
 </li>
-      <li><a href="api/top_level.html#tmol.PoseStack.block_type">block_type() (tmol.PoseStack method)</a>
+      <li><a href="api/dock.html#tmol.dock.GridBackend.block_pair_energies">block_pair_energies() (tmol.dock.GridBackend method)</a>
 </li>
-      <li><a href="api/top_level.html#tmol.PackerPalette.block_types_from_original">block_types_from_original() (tmol.PackerPalette method)</a>
+      <li><a href="api/top_level.html#tmol.PoseStack.block_type">block_type() (tmol.PoseStack method)</a>
 </li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
+      <li><a href="api/top_level.html#tmol.PackerPalette.block_types_from_original">block_types_from_original() (tmol.PackerPalette method)</a>
+</li>
       <li><a href="api/top_level.html#tmol.blocks_for_residue_labels">blocks_for_residue_labels() (in module tmol)</a>
 </li>
       <li><a href="api/kinematics.html#tmol.kinematics.BondDOFTypes">BondDOFTypes (class in tmol.kinematics)</a>
@@ -586,8 +588,6 @@
       <li><a href="api/score_terms.html#tmol.score.ConstraintEnergyTerm">ConstraintEnergyTerm (class in tmol.score)</a>
 </li>
       <li><a href="api/top_level.html#tmol.ConstraintSet">ConstraintSet (class in tmol)</a>
-</li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend">ContinuousBackend (class in tmol.dock)</a>
 </li>
       <li><a href="api/numeric.html#tmol.numeric.coord_dihedrals">coord_dihedrals() (in module tmol.numeric)</a>
 </li>
@@ -668,6 +668,8 @@
       <li><a href="api/ligand.html#tmol.ligand.NonStandardResidueInfo.elements">elements (tmol.ligand.NonStandardResidueInfo attribute)</a>
 </li>
       <li><a href="api/optimization.html#tmol.optimization.KinForestSfxnNetwork.enable_cuda_graphs">enable_cuda_graphs() (tmol.optimization.KinForestSfxnNetwork method)</a>
+</li>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend">ExactBackend (class in tmol.dock)</a>
 </li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
@@ -759,7 +761,7 @@
 </li>
       <li><a href="api/top_level.html#tmol.ParameterDatabase.from_file">from_file() (tmol.ParameterDatabase class method)</a>
 </li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.from_pose_stack">from_pose_stack() (tmol.dock.ContinuousBackend class method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.from_pose_stack">from_pose_stack() (tmol.dock.ExactBackend class method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.from_pose_stack">(tmol.dock.GridBackend class method)</a>
@@ -919,7 +921,7 @@
 </li>
       <li><a href="api/dock.html#tmol.dock.GASchedule.metal_weight">metal_weight (tmol.dock.GASchedule attribute)</a>
 </li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.minimize">minimize() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.minimize">minimize() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.minimize">(tmol.dock.GridBackend method)</a>
@@ -1028,11 +1030,11 @@
 <h2 id="P">P</h2>
 <table style="width: 100%" class="indextable genindextable"><tr>
   <td style="width: 33%; vertical-align: top;"><ul>
-      <li><a href="api/dock.html#tmol.dock.GASchedule.pack_contact_cutoff">pack_contact_cutoff (tmol.dock.GASchedule attribute)</a>
+      <li><a href="api/dock.html#tmol.dock.GASchedule.pack_inner_scale">pack_inner_scale (tmol.dock.GASchedule attribute)</a>
+</li>
+      <li><a href="api/dock.html#tmol.dock.GASchedule.pack_outer_scale">pack_outer_scale (tmol.dock.GASchedule attribute)</a>
 </li>
       <li><a href="api/top_level.html#tmol.pack_rotamers">pack_rotamers() (in module tmol)</a>
-</li>
-      <li><a href="api/dock.html#tmol.dock.GASchedule.pack_steps">pack_steps (tmol.dock.GASchedule attribute)</a>
 </li>
       <li><a href="api/top_level.html#tmol.PackedBlockTypes">PackedBlockTypes (class in tmol)</a>
 </li>
@@ -1102,6 +1104,8 @@
 </li>
       <li><a href="api/top_level.html#tmol.FoldForest.reasonable_fold_forest">reasonable_fold_forest() (tmol.FoldForest class method)</a>
 </li>
+      <li><a href="api/dock.html#tmol.dock.GridBackend.receptor_terms_only">receptor_terms_only() (tmol.dock.GridBackend method)</a>
+</li>
       <li><a href="api/top_level.html#tmol.recombine_fragmented_ligands">recombine_fragmented_ligands() (in module tmol)</a>
 </li>
       <li><a href="api/dock.html#tmol.dock.RefineProtocol.redetect_metal">redetect_metal (tmol.dock.RefineProtocol attribute)</a>
@@ -1128,11 +1132,11 @@
 </li>
       <li><a href="api/top_level.html#tmol.ScoreFunction.render_rotamer_scoring_module">render_rotamer_scoring_module() (tmol.ScoreFunction method)</a>
 </li>
-      <li><a href="api/top_level.html#tmol.ScoreFunction.render_whole_pose_scoring_module">render_whole_pose_scoring_module() (tmol.ScoreFunction method)</a>
-</li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.rep_scale">rep_scale() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/top_level.html#tmol.ScoreFunction.render_whole_pose_scoring_module">render_whole_pose_scoring_module() (tmol.ScoreFunction method)</a>
+</li>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.rep_scale">rep_scale() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.rep_scale">(tmol.dock.GridBackend method)</a>
@@ -1194,7 +1198,7 @@
       </ul></li>
       <li><a href="api/pack.html#tmol.pack.FallbackSampler.samples_after_other_samplers">samples_after_other_samplers (tmol.pack.FallbackSampler attribute)</a>
 </li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.score">score() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.score">score() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.score">(tmol.dock.GridBackend method)</a>
@@ -1208,7 +1212,7 @@
 </li>
       <li><a href="api/top_level.html#tmol.ScoreType">ScoreType (class in tmol)</a>
 </li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.search_view">search_view() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.search_view">search_view() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.search_view">(tmol.dock.GridBackend method)</a>
@@ -1230,7 +1234,7 @@
 </li>
       <li><a href="api/top_level.html#tmol.PackerTask.set_chi_sample_budget">set_chi_sample_budget() (tmol.PackerTask method)</a>
 </li>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.set_ligand_variants">set_ligand_variants() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.set_ligand_variants">set_ligand_variants() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.set_ligand_variants">(tmol.dock.GridBackend method)</a>
@@ -1238,7 +1242,7 @@
       </ul></li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
-      <li><a href="api/dock.html#tmol.dock.ContinuousBackend.set_metal_term">set_metal_term() (tmol.dock.ContinuousBackend method)</a>
+      <li><a href="api/dock.html#tmol.dock.ExactBackend.set_metal_term">set_metal_term() (tmol.dock.ExactBackend method)</a>
 
       <ul>
         <li><a href="api/dock.html#tmol.dock.GridBackend.set_metal_term">(tmol.dock.GridBackend method)</a>
@@ -1271,8 +1275,6 @@
       <li><a href="api/top_level.html#tmol.ScoreFunction.set_weight">set_weight() (tmol.ScoreFunction method)</a>
 </li>
       <li><a href="api/pack.html#tmol.pack.SetPackerTask">SetPackerTask (class in tmol.pack)</a>
-</li>
-      <li><a href="api/dock.html#tmol.dock.GASchedule.sidechain_sampling">sidechain_sampling (tmol.dock.GASchedule attribute)</a>
 </li>
       <li><a href="api/pack.html#tmol.pack.SidechainSampler">SidechainSampler (class in tmol.pack)</a>
 </li>
@@ -1488,8 +1490,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -1522,7 +1524,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -454,6 +454,11 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._input_repair</span><span class="w"> </span><span class="kn">import</span> <span class="n">_infer_oxyacid_bonds</span><span class="p">,</span> <span class="n">_normalize_radical_oxygens</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._mol2_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_disambiguated_mol2_names</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._mol2_reader</span><span class="w"> </span><span class="kn">import</span> <span class="n">_kekulize_with_charges</span><span class="p">,</span> <span class="n">_mol2_skeleton</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._rdkit_backend</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_source_atom_order_from_mapped_smiles</span><span class="p">,</span>
+    <span class="n">smiles_to_charged_mol2</span><span class="p">,</span>
+<span class="p">)</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
 
@@ -490,8 +495,8 @@
 <span class="sd">        connection_atom_names: Names of the atoms bonded to a neighbouring</span>
 <span class="sd">            residue, which is where this residue's polymer connections attach.</span>
 <span class="sd">            ``None`` where the source cannot say, as a bare SMILES cannot.</span>
-<span class="sd">        partial_charges: Authoritative ``{atom_name: charge}`` map (OpenBabel</span>
-<span class="sd">            MMFF94 charges). Set only on the mol2 / SMILES-via-mol2 reader path,</span>
+<span class="sd">        partial_charges: Authoritative ``{atom_name: charge}`` map (the</span>
+<span class="sd">            generator's MMFF94 charges). Set only on the mol2 / SMILES-via-mol2 reader path,</span>
 <span class="sd">            where ``prepare_single_ligand`` consumes them directly. ``None`` for</span>
 <span class="sd">            raw CIF/atom-array detections (the unified path re-derives charges</span>
 <span class="sd">            from the SMILES).</span>
@@ -677,8 +682,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_strip_metals</span><span class="p">(</span><span class="n">mol</span><span class="p">:</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Remove metal atoms from an RDKit Mol.</span>
 
-<span class="sd">    OpenBabel downstream cannot parse coordination-bond SMILES, and metals</span>
-<span class="sd">    are dropped during ligand preparation anyway (CCD EMC's Hg too).</span>
+<span class="sd">    Metals are dropped during ligand preparation (CCD EMC's Hg too).</span>
 <span class="sd">    """</span>
     <span class="n">metals</span> <span class="o">=</span> <span class="p">[</span>
         <span class="n">a</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">GetSymbol</span><span class="p">()</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="ow">in</span> <span class="n">METAL_ELEMENTS</span>
@@ -858,7 +862,6 @@
     <span class="n">synthesized_charges</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="n">_infer_oxyacid_bonds</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">declared_charges</span><span class="p">,</span> <span class="n">delocalized_bonds</span><span class="p">,</span> <span class="n">synthesized_charges</span><span class="p">)</span>
     <span class="c1"># O.co2 also states an oxyanion when its bonds are already localized.</span>
-    <span class="c1"># OpenBabel otherwise leaves singly bonded phosphate oxygens as radicals.</span>
     <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">():</span>
         <span class="n">index</span> <span class="o">=</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()</span>
         <span class="k">if</span> <span class="p">(</span>
@@ -883,8 +886,7 @@
 <span class="w">    </span><span class="sd">"""Construct ``NonStandardResidueInfo`` from a ligand Mol2 file.</span>
 
 <span class="sd">    Low-level reader retained for the DUD-80 SMILES-&gt;params parity harness</span>
-<span class="sd">    (it reads both the OpenBabel-generated and Rosetta ground-truth mol2</span>
-<span class="sd">    files). Preserves Tripos aromatic flags, atom-type subtypes, and per-atom</span>
+<span class="sd">    (it reads both the generated and Rosetta ground-truth mol2 files). Preserves Tripos aromatic flags, atom-type subtypes, and per-atom</span>
 <span class="sd">    partial charges, avoiding lossy rdkit&lt;-&gt;biotite round-trips.</span>
 <span class="sd">    """</span>
     <span class="k">try</span><span class="p">:</span>
@@ -954,34 +956,13 @@
 <span class="sd">    high-throughput SMILES batches (see</span>
 <span class="sd">    :func:`nonstandard_residue_info_from_smiles_via_mol2`).</span>
 <span class="sd">    """</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._openbabel_compat</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">OpenBabelUnavailableError</span><span class="p">,</span>
-        <span class="n">_obabel_read_mol2_block</span><span class="p">,</span>
-    <span class="p">)</span>
-
     <span class="k">if</span> <span class="n">mol2_block</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="s2">"@&lt;TRIPOS&gt;MOLECULE"</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Expected exactly one MOL2 molecule record"</span><span class="p">)</span>
-    <span class="n">mol</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">MolFromMol2Block</span><span class="p">(</span>
-        <span class="n">mol2_block</span><span class="p">,</span>
-        <span class="n">sanitize</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-        <span class="n">removeHs</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-        <span class="n">cleanupSubstructures</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="k">if</span> <span class="n">mol</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="n">mol</span> <span class="o">=</span> <span class="n">_obabel_read_mol2_block</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
-        <span class="k">except</span> <span class="n">OpenBabelUnavailableError</span><span class="p">:</span>
-            <span class="n">mol</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">mol</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Could not parse in-memory Mol2 block (RDKit MolFromMol2Block "</span>
-                <span class="s2">"failed; OpenBabel fallback also failed or is not installed)"</span>
-            <span class="p">)</span>
-        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Used OpenBabel fallback to parse in-memory mol2 block"</span><span class="p">)</span>
+    <span class="n">mol</span> <span class="o">=</span> <span class="n">_mol2_skeleton</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="n">declared_charges</span><span class="p">,</span> <span class="n">synthesized_charges</span> <span class="o">=</span> <span class="n">_apply_mol2_metadata</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">mol2_block</span><span class="p">)</span>
-    <span class="n">probe</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">(</span><span class="n">mol</span><span class="p">)</span>
-    <span class="n">invalid</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">Chem</span><span class="o">.</span><span class="n">SanitizeMol</span><span class="p">(</span><span class="n">probe</span><span class="p">,</span> <span class="n">catchErrors</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
     <span class="n">charge_model</span> <span class="o">=</span> <span class="n">_mol2_charge_model_from_text</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
+    <span class="c1"># Prepared partial charges fix the total; without them the fewest charges</span>
+    <span class="c1"># the bonds require are placed.</span>
     <span class="n">prepared_net</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">_charge_model_is_authoritative</span><span class="p">(</span><span class="n">charge_model</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
         <span class="n">atom</span><span class="o">.</span><span class="n">HasProp</span><span class="p">(</span><span class="s2">"_TriposPartialCharge"</span><span class="p">)</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span>
@@ -991,59 +972,17 @@
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">total</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">total</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mf">1e-3</span><span class="p">:</span>
             <span class="n">prepared_net</span> <span class="o">=</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">)</span>
-    <span class="c1"># Aromatic bond types may omit the charge needed for a valid Kekule form.</span>
-    <span class="c1"># Prepared partial charges constrain the total; explicit formal charges</span>
-    <span class="c1"># constrain individual atoms. Without a prepared total, retain the source's</span>
-    <span class="c1"># declared charges plus those implied by oxyacid bond localization.</span>
-    <span class="n">declared_net</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">declared_charges</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>
-    <span class="n">expected_net</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">prepared_net</span>
-        <span class="k">if</span> <span class="n">prepared_net</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="k">else</span> <span class="n">declared_net</span> <span class="o">+</span> <span class="nb">sum</span><span class="p">(</span><span class="n">synthesized_charges</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>
-    <span class="p">)</span>
-    <span class="n">rewritten</span> <span class="o">=</span> <span class="ow">not</span> <span class="n">invalid</span> <span class="ow">and</span> <span class="n">Chem</span><span class="o">.</span><span class="n">GetFormalCharge</span><span class="p">(</span><span class="n">probe</span><span class="p">)</span> <span class="o">!=</span> <span class="n">expected_net</span>
-    <span class="k">if</span> <span class="n">invalid</span> <span class="ow">or</span> <span class="n">rewritten</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="n">alternate</span> <span class="o">=</span> <span class="n">_obabel_read_mol2_block</span><span class="p">(</span>
-                <span class="n">mol2_block</span><span class="p">,</span>
-                <span class="n">net_charge</span><span class="o">=</span><span class="n">prepared_net</span><span class="p">,</span>
-                <span class="n">atom_charges</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="n">declared_charges</span><span class="p">,</span> <span class="o">**</span><span class="n">synthesized_charges</span><span class="p">},</span>
-            <span class="p">)</span>
-        <span class="k">except</span> <span class="n">OpenBabelUnavailableError</span><span class="p">:</span>
-            <span class="n">alternate</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">alternate</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">[</span>
-            <span class="n">a</span><span class="o">.</span><span class="n">GetAtomicNum</span><span class="p">()</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">alternate</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span>
-        <span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="n">a</span><span class="o">.</span><span class="n">GetAtomicNum</span><span class="p">()</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()]:</span>
-            <span class="n">_</span><span class="p">,</span> <span class="n">alternate_synthesized</span> <span class="o">=</span> <span class="n">_apply_mol2_metadata</span><span class="p">(</span><span class="n">alternate</span><span class="p">,</span> <span class="n">mol2_block</span><span class="p">)</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">atomworks.io.tools.rdkit</span><span class="w"> </span><span class="kn">import</span> <span class="n">fix_charge_based_on_valence</span>
-
-            <span class="n">fix_charge_based_on_valence</span><span class="p">(</span><span class="n">alternate</span><span class="p">)</span>
-            <span class="n">preserves_charges</span> <span class="o">=</span> <span class="nb">all</span><span class="p">(</span>
-                <span class="n">alternate</span><span class="o">.</span><span class="n">GetAtomWithIdx</span><span class="p">(</span><span class="n">i</span><span class="p">)</span><span class="o">.</span><span class="n">GetFormalCharge</span><span class="p">()</span> <span class="o">==</span> <span class="n">charge</span>
-                <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">charge</span> <span class="ow">in</span> <span class="n">declared_charges</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-            <span class="p">)</span>
-            <span class="n">expected_alternate_net</span> <span class="o">=</span> <span class="n">prepared_net</span>
-            <span class="k">if</span> <span class="n">expected_alternate_net</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">invalid</span><span class="p">:</span>
-                <span class="n">expected_alternate_net</span> <span class="o">=</span> <span class="n">declared_net</span> <span class="o">+</span> <span class="nb">sum</span><span class="p">(</span>
-                    <span class="n">alternate_synthesized</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">preserves_charges</span>
-                <span class="ow">and</span> <span class="ow">not</span> <span class="n">Chem</span><span class="o">.</span><span class="n">SanitizeMol</span><span class="p">(</span><span class="n">alternate</span><span class="p">,</span> <span class="n">catchErrors</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-                <span class="ow">and</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span>
-                    <span class="n">atom</span><span class="o">.</span><span class="n">GetNumRadicalElectrons</span><span class="p">()</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">alternate</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">()</span>
-                <span class="p">)</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="n">expected_alternate_net</span> <span class="ow">is</span> <span class="kc">None</span>
-                    <span class="ow">or</span> <span class="n">Chem</span><span class="o">.</span><span class="n">GetFormalCharge</span><span class="p">(</span><span class="n">alternate</span><span class="p">)</span> <span class="o">==</span> <span class="n">expected_alternate_net</span>
-                <span class="p">)</span>
-            <span class="p">):</span>
-                <span class="n">mol</span> <span class="o">=</span> <span class="n">alternate</span>
-                <span class="n">invalid</span> <span class="o">=</span> <span class="kc">False</span>
-    <span class="k">if</span> <span class="n">invalid</span><span class="p">:</span>
+    <span class="n">invalid</span> <span class="o">=</span> <span class="s2">"MOL2 atom and bond types do not define a sanitizable chemical graph"</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">_kekulize_with_charges</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">declared_charges</span><span class="p">,</span> <span class="n">prepared_net</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"MOL2 atom and bond types do not define a sanitizable chemical graph; "</span>
-            <span class="s2">"supply corrected aromatic bond orders and protonation"</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">invalid</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">); supply corrected aromatic bond orders and "</span>
+            <span class="s2">"protonation"</span>
+        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+    <span class="k">if</span> <span class="n">Chem</span><span class="o">.</span><span class="n">SanitizeMol</span><span class="p">(</span><span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">(</span><span class="n">mol</span><span class="p">),</span> <span class="n">catchErrors</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">invalid</span><span class="si">}</span><span class="s2">; supply corrected aromatic bond orders and protonation"</span>
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">_nonstandard_residue_info_from_mol2_mol</span><span class="p">(</span>
         <span class="n">mol</span><span class="p">,</span>
@@ -1192,8 +1131,7 @@
 <span class="sd">    phosphate) as a bare ``[O]`` — a neutral, singly-bonded oxygen with no</span>
 <span class="sd">    hydrogen, which RDKit reads as a radical. Dimorphite cannot act on it</span>
 <span class="sd">    (its acid rules need an explicit ``-O-H``), and downstream 3D tools fill</span>
-<span class="sd">    the open valence inconsistently (OpenBabel via a PDB hop adds an H -&gt;</span>
-<span class="sd">    neutral acid; the direct SMILES read keeps a symmetric carboxylate). Convert</span>
+<span class="sd">    the open valence inconsistently. Convert</span>
 <span class="sd">    each such oxygen to the proper anion ``[O-]`` so the protonation state is</span>
 <span class="sd">    well-defined end to end. Returns the input unchanged if nothing matches or</span>
 <span class="sd">    the SMILES cannot be parsed.</span>
@@ -1240,12 +1178,12 @@
 <span class="sd">    0. normalize bare radical oxygens (``[O]`` -&gt; ``[O-]``) so source</span>
 <span class="sd">       carboxylate/sulfonate notation has a well-defined charge,</span>
 <span class="sd">    1. optionally pKa-protonate the SMILES with Dimorphite-DL (``protonate``),</span>
-<span class="sd">    2. generate a 3D mol2 with MMFF94 partial charges via OpenBabel (kept</span>
-<span class="sd">       in memory as a string — no temp file), then</span>
+<span class="sd">    2. generate a 3D mol2 with MMFF94 partial charges (Gasteiger where MMFF94</span>
+<span class="sd">       cannot type the molecule), kept in memory as a string, then</span>
 <span class="sd">    3. read that mol2 with :func:`_nonstandard_residue_info_from_mol2_block`.</span>
 
 <span class="sd">    This never builds a biotite atom-array from an RDKit embedding and never</span>
-<span class="sd">    recomputes MMFF on a reconstructed graph — the OpenBabel MMFF94 charges</span>
+<span class="sd">    recomputes MMFF on a reconstructed graph — the generated charges</span>
 <span class="sd">    flow through untouched (``skip_protonation`` / authoritative charges are</span>
 <span class="sd">    set by the mol2 reader), so fused-ring aromatics keep correct charges.</span>
 
@@ -1258,35 +1196,24 @@
 <span class="sd">        seed: Fixed RNG seed for reproducible 3D coordinates; ``None`` is random.</span>
 
 <span class="sd">    Raises:</span>
-<span class="sd">        OpenBabelUnavailableError: If the ``openbabel`` package is missing</span>
-<span class="sd">            (this path requires it for the SMILES -&gt; mol2 conversion).</span>
-<span class="sd">        ValueError: If OpenBabel cannot build a charged mol2 for ``smiles``.</span>
+<span class="sd">        ValueError: If no charged mol2 can be built for ``smiles``.</span>
 <span class="sd">    """</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._openbabel_compat</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">_build_charged_3d_mol2_mol</span><span class="p">,</span>
-        <span class="n">_source_atom_order_from_mapped_smiles</span><span class="p">,</span>
-    <span class="p">)</span>
-
     <span class="n">smiles</span> <span class="o">=</span> <span class="n">_normalize_radical_oxygens_in_smiles</span><span class="p">(</span><span class="n">smiles</span><span class="p">)</span>
     <span class="n">prep_smiles</span> <span class="o">=</span> <span class="n">_dimorphite_protonate_smiles</span><span class="p">(</span><span class="n">smiles</span><span class="p">,</span> <span class="n">ph</span><span class="p">)</span> <span class="k">if</span> <span class="n">protonate</span> <span class="k">else</span> <span class="n">smiles</span>
     <span class="n">source_order</span> <span class="o">=</span> <span class="n">_source_atom_order_from_mapped_smiles</span><span class="p">(</span><span class="n">prep_smiles</span><span class="p">)</span>
-    <span class="n">molecule</span> <span class="o">=</span> <span class="n">_build_charged_3d_mol2_mol</span><span class="p">(</span><span class="n">prep_smiles</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">)</span>
-    <span class="n">info</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_mol2_block</span><span class="p">(</span>
-        <span class="n">molecule</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s2">"mol2"</span><span class="p">),</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span>
-    <span class="p">)</span>
+    <span class="n">generated</span> <span class="o">=</span> <span class="n">smiles_to_charged_mol2</span><span class="p">(</span><span class="n">prep_smiles</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">)</span>
+    <span class="n">info</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_mol2_block</span><span class="p">(</span><span class="n">generated</span><span class="o">.</span><span class="n">mol2</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">)</span>
     <span class="c1"># Mol2 preserves partial charges, but its atom types can lose formal charge</span>
     <span class="c1"># on fully deprotonated species. Keep the already protonated atom state.</span>
     <span class="n">info</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">set_annotation</span><span class="p">(</span>
-        <span class="s2">"charge"</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">a</span><span class="o">.</span><span class="n">formalcharge</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">molecule</span><span class="o">.</span><span class="n">atoms</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int8</span><span class="p">)</span>
+        <span class="s2">"charge"</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">generated</span><span class="o">.</span><span class="n">formal_charges</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int8</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
         <span class="n">info</span><span class="p">,</span>
         <span class="n">source_atom_order</span><span class="o">=</span><span class="n">source_order</span><span class="p">,</span>
         <span class="c1"># The mol2 text rounds charges to four decimals. Keep the computed</span>
         <span class="c1"># values so rounding error cannot accumulate over larger ligands.</span>
-        <span class="n">partial_charges</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span>
-            <span class="nb">zip</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">,</span> <span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">partialcharge</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">molecule</span><span class="o">.</span><span class="n">atoms</span><span class="p">))</span>
-        <span class="p">),</span>
+        <span class="n">partial_charges</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">,</span> <span class="n">generated</span><span class="o">.</span><span class="n">partial_charges</span><span class="p">)),</span>
     <span class="p">)</span></div>
 
 
@@ -1406,7 +1333,7 @@
 
         <span class="c1"># Chemistry (bond orders) and charges are intentionally *not* trusted</span>
         <span class="c1"># from the input here: the unified path re-derives a SMILES from the</span>
-        <span class="c1"># atoms and generates OpenBabel MMFF94 charges. Detection only needs</span>
+        <span class="c1"># atoms and generates MMFF94 charges. Detection only needs</span>
         <span class="c1"># connectivity, atom names, and coordinates.</span>
         <span class="n">results</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
             <span class="n">NonStandardResidueInfo</span><span class="p">(</span>
@@ -1744,8 +1671,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -1778,7 +1705,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

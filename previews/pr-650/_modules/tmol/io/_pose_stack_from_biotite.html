@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -2451,6 +2451,10 @@
 
 <span class="sd">    This runs only when a non-water residue is removed. Complete structures</span>
 <span class="sd">    and ordinary water filtering need no extra bond-table scan.</span>
+
+<span class="sd">    An unrecognized residue has no type to name its connection atoms, so the</span>
+<span class="sd">    retained side alone decides whether the lost bond was an ordinary polymer</span>
+<span class="sd">    link.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">array</span><span class="o">.</span><span class="n">bonds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span>
@@ -2481,41 +2485,43 @@
         <span class="n">first_name</span><span class="p">,</span> <span class="n">second_name</span> <span class="o">=</span> <span class="n">array</span><span class="o">.</span><span class="n">res_name</span><span class="p">[[</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">]]</span>
         <span class="n">first_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">first_name</span><span class="p">)</span>
         <span class="n">second_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">second_name</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">fills</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">res_type</span><span class="p">,</span> <span class="n">res_name</span><span class="p">,</span> <span class="n">role</span><span class="p">):</span>
+<span class="w">            </span><span class="sd">"""Whether this side's bonded atom is its own polymer connection atom.</span>
+
+<span class="sd">            A residue discarded for being unrecognized has no type to answer</span>
+<span class="sd">            with, and places no constraint.</span>
+<span class="sd">            """</span>
+            <span class="k">if</span> <span class="n">res_type</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">True</span>
+            <span class="n">atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">atom</span> <span class="o">&gt;=</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">atom</span> <span class="o">==</span> <span class="n">role</span><span class="p">[</span><span class="n">res_type</span><span class="p">]</span>
+
+        <span class="n">up</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span>
+        <span class="n">down</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">second_res</span> <span class="o">==</span> <span class="n">first_res</span> <span class="o">+</span> <span class="mi">1</span>
             <span class="ow">and</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">first</span><span class="p">]</span> <span class="o">==</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">second</span><span class="p">]</span>
-            <span class="ow">and</span> <span class="n">first_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="n">second_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="p">):</span>
-            <span class="n">first_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">first_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="n">second_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">second_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">first_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="n">second_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                    <span class="p">)</span>
-                    <span class="ow">or</span> <span class="p">(</span>
-                        <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
-                        <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
-                        <span class="c1"># Require the source sequence direction; a backward link</span>
-                        <span class="c1"># in forward residue order still closes a cycle.</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
-                        <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
-                    <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="p">(</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
                 <span class="p">)</span>
-            <span class="p">):</span>
-                <span class="k">continue</span>
+                <span class="ow">or</span> <span class="p">(</span>
+                    <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
+                    <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
+                    <span class="c1"># Require the source sequence direction; a backward link</span>
+                    <span class="c1"># in forward residue order still closes a cycle.</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
+                    <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">continue</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">label</span><span class="p">(</span><span class="n">index</span><span class="p">):</span>
             <span class="k">return</span> <span class="p">(</span>
@@ -3820,8 +3826,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -3854,7 +3860,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

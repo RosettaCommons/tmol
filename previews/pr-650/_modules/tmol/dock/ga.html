@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -457,6 +457,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.conformer_seed</span><span class="w"> </span><span class="kn">import</span> <span class="n">generate_conformer_library</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">RotamerGeneLibrary</span><span class="p">,</span> <span class="n">build_rotamer_gene_library</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.rotamer_packing</span><span class="w"> </span><span class="kn">import</span> <span class="n">pack_candidates</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._diversity</span><span class="w"> </span><span class="kn">import</span> <span class="n">ligand_heavy_atom_rms</span><span class="p">,</span> <span class="n">select_diverse_low_energy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.ligand_aligner</span><span class="w"> </span><span class="kn">import</span> <span class="n">LigandAligner</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.ligand_dofs</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -467,12 +468,13 @@
     <span class="n">_sidechain_coordinate_indices</span><span class="p">,</span>
     <span class="n">_sidechain_coordinate_metadata</span><span class="p">,</span>
     <span class="n">_sidechain_end_local_atoms</span><span class="p">,</span>
-    <span class="n">_sidechain_logical_torsions_from_coords</span><span class="p">,</span>
+    <span class="n">_docking_torsions_from_coords</span><span class="p">,</span>
     <span class="n">_wrap_angle</span><span class="p">,</span>
     <span class="n">build_ligand_docking_dofs</span><span class="p">,</span>
     <span class="n">LigandVariantDOFs</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock.scoring_backend</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ExactBackend</span><span class="p">,</span>
     <span class="n">GridBackend</span><span class="p">,</span>
     <span class="n">MinimizationResult</span><span class="p">,</span>
     <span class="n">ScoringBackend</span><span class="p">,</span>
@@ -483,7 +485,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackKinematicsModule</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">_is_metal_cluster</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._metal_context</span><span class="w"> </span><span class="kn">import</span> <span class="n">_max_metal_donor_distance</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.dock._metal_context</span><span class="w"> </span><span class="kn">import</span> <span class="n">_max_metal_donor_distance</span><span class="p">,</span> <span class="n">released_ligand</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">metal_blocks</span><span class="p">,</span> <span class="n">repeat_pose_stack</span><span class="p">,</span> <span class="n">replace_poses</span><span class="p">,</span> <span class="n">select_poses</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore._movable</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">has_nonpolymer_connection</span><span class="p">,</span>
@@ -514,11 +516,17 @@
     <span class="n">torsion_radians</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">radians</span><span class="p">(</span><span class="mf">10.0</span><span class="p">)</span>
 
 
+<span class="c1">#: Outer cooling passes per packing temperature stage, at scale 1.</span>
+<span class="n">PACK_OUTER</span> <span class="o">=</span> <span class="mi">10</span>
+<span class="c1">#: Inner moves per outer pass, as a multiple of the rotamer total, at scale 1.</span>
+<span class="n">PACK_INNER_MULT</span> <span class="o">=</span> <span class="mf">0.5</span>
+
+
 <div class="viewcode-block" id="GASchedule">
 <a class="viewcode-back" href="../../../api/dock.html#tmol.dock.GASchedule">[docs]</a>
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">GASchedule</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Single-stage VSX schedule for the continuous backend."""</span>
+<span class="w">    </span><span class="sd">"""Schedule for the docking genetic algorithm."""</span>
 
     <span class="n">generations</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">10</span>
     <span class="n">npool</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">800</span>
@@ -534,20 +542,20 @@
     <span class="n">metal_weight</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span>
     <span class="n">maxiter</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">50</span>
     <span class="n">initial_perturbation</span><span class="p">:</span> <span class="n">DockingPerturbation</span> <span class="o">=</span> <span class="n">DockingPerturbation</span><span class="p">()</span>
-    <span class="c1">#: How flexible sidechains are searched. ``jitter`` perturbs their chis</span>
-    <span class="c1">#: with the ligand's operator; ``rotamer`` mutates them to whole Dunbrack</span>
-    <span class="c1">#: rotamers; ``packer`` leaves them to an annealed rotamer search before</span>
-    <span class="c1">#: each minimization, as Rosetta does; ``minimize`` never samples them</span>
-    <span class="c1">#: genetically, so they adapt only through the continuous minimizer and</span>
-    <span class="c1">#: the final refinement's repack.</span>
-    <span class="n">sidechain_sampling</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"jitter"</span><span class="p">,</span> <span class="s2">"rotamer"</span><span class="p">,</span> <span class="s2">"packer"</span><span class="p">,</span> <span class="s2">"minimize"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"rotamer"</span>
-    <span class="c1">#: Annealing passes per ramp step, for ``packer``.</span>
-    <span class="n">pack_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">50</span>
-    <span class="c1">#: Contact distance biasing which residue a packing pass proposes; None</span>
-    <span class="c1">#: draws residues uniformly.</span>
-    <span class="n">pack_contact_cutoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="c1">#: Scale on the outer cooling passes per packing temperature stage.</span>
+    <span class="n">pack_outer_scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span>
+    <span class="c1">#: Scale on the inner moves per outer pass.</span>
+    <span class="n">pack_inner_scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span>
     <span class="c1">#: Repulsive-weight ramp; each entry packs at that weight, then minimizes.</span>
-    <span class="n">ramp</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span></div>
+    <span class="n">ramp</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pack_outer</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="n">PACK_OUTER</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">pack_outer_scale</span><span class="p">))</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pack_inner_mult</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">PACK_INNER_MULT</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">pack_inner_scale</span></div>
 
 
 
@@ -725,40 +733,49 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">genes_from_raw_dofs</span><span class="p">(</span><span class="n">raw_dofs</span><span class="p">,</span> <span class="n">previous</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">genes_from_pose_stack</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Extract the starting template gene from its freed raw DOFs.</span>
+<span class="w">        </span><span class="sd">"""Recover the gene that reproduces ``pose_stack``.</span>
 
-<span class="sd">        This inverse-kinematics path exists only to seed the initial pool. The</span>
-<span class="sd">        generation loop receives minimized genes directly from the optimizer.</span>
+<span class="sd">        The gene's rotational and torsional columns address redundant raw DOFs:</span>
+<span class="sd">        a jump's RBdel against its RB, a torsion's parent phi_c against its</span>
+<span class="sd">        child's phi_p. Inverse kinematics canonicalizes each redundant pair onto</span>
+<span class="sd">        the half the gene does not use, so both are recovered here instead --</span>
+<span class="sd">        the jump as the rotation carrying the template's RB onto the pose's, the</span>
+<span class="sd">        torsions as measured dihedrals.</span>
 <span class="sd">        """</span>
 
         <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">template</span><span class="o">.</span><span class="n">n_poses</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"pose stack size does not match the gene layout"</span><span class="p">)</span>
         <span class="n">raw_dofs</span> <span class="o">=</span> <span class="n">_inverse_dofs</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span><span class="p">)</span>
         <span class="n">genes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">genes_from_raw_dofs</span><span class="p">(</span><span class="n">raw_dofs</span><span class="p">)</span>
-        <span class="n">n_sidechain_torsions</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span><span class="o">.</span><span class="n">sidechain_torsions</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">n_sidechain_torsions</span><span class="p">:</span>
-            <span class="c1"># Recover each sidechain gene from its pose-local named chi delta.</span>
-            <span class="c1"># Starting from the base raw-DOF gene preserves the native path's</span>
-            <span class="c1"># bit identity while avoiding the cross-pose corruption observed</span>
-            <span class="c1"># in batched inverse-kinematics sidechain columns.</span>
-            <span class="n">base_genes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">genes_from_raw_dofs</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">base_raw_dofs</span><span class="p">)[</span>
-                <span class="p">:,</span> <span class="o">-</span><span class="n">n_sidechain_torsions</span><span class="p">:</span>
-            <span class="p">]</span>
-            <span class="n">base_chis</span> <span class="o">=</span> <span class="n">_sidechain_logical_torsions_from_coords</span><span class="p">(</span>
+
+        <span class="n">n_torsions</span> <span class="o">=</span> <span class="n">genes</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">6</span>
+        <span class="k">if</span> <span class="n">n_torsions</span><span class="p">:</span>
+            <span class="n">base_genes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">genes_from_raw_dofs</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">base_raw_dofs</span><span class="p">)[:,</span> <span class="mi">6</span><span class="p">:]</span>
+            <span class="n">base_angles</span> <span class="o">=</span> <span class="n">_docking_torsions_from_coords</span><span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">template</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span>
             <span class="p">)</span>
-            <span class="n">chis</span> <span class="o">=</span> <span class="n">_sidechain_logical_torsions_from_coords</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span>
-            <span class="p">)</span>
-            <span class="n">sidechain_genes</span> <span class="o">=</span> <span class="n">base_genes</span> <span class="o">+</span> <span class="n">_wrap_angle</span><span class="p">(</span><span class="n">chis</span> <span class="o">-</span> <span class="n">base_chis</span><span class="p">)</span>
-            <span class="n">in_canonical_range</span> <span class="o">=</span> <span class="p">(</span><span class="n">sidechain_genes</span> <span class="o">&gt;</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">pi</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span>
-                <span class="n">sidechain_genes</span> <span class="o">&lt;=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span>
-            <span class="p">)</span>
-            <span class="n">genes</span><span class="p">[:,</span> <span class="o">-</span><span class="n">n_sidechain_torsions</span><span class="p">:]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">angles</span> <span class="o">=</span> <span class="n">_docking_torsions_from_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">docking_dofs</span><span class="p">)</span>
+            <span class="n">torsion_genes</span> <span class="o">=</span> <span class="n">base_genes</span> <span class="o">+</span> <span class="n">_wrap_angle</span><span class="p">(</span><span class="n">angles</span> <span class="o">-</span> <span class="n">base_angles</span><span class="p">)</span>
+            <span class="n">in_canonical_range</span> <span class="o">=</span> <span class="p">(</span><span class="n">torsion_genes</span> <span class="o">&gt;</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">pi</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">torsion_genes</span> <span class="o">&lt;=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span><span class="p">)</span>
+            <span class="n">genes</span><span class="p">[:,</span> <span class="mi">6</span><span class="p">:]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
                 <span class="n">in_canonical_range</span><span class="p">,</span>
-                <span class="n">sidechain_genes</span><span class="p">,</span>
-                <span class="n">_wrap_angle</span><span class="p">(</span><span class="n">sidechain_genes</span><span class="p">),</span>
+                <span class="n">torsion_genes</span><span class="p">,</span>
+                <span class="n">_wrap_angle</span><span class="p">(</span><span class="n">torsion_genes</span><span class="p">),</span>
             <span class="p">)</span>
+
+        <span class="c1"># The jump's frame is built from ligand atoms the torsions move, so the</span>
+        <span class="c1"># rotation gene is measured against a pose holding this pose's torsions</span>
+        <span class="c1"># and no rotational delta, not against the template.</span>
+        <span class="n">jump_nodes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">jump_nodes</span>
+        <span class="n">reference_genes</span> <span class="o">=</span> <span class="n">genes</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="n">reference_genes</span><span class="p">[:,</span> <span class="mi">3</span><span class="p">:</span><span class="mi">6</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.0</span>
+        <span class="n">reference_dofs</span> <span class="o">=</span> <span class="n">_inverse_dofs</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack_from_genes</span><span class="p">(</span><span class="n">reference_genes</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span>
+        <span class="p">)</span>
+        <span class="n">genes</span><span class="p">[:,</span> <span class="mi">3</span><span class="p">:</span><span class="mi">6</span><span class="p">]</span> <span class="o">=</span> <span class="n">_rotation_matrix_to_zyx</span><span class="p">(</span>
+            <span class="n">_zyx_rotation_matrix</span><span class="p">(</span><span class="n">reference_dofs</span><span class="p">[</span><span class="n">jump_nodes</span><span class="p">,</span> <span class="mi">6</span><span class="p">:</span><span class="mi">9</span><span class="p">])</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
+            <span class="o">@</span> <span class="n">_zyx_rotation_matrix</span><span class="p">(</span><span class="n">raw_dofs</span><span class="p">[</span><span class="n">jump_nodes</span><span class="p">,</span> <span class="mi">6</span><span class="p">:</span><span class="mi">9</span><span class="p">])</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="n">genes</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">raw_dofs_from_genes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">genes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
@@ -858,31 +875,94 @@
     <span class="k">return</span> <span class="kc">False</span>
 
 
+<span class="c1">#: Smallest ligand semi-axis, so a planar ligand keeps a pocket above its face</span>
+<span class="n">_ELLIPSOID_SEMI_AXIS_FLOOR</span> <span class="o">=</span> <span class="mf">2.0</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_ligand_ellipsoid</span><span class="p">(</span>
+    <span class="n">heavy</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Per-pose center, principal axes (rows) and semi-axes of a ligand.</span>
+
+<span class="sd">    A point set the SVD cannot factor, fewer than three atoms among them, falls</span>
+<span class="sd">    back to a sphere on the global axes.</span>
+<span class="sd">    """</span>
+    <span class="n">center</span> <span class="o">=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">centered</span> <span class="o">=</span> <span class="n">heavy</span> <span class="o">-</span> <span class="n">center</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:]</span>
+    <span class="n">axes</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">eye</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">heavy</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">heavy</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span>
+        <span class="n">heavy</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">heavy</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">&gt;=</span> <span class="mi">3</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">centered</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">principal</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">svd</span><span class="p">(</span><span class="n">centered</span><span class="o">.</span><span class="n">double</span><span class="p">(),</span> <span class="n">full_matrices</span><span class="o">=</span><span class="kc">False</span><span class="p">)[</span><span class="mi">2</span><span class="p">]</span>
+        <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>  <span class="c1"># a degenerate ligand is a sphere, not a failure</span>
+            <span class="n">principal</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">principal</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">principal</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+            <span class="n">axes</span> <span class="o">=</span> <span class="n">principal</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="n">semi</span> <span class="o">=</span> <span class="p">(</span><span class="n">centered</span> <span class="o">@</span> <span class="n">axes</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">))</span><span class="o">.</span><span class="n">abs</span><span class="p">()</span><span class="o">.</span><span class="n">amax</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">center</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">semi</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="n">_ELLIPSOID_SEMI_AXIS_FLOOR</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_ellipsoid_coords</span><span class="p">(</span>
+    <span class="n">points</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">center</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">axes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">semi</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Radial coordinate (1 on the surface) and outward distance to the surface.</span>
+
+<span class="sd">    The distance is measured along the ray from the center, which is exact for</span>
+<span class="sd">    a sphere and an overestimate elsewhere.</span>
+<span class="sd">    """</span>
+    <span class="n">offsets</span> <span class="o">=</span> <span class="p">(</span><span class="n">points</span> <span class="o">-</span> <span class="n">center</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:])</span> <span class="o">@</span> <span class="n">axes</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
+    <span class="n">rho</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">vector_norm</span><span class="p">(</span><span class="n">offsets</span> <span class="o">/</span> <span class="n">semi</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:],</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">radius</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">vector_norm</span><span class="p">(</span><span class="n">points</span> <span class="o">-</span> <span class="n">center</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:],</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">outside</span> <span class="o">=</span> <span class="n">rho</span> <span class="o">&gt;</span> <span class="mi">1</span>
+    <span class="n">distance</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+        <span class="n">outside</span><span class="p">,</span>
+        <span class="n">radius</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="mi">1</span> <span class="o">/</span> <span class="n">rho</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mf">1e-9</span><span class="p">)),</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">rho</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">rho</span><span class="p">,</span> <span class="n">distance</span>
+
+
 <div class="viewcode-block" id="select_pocket_residues">
 <a class="viewcode-back" href="../../../api/dock.html#tmol.dock.select_pocket_residues">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">select_pocket_residues</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">ligand</span><span class="p">,</span>
-    <span class="n">cutoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">4.0</span><span class="p">,</span>
+    <span class="n">cutoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">5.0</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Return sorted polymer residues (block indices) contacting ligand heavy atoms.</span>
+<span class="w">    </span><span class="sd">"""Return sorted polymer residues (block indices) whose sidechain faces the ligand.</span>
 
-<span class="sd">    A block is selected when any of its heavy atoms is within ``cutoff`` of a</span>
-<span class="sd">    ligand heavy atom in any pose. Non-polymer blocks, including cofactors and</span>
-<span class="sd">    solvent, are excluded. Polymer residues carrying a non-polymer covalent</span>
-<span class="sd">    connection (e.g. a disulfide-bonded cysteine) are also excluded, because</span>
-<span class="sd">    flexible-sidechain kinematics cannot preserve that bond; passing such a</span>
-<span class="sd">    residue explicitly is rejected downstream by ``validated_sidechain_blocks``.</span>
-<span class="sd">    Chi-less residues (e.g. ALA, GLY) are excluded as well: they have nothing to</span>
-<span class="sd">    move, and so are residues whose sidechain closes a ring onto the backbone</span>
-<span class="sd">    (e.g. PRO), whose chis no controller can rotate independently. The returned</span>
-<span class="sd">    set is directly usable as flexible ``sidechain_blocks``.</span>
+<span class="sd">    The ligand's heavy atoms define an ellipsoid: its centroid, the principal</span>
+<span class="sd">    axes of their covariance, and semi-axes reaching the furthest atom along</span>
+<span class="sd">    each. A block is selected when, in any pose, its chi1 axis points inward</span>
+<span class="sd">    (the CB end sits at a smaller ellipsoid radius than the CA end) and its CB</span>
+<span class="sd">    lies within ``cutoff`` of the ellipsoid surface. Using the ellipsoid rather</span>
+<span class="sd">    than the ligand's own atoms keeps the set independent of the crystal frame;</span>
+<span class="sd">    using chi1's axis rather than every heavy atom keeps out residues whose</span>
+<span class="sd">    backbone passes the site while their sidechain points away.</span>
+
+<span class="sd">    Non-polymer blocks, including cofactors and solvent, are excluded. Polymer</span>
+<span class="sd">    residues carrying a non-polymer covalent connection (e.g. a disulfide-bonded</span>
+<span class="sd">    cysteine) are also excluded, because flexible-sidechain kinematics cannot</span>
+<span class="sd">    preserve that bond; passing such a residue explicitly is rejected downstream</span>
+<span class="sd">    by ``validated_sidechain_blocks``. Chi-less residues (e.g. ALA, GLY) are</span>
+<span class="sd">    excluded as well: they have nothing to move, and so are residues whose</span>
+<span class="sd">    sidechain closes a ring onto the backbone (e.g. PRO), whose chis no</span>
+<span class="sd">    controller can rotate independently. The returned set is directly usable as</span>
+<span class="sd">    flexible ``sidechain_blocks``.</span>
 <span class="sd">    """</span>
     <span class="n">ligand_block</span> <span class="o">=</span> <span class="n">resolve_ligand_block</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">ligand</span><span class="p">)</span>
     <span class="n">cutoff</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">cutoff</span><span class="p">)</span>
 
-    <span class="n">ligand_heavy</span> <span class="o">=</span> <span class="n">_block_heavy_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">)</span>
-    <span class="n">selected</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">center</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">semi</span> <span class="o">=</span> <span class="n">_ligand_ellipsoid</span><span class="p">(</span>
+        <span class="n">_block_heavy_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">)</span>
+    <span class="p">)</span>
+
+    <span class="n">blocks</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">chi1_axis</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">):</span>
         <span class="k">if</span> <span class="n">block</span> <span class="o">==</span> <span class="n">ligand_block</span><span class="p">:</span>
             <span class="k">continue</span>
@@ -902,10 +982,29 @@
             <span class="k">continue</span>
         <span class="k">if</span> <span class="n">_has_ring_closed_chi</span><span class="p">(</span><span class="n">block_type</span><span class="p">):</span>
             <span class="k">continue</span>
-        <span class="n">receptor_heavy</span> <span class="o">=</span> <span class="n">_block_heavy_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">block</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">cdist</span><span class="p">(</span><span class="n">receptor_heavy</span><span class="p">,</span> <span class="n">ligand_heavy</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">cutoff</span><span class="p">)):</span>
-            <span class="n">selected</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">block</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">selected</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span></div>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">chi1</span> <span class="o">=</span> <span class="n">_local_torsion_atoms</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">block_type</span><span class="o">.</span><span class="n">sc_torsions</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>
+        <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>  <span class="c1"># chi1 reaching another block has no local axis</span>
+            <span class="k">continue</span>
+        <span class="n">blocks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">block</span><span class="p">)</span>
+        <span class="n">chi1_axis</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">chi1</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">chi1</span><span class="p">[</span><span class="mi">2</span><span class="p">]))</span>
+
+    <span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">blocks</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">0</span><span class="p">,),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+
+    <span class="n">block_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">blocks</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">axis_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">chi1_axis</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">offsets</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[:,</span> <span class="n">block_indices</span><span class="p">]</span>
+    <span class="n">poses</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)[:,</span> <span class="kc">None</span><span class="p">]</span>
+    <span class="n">base</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">poses</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">+</span> <span class="n">axis_atoms</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:,</span> <span class="mi">0</span><span class="p">]]</span>
+    <span class="n">tip</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">poses</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">+</span> <span class="n">axis_atoms</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:,</span> <span class="mi">1</span><span class="p">]]</span>
+
+    <span class="n">rho_base</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_ellipsoid_coords</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">center</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">semi</span><span class="p">)</span>
+    <span class="n">rho_tip</span><span class="p">,</span> <span class="n">distance</span> <span class="o">=</span> <span class="n">_ellipsoid_coords</span><span class="p">(</span><span class="n">tip</span><span class="p">,</span> <span class="n">center</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">semi</span><span class="p">)</span>
+    <span class="n">real</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">base</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">tip</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">facing</span> <span class="o">=</span> <span class="n">real</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">rho_tip</span> <span class="o">&lt;</span> <span class="n">rho_base</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">distance</span> <span class="o">&lt;=</span> <span class="n">cutoff</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">block_indices</span><span class="p">[</span><span class="n">facing</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span></div>
 
 
 
@@ -973,7 +1072,7 @@
 <span class="w">    </span><span class="sd">"""Where a backend's search pose keeps what the reference complex moves.</span>
 
 <span class="sd">    Backends search on different poses: the grid backend on a compact pose of</span>
-<span class="sd">    the ligand and the blocks it moves, the continuous one on the whole</span>
+<span class="sd">    the ligand and the blocks it moves, the exact backend on the whole</span>
 <span class="sd">    complex. This is the one mapping between that pose and the reference, so</span>
 <span class="sd">    the GA and finalization never assume either layout.</span>
 <span class="sd">    """</span>
@@ -1636,99 +1735,31 @@
     <span class="k">return</span> <span class="n">backend</span><span class="o">.</span><span class="n">rep_scale</span><span class="p">(</span><span class="n">scale</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_ligand_contact_weights</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">layout</span><span class="p">:</span> <span class="n">LigandGeneLayout</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">:</span> <span class="nb">float</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Per-pose weight of each flexible residue, by heavy-atom ligand contact.</span>
+<span class="c1">#: Poses a table-building scoring call may hold, bounding its memory.</span>
+<span class="n">_TABLE_POSE_BUDGET</span> <span class="o">=</span> <span class="mi">4096</span>
 
-<span class="sd">    A uniformly chosen residue is usually one the ligand never touches, so its</span>
-<span class="sd">    rotamer makes no difference and the packing pass is spent for nothing.</span>
-<span class="sd">    Weighting by contact puts the passes where the ligand actually is.</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_table_layout</span><span class="p">(</span>
+    <span class="n">search_pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+    <span class="n">ligand_block</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">sidechain_blocks</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+    <span class="n">npool</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"LigandGeneLayout | None"</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""A layout several populations wide, for batched rotamer-table scoring.</span>
+
+<span class="sd">    The table builder evaluates one whole population per configuration; a</span>
+<span class="sd">    wider layout carries several configurations per scoring call.</span>
 <span class="sd">    """</span>
-
-    <span class="n">dofs</span> <span class="o">=</span> <span class="n">layout</span><span class="o">.</span><span class="n">docking_dofs</span>
-    <span class="n">ligand</span> <span class="o">=</span> <span class="n">_block_heavy_coords</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">dofs</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">,</span> <span class="n">layout</span><span class="o">.</span><span class="n">heavy_local_atoms</span>
+    <span class="n">stride</span> <span class="o">=</span> <span class="n">_TABLE_POSE_BUDGET</span> <span class="o">//</span> <span class="nb">max</span><span class="p">(</span><span class="n">npool</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">stride</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">wide</span> <span class="o">=</span> <span class="n">repeat_pose_stack</span><span class="p">(</span><span class="n">search_pose</span><span class="p">,</span> <span class="n">stride</span> <span class="o">*</span> <span class="n">npool</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">LigandGeneLayout</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span>
+        <span class="n">wide</span><span class="p">,</span>
+        <span class="n">build_ligand_docking_dofs</span><span class="p">(</span>
+            <span class="n">wide</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">,</span> <span class="n">sidechain_blocks</span><span class="o">=</span><span class="n">sidechain_blocks</span>
+        <span class="p">),</span>
     <span class="p">)</span>
-    <span class="n">counts</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">cdist</span><span class="p">(</span><span class="n">_block_heavy_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">block</span><span class="p">),</span> <span class="n">ligand</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">cutoff</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">dofs</span><span class="o">.</span><span class="n">sidechain_blocks</span>
-    <span class="p">]</span>
-    <span class="n">weights</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">ligand</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-    <span class="c1"># A residue out of contact in every candidate still needs some weight, or</span>
-    <span class="c1"># multinomial has nothing to draw from.</span>
-    <span class="k">return</span> <span class="n">weights</span> <span class="o">+</span> <span class="mf">1.0e-3</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">anneal_rotamers</span><span class="p">(</span>
-    <span class="n">genes</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">layout</span><span class="p">:</span> <span class="n">LigandGeneLayout</span><span class="p">,</span>
-    <span class="n">backend</span><span class="p">:</span> <span class="n">ScoringBackend</span><span class="p">,</span>
-    <span class="n">rotamers</span><span class="p">:</span> <span class="s2">"RotamerGeneLibrary"</span><span class="p">,</span>
-    <span class="o">*</span><span class="p">,</span>
-    <span class="n">generator</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Generator</span><span class="p">,</span>
-    <span class="n">steps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-    <span class="n">hot</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">10.0</span><span class="p">,</span>
-    <span class="n">cold</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
-    <span class="n">contact_cutoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Re-choose flexible sidechain rotamers for a whole population.</span>
-
-<span class="sd">    This is Rosetta's ``packer_loop`` step: discrete whole-rotamer moves</span>
-<span class="sd">    accepted by Metropolis on a 10-to-1 temperature ramp, recovering the best</span>
-<span class="sd">    assignment seen. One pass proposes a move for every candidate at once and</span>
-<span class="sd">    costs one population scoring, so the search is batched rather than run</span>
-<span class="sd">    candidate by candidate.</span>
-<span class="sd">    """</span>
-
-    <span class="k">if</span> <span class="n">steps</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">rotamers</span><span class="o">.</span><span class="n">n_groups</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">genes</span>
-    <span class="n">current</span> <span class="o">=</span> <span class="n">genes</span>
-    <span class="n">current_energy</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">pose_stack_from_genes</span><span class="p">(</span><span class="n">current</span><span class="p">))</span>
-    <span class="n">best</span><span class="p">,</span> <span class="n">best_energy</span> <span class="o">=</span> <span class="n">current</span><span class="p">,</span> <span class="n">current_energy</span>
-    <span class="n">start_energy</span> <span class="o">=</span> <span class="n">current_energy</span>
-    <span class="n">n_accepted</span> <span class="o">=</span> <span class="mi">0</span>
-    <span class="n">contact_weights</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">contact_cutoff</span> <span class="ow">is</span> <span class="kc">None</span>
-        <span class="k">else</span> <span class="n">_ligand_contact_weights</span><span class="p">(</span>
-            <span class="n">layout</span><span class="o">.</span><span class="n">pose_stack_from_genes</span><span class="p">(</span><span class="n">current</span><span class="p">),</span> <span class="n">layout</span><span class="p">,</span> <span class="n">contact_cutoff</span>
-        <span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">decay</span> <span class="o">=</span> <span class="p">(</span><span class="n">cold</span> <span class="o">/</span> <span class="n">hot</span><span class="p">)</span> <span class="o">**</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">/</span> <span class="nb">max</span><span class="p">(</span><span class="n">steps</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
-    <span class="n">temperature</span> <span class="o">=</span> <span class="n">hot</span>
-    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">steps</span><span class="p">):</span>
-        <span class="n">group</span><span class="p">,</span> <span class="n">rotamer_index</span> <span class="o">=</span> <span class="n">rotamers</span><span class="o">.</span><span class="n">random_moves</span><span class="p">(</span>
-            <span class="n">genes</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">generator</span><span class="o">=</span><span class="n">generator</span><span class="p">,</span> <span class="n">weights</span><span class="o">=</span><span class="n">contact_weights</span>
-        <span class="p">)</span>
-        <span class="n">proposal</span> <span class="o">=</span> <span class="n">rotamers</span><span class="o">.</span><span class="n">substitute</span><span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">rotamer_index</span><span class="p">)</span>
-        <span class="n">energy</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">pose_stack_from_genes</span><span class="p">(</span><span class="n">proposal</span><span class="p">))</span>
-        <span class="n">delta</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">clamp</span><span class="p">((</span><span class="n">current_energy</span> <span class="o">-</span> <span class="n">energy</span><span class="p">)</span> <span class="o">/</span> <span class="n">temperature</span><span class="p">,</span> <span class="o">-</span><span class="mf">20.0</span><span class="p">,</span> <span class="mf">20.0</span><span class="p">)</span>
-        <span class="n">accept</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">rand</span><span class="p">(</span>
-            <span class="n">delta</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">delta</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">generator</span><span class="o">=</span><span class="n">generator</span>
-        <span class="p">)</span> <span class="o">&lt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">delta</span><span class="p">)</span>
-        <span class="n">current</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">accept</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">proposal</span><span class="p">,</span> <span class="n">current</span><span class="p">)</span>
-        <span class="n">current_energy</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">accept</span><span class="p">,</span> <span class="n">energy</span><span class="p">,</span> <span class="n">current_energy</span><span class="p">)</span>
-        <span class="n">improved</span> <span class="o">=</span> <span class="n">current_energy</span> <span class="o">&lt;</span> <span class="n">best_energy</span>
-        <span class="n">best</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">improved</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">current</span><span class="p">,</span> <span class="n">best</span><span class="p">)</span>
-        <span class="n">best_energy</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">improved</span><span class="p">,</span> <span class="n">current_energy</span><span class="p">,</span> <span class="n">best_energy</span><span class="p">)</span>
-        <span class="n">temperature</span> <span class="o">*=</span> <span class="n">decay</span>
-        <span class="k">if</span> <span class="n">logger</span><span class="o">.</span><span class="n">isEnabledFor</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">DEBUG</span><span class="p">):</span>
-            <span class="n">n_accepted</span> <span class="o">+=</span> <span class="nb">int</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="n">accept</span><span class="p">))</span>
-    <span class="k">if</span> <span class="n">logger</span><span class="o">.</span><span class="n">isEnabledFor</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">DEBUG</span><span class="p">):</span>
-        <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
-            <span class="s2">"rotamer anneal: </span><span class="si">%d</span><span class="s2"> residues, </span><span class="si">%d</span><span class="s2"> passes, accepted </span><span class="si">%.1f%%</span><span class="s2">, "</span>
-            <span class="s2">"mean energy </span><span class="si">%.2f</span><span class="s2"> -&gt; </span><span class="si">%.2f</span><span class="s2">"</span><span class="p">,</span>
-            <span class="n">rotamers</span><span class="o">.</span><span class="n">n_groups</span><span class="p">,</span>
-            <span class="n">steps</span><span class="p">,</span>
-            <span class="mf">100.0</span> <span class="o">*</span> <span class="n">n_accepted</span> <span class="o">/</span> <span class="p">(</span><span class="n">steps</span> <span class="o">*</span> <span class="n">genes</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">start_energy</span><span class="o">.</span><span class="n">mean</span><span class="p">()),</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">best_energy</span><span class="o">.</span><span class="n">mean</span><span class="p">()),</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">best</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">optimize_generation</span><span class="p">(</span>
@@ -1738,8 +1769,10 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">maxiter</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">rotamers</span><span class="p">:</span> <span class="s2">"RotamerGeneLibrary | None"</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">pack_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
-    <span class="n">pack_contact_cutoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">pack_outer</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">PACK_OUTER</span><span class="p">,</span>
+    <span class="n">pack_inner_mult</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="n">PACK_INNER_MULT</span><span class="p">,</span>
+    <span class="n">pack_table_layout</span><span class="p">:</span> <span class="s2">"LigandGeneLayout | None"</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">pack_table_cache</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ramp</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="mf">1.0</span><span class="p">,),</span>
     <span class="n">generator</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Generator</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">GAPool</span><span class="p">:</span>
@@ -1752,21 +1785,31 @@
 <span class="sd">    full one, as ``GridScorer::optimize`` does.</span>
 <span class="sd">    """</span>
 
-    <span class="n">packing</span> <span class="o">=</span> <span class="n">rotamers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">pack_steps</span> <span class="o">&gt;</span> <span class="mi">0</span>
-    <span class="k">if</span> <span class="n">packing</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">rotamers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">generator</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"rotamer packing needs a random generator"</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">rep_scale</span> <span class="ow">in</span> <span class="n">ramp</span><span class="p">:</span>
             <span class="k">with</span> <span class="n">_rep_scale_of</span><span class="p">(</span><span class="n">backend</span><span class="p">,</span> <span class="n">rep_scale</span><span class="p">):</span>
-                <span class="n">genes</span> <span class="o">=</span> <span class="n">anneal_rotamers</span><span class="p">(</span>
+                <span class="c1"># The library pair table depends only on the rotamers and the</span>
+                <span class="c1"># repulsive weight, so it is built once per ramp step.</span>
+                <span class="n">cached</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="kc">None</span>
+                    <span class="k">if</span> <span class="n">pack_table_cache</span> <span class="ow">is</span> <span class="kc">None</span>
+                    <span class="k">else</span> <span class="n">pack_table_cache</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">rep_scale</span><span class="p">))</span>
+                <span class="p">)</span>
+                <span class="n">genes</span><span class="p">,</span> <span class="n">built</span> <span class="o">=</span> <span class="n">pack_candidates</span><span class="p">(</span>
                     <span class="n">genes</span><span class="p">,</span>
                     <span class="n">layout</span><span class="p">,</span>
                     <span class="n">backend</span><span class="p">,</span>
                     <span class="n">rotamers</span><span class="p">,</span>
                     <span class="n">generator</span><span class="o">=</span><span class="n">generator</span><span class="p">,</span>
-                    <span class="n">steps</span><span class="o">=</span><span class="n">pack_steps</span><span class="p">,</span>
-                    <span class="n">contact_cutoff</span><span class="o">=</span><span class="n">pack_contact_cutoff</span><span class="p">,</span>
+                    <span class="n">outer</span><span class="o">=</span><span class="n">pack_outer</span><span class="p">,</span>
+                    <span class="n">inner_mult</span><span class="o">=</span><span class="n">pack_inner_mult</span><span class="p">,</span>
+                    <span class="n">table</span><span class="o">=</span><span class="n">cached</span><span class="p">,</span>
+                    <span class="n">table_layout</span><span class="o">=</span><span class="n">pack_table_layout</span><span class="p">,</span>
                 <span class="p">)</span>
+                <span class="k">if</span> <span class="n">pack_table_cache</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">pack_table_cache</span><span class="p">[</span><span class="nb">float</span><span class="p">(</span><span class="n">rep_scale</span><span class="p">)]</span> <span class="o">=</span> <span class="n">built</span>
             <span class="k">if</span> <span class="n">rep_scale</span> <span class="o">!=</span> <span class="n">ramp</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]:</span>
                 <span class="n">genes</span> <span class="o">=</span> <span class="n">optimize_generation</span><span class="p">(</span>
                     <span class="n">genes</span><span class="p">,</span> <span class="n">layout</span><span class="p">,</span> <span class="n">backend</span><span class="p">,</span> <span class="n">maxiter</span><span class="o">=</span><span class="n">maxiter</span>
@@ -2215,7 +2258,8 @@
 <span class="sd">    ``pose_stack`` is the single-pose complex the backend was built from, with</span>
 <span class="sd">    the ligand in any placement. The backend chooses the ligand and which</span>
 <span class="sd">    receptor sidechains are flexible; a genetic algorithm (``schedule``) then</span>
-<span class="sd">    searches ligand pose, torsions and flexible chis.</span>
+<span class="sd">    searches ligand pose, torsions and flexible chis. Flexible sidechain search</span>
+<span class="sd">    requires a ``GridBackend``.</span>
 
 <span class="sd">    ``initialization`` selects the starting population: ``"random"`` places the</span>
 <span class="sd">    ligand randomly (inside ``pocket_bounds`` if given), ``"jitter"`` perturbs</span>
@@ -2239,6 +2283,11 @@
 
     <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"pose_stack must contain one reference pose"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">backend</span><span class="p">,</span> <span class="n">ExactBackend</span><span class="p">)</span> <span class="ow">and</span> <span class="n">backend</span><span class="o">.</span><span class="n">sidechain_blocks</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"Flexible sidechain docking requires GridBackend. "</span>
+            <span class="s2">"Use ExactBackend with a fixed receptor."</span>
+        <span class="p">)</span>
     <span class="n">_warn_if_search_device_is_slower</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">backend</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">initialization</span> <span class="o">==</span> <span class="s2">"aligner"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">backend</span><span class="p">,</span> <span class="n">GridBackend</span><span class="p">):</span>
         <span class="c1"># The aligner scores placements on the grid box itself, so it is the</span>
@@ -2247,7 +2296,7 @@
             <span class="s1">'initialization="aligner" needs a GridBackend; the other '</span>
             <span class="s2">"initializations work with any backend"</span>
         <span class="p">)</span>
-    <span class="n">reference</span> <span class="o">=</span> <span class="n">pose_stack</span>
+    <span class="n">reference</span> <span class="o">=</span> <span class="n">released_ligand</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">ligand_block</span><span class="p">)</span>
     <span class="n">view</span> <span class="o">=</span> <span class="n">search_layout</span><span class="p">(</span><span class="n">reference</span><span class="p">,</span> <span class="n">backend</span><span class="p">)</span>
     <span class="n">search_pose</span><span class="p">,</span> <span class="n">search_backend</span> <span class="o">=</span> <span class="n">view</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">view</span><span class="o">.</span><span class="n">backend</span>
     <span class="n">compact_sidechains</span> <span class="o">=</span> <span class="n">view</span><span class="o">.</span><span class="n">sidechain_blocks</span>
@@ -2285,17 +2334,24 @@
             <span class="n">layout</span><span class="o">.</span><span class="n">genes_from_pose_stack</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">template</span><span class="p">)[</span>
                 <span class="mi">0</span><span class="p">,</span> <span class="mi">6</span> <span class="o">+</span> <span class="n">layout</span><span class="o">.</span><span class="n">n_ligand_torsions</span> <span class="p">:</span>
             <span class="p">],</span>
+            <span class="n">backend</span><span class="o">.</span><span class="n">param_db</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">compact_sidechains</span>
         <span class="k">else</span> <span class="kc">None</span>
     <span class="p">)</span>
     <span class="n">groups</span> <span class="o">=</span> <span class="n">layout</span><span class="o">.</span><span class="n">torsion_groups</span>
-    <span class="n">packing</span> <span class="o">=</span> <span class="n">schedule</span><span class="o">.</span><span class="n">sidechain_sampling</span> <span class="o">==</span> <span class="s2">"packer"</span>
+    <span class="n">table_layout</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">_table_layout</span><span class="p">(</span><span class="n">search_pose</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">,</span> <span class="n">compact_sidechains</span><span class="p">,</span> <span class="n">schedule</span><span class="o">.</span><span class="n">npool</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">rotamers</span>
+        <span class="k">else</span> <span class="kc">None</span>
+    <span class="p">)</span>
     <span class="n">generation_kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
         <span class="n">maxiter</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">maxiter</span><span class="p">,</span>
-        <span class="n">rotamers</span><span class="o">=</span><span class="n">rotamers</span> <span class="k">if</span> <span class="n">packing</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">pack_steps</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">pack_steps</span><span class="p">,</span>
-        <span class="n">pack_contact_cutoff</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">pack_contact_cutoff</span><span class="p">,</span>
+        <span class="n">rotamers</span><span class="o">=</span><span class="n">rotamers</span><span class="p">,</span>
+        <span class="n">pack_outer</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">pack_outer</span><span class="p">,</span>
+        <span class="n">pack_inner_mult</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">pack_inner_mult</span><span class="p">,</span>
+        <span class="n">pack_table_layout</span><span class="o">=</span><span class="n">table_layout</span><span class="p">,</span>
+        <span class="n">pack_table_cache</span><span class="o">=</span><span class="p">{},</span>
         <span class="n">ramp</span><span class="o">=</span><span class="n">schedule</span><span class="o">.</span><span class="n">ramp</span><span class="p">,</span>
         <span class="n">generator</span><span class="o">=</span><span class="n">generator</span><span class="p">,</span>
     <span class="p">)</span>
@@ -2327,12 +2383,9 @@
             <span class="n">generator</span><span class="o">=</span><span class="n">generator</span><span class="p">,</span>
             <span class="n">groups</span><span class="o">=</span><span class="n">groups</span><span class="p">,</span>
             <span class="n">n_ligand_groups</span><span class="o">=</span><span class="n">layout</span><span class="o">.</span><span class="n">n_ligand_torsions</span><span class="p">,</span>
-            <span class="n">mutable_groups</span><span class="o">=</span><span class="p">(</span>
-                <span class="n">layout</span><span class="o">.</span><span class="n">n_ligand_torsions</span>
-                <span class="k">if</span> <span class="n">schedule</span><span class="o">.</span><span class="n">sidechain_sampling</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"packer"</span><span class="p">,</span> <span class="s2">"minimize"</span><span class="p">)</span>
-                <span class="k">else</span> <span class="kc">None</span>
-            <span class="p">),</span>
-            <span class="n">rotamers</span><span class="o">=</span><span class="p">(</span><span class="n">rotamers</span> <span class="k">if</span> <span class="n">schedule</span><span class="o">.</span><span class="n">sidechain_sampling</span> <span class="o">==</span> <span class="s2">"rotamer"</span> <span class="k">else</span> <span class="kc">None</span><span class="p">),</span>
+            <span class="c1"># The packer samples sidechains, while crossover can inherit</span>
+            <span class="c1"># minimized sidechain conformations from either parent.</span>
+            <span class="n">mutable_groups</span><span class="o">=</span><span class="n">layout</span><span class="o">.</span><span class="n">n_ligand_torsions</span><span class="p">,</span>
             <span class="n">valid</span><span class="o">=</span><span class="n">layout</span><span class="o">.</span><span class="n">torsion_valid</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">layout</span> <span class="o">=</span> <span class="n">_detected</span><span class="p">(</span><span class="n">child_genes</span><span class="p">,</span> <span class="n">layout</span><span class="p">)</span>
@@ -2402,10 +2455,15 @@
         <span class="n">refine</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">finalize</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">finalize</span><span class="p">,</span>
         <span class="n">top_k</span><span class="o">=</span><span class="n">top_k</span><span class="p">,</span>
     <span class="p">)</span>
+    <span class="c1"># The best candidate keeps the chemistry finalization gave it: a ligand that</span>
+    <span class="c1"># coordinates a receptor metal is returned in the bound form it was scored</span>
+    <span class="c1"># in, not rebuilt on the free reference, which would drop that bond.</span>
+    <span class="n">best</span> <span class="o">=</span> <span class="n">select_poses</span><span class="p">(</span>
+        <span class="n">finalization</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">finalization</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">DockingResult</span><span class="p">(</span>
-        <span class="n">best_pose_stack</span><span class="o">=</span><span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-            <span class="n">reference</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">finalization</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[:</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="p">),</span>
+        <span class="n">best_pose_stack</span><span class="o">=</span><span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">best</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">best</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()),</span>
         <span class="n">best_energies</span><span class="o">=</span><span class="n">finalization</span><span class="o">.</span><span class="n">dG</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span>
         <span class="n">best_genes</span><span class="o">=</span><span class="n">finalization</span><span class="o">.</span><span class="n">genes</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span>
         <span class="n">ranked_energies</span><span class="o">=</span><span class="n">finalization</span><span class="o">.</span><span class="n">dG</span><span class="p">,</span>
@@ -2537,8 +2595,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -2571,7 +2629,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
