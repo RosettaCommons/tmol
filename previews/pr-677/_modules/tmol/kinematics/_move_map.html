@@ -516,14 +516,14 @@
 <div class="viewcode-block" id="MoveMap.from_pose_stack">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.MoveMap.from_pose_stack">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_pose_stack</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">ps</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"MoveMap"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Construct a move map sized for ``ps`` with all movement disabled."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_pose_stack</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"MoveMap"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Construct a move map sized for ``pose_stack`` with all movement disabled."""</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
-            <span class="n">ps</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
-            <span class="n">ps</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
-            <span class="n">ps</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">max_n_torsions</span><span class="p">,</span>
-            <span class="n">ps</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span>
-            <span class="n">ps</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">max_n_torsions</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span></div>
 
 
