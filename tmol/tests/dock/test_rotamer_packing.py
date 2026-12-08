@@ -52,13 +52,39 @@ def packing_case(n_cand, groups, n_rot, batch, device):
     return genes, library, layout, PairBackend(groups)
 
 
-@pytest.mark.parametrize("batch", [4, 12])
+@pytest.mark.parametrize("broadcast", [False, True])
+def test_assignment_keeps_current_chis_and_ligand_columns(torch_device, broadcast):
+    library = RotamerGeneLibrary(
+        torch.tensor(
+            [[10, 11, 12], [20, 21, 22], [30, 31, float("nan")]],
+            dtype=torch.float32,
+            device=torch_device,
+        ),
+        torch.tensor([0, 0, 1], device=torch_device),
+        torch.tensor([3, 2], device=torch_device),
+    )
+    genes = torch.tensor(
+        [[9, 8, 101, 102, 103], [7, 6, 201, 202, 203]],
+        dtype=torch.float64,
+        device=torch_device,
+    )
+    original = genes.clone()
+    assignment = torch.tensor([[2, 2], [3, 1]], device=torch_device)
+    result = _assignment_genes(genes[:1] if broadcast else genes, library, assignment)
+    expected = genes[[0, 0] if broadcast else [0, 1]].clone()
+    expected[0, 2:4] = expected.new_tensor([12, 22])
+    expected[1, 4] = 31
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    torch.testing.assert_close(genes, original, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("batch", [4, 7, 12])
 def test_streamed_tables_match_direct_scoring(torch_device, batch):
     genes, library, layout, backend = packing_case(4, 3, 2, batch, torch_device)
     table = build_pair_table(layout, backend, library, genes)
     one_body, blocks = build_candidate_tables(layout, backend, library, genes, table)
     current = library.n_rotamers.expand(len(genes), -1).clone()
-    baseline = _assignment_energy(current, one_body, blocks, table.n_groups)
+    baseline = _assignment_energy(current, one_body, blocks)
 
     def direct(assignment):
         coords = _assignment_genes(genes, library, assignment)
@@ -68,7 +94,7 @@ def test_streamed_tables_match_direct_scoring(torch_device, batch):
     for assignment in torch.cartesian_prod(*[torch.arange(3, device=torch_device)] * 3):
         choices = assignment.expand(len(genes), -1)
         torch.testing.assert_close(
-            _assignment_energy(choices, one_body, blocks, table.n_groups) - baseline,
+            _assignment_energy(choices, one_body, blocks) - baseline,
             direct(choices) - initial,
         )
     assert max(backend.batch_sizes) <= batch

@@ -456,8 +456,8 @@ class KinForestSfxnNetwork(torch.nn.Module):
     ) -> bool:
         """Return whether this network can score another pose without rendering."""
         # Check cheap Python identity and shape predicates before any tensor
-        # comparison. The normal repeated-topology path shares these tensors,
-        # so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.
+        # comparison. Repeated-topology calls share these tensors, avoiding
+        # redundant topology comparisons and rebuilding ``real_atoms``.
         if not (
             score_function is self._score_function
             and self._score_function_versions

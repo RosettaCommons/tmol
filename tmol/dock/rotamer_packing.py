@@ -51,17 +51,12 @@ def _assignment_genes(
     Index ``n_rotamers[g]`` keeps the row's own chis for group ``g``.
     """
     genes = base.expand(assignment.shape[0], -1).clone()
+    if not library.n_sidechain_columns:
+        return genes
     safe = torch.minimum(assignment, library.n_rotamers[None, :] - 1)
-    for group in range(library.n_groups):
-        column = torch.full(
-            (assignment.shape[0],),
-            group,
-            dtype=torch.int64,
-            device=assignment.device,
-        )
-        moved = library.substitute(genes, column, safe)
-        keeps = assignment[:, group] >= library.n_rotamers[group]
-        genes = torch.where(keeps[:, None], genes, moved)
+    keep = (assignment >= library.n_rotamers)[:, library.column_group]
+    columns = genes[:, -library.n_sidechain_columns :]
+    columns.copy_(torch.where(keep, columns, library._gather(safe).to(genes.dtype)))
     return genes
 
 
@@ -99,21 +94,25 @@ def _reduce(matrix: torch.Tensor, flex: torch.Tensor) -> tuple[torch.Tensor, ...
     return pairs, own
 
 
-def _score_rows(layout, backend, flex: torch.Tensor, genes: torch.Tensor, chunk: int):
-    """Yield row offset, receptor energies, flex pair energies and block totals."""
-    for start in range(0, genes.shape[0], chunk):
-        rows = genes[start : start + chunk]
-        keep = rows.shape[0]
-        if keep < chunk:
-            rows = torch.cat((rows, rows[-1:].expand(chunk - keep, -1)), dim=0)
-        pose = layout.pose_stack_from_genes(rows)
-        # Block pairs first: it builds the scorer that the receptor-only
-        # block would otherwise build without its movable-movable data.
-        matrix = backend.block_pair_energies(pose).double()
-        with backend.receptor_terms_only():
-            energies = backend.score(pose)
-        row_pairs, row_own = _reduce(matrix, flex)
-        yield start, energies[:keep].double(), row_pairs[:keep], row_own[:keep]
+def _score_batch(layout, backend, flex: torch.Tensor, genes: torch.Tensor):
+    """Receptor energies, flex pairs and block totals for one batch.
+
+    Pad short batches to the layout's fixed capacity, then trim the outputs.
+    """
+    keep = genes.shape[0]
+    padding = layout.template.n_poses - keep
+    if padding < 0:
+        raise ValueError("scoring batch exceeds the table layout's capacity")
+    if padding:
+        genes = torch.cat((genes, genes[-1:].expand(padding, -1)))
+    pose = layout.pose_stack_from_genes(genes)
+    # Block pairs first: it builds the scorer that the receptor-only
+    # block would otherwise build without its movable-movable data.
+    matrix = backend.block_pair_energies(pose).double()
+    with backend.receptor_terms_only():
+        energies = backend.score(pose)
+    pairs, own = _reduce(matrix, flex)
+    return energies[:keep].double(), pairs[:keep], own[:keep]
 
 
 def _score_configs(layout, table_layout, backend, library, flex, genes, configs):
@@ -125,8 +124,7 @@ def _score_configs(layout, table_layout, backend, library, flex, genes, configs)
     n_cand = genes.shape[0]
     wide = table_layout if table_layout is not None else layout
     per_batch = max(1, wide.template.n_poses // n_cand)
-    # Unselected columns only need valid indices; substitute writes one group.
-    current = (library.n_rotamers - 1)[None, :].expand(n_cand, -1)
+    current = library.n_rotamers.expand(n_cand, -1)
     for start in range(0, len(configs), per_batch):
         batch = configs[start : start + per_batch]
         rows = []
@@ -137,16 +135,8 @@ def _score_configs(layout, table_layout, backend, library, flex, genes, configs)
                 group, rotamer = config
                 assignment = current.clone()
                 assignment[:, group] = rotamer
-                rows.append(
-                    library.substitute(
-                        genes,
-                        torch.full((n_cand,), group, device=genes.device),
-                        assignment,
-                    )
-                )
-        _, receptor, pairs, own = next(
-            _score_rows(wide, backend, flex, torch.cat(rows), wide.template.n_poses)
-        )
+                rows.append(_assignment_genes(genes, library, assignment))
+        receptor, pairs, own = _score_batch(wide, backend, flex, torch.cat(rows))
         yield (
             batch,
             receptor.reshape(len(batch), n_cand),
@@ -191,14 +181,8 @@ def build_pair_table(
                 )
                 rows[:, g] = index // n_rot[h]
                 rows[:, h] = index % n_rot[h]
-                _, _, values, _ = next(
-                    _score_rows(
-                        wide,
-                        backend,
-                        flex,
-                        _assignment_genes(base, library, rows),
-                        chunk,
-                    )
+                _, values, _ = _score_batch(
+                    wide, backend, flex, _assignment_genes(base, library, rows)
                 )
                 measured[start : start + index.numel()] = values[:, g, h]
             pairs[(g, h)] = measured.reshape(n_rot[g], n_rot[h])
@@ -267,11 +251,10 @@ def _assignment_energy(
     assignment: torch.Tensor,
     one_body: list[torch.Tensor],
     blocks: dict[tuple[int, int], torch.Tensor],
-    n_groups: int,
 ) -> torch.Tensor:
     """Energy of ``[candidate, group]`` indices, up to a constant."""
     rows = torch.arange(assignment.shape[0], device=assignment.device)
-    total = sum(one_body[g][rows, assignment[:, g]] for g in range(n_groups))
+    total = sum(terms[rows, assignment[:, g]] for g, terms in enumerate(one_body))
     for (g, h), block in blocks.items():
         total = total + block[rows, assignment[:, g], assignment[:, h]]
     return total
@@ -283,12 +266,9 @@ def _delta(
     proposal: torch.Tensor,
     one_body: list[torch.Tensor],
     blocks: dict[tuple[int, int], torch.Tensor],
-    n_groups: int,
-    rows=None,
+    rows: torch.Tensor,
 ) -> torch.Tensor:
     """Energy change from moving ``group`` to ``proposal`` in every candidate."""
-    if rows is None:
-        rows = torch.arange(assignment.shape[0], device=assignment.device)
     current = assignment[:, group]
     delta = one_body[group][rows, proposal] - one_body[group][rows, current]
     for (g, h), block in blocks.items():
@@ -310,9 +290,9 @@ def _delta_all(
     group: int,
     one_body: list[torch.Tensor],
     blocks: dict[tuple[int, int], torch.Tensor],
+    rows: torch.Tensor,
 ) -> torch.Tensor:
     """Energy change of every rotamer of ``group``, ``[candidate, rotamer]``."""
-    rows = torch.arange(assignment.shape[0], device=assignment.device)
     current = assignment[:, group]
     delta = one_body[group] - one_body[group][rows, current][:, None]
     for (g, h), block in blocks.items():
@@ -401,7 +381,7 @@ def anneal_tables(
     inner = max(1, int(round(inner_mult * n_total)))
 
     current = assignment.clone()
-    current_energy = _assignment_energy(current, one_body, blocks, groups)
+    current_energy = _assignment_energy(current, one_body, blocks)
     best, best_energy = current.clone(), current_energy.clone()
 
     rows = torch.arange(n_cand, device=device)
@@ -423,9 +403,7 @@ def anneal_tables(
                 proposal = torch.randint(
                     n_r + 1, (n_cand,), generator=generator, device=device
                 )
-                delta = _delta(
-                    current, group, proposal, one_body, blocks, groups, rows=rows
-                )
+                delta = _delta(current, group, proposal, one_body, blocks, rows)
                 # Rosetta raises acceptance when the current rotamer is bad.
                 prev = one_body[group][rows, current[:, group]]
                 scaled = torch.where(prev > 1, delta / prev.clamp(min=1e-6), delta)
@@ -450,7 +428,7 @@ def anneal_tables(
         # they stand, rather than walking its rotamers one at a time.
         current, current_energy = best.clone(), best_energy.clone()
         for group in range(groups):
-            deltas = _delta_all(current, group, one_body, blocks)
+            deltas = _delta_all(current, group, one_body, blocks, rows)
             delta, choice = deltas.min(dim=1)
             take = delta < 0
             current[:, group] = torch.where(take, choice, current[:, group])

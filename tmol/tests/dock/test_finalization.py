@@ -685,10 +685,8 @@ def test_refinement_uses_requested_freedoms(
         observed.update(space="cartesian", mask=mask, blocks=blocks)
         raise StopProbe
 
-    def torsion(*args, **kwargs):
-        observed.update(
-            space="torsion", mask=args[5], blocks=kwargs["sidechain_blocks"]
-        )
+    def torsion(pose, sfxn, db, ligand, mask, protocol, blocks):
+        observed.update(space="torsion", mask=mask, blocks=blocks)
         raise StopProbe
 
     monkeypatch.setattr(finalization_module, "_refine_cartesian", cartesian)

@@ -489,17 +489,15 @@ def _repack_only_blocks(pose_stack, blocks):
 
 def _refine_torsion(
     promoted,
-    reference,
     exact_sfxn,
     param_db,
     ligand_block,
     coord_mask,
-    refine_schedule,
-    refine_cycles,
-    movable_blocks=None,
-    sidechain_blocks=(),
+    protocol,
+    sidechain_blocks,
 ):
     """Torsion-space soft-to-hard refinement bracketed by masked Cartesian min."""
+    reference_coords = promoted.coords
     # One minimizer per distinct score function, reused across refine cycles:
     # the rendered network and its topology tensors are setup, not numerics.
     cartesian = CartesianMinimizer()
@@ -518,7 +516,7 @@ def _refine_torsion(
         minimizer = torsion_minimizers.get(id(step_sfxn))
         if minimizer is None:
             minimizer = KinematicMinimizer(
-                kin_dtype=pose.coords.dtype, movable_blocks=movable_blocks
+                kin_dtype=pose.coords.dtype, movable_blocks=coord_mask
             )
             torsion_minimizers[id(step_sfxn)] = minimizer
         return minimizer(
@@ -535,8 +533,8 @@ def _refine_torsion(
         param_db=param_db,
         device=promoted.device,
         exact_sfxn=exact_sfxn,
-        schedule=refine_schedule,
-        cycles=refine_cycles,
+        schedule=protocol.ramp(),
+        cycles=protocol.cycles,
     )
     refined = _masked_cartmin(promoted, exact_sfxn, coord_mask, minimizer=cartesian)
     # run_kin_min refolds the whole pose and float32 kinematics leave ~1e-3 A
@@ -546,7 +544,7 @@ def _refine_torsion(
         coords=torch.where(
             coord_mask.unsqueeze(-1),
             refined.coords,
-            reference.coords.expand(refined.n_poses, -1, -1),
+            reference_coords,
         ),
     )
     return refined, _score_pose_stack(refined, exact_sfxn)
@@ -683,18 +681,14 @@ def _finalize_promoted(
             promoted, exact_sfxn, backend.param_db, coord_mask, refine, sidechain_blocks
         )
     else:
-        # Redetection can change atom layout; use the promoted pose as reference.
         refined, complex_energy = _refine_torsion(
-            promoted,
             promoted,
             exact_sfxn,
             backend.param_db,
             ligand_block,
             coord_mask,
-            refine.ramp(),
-            refine.cycles,
-            movable_blocks=coord_mask,
-            sidechain_blocks=sidechain_blocks,
+            refine,
+            sidechain_blocks,
         )
     free_ligand_energy, free_receptor_energy = _free_state_energies(
         refined,
