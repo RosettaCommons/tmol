@@ -762,6 +762,204 @@ conversion is easy to find (`atom_array_from_pose_stack`,
 
 </details>
 
+## Inconsistencies with PyTorch
+
+TMol is used alongside PyTorch, so where TMol names the same thing differently,
+callers have to remember two spellings. This section lists known differences
+that no rule settles yet, with what consistency would take. It is not a rule;
+adopting one of these means adding it to the [API rules](#api-rules).
+
+### `ind` and `inds` for indices
+
+PyTorch spells out `index` and `indices` in every public name and never uses
+`ind`:
+
+- An index tensor passed to an indexing operation is `index`:
+  `torch.gather(input, dim, index)`, `torch.index_select(input, dim, index)`,
+  `Tensor.scatter_(dim, index, src)`, `Tensor.index_add_(dim, index, source)`.
+- Index tensors that are returned or stored are `indices`: the `indices` field
+  of the results of `torch.topk`, `torch.sort` and `torch.max(dim=...)`,
+  `torch.sparse_coo_tensor(indices, values)`, `Tensor.indices()`, and
+  `return_indices=True` in the max-pooling modules.
+
+TMol's public API uses both spellings. `ind` and `inds` are the more common:
+32 public names use them, in 15 fields, 5 method names and 12 parameter
+names, while names such as `atom_indices_for_backbone_dihedral` spell it out.
+
+To be consistent with PyTorch:
+
+1. Add `ind` → `index` to the [API008](#api008-no-banned-abbreviations) table.
+   Plurals are already banned with their singular, so `inds` → `indices`
+   follows, as a whole name or as a name part.
+2. Rename the 32 names. The largest are fields read throughout the code:
+
+   | Class | Fields |
+   |---|---|
+   | `PoseStack` | `block_type_ind` (about 470 references in 120 files) |
+   | `RotamerSet` | `block_ind_for_rot`, `block_type_ind_for_rot`, `pose_ind_for_atom` |
+   | `RefinedResidueType` | `up_connection_ind`, `down_connection_ind`, `at_to_icoor_ind` |
+   | `PackedBlockTypes` | `up_conn_inds`, `down_conn_inds`, `polymeric_conn_inds`, `default_jump_connection_atom_inds` |
+   | `CanonicalOrdering` | `cys_inds`, `his_inds`, `polymer_conn_inds` |
+   | `ConstraintSet` | `constraint_function_inds` |
+
+   The methods are `PackedBlockTypes.inds_for_restypes` and the four
+   `PackedBlockTypes.join_*_inds` methods. The parameters include `pose_ind`
+   and `block_ind` on `PoseStack.block_type` and `PoseStack.is_real_block`,
+   `chi_ind` on `PackerTask.or_expand_chi`, and `block_type_inds` on the
+   samplers' `defines_rotamers_for_block_types`.
+3. Update every caller, test, doc page and notebook in the same change
+   (REV3): several hundred edits in over 100 files, most from
+   `PoseStack.block_type_ind`.
+
+Native kernels can keep `ind` in their local names, since the rule covers only
+the public Python API, but the Python and C++ names of the same tensor would
+then differ.
+
+### `n_*` and `max_n_*` for counts
+
+PyTorch's main convention for a count is a `num_` prefix:
+
+- In `nn`: `num_embeddings`, `num_features`, `num_heads`, `num_layers`,
+  `num_groups`, `num_channels`, `num_parameters`, and the
+  `num_batches_tracked` buffer.
+- Elsewhere: `torch.multinomial(input, num_samples)` and
+  `DataLoader(num_workers=...)`.
+- A bare `n` when it is the only count: `torch.eye(n, m)`,
+  `torch.randperm(n)`, `torch.fft.fft(input, n=None)`.
+- `n_` appears only in a few names, mostly borrowed from other libraries:
+  `torch.stft(n_fft)` (from librosa) and
+  `nn.AdaptiveLogSoftmaxWithLoss(n_classes)`.
+
+Sizes and extents are `*_size` or `*_dim` (`hidden_size`, `kernel_size`,
+`batch_size`, `embedding_dim`), and feature and channel counts are often
+`in_*` and `out_*` (`in_features`, `out_channels`). Upper bounds are `max_`
+plus a noun (`max_norm`, and `max_iter` in `LBFGS`); PyTorch has no
+`max_n_*` or `max_num_*` names. It rarely names a padded maximum at all,
+because it is the size of a tensor dimension; the closest are
+`pad_packed_sequence(..., total_length=None)` for the padded length and
+`pack_padded_sequence(input, lengths)` for the real length of each sequence.
+Shape documentation uses single capital letters, such as `(N, C, H, W)`.
+
+TMol uses `n_` almost everywhere. 53 public names contain an `n` part, in
+76 places (22 method or property names, 17 fields, 14 parameter names), and
+20 of them are `max_n_*` names, in 22 places. Only 2 public names use `num`:
+the `ConstraintSet.constraint_num_unique_blocks` field and the `num_repeats`
+parameter of `fast_relax`. The `n_*` names include:
+
+| Kind | Examples |
+|---|---|
+| Properties | `PoseStack.n_poses`, `PoseStack.max_n_blocks`, `PoseStack.max_n_atoms`, `MoveMap.n_poses`, `RefinedResidueType.n_atoms`, the `n_bodies` method on 12 energy terms |
+| Fields | `PackedBlockTypes.n_atoms`, `PackedBlockTypes.max_n_atoms`, `RotamerSet.n_rots_for_pose`, `FoldForest.max_n_edges`, `CanonicalOrdering.max_n_canonical_atoms` |
+| Parameters | `n_poses` on `ConstraintSet.concatenate` and `ConstraintSet.create_empty`, `MoveMap(max_n_blocks, ...)`, `n_anneal_trajectories` on `pack_rotamers` |
+
+Some also abbreviate the counted noun: `n_rots_for_pose`, `n_ats_per_block`,
+`n_res_per_pose`, `n_conn`.
+
+To be consistent with PyTorch:
+
+1. Add `n` → `num` to the [API008](#api008-no-banned-abbreviations) table,
+   as a name part, so `n_poses` becomes `num_poses` and `max_n_blocks`
+   becomes `max_num_blocks`. `max_num_*` still has no PyTorch precedent, but
+   it is the closest spelling that keeps the bound in the name.
+2. Rename `constraint_num_unique_blocks` to keep `num` first
+   (`num_constraint_unique_blocks`), if counts should always start with
+   `num_`.
+3. Rename the 53 names and update every caller in the same change (REV3).
+   The most-used are `n_poses` (about 970 references in 110 files),
+   `n_atoms` (about 500 in 100), `max_n_blocks` (about 370 in 90) and
+   `max_n_atoms` (about 160 in 40). These counts include unrelated locals of
+   the same name, so the real number of edits is lower but still in the
+   thousands.
+4. Change the dimension names in [REV4](#conventions-checked-in-review)
+   (`n_poses`, `max_n_blocks`, `max_n_atoms`) to match, and the docstrings
+   that use them.
+
+51 C++ and CUDA files also use `n_poses`, `max_n_blocks` or `max_n_atoms` as
+local or struct names. As with `ind`, they could keep them, at the cost of
+different Python and C++ names for the same dimension.
+
+### Methods that change their object
+
+PyTorch marks every in-place method with a trailing underscore, and the
+method returns `self`: `Tensor.add_`, `clamp_`, `index_add_`, `masked_fill_`,
+`nn.Module.requires_grad_`. The same name without the underscore leaves the
+object alone and returns a new one. A reader can tell from the name alone
+whether a call mutates.
+
+TMol has no such marker, and its methods go both ways:
+
+- About 30 public methods change their object and return `None`. Most are on
+  three classes: the 11 `MoveMap.set_move_*` setters; 10 `PackerTask`
+  methods, such as `restrict_to_repacking`, `or_expand_chi`,
+  `add_conformer_sampler` and `disable_packing_by_block_mask`; and
+  `ScoreFunction.set_weight`, `set_option`, `set_options` and
+  `remove_term_for_score_type`.
+- Methods with the same kind of verb return a changed copy instead:
+  `ConstraintSet.add_constraints` and `add_constraints_to_all_poses` return a
+  new `ConstraintSet`, and `ParameterDatabase.with_symmetric_gly` returns a
+  new database.
+
+So `task.add_conformer_sampler(s)` changes `task`, while
+`constraints.add_constraints(...)` leaves `constraints` unchanged, and a call
+that ignores the result of the second silently does nothing.
+
+To be consistent with PyTorch:
+
+1. Add a rule that a public method that changes its object ends in `_` and
+   returns `self`, and that a method without the underscore never changes its
+   object.
+2. Rename the mutating methods: `MoveMap.set_move_*` →
+   `set_move_*_`, `PackerTask.restrict_to_repacking` →
+   `restrict_to_repacking_`, `ScoreFunction.set_weight` → `set_weight_`, and so
+   on, and make them return `self`. Returning `self` also allows chaining, as
+   in `task.restrict_to_repacking_().or_expand_chi_(1)`.
+3. Keep the copying methods as they are, or add in-place twins
+   (`ConstraintSet.add_constraints_`) where callers need them.
+
+An alternative that is also consistent is to make every public method return
+a copy, as `ConstraintSet` does, so no method needs the underscore. That is a
+larger change, because `MoveMap` and `PackerTask` are built up by many calls
+and copying their tensors on each would cost memory and time.
+
+### Random number generation: `seed` instead of `generator`
+
+PyTorch functions that draw random numbers take
+`generator: torch.Generator | None = None`: `torch.randn`, `torch.rand`,
+`torch.randint`, `torch.randperm`, `torch.multinomial`, `torch.normal`,
+`Tensor.random_`, and `DataLoader(generator=...)`. `None` uses the global
+generator, which `torch.manual_seed` controls. The caller owns the generator's
+state, so repeated calls with one generator give different but reproducible
+draws, and a library never touches global state.
+
+TMol functions take an integer seed instead. Of the 12 public parameters, 4
+seed PyTorch's random numbers:
+
+- `seed` on `pack_rotamers`, `mutate_residue` and `mutate_to_sequence`;
+- `packer_seed` on `pose_stack_from_atom_array`.
+
+`pack_rotamers` reseeds torch's global generator (and the CUDA generator) with
+`seed` for the call, then restores the previous state. Each call with the same
+seed repeats the same draws, and a caller with its own `torch.Generator`
+can't pass it in.
+
+The other 8 (`seed` on the 6 ligand preparation functions, and `ligand_seed`
+on `pose_stack_from_atom_array` and `build_context_from_atom_array`) seed
+OpenBabel and NumPy, not PyTorch, so a `torch.Generator` wouldn't apply to
+them.
+
+To be consistent with PyTorch:
+
+1. Replace `seed` on `pack_rotamers`, `mutate_residue` and
+   `mutate_to_sequence`, and `packer_seed` on `pose_stack_from_atom_array`,
+   with `generator: torch.Generator | None = None` (`packer_generator` where
+   the name must say which step it seeds), keyword-only.
+2. Draw from the generator in the packer instead of reseeding the global
+   one. The generator's device must match the pose stack's: CPU work needs a
+   CPU generator and CUDA work a CUDA one, as in PyTorch.
+3. Decide whether the ligand functions keep `seed` as an integer, since their
+   randomness isn't PyTorch's, or take a `numpy.random.Generator` to match
+   NumPy's equivalent convention.
+
 ## Versioning
 
 The version at the top of this page and `STYLE_GUIDE_VERSION` in
