@@ -91,6 +91,49 @@ _HYB_ANGLE = {
     Chem.HybridizationType.SP3: 109.5,
 }
 
+# OpenSMILES TB1..TB20: each neighbor's site in (axial, eq0, eq1, eq2, axial).
+# Equatorial sites run counterclockwise looking down from the first axial site.
+_TB_SITES = (
+    (0, 1, 2, 3, 4),
+    (0, 1, 3, 2, 4),
+    (0, 1, 2, 4, 3),
+    (0, 1, 3, 4, 2),
+    (0, 1, 4, 2, 3),
+    (0, 1, 4, 3, 2),
+    (0, 4, 1, 2, 3),
+    (0, 4, 1, 3, 2),
+    (1, 0, 2, 3, 4),
+    (1, 0, 2, 4, 3),
+    (1, 0, 3, 2, 4),
+    (1, 0, 3, 4, 2),
+    (1, 0, 4, 2, 3),
+    (1, 0, 4, 3, 2),
+    (1, 2, 0, 3, 4),
+    (1, 2, 0, 4, 3),
+    (1, 2, 3, 0, 4),
+    (1, 2, 3, 4, 0),
+    (1, 2, 4, 0, 3),
+    (1, 2, 4, 3, 0),
+)
+
+
+def _tb_neighbors(atom: Chem.Atom) -> tuple[int, ...] | None:
+    """Declared TB neighbors in axial/equatorial/equatorial/equatorial/axial order."""
+    if atom.GetChiralTag() != Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL:
+        return None
+    permutation = (
+        atom.GetIntProp("_chiralPermutation")
+        if atom.HasProp("_chiralPermutation")
+        else 0
+    )
+    if permutation == 0:
+        return None
+    if atom.GetDegree() != 5 or not 1 <= permutation <= len(_TB_SITES):
+        raise ValueError("Declared trigonal-bipyramidal stereo requires five neighbors")
+    neighbors = [n.GetIdx() for n in atom.GetNeighbors()]
+    sites = _TB_SITES[permutation - 1]
+    return tuple(neighbors[sites.index(site)] for site in range(5))
+
 
 def _embed_ligand(rd: Chem.Mol, smiles: str, *, seed: Optional[int] = None):
     """Distance-geometry coordinates for rd and the atoms a force-field cleanup must hold.
@@ -126,6 +169,18 @@ def _chiral_volume_targets(rd: Chem.Mol):
     }
     out = []
     for a in rd.GetAtoms():
+        tb = _tb_neighbors(a)
+        if tb is not None:
+            # All five tetrahedra constrain the handedness of the full coordination shell.
+            for indices, sign in (
+                ((0, 1, 2, 3), -1.0),
+                ((0, 1, 2, 4), -1.0),
+                ((0, 1, 3, 4), 1.0),
+                ((0, 2, 3, 4), -1.0),
+                ((1, 2, 3, 4), -1.0),
+            ):
+                out.append(tuple(tb[i] for i in indices) + (sign,))
+            continue
         tag = a.GetChiralTag()
         if tag not in tag4:
             continue
@@ -158,8 +213,8 @@ def _mmff_bonds_angles(rd: Chem.Mol, props):
 
 def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
     """MMFF-free ideals: covalent-radius bonds, hybridization angles. Degree-5
-    centers get explicit trigonal-bipyramidal constraints (most electronegative
-    substituents axial, by apicophilicity) and are frozen during the cleanup min.
+    centers retain declared trigonal-bipyramidal stereo, otherwise choosing the
+    most electronegative substituents axial. They are frozen during cleanup.
     Returns (bonds, angles, frozen_atoms)."""
     pt = Chem.GetPeriodicTable()
     bonds = []
@@ -177,10 +232,14 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
         v = a.GetIdx()
         nb = [x.GetIdx() for x in a.GetNeighbors()]
         if len(nb) == 5:  # trigonal bipyramidal
-            ordered = sorted(
-                nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
-            )
-            axial, equatorial = ordered[:2], ordered[2:]
+            tb = _tb_neighbors(a)
+            if tb is not None:
+                axial, equatorial = (tb[0], tb[4]), tb[1:4]
+            else:
+                ordered = sorted(
+                    nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
+                )
+                axial, equatorial = ordered[:2], ordered[2:]
             angles.append((axial[0], v, axial[1], 180.0))
             for x in axial:
                 for y in equatorial:
