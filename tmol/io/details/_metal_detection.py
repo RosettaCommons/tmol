@@ -801,9 +801,12 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
     """
     atom_type = {at.name: at for at in chemical_db.atom_types}
     bases = defaultdict(list)
+    patched = defaultdict(list)
     for res in chemical_db.residues:
         if res.name == res.base_name:
             bases[res.io_equiv_class].append(res)
+        else:
+            patched[res.base_name].append(res)
     classes = canonical_ordering.restype_io_equiv_classes
     n_metals = Counter(
         (pose, res, atom)
@@ -815,7 +818,8 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
         equiv_class = classes[int(res_types[pose, res])]
         name = canonical_ordering.restypes_ordered_atom_names[equiv_class][atom]
         for base in bases[equiv_class]:
-            # the atom may be the base's own or one a variant adds (a C-terminal OXT)
+            # the atom may be the base's own, one a variant adds (a C-terminal OXT),
+            # or one a variant retypes into a donor (the 3' terminus's O3' hydroxyl)
             atoms = [
                 *base.atoms,
                 *(
@@ -824,6 +828,7 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
                     if v.applies_to.matches(base)
                     for a in v.add_atoms
                 ),
+                *(a for form in patched[base.name] for a in form.atoms),
             ]
             if any(
                 a.name == name and atom_type[a.atom_type].is_metal_donor for a in atoms

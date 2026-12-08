@@ -393,7 +393,14 @@ def test_bridge_is_zero_beyond_its_floor(default_database, torch_device):
 
 def test_known_distortions(built, default_database):
     pose_stack = built("zn_tetrahedral_3ks3")
-    term = MetalCoordinationEnergyTerm(default_database, torch.device("cpu"))
+    # The per-site well is a constant offset, tested on its own below; leave it
+    # out so the score is the distortion alone.
+    no_wells = attr.evolve(default_database.scoring.metal_coordination, well_depths=())
+    param_db = attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, metal_coordination=no_wells),
+    )
+    term = MetalCoordinationEnergyTerm(param_db, torch.device("cpu"))
     scorer = render(term, pose_stack)
     coords, site_rows = idealized(default_database, pose_stack)
     sd_radial, sd_lateral = default_database.scoring.metal_coordination.widths("Zn2p")

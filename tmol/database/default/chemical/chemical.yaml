@@ -154,6 +154,7 @@ atom_types:
   # Halogens
   # fluorine bonded to carbon is not a ligand; fluoride, which is, needs its own type
   - { name: F   , element: F, acceptor_hybridization: sp3 }
+  - { name: Fion, element: F, acceptor_hybridization: sp3, is_metal_donor: true } # fluoride in a metal cluster (MgF3, MF4); F in every other parameter
   - { name: Cl  , element: Cl, acceptor_hybridization: sp3 }
   - { name: Br  , element: Br, acceptor_hybridization: sp3 }
   - { name: I   , element: I, acceptor_hybridization: sp3 }
@@ -4673,7 +4674,9 @@ variants:
     add_atoms:
     - { name: HO3' ,  atom_type: Hpol }
     add_atom_aliases: []
-    modify_atoms: []
+    modify_atoms:
+    # the free 3' O3' is a hydroxyl, as the ribose O2' is, not a phosphate ester
+    - { name: <O2> ,  atom_type: OH }
     add_connections: []
     add_bonds:
     - [  <O2>,   HO3', SINGLE, false ]

@@ -49,13 +49,13 @@ dna:
   dunbrack_rotdev: 0.0
   dunbrack_semirot: 0.0
   fa_elec: -12.1229
-  fa_ljatr: -48.9801
+  fa_ljatr: -48.9702
   fa_ljrep: 44.199
-  fa_lk: 10.1341
+  fa_lk: 10.2165
   gen_torsions: 4.5184
   hbond: 0.0
   lk_ball: -1.014
-  lk_ball_iso: 11.1024
+  lk_ball_iso: 11.1848
   lk_bridge: 0.0251
   lk_bridge_uncpl: 0.5631
   metal_coordination: 0.0
@@ -101,13 +101,13 @@ nonstandard_na:
   dunbrack_rotdev: 0.0
   dunbrack_semirot: 0.0
   fa_elec: -38.6653
-  fa_ljatr: -129.6029
+  fa_ljatr: -129.5917
   fa_ljrep: 133.6378
-  fa_lk: 50.6253
+  fa_lk: 50.7360
   gen_torsions: 42.6639
   hbond: 0.0
   lk_ball: 0.4961
-  lk_ball_iso: 55.4366
+  lk_ball_iso: 55.5471
   lk_bridge: 0.0652
   lk_bridge_uncpl: 1.4338
   metal_coordination: 0.0

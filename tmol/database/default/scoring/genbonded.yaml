@@ -71,6 +71,7 @@ atoms:
   Br: [Br, X]
   I: [I, X]
   F: [F, X]
+  Fion: [Fion, F, X]
   Cl: [Cl, X]
   BrR: [BrR, X]
   IR: [IR, X]

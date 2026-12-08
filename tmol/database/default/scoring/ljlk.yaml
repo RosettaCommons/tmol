@@ -146,6 +146,7 @@ atom_type_parameters:
   - { name: Phos, *ljr: 2.150000, *ljw: 0.585000, *lkd: -24.00000, *lkl: 3.500000, *lkv: 34.800000 }
   # Halogens (non-aromatic, from Rosetta fa_standard_genpot/atom_properties.txt)
   - { name: F   , *ljr: 1.694100, *ljw: 0.075000, *lkd:   2.50000, *lkl: 3.500000, *lkv: 11.500000 }
+  - { name: Fion, *ljr: 1.694100, *ljw: 0.075000, *lkd:   2.50000, *lkl: 3.500000, *lkv: 11.500000 }
   - { name: Cl  , *ljr: 2.049600, *ljw: 0.239900, *lkd:   1.74450, *lkl: 3.500000, *lkv: 24.400000 }
   - { name: Br  , *ljr: 2.197100, *ljw: 0.325500, *lkd:  -0.05740, *lkl: 3.500000, *lkv: 35.500000 }
   - { name: I   , *ljr: 2.360000, *ljw: 0.424000, *lkd:  -2.65880, *lkl: 3.500000, *lkv: 44.600000 }
