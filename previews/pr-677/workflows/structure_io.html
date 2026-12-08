@@ -26,8 +26,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/togglebutton.css?v=9c3e77be" />
@@ -35,10 +35,10 @@
     <link rel="stylesheet" type="text/css" href="../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../_static/documentation_options.js?v=8d563738"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
@@ -518,7 +518,7 @@ a pose is built from it, and a pose is written by way of one.</p>
 </table>
 </div>
 <p>The format is inferred from the file extension, or else from the contents. A
-source may be a path, the file’s text, or a stream; pass <code class="docutils literal notranslate"><span class="pre">format=</span></code> to override
+source may be a path, the file’s text, or a stream; pass <code class="docutils literal notranslate"><span class="pre">file_format=</span></code> to override
 the inference. For differentiable model coordinates, use the Atom37 tensor
 paths described in the <a class="reference internal" href="../model_inputs.html"><span class="doc">model input tutorial</span></a>.</p>
 </section>
@@ -586,12 +586,12 @@ checks, inspect its <code class="docutils literal notranslate"><span class="pre"
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">file_from_atom_array</span><span class="p">,</span> <span class="n">file_from_pose_stack</span>
 
 <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"output.cif"</span><span class="p">)</span>
-<span class="n">pdb_text</span> <span class="o">=</span> <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s2">"pdb"</span><span class="p">)</span>
+<span class="n">pdb_text</span> <span class="o">=</span> <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="s2">"pdb"</span><span class="p">)</span>
 <span class="n">file_from_atom_array</span><span class="p">(</span><span class="n">built</span><span class="p">,</span> <span class="s2">"built.pdb"</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>The format is inferred from the path’s extension. Without a path, the text is
-returned and <code class="docutils literal notranslate"><span class="pre">format=</span></code> is required. A CIF carries its own component chemistry,
+returned and <code class="docutils literal notranslate"><span class="pre">file_format=</span></code> is required. A CIF carries its own component chemistry,
 including that of generated ligands. A PDB round trip is not lossless for every
 ligand bond, noncanonical residue, or preparation decision.</p>
 </section>
@@ -765,8 +765,8 @@ ligand bond, noncanonical residue, or preparation decision.</p>
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -799,7 +799,7 @@ ligand bond, noncanonical residue, or preparation decision.</p>
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
