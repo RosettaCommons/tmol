@@ -42,7 +42,9 @@ class ChiSampler(ConformerSampler):
         raise NotImplementedError()
 
     @_validate_args
-    def first_sc_atoms_for_residue_type(self, residue_type: str) -> tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> tuple[str, ...]:
         """Return side-chain roots used to transfer main-chain geometry."""
         raise NotImplementedError()
 
