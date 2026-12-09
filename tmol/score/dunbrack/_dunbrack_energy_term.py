@@ -242,6 +242,8 @@ class DunbrackEnergyTerm(EnergyTerm):
         *,
         device=None,
     ):
+        if device is None:
+            device = self.device
         values = [field_getter(bt) for bt in active_block_types]
         arrays = [
             None if value is None else numpy.asarray(value, dtype=numpy.int32)

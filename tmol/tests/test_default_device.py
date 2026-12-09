@@ -13,7 +13,8 @@ from tmol import (
     beta2016_score_function,
     pose_stack_from_file,
 )
-from tmol.score import HBondEnergyTerm
+from tmol.pack import SidechainSampler, create_dunbrack_sampler_from_database
+from tmol.score import DunbrackEnergyTerm, HBondEnergyTerm
 from tmol.utility import resolve_device
 
 
@@ -28,6 +29,24 @@ def test_score_function_without_device_uses_default_device():
 def test_energy_term_without_device_uses_default_device(default_database):
     term = HBondEnergyTerm(default_database)
     assert term.device == resolve_device(None)
+
+
+def test_dunbrack_samplers_without_device_use_default_device(default_database):
+    sampler = create_dunbrack_sampler_from_database(default_database)
+    assert sampler.device == resolve_device(None)
+    bundle = SidechainSampler.from_database(default_database)
+    assert bundle.samplers[0].device == resolve_device(None)
+
+
+def test_dunbrack_block_type_data_without_device_follows_term(
+    default_database, torch_device
+):
+    term = DunbrackEnergyTerm(default_database, device=torch_device)
+    # Under a "meta" default device, falling back to the default device would
+    # put the result on "meta" rather than on the term's device.
+    with torch.device("meta"):
+        packed = term.pack_data_keyed_on_block_type([1, 2], lambda bt: [bt, bt])
+    assert packed.device == term.device
 
 
 def test_pose_stack_from_file_without_device_uses_default_device(ubq_pdb):

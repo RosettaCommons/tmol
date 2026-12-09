@@ -7,6 +7,7 @@ from typing import Tuple
 from tmol.types._torch import Tensor
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
+from tmol.utility import resolve_device
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.score._annotation_cache import (
     AnnotationKey,
@@ -938,11 +939,14 @@ def create_dunbrack_sampler_from_database(
 
     Args:
         param_db: The parameter database containing Dunbrack parameters
-        device: The device to use for the sampler. An unindexed CUDA device
-            resolves to the current CUDA device.
+        device: The device to use for the sampler. Defaults to PyTorch's
+            default device. An unindexed CUDA device resolves to the current
+            CUDA device.
 
     Returns:
         DunbrackChiSampler: Configured sampler for rotamer building
     """
-    param_resolver = DunbrackParamResolver.from_database(param_db.scoring.dun, device)
+    param_resolver = DunbrackParamResolver.from_database(
+        param_db.scoring.dun, resolve_device(device)
+    )
     return DunbrackChiSampler.from_database(param_resolver)
