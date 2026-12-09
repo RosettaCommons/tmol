@@ -139,7 +139,7 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 structure = atom_array_from_file("complex.cif")
 complex_pose, context = pose_stack_from_atom_array(
     structure,
-    torch_device=device,
+    device=device,
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,

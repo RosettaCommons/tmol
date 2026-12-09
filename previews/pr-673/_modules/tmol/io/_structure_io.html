@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -538,7 +538,7 @@
     <span class="n">fmt</span> <span class="o">=</span> <span class="n">_format_from_contents</span><span class="p">(</span><span class="n">contents</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">fmt</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"Cannot infer the structure format; pass format= as one of "</span>
+            <span class="s2">"Cannot infer the structure format; pass file_format= as one of "</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">READ_FORMATS</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">fmt</span>
@@ -546,14 +546,14 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_validate_format</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span> <span class="n">allowed</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">fmt</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">allowed</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"format must be one of </span><span class="si">{</span><span class="n">allowed</span><span class="si">}</span><span class="s2">, not </span><span class="si">{</span><span class="n">fmt</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"file_format must be one of </span><span class="si">{</span><span class="n">allowed</span><span class="si">}</span><span class="s2">, not </span><span class="si">{</span><span class="n">fmt</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="atom_array_from_file">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.atom_array_from_file">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">atom_array_from_file</span><span class="p">(</span>
     <span class="n">source</span><span class="p">:</span> <span class="n">StructureSource</span><span class="p">,</span>
-    <span class="nb">format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">StructureFormat</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">file_format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">StructureFormat</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">model</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
     <span class="n">assembly_id</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -569,13 +569,13 @@
 <span class="sd">    Args:</span>
 <span class="sd">        source: A path, the file's text, or a stream. CIF paths may be gzip or</span>
 <span class="sd">            Zstandard compressed, or binary CIF.</span>
-<span class="sd">        format: One of "pdb", "cif", "mol2", "sdf". Inferred from the extension,</span>
-<span class="sd">            or else the contents, when None.</span>
+<span class="sd">        file_format: One of "pdb", "cif", "mol2", "sdf". Inferred from the</span>
+<span class="sd">            extension, or else the contents, when None.</span>
 <span class="sd">        model: Model to read from a PDB/CIF.</span>
 <span class="sd">        assembly_id: Biological assembly to build from a CIF.</span>
 <span class="sd">        res_name: Component code for a MOL2/SDF molecule; the file's when None.</span>
 <span class="sd">    """</span>
-    <span class="n">fmt</span> <span class="o">=</span> <span class="nb">format</span> <span class="ow">or</span> <span class="n">_infer_format</span><span class="p">(</span><span class="n">source</span><span class="p">)</span>
+    <span class="n">fmt</span> <span class="o">=</span> <span class="n">file_format</span> <span class="ow">or</span> <span class="n">_infer_format</span><span class="p">(</span><span class="n">source</span><span class="p">)</span>
     <span class="n">_validate_format</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span> <span class="n">READ_FORMATS</span><span class="p">)</span>
     <span class="k">if</span> <span class="p">(</span>
         <span class="nb">isinstance</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">))</span>
@@ -768,7 +768,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">file_from_atom_array</span><span class="p">(</span>
     <span class="n">atom_array</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span><span class="p">,</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">],</span>
     <span class="n">path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="nb">format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"pdb"</span><span class="p">,</span> <span class="s2">"cif"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">file_format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"pdb"</span><span class="p">,</span> <span class="s2">"cif"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Write an AtomArray as PDB or CIF; return the text when path is None.</span>
 
@@ -778,14 +778,14 @@
 <span class="sd">    Args:</span>
 <span class="sd">        atom_array: Structure to write.</span>
 <span class="sd">        path: Where to write.</span>
-<span class="sd">        format: "pdb" or "cif". Inferred from path's extension when None.</span>
+<span class="sd">        file_format: "pdb" or "cif". Inferred from path's extension when None.</span>
 <span class="sd">    """</span>
-    <span class="k">if</span> <span class="nb">format</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">file_format</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Pass format= when writing without a path"</span><span class="p">)</span>
-        <span class="nb">format</span> <span class="o">=</span> <span class="n">_format_from_extension</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-    <span class="n">_validate_format</span><span class="p">(</span><span class="nb">format</span><span class="p">,</span> <span class="n">WRITE_FORMATS</span><span class="p">)</span>
-    <span class="n">text</span> <span class="o">=</span> <span class="n">_WRITERS</span><span class="p">[</span><span class="nb">format</span><span class="p">](</span><span class="n">atom_array</span><span class="p">)</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Pass file_format= when writing without a path"</span><span class="p">)</span>
+        <span class="n">file_format</span> <span class="o">=</span> <span class="n">_format_from_extension</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+    <span class="n">_validate_format</span><span class="p">(</span><span class="n">file_format</span><span class="p">,</span> <span class="n">WRITE_FORMATS</span><span class="p">)</span>
+    <span class="n">text</span> <span class="o">=</span> <span class="n">_WRITERS</span><span class="p">[</span><span class="n">file_format</span><span class="p">](</span><span class="n">atom_array</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">text</span>
     <span class="n">path</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
@@ -798,13 +798,13 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pose_stack_from_file">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span>
     <span class="n">source</span><span class="p">:</span> <span class="n">StructureSource</span><span class="p">,</span>
+    <span class="n">file_format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">StructureFormat</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="nb">format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">StructureFormat</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">model</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
     <span class="n">assembly_id</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">residue_start</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">residue_end</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.</span>
@@ -813,12 +813,14 @@
 <span class="sd">    which takes the remaining keyword arguments. residue_start and residue_end</span>
 <span class="sd">    select a half-open range of residues.</span>
 <span class="sd">    """</span>
-    <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="nb">format</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="n">model</span><span class="p">,</span> <span class="n">assembly_id</span><span class="o">=</span><span class="n">assembly_id</span><span class="p">)</span>
+    <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span>
+        <span class="n">source</span><span class="p">,</span> <span class="n">file_format</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="n">model</span><span class="p">,</span> <span class="n">assembly_id</span><span class="o">=</span><span class="n">assembly_id</span>
+    <span class="p">)</span>
     <span class="k">if</span> <span class="n">residue_start</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">residue_end</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">boundaries</span> <span class="o">=</span> <span class="n">struc</span><span class="o">.</span><span class="n">get_residue_starts</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">add_exclusive_stop</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="n">start</span><span class="p">,</span> <span class="n">stop</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="n">residue_start</span><span class="p">,</span> <span class="n">residue_end</span><span class="p">)</span><span class="o">.</span><span class="n">indices</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">boundaries</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
         <span class="n">array</span> <span class="o">=</span> <span class="n">array</span><span class="p">[</span><span class="n">boundaries</span><span class="p">[</span><span class="n">start</span><span class="p">]</span> <span class="p">:</span> <span class="n">boundaries</span><span class="p">[</span><span class="n">stop</span><span class="p">]]</span>
-    <span class="k">return</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">torch_device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span></div>
 
 
 
@@ -827,7 +829,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">file_from_pose_stack</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="nb">format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"pdb"</span><span class="p">,</span> <span class="s2">"cif"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">file_format</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"pdb"</span><span class="p">,</span> <span class="s2">"cif"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Write a PoseStack as PDB or CIF; return the text when path is None.</span>
@@ -836,7 +838,7 @@
 <span class="sd">    arguments, and writes with file_from_atom_array.</span>
 <span class="sd">    """</span>
     <span class="k">return</span> <span class="n">file_from_atom_array</span><span class="p">(</span>
-        <span class="n">atom_array_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">),</span> <span class="n">path</span><span class="p">,</span> <span class="nb">format</span>
+        <span class="n">atom_array_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">),</span> <span class="n">path</span><span class="p">,</span> <span class="n">file_format</span>
     <span class="p">)</span></div>
 
 </pre></div>
@@ -942,8 +944,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -976,7 +978,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
