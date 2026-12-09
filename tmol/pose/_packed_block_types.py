@@ -350,7 +350,12 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_torsion_uaids(cls, active_block_types, *, device=None):
+    def join_torsion_uaids(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         # unresolved atom ids are three integers:
         #  1st integer: an atom index, -1 if the atom is unresolved
         #  2nd integer: the connection index for this block that the unresolved atom
@@ -362,7 +367,12 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_is_torsion_mcs(cls, active_block_types, *, device=None):
+    def join_is_torsion_mcs(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return cls._join_block_type_attribute(
             active_block_types,
             "is_torsion_mc",
@@ -372,15 +382,30 @@ class PackedBlockTypes:
         )[2].to(torch.bool)
 
     @classmethod
-    def join_mc_torsion_inds(cls, active_block_types, *, device=None):
+    def join_mc_torsion_inds(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return cls._join_block_type_attribute(active_block_types, "mc_torsions", device)
 
     @classmethod
-    def join_sc_torsion_inds(cls, active_block_types, *, device=None):
+    def join_sc_torsion_inds(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return cls._join_block_type_attribute(active_block_types, "sc_torsions", device)
 
     @classmethod
-    def join_mcsc_torsion_inds(cls, active_block_types, *, device=None):
+    def join_mcsc_torsion_inds(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         # only return the joined tensor of mcsc indices, index 2 of the tuple
         # returned by join_tensors_and_report_real_entries
         return cls._join_block_type_attribute(
@@ -388,13 +413,23 @@ class PackedBlockTypes:
         )[2]
 
     @classmethod
-    def join_bond_indices(cls, active_block_types, *, device=None):
+    def join_bond_indices(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return cls._join_block_type_attribute(
             active_block_types, "bond_indices", device, dtype=numpy.int32
         )
 
     @classmethod
-    def join_conn_indices(cls, active_block_types, *, device=None):
+    def join_conn_indices(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return cls._join_block_type_attribute(
             active_block_types,
             "ordered_connection_atoms",
@@ -403,7 +438,12 @@ class PackedBlockTypes:
         )
 
     @classmethod
-    def join_polymeric_connections(cls, active_block_types, *, device=None):
+    def join_polymeric_connections(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         down_conn_inds = torch.tensor(
             [bt.down_connection_ind for bt in active_block_types],
             dtype=torch.int32,
@@ -417,7 +457,12 @@ class PackedBlockTypes:
         return down_conn_inds, up_conn_inds
 
     @classmethod
-    def join_default_jump_connection_atom_inds(cls, active_block_types, *, device=None):
+    def join_default_jump_connection_atom_inds(
+        cls,
+        active_block_types,
+        *,
+        device=None,
+    ):
         return torch.tensor(
             [bt.default_jump_connection_atom_index for bt in active_block_types],
             dtype=torch.int32,

@@ -22,7 +22,10 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     tile_size: int = 32
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         ljlk_param_resolver = LJLKParamResolver.from_database(

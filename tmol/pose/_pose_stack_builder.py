@@ -58,7 +58,10 @@ class PoseStackBuilder:
     @classmethod
     @_validate_args
     def from_poses(
-        cls, pose_stacks: List[PoseStack], *, device: torch.device | None = None
+        cls,
+        pose_stacks: List[PoseStack],
+        *,
+        device: torch.device | None = None,
     ) -> PoseStack:
         """Combine one or more pose stacks on a common device.
 

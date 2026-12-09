@@ -19,7 +19,10 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     hb_param_db: CompactedHBondDatabase
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         super(HBondEnergyTerm, self).__init__(param_db=param_db, device=device)

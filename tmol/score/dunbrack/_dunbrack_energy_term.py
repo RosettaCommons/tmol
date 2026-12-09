@@ -60,7 +60,10 @@ class DunbrackEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         super(DunbrackEnergyTerm, self).__init__(param_db=param_db, device=device)
@@ -232,7 +235,12 @@ class DunbrackEnergyTerm(EnergyTerm):
         return cached
 
     def pack_data_keyed_on_block_type(
-        self, active_block_types, field_getter, *, device=None, default_fill=-1
+        self,
+        active_block_types,
+        field_getter,
+        default_fill=-1,
+        *,
+        device=None,
     ):
         values = [field_getter(bt) for bt in active_block_types]
         arrays = [

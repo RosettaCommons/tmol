@@ -360,13 +360,13 @@ def file_from_atom_array(
 
 def pose_stack_from_file(
     source: StructureSource,
-    *,
-    device: torch.device | None = None,
     file_format: Optional[StructureFormat] = None,
+    *,
     model: int = 1,
     assembly_id: Optional[str] = None,
     residue_start: Optional[int] = None,
     residue_end: Optional[int] = None,
+    device: torch.device | None = None,
     **kwargs,
 ):
     """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.

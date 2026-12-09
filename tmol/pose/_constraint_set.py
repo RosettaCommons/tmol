@@ -30,7 +30,10 @@ class ConstraintSet:
 
     @classmethod
     def create_empty(
-        cls, *, device: torch.device | None = None, n_poses: int
+        cls,
+        n_poses: int,
+        *,
+        device: torch.device | None = None,
     ) -> "ConstraintSet":
         """Create an empty constraint set on a concrete device."""
         device = resolve_device(device)

@@ -23,7 +23,10 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     ljlk_param_resolver: LJLKParamResolver
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         super(LKBallEnergyTerm, self).__init__(param_db=param_db, device=device)

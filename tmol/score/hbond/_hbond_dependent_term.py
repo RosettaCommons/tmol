@@ -114,7 +114,10 @@ class HBondDependentTerm(BondDependentTerm):
     tile_size = 32
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         super(HBondDependentTerm, self).__init__(param_db=param_db, device=device)

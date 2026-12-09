@@ -501,7 +501,10 @@ class ScoreFunction:
     """
 
     def __init__(
-        self, param_db: ParameterDatabase, *, device: torch.device | None = None
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
     ):
         device = resolve_device(device)
         self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
@@ -949,7 +952,13 @@ class ScoreFunction:
         return self._weights_tensor
 
     @classmethod
-    def from_sfxn_file(cls, path, param_db, *, device=None):
+    def from_sfxn_file(
+        cls,
+        path,
+        param_db,
+        *,
+        device=None,
+    ):
         """Create a ScoreFunction from a YAML weights file.
 
         Args:

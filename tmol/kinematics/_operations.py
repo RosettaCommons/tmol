@@ -9,7 +9,10 @@ CoordArray = Tensor[torch.double][:, 3]
 
 @_validate_args
 def inverseKin(
-    kinforest: KinForest, coords: CoordArray, *, requires_grad=False
+    kinforest: KinForest,
+    coords: CoordArray,
+    *,
+    requires_grad=False,
 ) -> KinDOF:
     """xyzs -> HTs, dofs
     - "backward" kinematics
