@@ -9,6 +9,7 @@ import cattr
 
 from tmol.database.scoring import OmegaBBDepDatabase
 from tmol.database.scoring._omega_bbdep import OmegaBBDepTables
+from tmol.support.scoring._on_cpu import on_cpu
 
 # A conversion script from rosetta omega bbdep tables to
 # tmol probability tables.  For each of five classes
@@ -40,6 +41,7 @@ def _parse_all_tables(r3_bbdepomega_dir):
     return tables
 
 
+@on_cpu
 def _create_omega_db(r3_bbdepomega_dir):
     """
     Write the BBDep omega binary file

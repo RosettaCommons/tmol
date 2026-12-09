@@ -13,6 +13,7 @@ from tmol.database.scoring._dunbrack_libraries import (
     RotamericAADunbrackLibrary,
     SemiRotamericAADunbrackLibrary,
 )
+from tmol.support.scoring._on_cpu import on_cpu
 
 rotamer_aliases = {
     "pro": numpy.array([[1, 3, 1, 1, 1, 1], [3, 1, 3, 2, 1, 1]], dtype=int)
@@ -183,6 +184,7 @@ def _create_semi_rotameric_aa_dunbrack_library(  # noqa: C901
     )
 
 
+@on_cpu
 def _create_dunbrack_rotamer_library(path_to_db_dir, path_to_reference_db_dir):
     nchi_for_aa = {
         "CYS": 1,
