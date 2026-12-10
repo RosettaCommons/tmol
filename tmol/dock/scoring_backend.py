@@ -1435,6 +1435,7 @@ class GridBackend(ScoringBackend):
             param_db,
             sidechain_blocks=sidechain_blocks,
             extra_blocks=metal_blocks,
+            score_function=score_function,
         )
         live_lk_ball = build_live_lk_ball_data(
             reference_pose_stack,

@@ -61,7 +61,7 @@ class RefineProtocol:
     declared, ``()`` holds the receptor rigid, and an explicit sequence of
     block indices overrides both -- the relax stage need not use the same
     freedom the search did. ``space`` selects Cartesian or torsion minimization;
-    torsion refinement does not support repacking. Hydrogen optimization and
+    both spaces support repacking. Hydrogen optimization and
     neighboring-backbone motion are not implemented and are rejected explicitly.
     """
 
@@ -88,8 +88,6 @@ class RefineProtocol:
             raise ValueError(
                 "refinement does not yet support opt_h or backbone_neighbors"
             )
-        if self.space == "torsion" and self.repack:
-            raise ValueError("torsion refinement does not yet support repacking")
         if isinstance(self.sidechains, str) and self.sidechains != "backend":
             raise ValueError(
                 "sidechains must be 'backend' or a sequence of block indices"
@@ -428,7 +426,13 @@ def count_non_proton_ligand_chis(pose_stack: PoseStack, ligand_block: int) -> in
 def _refine_cartesian(
     promoted, exact_sfxn, param_db, coord_mask, protocol, pack_blocks
 ):
-    """Cartesian ramp_repack_min over the selected ligand and receptor atoms.
+    return _refine_packed(promoted, exact_sfxn, coord_mask, protocol, pack_blocks)
+
+
+def _refine_packed(
+    promoted, exact_sfxn, coord_mask, protocol, pack_blocks, *, ligand_block=None
+):
+    """ramp_repack_min over the selected ligand and receptor atoms.
 
     Runs tmol's own FastRelax so the repack at each ramp step, and the
     accept-to-best across cycles, are the shared implementation rather than a
@@ -436,16 +440,55 @@ def _refine_cartesian(
     an empty selection disables receptor packing. The coordinate mask controls
     which atoms may move during minimization.
     """
-    minimizer = CartesianRelaxMinimizer(
-        CartesianMoveMap(coord_mask), max_iter=protocol.max_iter
-    )
+    if ligand_block is None:
+        minimizer = CartesianRelaxMinimizer(
+            CartesianMoveMap(coord_mask), max_iter=protocol.max_iter
+        )
+    else:
+        minimizer = KinematicMinimizer(
+            kin_dtype=promoted.coords.dtype, movable_blocks=coord_mask
+        )
+
+    class PreserveFixedAtoms:
+        def __call__(self, pose, sfxn, *, verbose=False, rtol=None):
+            # Packing rebuilds whole residues. Restore the atoms outside the
+            # move mask before scoring or minimizing a packed candidate.
+            pose = attr.evolve(
+                pose,
+                coords=torch.where(
+                    coord_mask.unsqueeze(-1), pose.coords, promoted.coords
+                ),
+            )
+            if ligand_block is None:
+                return minimizer(pose, sfxn, verbose=verbose, rtol=rtol)
+            # Packing can change a residue's hydrogen form, so rebuild the
+            # kinematic selection against this stage's actual block types.
+            forest, moves = per_pose_fold_forest_and_move_map(
+                pose, ligand_block, pack_blocks
+            )
+            options = {"max_iter": protocol.max_iter}
+            if rtol is not None:
+                options["rtol"] = rtol
+            refined = minimizer(
+                pose, sfxn, forest, moves, optimizer_kwargs=options, verbose=verbose
+            )
+            return attr.evolve(
+                refined,
+                coords=torch.where(
+                    coord_mask.unsqueeze(-1), refined.coords, pose.coords
+                ),
+            )
+
+        def release_retained_state(self):
+            minimizer.release_retained_state()
+
     operations = refine_task_operations(
         promoted, exact_sfxn, pack_blocks, protocol.repack
     )
     refined = fast_relax(
         promoted,
         exact_sfxn,
-        minimizer=minimizer,
+        minimizer=PreserveFixedAtoms(),
         num_repeats=protocol.cycles,
         schedule=list(protocol.steps),
         task_operations=operations or None,
@@ -496,7 +539,16 @@ def _refine_torsion(
     protocol,
     sidechain_blocks,
 ):
-    """Torsion-space soft-to-hard refinement bracketed by masked Cartesian min."""
+    """Torsion refinement, optionally packing sidechains at each ramp step."""
+    if protocol.repack:
+        return _refine_packed(
+            promoted,
+            exact_sfxn,
+            coord_mask,
+            protocol,
+            sidechain_blocks,
+            ligand_block=ligand_block,
+        )
     reference_coords = promoted.coords
     # One minimizer per distinct score function, reused across refine cycles:
     # the rendered network and its topology tensors are setup, not numerics.

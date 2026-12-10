@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 import copy
 
+import attr
+
 import pytest
 import torch
 
@@ -716,10 +718,90 @@ def test_refinement_uses_requested_freedoms(
         {"opt_h": True},
         {"backbone_neighbors": 1},
         {"space": "unknown"},
-        {"space": "torsion", "repack": True},
         {"sidechains": "unknown"},
     ],
 )
 def test_unsupported_refinement_options_fail_explicitly(kwargs):
     with pytest.raises(ValueError):
         RefineProtocol(steps=(), **kwargs)
+
+
+@pytest.mark.parametrize("space", ["cartesian", "torsion"])
+def test_refinement_restores_fixed_atoms_after_packing(
+    cdk2_pose_and_db, monkeypatch, space
+):
+    pose, db = cdk2_pose_and_db
+    ligand = _ligand_block(pose)
+    mask = finalization_module._ligand_atom_mask(pose, ligand)
+    released = []
+    sfxn = beta2016_score_function(pose.device, param_db=db)
+
+    class IdentityMinimizer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __call__(self, candidate, *args, **kwargs):
+            torch.testing.assert_close(
+                candidate.coords[~mask], pose.coords[~mask], rtol=0, atol=0
+            )
+            return candidate
+
+        def release_retained_state(self):
+            released.append(True)
+
+    def repack(candidate, sfxn, *, minimizer, **kwargs):
+        minimizer.release_retained_state()
+        changed = attr.evolve(candidate, coords=candidate.coords + 0.25)
+        return minimizer(changed, sfxn)
+
+    monkeypatch.setattr(
+        finalization_module, "CartesianRelaxMinimizer", IdentityMinimizer
+    )
+    monkeypatch.setattr(finalization_module, "KinematicMinimizer", IdentityMinimizer)
+    monkeypatch.setattr(
+        finalization_module,
+        "per_pose_fold_forest_and_move_map",
+        lambda *args: (None, None),
+    )
+    monkeypatch.setattr(finalization_module, "fast_relax", repack)
+    monkeypatch.setattr(
+        finalization_module,
+        "_score_pose_stack",
+        lambda pose, sfxn: torch.zeros(pose.n_poses),
+    )
+    protocol = RefineProtocol(steps=(), repack=True, space=space)
+    if space == "cartesian":
+        refined, _ = finalization_module._refine_cartesian(
+            pose, sfxn, db, mask, protocol, ()
+        )
+    else:
+        refined, _ = finalization_module._refine_torsion(
+            pose, sfxn, db, ligand, mask, protocol, ()
+        )
+    torch.testing.assert_close(refined.coords[mask], pose.coords[mask] + 0.25)
+    assert released == [True]
+
+
+def test_torsion_repacking_preserves_fixed_receptor(cdk2_pose_and_db):
+    pose, db = cdk2_pose_and_db
+    ligand = _ligand_block(pose)
+    blocks = _flexible_sidechains(pose, ligand, count=1)
+    atoms = finalization_module._refinement_sidechain_atoms(pose, ligand, blocks)
+    mask = finalization_module._ligand_atom_mask(pose, ligand)
+    mask.scatter_(1, _mapped_atom_indices(pose, atoms), True)
+    sfxn = beta2016_score_function(pose.device, param_db=db)
+    protocol = RefineProtocol(
+        steps=({"fa_rep_pack_frac": 1.0, "fa_rep_min_frac": 1.0, "min_rtol": 0.01},),
+        max_iter=2,
+        space="torsion",
+        repack=True,
+        sidechains=blocks,
+    )
+    refined, energy = finalization_module._refine_torsion(
+        pose, sfxn, db, ligand, mask, protocol, blocks
+    )
+    assert torch.isfinite(energy).all()
+    assert torch.isfinite(refined.coords).all()
+    torch.testing.assert_close(
+        refined.coords[~mask], pose.coords[~mask], rtol=0, atol=0
+    )

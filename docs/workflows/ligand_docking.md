@@ -113,9 +113,10 @@ The refinement protocol follows the backend's mode, `FLEX_REFINE` when it
 declares flexible sidechains and `RIGID_REFINE` otherwise. Pass a
 `RefineProtocol` to override it. `sidechains=()` holds the receptor fixed;
 an explicit tuple selects the sidechains for both packing and minimization.
-`space` selects Cartesian or torsion minimization. Torsion refinement currently
-requires `repack=False`; `opt_h=True` and nonzero `backbone_neighbors` are not
-implemented and raise `ValueError`.
+`space` selects Cartesian or torsion minimization; both support repacking the
+selected sidechains. Atoms outside the refinement mask are restored after packing
+and remain fixed. `opt_h=True` and nonzero `backbone_neighbors` are not implemented
+and raise `ValueError`.
 
 `result.finalization` carries every refined candidate: `pose_stack` holds them
 all, ranked, alongside the interaction energy `dH`, the entropy estimate `TdS`,

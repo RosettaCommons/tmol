@@ -6,7 +6,7 @@ import numpy
 import torch
 
 from tmol.pose._pose_stack import PoseStack
-from tmol.score._score_function import ScoreFunction, _normalized_movable_blocks
+from tmol.score._score_function import ScoreFunction
 from tmol.kinematics._fold_forest import FoldForest
 from tmol.kinematics._move_map import MoveMap
 from tmol.kinematics import (
@@ -18,31 +18,28 @@ from tmol.kinematics import (
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 
 
-class _FrozenCoordinates:
-    """Snapshot the atoms whose cached score must remain constant on reuse."""
-
-    def __init__(self, pose_stack, movable_blocks):
-        if movable_blocks is None:
-            self.indices = torch.empty(0, dtype=torch.int64, device=pose_stack.device)
-        else:
-            blocks = _normalized_movable_blocks(pose_stack, movable_blocks)
-            local = torch.arange(pose_stack.max_n_block_atoms, device=pose_stack.device)
-            frozen = (blocks == 0)[:, :, None] & (
-                local < pose_stack.n_ats_per_block[:, :, None]
-            )
-            pose = torch.arange(pose_stack.n_poses, device=pose_stack.device)
-            flat = (
-                pose[:, None, None] * pose_stack.max_n_pose_atoms
-                + pose_stack.block_coord_offset64[:, :, None]
-                + local
-            )
-            self.indices = flat[frozen]
-        self.coords = pose_stack.coords.reshape(-1, 3)[self.indices].detach().clone()
-
-    def matches(self, pose_stack):
-        return self.indices.numel() == 0 or torch.equal(
-            self.coords, pose_stack.coords.reshape(-1, 3)[self.indices]
+def _frozen_atom_indices(pose, mask):
+    if mask is None:
+        return None
+    mask = torch.as_tensor(mask, device=pose.device, dtype=torch.bool)
+    real = pose.real_atoms
+    if mask.shape == pose.block_type_ind.shape:
+        frozen = torch.zeros_like(real)
+        frozen[real] = (
+            (~mask).reshape(-1).repeat_interleave(pose.n_ats_per_block.reshape(-1))
         )
+    else:
+        frozen = ~mask & real
+    return frozen.reshape(-1).nonzero().flatten()
+
+
+def _same_frozen_coords(indices, previous, current):
+    if indices is None or indices.numel() == 0:
+        return True
+    return torch.equal(
+        previous.reshape(-1, 3).index_select(0, indices),
+        current.reshape(-1, 3).index_select(0, indices),
+    )
 
 
 class CartesianSfxnNetwork(torch.nn.Module):
@@ -63,7 +60,6 @@ class CartesianSfxnNetwork(torch.nn.Module):
             pose_stack, cuda_graph=cuda_graph, movable_blocks=coord_mask
         )
         self.whole_pose_scoring_module = wpsm
-        self._frozen_coordinates = _FrozenCoordinates(pose_stack, coord_mask)
         self._score_function = score_function
         self._score_function_versions = (
             score_function._terms_version,
@@ -74,13 +70,16 @@ class CartesianSfxnNetwork(torch.nn.Module):
         # clone: forward() writes into full_coords in place, which would
         # otherwise overwrite the caller's coordinates
         self.full_coords = pose_stack.coords.clone().detach()
+        self._frozen_indices = _frozen_atom_indices(pose_stack, coord_mask)
         self._uses_default_coord_mask = coord_mask is None
         if coord_mask is None:
             # Padding coordinates never contribute to a pose's score. Excluding
             # them keeps heterogeneous batches from allocating and updating
             # meaningless optimizer degrees of freedom.
             coord_mask = pose_stack.real_atoms
-        self.coord_mask = coord_mask
+        self.coord_mask = (
+            coord_mask.clone() if not self._uses_default_coord_mask else coord_mask
+        )
 
         # Precompute flat integer indices for the boolean mask
         # Flat integer is faster than bool mask
@@ -114,8 +113,8 @@ class CartesianSfxnNetwork(torch.nn.Module):
     ) -> bool:
         """Return whether this network can score another pose without rendering."""
         # Check cheap Python identity and shape predicates before any tensor
-        # comparison. Repeated-topology calls share these tensors, avoiding
-        # redundant topology comparisons and rebuilding ``real_atoms``.
+        # comparison. The normal repeated-topology path shares these tensors,
+        # so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.
         if not (
             score_function is self._score_function
             and self._score_function_versions
@@ -132,27 +131,22 @@ class CartesianSfxnNetwork(torch.nn.Module):
         ):
             return False
 
-        if coord_mask is None:
-            if not self._uses_default_coord_mask:
-                return False
-        elif coord_mask is not self.coord_mask and not torch.equal(
-            coord_mask, self.coord_mask
+        if (coord_mask is None) != self._uses_default_coord_mask:
+            return False
+        if (
+            coord_mask is not None
+            and coord_mask is not self.coord_mask
+            and not torch.equal(coord_mask, self.coord_mask)
         ):
             return False
 
         return (
-            self._frozen_coordinates.matches(pose_stack)
-            and (
-                pose_stack.block_type_ind is self.pose_stack.block_type_ind
-                or torch.equal(
-                    pose_stack.block_type_ind, self.pose_stack.block_type_ind
-                )
-            )
-            and (
-                pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-                or torch.equal(
-                    pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
-                )
+            pose_stack.block_type_ind is self.pose_stack.block_type_ind
+            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
+        ) and (
+            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
+            or torch.equal(
+                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
             )
         )
 
@@ -160,7 +154,11 @@ class CartesianSfxnNetwork(torch.nn.Module):
         self, score_function: ScoreFunction, pose_stack: PoseStack, coord_mask=None
     ) -> bool:
         """Reset for a compatible pose topology; report whether it was reused."""
-        if not self._reusable_for(score_function, pose_stack, coord_mask):
+        if not self._reusable_for(
+            score_function, pose_stack, coord_mask
+        ) or not _same_frozen_coords(
+            self._frozen_indices, self.full_coords, pose_stack.coords
+        ):
             return False
 
         self.pose_stack = pose_stack
@@ -302,11 +300,16 @@ class KinForestSfxnNetwork(torch.nn.Module):
             pose_stack, movable_blocks=movable_blocks
         )
         kmd = kin_module.kmd
+        self._movable_blocks = (
+            None
+            if movable_blocks is None
+            else torch.as_tensor(movable_blocks, device=pose_stack.device).clone()
+        )
+        self._frozen_indices = _frozen_atom_indices(pose_stack, movable_blocks)
         self.ff_copy = None if fold_forest is None else deepcopy(fold_forest)
         self.mm_copy = None if move_map is None else deepcopy(move_map)
         self.kin_module = kin_module
         self.whole_pose_scoring_module = wpsm
-        self._frozen_coordinates = _FrozenCoordinates(pose_stack, movable_blocks)
         self.kin_dtype = kin_dtype
 
         self._score_function = score_function
@@ -456,8 +459,8 @@ class KinForestSfxnNetwork(torch.nn.Module):
     ) -> bool:
         """Return whether this network can score another pose without rendering."""
         # Check cheap Python identity and shape predicates before any tensor
-        # comparison. Repeated-topology calls share these tensors, avoiding
-        # redundant topology comparisons and rebuilding ``real_atoms``.
+        # comparison. The normal repeated-topology path shares these tensors,
+        # so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.
         if not (
             score_function is self._score_function
             and self._score_function_versions
@@ -483,18 +486,12 @@ class KinForestSfxnNetwork(torch.nn.Module):
             return False
 
         return (
-            self._frozen_coordinates.matches(pose_stack)
-            and (
-                pose_stack.block_type_ind is self.pose_stack.block_type_ind
-                or torch.equal(
-                    pose_stack.block_type_ind, self.pose_stack.block_type_ind
-                )
-            )
-            and (
-                pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
-                or torch.equal(
-                    pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
-                )
+            pose_stack.block_type_ind is self.pose_stack.block_type_ind
+            or torch.equal(pose_stack.block_type_ind, self.pose_stack.block_type_ind)
+        ) and (
+            pose_stack.block_coord_offset is self.pose_stack.block_coord_offset
+            or torch.equal(
+                pose_stack.block_coord_offset, self.pose_stack.block_coord_offset
             )
         )
 
@@ -504,9 +501,22 @@ class KinForestSfxnNetwork(torch.nn.Module):
         pose_stack: PoseStack,
         fold_forest: FoldForest,
         move_map: MoveMap,
+        *,
+        movable_blocks=None,
     ) -> bool:
         """Reset for a compatible pose topology; report whether it was reused."""
-        if not self._reusable_for(score_function, pose_stack, fold_forest, move_map):
+        if (self._movable_blocks is None) != (movable_blocks is None):
+            return False
+        if self._movable_blocks is not None and not torch.equal(
+            self._movable_blocks,
+            torch.as_tensor(movable_blocks, device=pose_stack.device),
+        ):
+            return False
+        if not self._reusable_for(
+            score_function, pose_stack, fold_forest, move_map
+        ) or not _same_frozen_coords(
+            self._frozen_indices, self._kinematic_scoring.base_coords, pose_stack.coords
+        ):
             return False
 
         self.pose_stack = pose_stack
