@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 16
+Version: 17
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -258,6 +258,14 @@ renamed (API005, API008), and `chemical_db` and `chemdb` count as `chem_db`.
 >   - `calculate_fragment_interactions(pose_stack, partner_mask, *, sfxn, ...)`
 >     became `calculate_fragment_interactions(pose_stack, partner_mask, sfxn, *, ...)`:
 >     a required argument is positional.
+> - Decide where a `bool | str` option goes. `KinForestSfxnNetwork`'s
+>   `cuda_graph` takes `False`, `True` or a capture mode (`"forward"`,
+>   `"forward_backward"`, `"both"`), while `run_kin_min` and `run_cart_min`
+>   take a plain `bool`. It doesn't count as boolean (API002 leaves unions
+>   undecided), so it is ordered as a non-boolean performance option (2c or
+>   3c) and may be positional. Counted as boolean, it would be group 4 and
+>   keyword-only. Splitting it into a boolean and a mode, or taking only a
+>   mode, would avoid the question.
 > - Add `use_context(context)`, a `with` block that sets the current
 >   `PoseBuildContext`, so that `context=None` and `param_db=None` resolve
 >   to it and its database, as `device=None` resolves to PyTorch's default

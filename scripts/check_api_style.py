@@ -80,9 +80,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 16
+STYLE_GUIDE_VERSION = 17
 STYLE_GUIDE_FINGERPRINT = (
-    "75b8e16ec13bb2f5b27179d61214c22d3d4f9902169a405604b13eddb40af230"
+    "3e0049b1f63e3c1f379fdc581197307925e2b3b889778e9814a4abe6ae40130d"
 )
 
 # Sections of the guide whose text the fingerprint covers.
