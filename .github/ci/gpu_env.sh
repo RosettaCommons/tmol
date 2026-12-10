@@ -37,14 +37,16 @@ touch_gpu_sentinel() {
 
 assert_torch_cuda() {
   python - <<'PY'
+import os
 import sys
 
 import torch
 
+visible_devices = os.environ["CUDA_VISIBLE_DEVICES"] if "CUDA_VISIBLE_DEVICES" in os.environ else "(unset)"
 print(
     f"torch {torch.__version__} built_cuda={torch.version.cuda} "
     f"is_available={torch.cuda.is_available()} "
-    f"CUDA_VISIBLE_DEVICES={__import__('os').environ.get('CUDA_VISIBLE_DEVICES', '(unset)')}"
+    f"CUDA_VISIBLE_DEVICES={visible_devices}"
 )
 if torch.version.cuda is None:
     sys.exit(

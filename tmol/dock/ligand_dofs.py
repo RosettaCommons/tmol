@@ -1461,24 +1461,30 @@ def build_ligand_docking_dofs(
         pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
     )
     blocks = torch.full_like(poses, ligand_block)
-    move_map.set_move_all_jump_dofs_for_root_jump(poses, blocks, True)
+    move_map.set_move_all_jump_dofs_for_root_jump(poses, blocks, value=True)
     for mapping in mappings:
         if mapping.dof_type == BondDOFTypes.phi_c:
             torsions = torch.full_like(poses, mapping.torsion_index)
-            move_map.set_move_named_torsion_for_blocks(poses, blocks, torsions, True)
+            move_map.set_move_named_torsion_for_blocks(
+                poses, blocks, torsions, value=True
+            )
         else:
             atoms = torch.full_like(poses, mapping.raw_atom)
             dof_types = torch.full_like(poses, int(mapping.dof_type))
-            move_map.set_move_atom_dof_for_blocks(poses, blocks, atoms, dof_types, True)
+            move_map.set_move_atom_dof_for_blocks(
+                poses, blocks, atoms, dof_types, value=True
+            )
     for mapping in sidechain_mappings:
         blocks = torch.full_like(poses, mapping.block)
         if mapping.dof_type == BondDOFTypes.phi_c:
             torsions = torch.full_like(poses, mapping.sc_torsion_index)
-            move_map.set_move_sc_tor_for_blocks(poses, blocks, torsions, True)
+            move_map.set_move_sc_tor_for_blocks(poses, blocks, torsions, value=True)
         else:
             atoms = torch.full_like(poses, mapping.raw_atom)
             dof_types = torch.full_like(poses, int(mapping.dof_type))
-            move_map.set_move_atom_dof_for_blocks(poses, blocks, atoms, dof_types, True)
+            move_map.set_move_atom_dof_for_blocks(
+                poses, blocks, atoms, dof_types, value=True
+            )
 
     return LigandDockingDOFs(
         fold_forest=fold_forest,

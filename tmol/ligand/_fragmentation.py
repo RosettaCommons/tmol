@@ -21,6 +21,7 @@ import biotite.structure as struc
 import numpy as np
 
 from tmol.chemical._ideal_coords import _build_coords_from_icoors
+from tmol.chemical._restypes import _bond_type
 from tmol.database.chemical import Connection, Icoor, RawResidueType
 from tmol.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol.ligand._registry import LigandPreparation
@@ -158,15 +159,7 @@ def _bond_type_name(bond: tuple) -> str:
     if len(bond) <= 2:
         return "SINGLE"
     value = bond[2]
-    if isinstance(value, str):
-        return value.upper()
-    if hasattr(value, "name"):
-        return str(value.name)
-    return (
-        {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}[int(value)]
-        if int(value) in {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}
-        else "SINGLE"
-    )
+    return _bond_type(value.upper() if isinstance(value, str) else value).name
 
 
 def _full_ideal_coords(restype: RawResidueType) -> dict[str, np.ndarray]:
