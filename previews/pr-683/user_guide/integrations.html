@@ -539,6 +539,56 @@ When inference globally disables gradients, use <code class="docutils literal no
 construction and scoring. Differentiate the score through <code class="docutils literal notranslate"><span class="pre">pose_stack.coords</span></code>
 without detaching it. Cache the named-layout mapping for repeated predictions;
 use the prepared topology path below for repeated Atom37 guidance or search.</p>
+<section id="equivalent-methyl-labels-in-val-and-leu-predictions">
+<h3>Equivalent methyl labels in VAL and LEU predictions<a class="headerlink" href="#equivalent-methyl-labels-in-val-and-leu-predictions" title="Link to this heading">#</a></h3>
+<p>A named slot layout identifies atoms; it does not resolve a predictor’s
+interchangeable atom labels. A model trained with permutation-invariant
+reconstruction can exchange the two equivalent methyl groups of ordinary VAL
+or LEU while preserving the same unlabeled heavy-atom geometry. TMol’s residue
+templates use specific names for torsions and hydrogen construction frames:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Residue</p></th>
+<th class="head"><p>Equivalent methyl names</p></th>
+<th class="head"><p>Named template dependencies</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>VAL</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">CG1</span></code>, <code class="docutils literal notranslate"><span class="pre">CG2</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">chi1</span></code> uses <code class="docutils literal notranslate"><span class="pre">CG1</span></code>; the <code class="docutils literal notranslate"><span class="pre">HB</span></code> construction frame uses <code class="docutils literal notranslate"><span class="pre">CG2</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>LEU</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">CD1</span></code>, <code class="docutils literal notranslate"><span class="pre">CD2</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">chi2</span></code> uses <code class="docutils literal notranslate"><span class="pre">CD1</span></code>; the <code class="docutils literal notranslate"><span class="pre">HG</span></code> construction frame uses <code class="docutils literal notranslate"><span class="pre">CD2</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>For such model outputs, normalize these equivalent labels to the native
+template convention <strong>before building missing hydrogens</strong>. The tensor
+constructors map the names supplied by the caller; they do not automatically
+infer a VAL/LEU branch permutation from geometry. Inputs that already follow
+the template naming convention need no additional permutation.</p>
+<p>A caller can compare the signed triple product of the three
+center-to-substituent vectors with the corresponding template sign. Use
+<code class="docutils literal notranslate"><span class="pre">(CB,</span> <span class="pre">CA,</span> <span class="pre">CG1,</span> <span class="pre">CG2)</span></code> for VAL and <code class="docutils literal notranslate"><span class="pre">(CG,</span> <span class="pre">CB,</span> <span class="pre">CD1,</span> <span class="pre">CD2)</span></code> for LEU, with the first
+atom as the center. Exchange the two methyl labels when their orientation
+disagrees with the template. Determine this discrete permutation from detached
+coordinates, then apply it with a differentiable gather to the live prediction
+tensor. Preserve the mapping so coordinate gradients return to the original
+model slots. This is a scoring-view permutation, not a coordinate relaxation
+or a repair of backbone stereochemistry. It applies only when the branches are
+chemically equivalent; isotope labels, modifications or different connectivity
+require their own chemistry policy.</p>
+<p>Keep numerical ambiguity separate from geometry quality. TMol does not require
+an absolute normalized triple-product cutoff of <code class="docutils literal notranslate"><span class="pre">0.05</span></code>. A distorted but
+numerically resolved orientation can still determine the label permutation;
+an exactly planar center, coincident defining atoms, or non-finite coordinates
+cannot. Use sufficient precision and an explicit numerical-uncertainty policy
+for the orientation test. If an application also rejects poor geometry, expose
+that as a separate application policy rather than a TMol naming requirement.</p>
+</section>
 </section>
 <section id="one-tensor-path-for-any-chemistry">
 <h2>One tensor path for any chemistry<a class="headerlink" href="#one-tensor-path-for-any-chemistry" title="Link to this heading">#</a></h2>
@@ -762,7 +812,10 @@ per calling thread, and rebuild it when chemical identity or connectivity change
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#structure-files-and-annotated-arrays">Structure files and annotated arrays</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#direct-prediction-tensors">Direct prediction tensors</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#direct-prediction-tensors">Direct prediction tensors</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#equivalent-methyl-labels-in-val-and-leu-predictions">Equivalent methyl labels in VAL and LEU predictions</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#one-tensor-path-for-any-chemistry">One tensor path for any chemistry</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#differentiable-atomworks-atom37-coordinates">Differentiable AtomWorks Atom37 coordinates</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a></li>
