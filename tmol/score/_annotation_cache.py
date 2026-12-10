@@ -1,6 +1,7 @@
 """Bounded owner annotations keyed by weak source identity."""
 
 from dataclasses import dataclass
+import os
 import threading
 import weakref
 
@@ -12,7 +13,11 @@ from tmol.utility.weak_identity_cache import (
     _wait_for_cuda_readiness,
 )
 
-_ANNOTATION_CACHE_SIZE = 2
+# Training can alternate among many ligand databases on shared canonical types.
+# Keep the small interactive default, with an explicit bounded training override.
+_ANNOTATION_CACHE_SIZE = int(os.environ.get("TMOL_ANNOTATION_CACHE_SIZE", "2"))
+if _ANNOTATION_CACHE_SIZE < 1:
+    raise ValueError("TMOL_ANNOTATION_CACHE_SIZE must be a positive integer")
 
 
 def _normalize_setting(value):
