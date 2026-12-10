@@ -102,7 +102,7 @@ def calculate_block_pair_ddg(
     sum_terms: bool = True,
     minimize: bool = True,
     pack: bool = False,
-    database: ParameterDatabase | None = None,
+    param_db: ParameterDatabase | None = None,
     return_pose_stack: bool = False,
     *,
     memory_efficient: bool = False,
@@ -120,7 +120,7 @@ def calculate_block_pair_ddg(
         sum_terms: Sum score terms into one value per pose.
         minimize: Minimize selected and nearby side-chain atoms before scoring.
         pack: Repack selected and adjacent blocks before minimization.
-        database: Parameter database used to construct the Dunbrack sampler.
+        param_db: Parameter database used to construct the Dunbrack sampler.
         return_pose_stack: Return the packed/minimized poses with their scores.
         memory_efficient: Use a lower-memory Boolean-mask reduction. Its floating-
             point summation order may differ from the default path.
@@ -170,12 +170,12 @@ def calculate_block_pair_ddg(
         # Build a PackerTask restricted to repacking only the selected residues.
         palette = PackerPalette()
 
-        if database is None:
-            database = getattr(sfxn, "_param_db", None)
+        if param_db is None:
+            param_db = getattr(sfxn, "_param_db", None)
         task = PackerTask(pose_stack, palette)
         task.add_conformer_sampler(
             ConjugatedSCSampler(
-                SidechainSampler.from_database(database, device=pose_stack.device)
+                SidechainSampler.from_database(param_db, device=pose_stack.device)
             )
         )
         task.add_conformer_sampler(IncludeCurrentSampler())

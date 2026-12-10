@@ -152,7 +152,7 @@ def _weighted_ddg_from_fixtures(target: str, torch_device: torch.device) -> floa
         sfxn=sfxn,
         minimize=False,
         pack=False,
-        database=context.parameter_database,
+        param_db=context.parameter_database,
     )
     assert torch.isfinite(ddg).all(), f"non-finite ddG for {target}: {ddg}"
     return float(ddg.detach()[0])

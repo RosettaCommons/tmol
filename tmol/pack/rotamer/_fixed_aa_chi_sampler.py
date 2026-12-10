@@ -85,14 +85,14 @@ class FixedAAChiSampler(ChiSampler):
         setattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt", builds_bt)
 
     def sample_chi_for_poses(
-        self, poses: PoseStack, task
+        self, pose_stack: PoseStack, task
     ) -> Tuple[
         Tensor[torch.int32][:],  # n_rots_for_rt
         Tensor[torch.int32][:],  # rt_for_rotamer
         Tensor[torch.int32][:, :],  # chi_defining_atom_for_rotamer
         Tensor[torch.float32][:, :],  # chi_for_rotamers
     ]:
-        pbt = poses.packed_block_types
+        pbt = pose_stack.packed_block_types
         self_ind_in_task = task.conformer_sampler_index[id(self)]
         faas_allowed = task.per_block_conformer_sampler_allowed[:, :, self_ind_in_task]
         faas_allowed_for_cons_bt = faas_allowed[task.cons_bt_pose, task.cons_bt_block]
@@ -111,7 +111,7 @@ class FixedAAChiSampler(ChiSampler):
 
         gbt_for_rotamer = n_rots_for_gbt.nonzero(as_tuple=True)[0].to(torch.int32)
         chi_for_rotamers = torch.zeros(
-            (gbt_for_rotamer.shape[0], 1), dtype=torch.float32, device=poses.device
+            (gbt_for_rotamer.shape[0], 1), dtype=torch.float32, device=pose_stack.device
         )
         chi_defining_atom_for_rotamer = torch.full_like(
             chi_for_rotamers, -1, dtype=torch.int32

@@ -170,8 +170,8 @@ class DisulfideEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(DisulfideEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(DisulfideEnergyTerm, self).setup_poses(pose_stack)
 
     @property
     def score_only_in_no_grad(self):

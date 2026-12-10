@@ -142,33 +142,33 @@ class NaTorsionEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(NaTorsionEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(NaTorsionEnergyTerm, self).setup_poses(pose_stack)
         cached = _cached_annotation(
-            poses, "_na_torsion_annotation", self._pose_annotation_key
+            pose_stack, "_na_torsion_annotation", self._pose_annotation_key
         )
         if cached is not None:
             return cached
 
-        pbt = poses.packed_block_types
+        pbt = pose_stack.packed_block_types
         params = _pose_indices(
-            poses.block_type_ind_for_rot,
+            pose_stack.block_type_ind_for_rot,
             pbt.na_torsion_base,
             pbt.na_torsion_uaids,
             pbt.na_torsion_ring,
             pbt.na_torsion_down,
             pbt.atom_downstream_of_conn,
-            poses.block_coord_offset,
-            poses.inter_residue_connections,
-            poses.max_n_pose_atoms,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+            pose_stack.max_n_pose_atoms,
         )
-        poses.na_torsion_pose_params = params
-        poses.na_torsion_has_na = bool(params[1].any())
+        pose_stack.na_torsion_pose_params = params
+        pose_stack.na_torsion_has_na = bool(params[1].any())
         return _store_annotation(
-            poses,
+            pose_stack,
             "_na_torsion_annotation",
             self._pose_annotation_key,
-            (params, poses.na_torsion_has_na),
+            (params, pose_stack.na_torsion_has_na),
             fields=("na_torsion_pose_params", "na_torsion_has_na"),
         )
 

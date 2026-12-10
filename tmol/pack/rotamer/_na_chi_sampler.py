@@ -246,7 +246,7 @@ class NaChiRotamerSampler(ChiSampler):
         return torch.where(ok.all(-1), pucker, torch.full_like(pucker, -1))
 
     def sample_chi_for_poses(
-        self, poses: PoseStack, task: SetPackerTask
+        self, pose_stack: PoseStack, task: SetPackerTask
     ) -> Tuple[
         Tensor[torch.int32][:],  # n_rots_for_gbt
         Tensor[torch.int32][:],  # gbt_for_rotamer
@@ -255,8 +255,8 @@ class NaChiRotamerSampler(ChiSampler):
     ]:
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
-            return configured.sample_chi_for_poses(poses, task)
-        pbt = poses.packed_block_types
+            return configured.sample_chi_for_poses(pose_stack, task)
+        pbt = pose_stack.packed_block_types
         cache = self.annotate_packed_block_types(pbt)
 
         self_ind = task.conformer_sampler_index[id(self)]
@@ -273,20 +273,20 @@ class NaChiRotamerSampler(ChiSampler):
         if active_gbt.numel() > 0:
             active_pose = task.cons_bt_pose[active_gbt]
             active_block = task.cons_bt_block[active_gbt]
-            active_global_block = active_pose * poses.max_n_blocks + active_block
+            active_global_block = active_pose * pose_stack.max_n_blocks + active_block
             unique_global_block, inverse = torch.unique_consecutive(
                 active_global_block, return_inverse=True
             )
             unique_pose = torch.div(
-                unique_global_block, poses.max_n_blocks, rounding_mode="floor"
+                unique_global_block, pose_stack.max_n_blocks, rounding_mode="floor"
             )
-            unique_block = unique_global_block % poses.max_n_blocks
+            unique_block = unique_global_block % pose_stack.max_n_blocks
             unique_pucker = self._pucker_for_blocks(
-                poses,
+                pose_stack,
                 pbt,
                 unique_pose,
                 unique_block,
-                poses.block_type_ind64[unique_pose, unique_block],
+                pose_stack.block_type_ind64[unique_pose, unique_block],
                 cache,
             )
             pucker[active_gbt] = unique_pucker[inverse]
@@ -301,7 +301,9 @@ class NaChiRotamerSampler(ChiSampler):
         # how many chi1 values each block gets: the anti mode always, the syn
         # mode when the well is shallow enough and the polymer is RNA
         steps = torch.tensor(
-            CHI_STEPS[self.chi_sample_level], dtype=torch.float32, device=poses.device
+            CHI_STEPS[self.chi_sample_level],
+            dtype=torch.float32,
+            device=pose_stack.device,
         )
         n_steps = steps.shape[0]
         safe_base = base.clamp_min(0)
@@ -333,19 +335,19 @@ class NaChiRotamerSampler(ChiSampler):
         if n_rots == 0:
             return (
                 n_rots_for_gbt,
-                torch.zeros((0,), dtype=torch.int32, device=poses.device),
-                torch.zeros((0, n_chi), dtype=torch.int32, device=poses.device),
-                torch.zeros((0, n_chi), dtype=torch.float32, device=poses.device),
+                torch.zeros((0,), dtype=torch.int32, device=pose_stack.device),
+                torch.zeros((0, n_chi), dtype=torch.int32, device=pose_stack.device),
+                torch.zeros((0, n_chi), dtype=torch.float32, device=pose_stack.device),
             )
 
         gbt_for_rotamer = torch.repeat_interleave(
-            torch.arange(n_gbt, dtype=torch.int32, device=poses.device),
+            torch.arange(n_gbt, dtype=torch.int32, device=pose_stack.device),
             counts,
             output_size=n_rots,
         )
         # index of each rotamer within its own block
         local = torch.arange(
-            n_rots, dtype=torch.int32, device=poses.device
+            n_rots, dtype=torch.int32, device=pose_stack.device
         ) - torch.repeat_interleave(
             _exclusive_cumsum1d(counts), counts, output_size=n_rots
         )
