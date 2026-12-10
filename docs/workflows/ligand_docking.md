@@ -73,7 +73,7 @@ backend = GridBackend.from_pose_stack(
 
 `select_pocket_residues()` fits an ellipsoid to the ligand's heavy atoms and
 returns the polymer residues that face it: those whose chi1 axis points inward
-and whose CB lies within a cutoff (default 5.0 A) of the ellipsoid surface. It
+and whose CB lies within a cutoff (default 4.0 A) of the ellipsoid surface. It
 leaves out residues whose sidechain cannot move independently: those with no
 chis, those whose sidechain closes a ring onto the backbone, and those carrying
 a non-polymer covalent connection. Any sequence of block indices works in its

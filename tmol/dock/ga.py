@@ -112,7 +112,7 @@ class GASchedule:
     maxiter: int = 50
     initial_perturbation: DockingPerturbation = DockingPerturbation()
     #: Scale on the outer cooling passes per packing temperature stage.
-    pack_outer_scale: float = 1.0
+    pack_outer_scale: float = 0.5
     #: Scale on the inner moves per outer pass.
     pack_inner_scale: float = 1.0
     #: Repulsive-weight ramp; each entry packs at that weight, then minimizes.
@@ -554,7 +554,7 @@ def _ellipsoid_coords(
 def select_pocket_residues(
     pose_stack: PoseStack,
     ligand,
-    cutoff: float = 5.0,
+    cutoff: float = 4.0,
 ) -> torch.Tensor:
     """Return sorted polymer residues (block indices) whose sidechain faces the ligand.
 

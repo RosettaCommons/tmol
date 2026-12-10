@@ -24,6 +24,7 @@ from importlib.metadata import version
 import biotite.structure.info as info
 import numpy as np
 import pytest
+from packaging.version import Version
 
 from tmol import ParameterDatabase
 from tmol.ligand import prepare_ligands
@@ -439,10 +440,10 @@ def test_a_substituted_three_prime_oxygen_leaves_no_three_prime_port(
 
 
 @pytest.mark.xfail(
-    version("atomworks") == "3.1.0",
+    Version(version("atomworks")) >= Version("3.1.0"),
     raises=LigandPreparationError,
     strict=True,
-    reason="AtomWorks 3.1.0 cannot complete legacy LCC names with the Biotite 2 CCD; upstream fix pending",
+    reason="AtomWorks cannot complete legacy LCC names with the Biotite 2 CCD; upstream fix pending",
 )
 def test_the_component_definition_breaks_a_leaving_oxygen_tie(torch_device) -> None:
     """LCC's 5'-terminal copy is completed with the definition's O1P and OXT.
