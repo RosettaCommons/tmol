@@ -15,7 +15,7 @@ class DisulfideTermCreator(TermCreator):
         import tmol.score.disulfide._disulfide_energy_term
 
         return tmol.score.disulfide._disulfide_energy_term.DisulfideEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

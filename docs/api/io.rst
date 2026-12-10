@@ -36,17 +36,17 @@ and repeated construction. Direct AtomArray inputs follow the same contract.
 
    # Reuse known chemistry; the PDB needs only matching names and coordinates.
    pose = pose_stack_from_file(
-       "complex.pdb", device, ligand_params_files=["ligand.tmol"],
+       "complex.pdb", device=device, ligand_params_files=["ligand.tmol"],
    )
    # Prepare missing chemistry once, then reuse context.parameter_database.
    pose, context = pose_stack_from_file(
-       "complex.cif", device, prepare_ligands=True, return_context=True,
+       "complex.cif", device=device, prepare_ligands=True, return_context=True,
    )
 
 :func:`tmol.pose_stack_from_file` also accepts MOL2 and SDF, file text and
 streams. File and AtomArray inputs preserve matching supplied heavy-atom
 coordinates for ordinary protein residues and build missing hydrogens. By
-default, hydrogens are packed with OptH; pass ``no_optH=True`` to preserve finite
+default, hydrogens are packed with OptH; pass ``optimize_hydrogens=False`` to preserve finite
 authored protein hydrogen coordinates instead. ``ligand_hydrogens`` controls the
 hydrogens of generated ligand types: ``"input"`` keeps the input names and the
 coordinates of hydrogens that sit at bond length from the parent their name

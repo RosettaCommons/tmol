@@ -17,7 +17,7 @@ def test_atom_type_parameters_are_cached(default_database, torch_device):
 
 def test_setup_block_type(fresh_default_restype_set, default_database, torch_device):
     rt_list = fresh_default_restype_set.residue_types
-    atdt = AtomTypeDependentTerm(default_database, torch_device)
+    atdt = AtomTypeDependentTerm(default_database, device=torch_device)
     for rt in rt_list:
         atdt.setup_block_type(rt)
         assert hasattr(rt, "atom_types")
@@ -31,10 +31,10 @@ def test_store_atom_types_in_packed_residue_types(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
 
-    atdt = AtomTypeDependentTerm(default_database, torch_device)
+    atdt = AtomTypeDependentTerm(default_database, device=torch_device)
     atdt.setup_packed_block_types(pbt)
 
     assert hasattr(pbt, "atom_types")
@@ -74,7 +74,7 @@ def test_take_heavyatom_inds_in_range():
 def test_new_packed_set_uses_current_resolver_for_shared_blocks(
     default_database, fresh_default_restype_set, torch_device
 ):
-    original = AtomTypeDependentTerm(default_database, torch_device)
+    original = AtomTypeDependentTerm(default_database, device=torch_device)
     restypes = fresh_default_restype_set.residue_types
     for rt in restypes:
         original.setup_block_type(rt)
@@ -85,9 +85,12 @@ def test_new_packed_set_uses_current_resolver_for_shared_blocks(
             atom_types=tuple(reversed(default_database.chemical.atom_types)),
         ),
     )
-    current = AtomTypeDependentTerm(reversed_database, torch_device)
+    current = AtomTypeDependentTerm(reversed_database, device=torch_device)
     pbt = PackedBlockTypes.from_restype_list(
-        reversed_database.chemical, fresh_default_restype_set, restypes, torch_device
+        reversed_database.chemical,
+        fresh_default_restype_set,
+        restypes,
+        device=torch_device,
     )
     current.setup_packed_block_types(pbt)
     elements = {at.name: at.element for at in reversed_database.chemical.atom_types}
@@ -124,10 +127,11 @@ def test_reused_blocks_and_packed_set_follow_order_and_element_changes(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
     terms = [
-        AtomTypeDependentTerm(db, torch_device) for db in (default_database, altered)
+        AtomTypeDependentTerm(db, device=torch_device)
+        for db in (default_database, altered)
     ]
     for state in (0, 1, 0, 1):
         term = terms[state]

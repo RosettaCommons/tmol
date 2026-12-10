@@ -11,6 +11,7 @@ from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class _DisulfideParameter(Enum):
@@ -63,7 +64,13 @@ _MIRRORED_PARAMETER_SIGNS = torch.tensor(
 class DisulfideEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(DisulfideEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.global_params = DisulfideGlobalParams.from_database(

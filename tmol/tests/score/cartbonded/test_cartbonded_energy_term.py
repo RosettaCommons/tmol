@@ -28,13 +28,13 @@ def test_annotate_twice(fresh_default_restype_set, default_database, torch_devic
         fresh_default_restype_set.chem_db,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        cpu_device,
+        device=cpu_device,
     )
     pbt_device = PackedBlockTypes.from_restype_list(
         fresh_default_restype_set.chem_db,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
 
     bt_list_cpu = pbt_cpu.active_block_types

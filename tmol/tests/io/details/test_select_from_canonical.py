@@ -271,7 +271,7 @@ def test_assign_block_types_w_exotic_termini_options(
     )
 
     pbt = PackedBlockTypes.from_restype_list(
-        patched_chem_db, restype_set, restype_list, torch_device
+        patched_chem_db, restype_set, restype_list, device=torch_device
     )
 
     PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
@@ -871,7 +871,7 @@ def co_and_pbt_from_new_variants(ducd, patches, device):
     )
 
     pbt = PackedBlockTypes.from_restype_list(
-        new_pucd, restype_set, restype_list, device
+        new_pucd, restype_set, restype_list, device=device
     )
 
     return co, pbt, new_pucd

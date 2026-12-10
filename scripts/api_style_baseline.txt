@@ -433,178 +433,69 @@ API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_packed_block_type
 API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.factory_register no return annotation
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'hydrogens_regenerated' is positional
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'is_ligand_fragment' is positional
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'reference_mirrored' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'include_virtual_atoms' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::atom_array_from_pose_stack parameter 'merge_fragments' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'prepare_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_atom_types' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'strict_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'backprop_compatible_rebuild' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'optH_minimize' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'prepare_ligands' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'return_context' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_atom_types' is positional
-API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_ligands' is positional
-API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'return_context' is positional
-API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'termini' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_root_jump parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_named_torsions_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sc_tors_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_atom_dof_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_jumps parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_root_jumps parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
-API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'covalently_linked' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'in_polymer_entity' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'skip_protonation' is positional
-API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'input_hydrogen_names' is positional
-API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_cut_partners' is positional
-API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_fragment_definitions' is positional
-API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'strict_atom_types' is positional
-API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'strict_ligands' is positional
-API002 tmol/ligand/_preparation.py::prepare_single_ligand parameter 'assign_ring_chis' is positional
-API002 tmol/ligand/_preparation.py::prepare_single_ligand parameter 'generate_heavy_chi_samples' is positional
-API002 tmol/ligand/_preparation.py::prepare_single_ligand parameter 'input_hydrogen_names' is positional
-API002 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'minimize' is positional
-API002 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'pack' is positional
-API002 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'return_pose_stack' is positional
-API002 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'sum_terms' is positional
-API002 tmol/optimization/_minimizers.py::run_cart_min parameter 'cuda_graph' is positional
-API002 tmol/optimization/_minimizers.py::run_cart_min parameter 'verbose' is positional
-API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'cuda_graph' is positional
-API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'verbose' is positional
-API002 tmol/pack/_pack_rotamers.py::pack_rotamers parameter 'verbose' is positional
-API002 tmol/pack/_packer_task.py::PackerPalette parameter 'noncanonical_design' is positional
-API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'sample_syn' is positional
-API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'sample_syn' is positional
-API002 tmol/pack/rotamer/_opth_sampler.py::OptHSampler parameter 'flip_NHQ' is positional
-API002 tmol/pose/_constraint_set.py::ConstraintSet.concatenate parameter 'from_multiple_pose_stacks' is positional
-API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
-API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
-API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'canonical_ordering' after tensor option 'device'
-API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'param_db' after tensor option 'device'
-API003 tmol/io/_structure_io.py::pose_stack_from_file parameter 'file_format' after tensor option 'device'
-API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
-API003 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork primary input 'pose_stack' after 'score_function'
-API003 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'chi_sample_level' after tensor option 'device'
-API003 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'n_poses' after tensor option 'device'
-API003 tmol/relax/_fast_relax.py::KinematicRelaxMinimizer operator 'fold_forest' after 'move_map'
-API003 tmol/score/__init__.py::beta2016_score_function parameter 'param_db' after tensor option 'device'
-API003 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'default_fill' after tensor option 'device'
-API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' doesn't default to None
-API004 tmol/io/_canonical_ordering.py::CanonicalOrdering.create_src_2_tmol_mappings parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_atom37.py::atom37_slot_map_for_ordering parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' doesn't default to None
-API004 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'device' is positional
-API004 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'device' is positional
-API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't default to None
-API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
-API004 tmol/kinematics/_move_map.py::MoveMap parameter 'device' is positional
-API004 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' is positional
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' is positional
-API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' is positional
-API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' is positional
-API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' doesn't default to None
-API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' is positional
-API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' doesn't default to None
-API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_h_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_h_atoms parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_real_atoms parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_real_atoms parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.from_restype_list parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.from_restype_list parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_downstream_of_conn parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_downstream_of_conn parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_paths_from_conn parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_atom_paths_from_conn parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_bond_indices parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_bond_indices parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_conn_indices parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_default_jump_connection_atom_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_is_torsion_mcs parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mc_torsion_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_mcsc_torsion_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_polymeric_connections parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' is positional
-API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' doesn't default to None
-API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' is positional
-API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' doesn't default to None
-API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' is positional
-API004 tmol/score/__init__.py::beta2016_score_function parameter 'device' doesn't default to None
-API004 tmol/score/__init__.py::beta2016_score_function parameter 'device' is positional
-API004 tmol/score/_score_function.py::ScoreFunction parameter 'device' doesn't default to None
-API004 tmol/score/_score_function.py::ScoreFunction parameter 'device' is positional
-API004 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file parameter 'device' doesn't default to None
-API004 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file parameter 'device' is positional
-API004 tmol/score/backbone_torsion/_bb_torsion_energy_term.py::BackboneTorsionEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/backbone_torsion/_bb_torsion_energy_term.py::BackboneTorsionEnergyTerm parameter 'device' is positional
-API004 tmol/score/cartbonded/_cartbonded_energy_term.py::CartBondedEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/cartbonded/_cartbonded_energy_term.py::CartBondedEnergyTerm parameter 'device' is positional
-API004 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm parameter 'device' is positional
-API004 tmol/score/disulfide/_disulfide_energy_term.py::DisulfideEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/disulfide/_disulfide_energy_term.py::DisulfideEnergyTerm parameter 'device' is positional
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm parameter 'device' is positional
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'device' doesn't default to None
-API004 tmol/score/dunbrack/_dunbrack_energy_term.py::DunbrackEnergyTerm.pack_data_keyed_on_block_type parameter 'device' is positional
-API004 tmol/score/elec/_elec_energy_term.py::ElecEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/elec/_elec_energy_term.py::ElecEnergyTerm parameter 'device' is positional
-API004 tmol/score/genbonded/_genbonded_energy_term.py::GenBondedEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/genbonded/_genbonded_energy_term.py::GenBondedEnergyTerm parameter 'device' is positional
-API004 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm parameter 'device' is positional
-API004 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm parameter 'device' is positional
-API004 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/lk_ball/_lk_ball_energy_term.py::LKBallEnergyTerm parameter 'device' is positional
-API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm parameter 'device' is positional
-API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' doesn't default to None
-API004 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm parameter 'device' is positional
-API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' doesn't default to None
-API004 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type parameter 'device' is positional
-API006 tmol/io/_pose_stack_from_atom37.py::pose_stack_from_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
-API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'aliases_map' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'all_bonds' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'at_to_icoor_ind' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'atom_downstream_of_conn' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'atom_names_set' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'atom_paths_from_conn' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'atom_to_idx' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'bond_indices' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'bond_to_ringness' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'bond_to_type' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'conjugation_context' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'connection_bond_in_ring' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'connection_bond_types' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'connection_to_cidx' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'connection_to_idx' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'coord_dtype' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'default_jump_connection_atom_index' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'down_connection_ind' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'dunbrack_reference' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'icoors_ancestors' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'icoors_geom' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'icoors_index' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'ideal_coords' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'io_bond_orders' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'is_torsion_mc' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'mc_torsions' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'metal_sites' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'na_base_reference' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'one_letter_code' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'ordered_connection_atoms' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'ordered_torsions' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'path_distance' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'rama_reference' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'sc_torsions' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'torsion_to_uaids' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'up_connection_ind' is positional
+API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'which_mcsc_torsion' is positional
+API009 tmol/database/_patched_chemdb.py::PatchedChemicalDatabase optional field 'name3_aliases' is positional
+API009 tmol/database/scoring/_cartbonded.py::CartBondedDatabase optional field 'connection_params' is positional
+API009 tmol/database/scoring/_metal_coordination.py::MetalCoordinationDatabase optional field 'bridge_floors' is positional
+API009 tmol/database/scoring/_metal_coordination.py::MetalCoordinationDatabase optional field 'ions' is positional
+API009 tmol/database/scoring/_metal_coordination.py::MetalCoordinationDatabase optional field 'well_depths' is positional
+API009 tmol/io/_canonical_ordering.py::CanonicalOrdering optional field 'name3_aliases' is positional
+API009 tmol/io/_canonical_ordering.py::CanonicalOrdering optional field 'restypes_virtual_atoms' is positional
+API009 tmol/kinematics/_move_map.py::CartesianMoveMap optional field 'coord_mask' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'chemistry_problem' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'connection_atom_names' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'connection_partners' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'original_single_bonds' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'partial_charges' is positional
+API009 tmol/ligand/_detect.py::NonStandardResidueInfo optional field 'source_atom_order' is positional
+API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler optional field 'chi_sample_expanded_limit' is positional
+API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler optional field 'chi_sample_level' is positional
+API009 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler optional field 'chi_sample_limit' is positional
+API009 tmol/pack/rotamer/_opth_sampler.py::OptHSampler optional field 'chi_sample_expanded_limit' is positional
+API009 tmol/pack/rotamer/_opth_sampler.py::OptHSampler optional field 'chi_sample_limit' is positional
+API009 tmol/pack/rotamer/_rotamer_set.py::RotamerSet optional field 'correlated_groups' is positional
+API009 tmol/pack/rotamer/_rotamer_set.py::RotamerSet optional field 'first_rot_block_type' is positional
+API009 tmol/pack/rotamer/_rotamer_set.py::RotamerSet optional field 'group_for_block' is positional
+API009 tmol/pack/rotamer/_rotamer_set.py::RotamerSet optional field 'max_n_rots_per_pose' is positional
+API009 tmol/pack/rotamer/_rotamer_set.py::RotamerSet optional field 'pose_ind_for_atom' is positional
+API009 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler optional field 'chi_sample_expanded_limit' is positional
+API009 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::DunbrackChiSampler optional field 'chi_sample_limit' is positional
+API009 tmol/pose/_pdb_info.py::PDBInfo optional field 'metal_origins' is positional
+API009 tmol/pose/_pdb_info.py::PDBInfo optional field 'residue_annotations' is positional
+API009 tmol/pose/_pose_stack.py::PoseStack optional field 'split_block_mapping' is positional

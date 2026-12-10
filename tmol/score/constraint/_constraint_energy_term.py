@@ -10,6 +10,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.pose._constraint_set import ConstraintSet
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
@@ -56,7 +57,13 @@ class ConstraintEnergyTerm(EnergyTerm):
 
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(ConstraintEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.device = device
@@ -160,7 +167,7 @@ class ConstraintEnergyTerm(EnergyTerm):
         super(ConstraintEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
-        return self.constraint_pose_scores
+        return self._constraint_pose_scores_positional
 
     def get_rotamer_score_term_function(self):
         return self.constraint_rotamer_scores
@@ -171,7 +178,19 @@ class ConstraintEnergyTerm(EnergyTerm):
         The rotamer arg list carries one extra tensor -- which blocks sample in
         lockstep -- that only the pair terms' rotamer-pair enumerator reads.
         """
-        return self.constraint_pose_scores(*args[:12], *args[13:])
+        return self._constraint_pose_scores_positional(*args[:12], *args[13:])
+
+    def _constraint_pose_scores_positional(self, *args):
+        """Adapt the scoring modules' all-positional call to constraint_pose_scores.
+
+        The scoring modules pass the block-pair flag as the last positional
+        argument, as they do for every term; constraint_pose_scores takes it by
+        keyword.
+        """
+        *score_args, output_block_pair_energies = args
+        return self.constraint_pose_scores(
+            *score_args, output_block_pair_energies=output_block_pair_energies
+        )
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
         constraint_set = pose_stack.get_constraint_set()
@@ -199,6 +218,7 @@ class ConstraintEnergyTerm(EnergyTerm):
         max_n_rots_per_pose,
         constraint_set,
         plan,
+        *,
         output_block_pair_energies=False,
     ):
         device = coords.device
@@ -519,6 +539,7 @@ class ConstraintEnergyTerm(EnergyTerm):
                 rotamerized_inds.transpose(0, 1),
                 scores,
                 size=(n_poses, max_n_blocks, max_n_blocks),
+                device=scores.device,
             )
 
             scores = sparse_scores.to_dense()

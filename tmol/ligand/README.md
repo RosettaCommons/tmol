@@ -67,7 +67,7 @@ the ligand from one of those formats even when the rest of the complex is a PDB.
 - The structure residue/atom naming must match the residue definition in your `.tmol`.
 - For multi-ligand systems, build an explicit mask instead of assuming the ligand is the last block.
 - Build the score function from the **ligand-extended** database
-  (`beta2016_score_function(device, param_db=context.parameter_database)`),
+  (`beta2016_score_function(device=device, param_db=context.parameter_database)`),
   not the default database. A freshly prepared ligand block type has no
   scoring parameters in the default database; missing used atom types or
   charges are rejected during scoring setup.
@@ -120,7 +120,7 @@ structure.set_annotation("tmol_fragment_id", fragment_ids)
 
 pose, context = pose_stack_from_atom_array(
     structure,
-    device,
+    device=device,
     param_db=ParameterDatabase.get_default(),
     prepare_ligands=True,
     return_context=True,
@@ -134,7 +134,7 @@ for entry in mapping.entries:
 
 # The score function must use the ligand-extended database from the build context.
 sfxn = beta2016_score_function(
-    device,
+    device=device,
     param_db=context.parameter_database,
 )
 interactions = calculate_fragment_interactions(
@@ -222,13 +222,13 @@ ordering, and packed block types on every structure.
 from tmol.io import build_context_from_atom_array
 from tmol import pose_stack_from_atom_array
 
-context = build_context_from_atom_array(struct0, device, prepare_ligands=True)
+context = build_context_from_atom_array(struct0, device=device, prepare_ligands=True)
 for struct in structures:
-    pose_stack = pose_stack_from_atom_array(struct, device, context=context)
+    pose_stack = pose_stack_from_atom_array(struct, device=device, context=context)
 ```
 
 Coordinate ingestion optimizes hydrogens with OptH by default; pass
-`no_optH=True` to preserve finite input hydrogens. Hydrogens of generated
+`optimize_hydrogens=False` to preserve finite input hydrogens. Hydrogens of generated
 residue types follow `ligand_hydrogens` instead. The default, `"names"`, keeps
 their input names but rebuilds their coordinates. Pass `ligand_hydrogens="input"` to also
 keep the coordinates of hydrogens that sit at bond length from the parent their
@@ -363,7 +363,7 @@ it into the pose. Failure modes, in order of likelihood:
 - **Scoring against the default database.** A freshly prepared ligand block type
   has no scoring parameters in the *default* database. Always build the score
   function from the **ligand-extended** database returned by preparation
-  (`beta2016_score_function(device, param_db=param_db)`), or scoring silently
+  (`beta2016_score_function(device=device, param_db=param_db)`), or scoring silently
   contributes nothing.
 
 - **Ligand wrongly flagged "covalently linked."** Historically, tight

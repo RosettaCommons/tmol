@@ -13,11 +13,13 @@ Rules (IDs match docs/style_guide.md):
           ``**kwargs``, and return values, except ``__init__``'s, are
           annotated.
   API002  Boolean parameters with a default are keyword-only, except a
-          method's sole parameter and ``_``-prefixed parameters.
-  API003  Arguments follow the standard group order (ORDER_GROUPS), required
-          parameters and operators precede ``param_db``, private parameters
-          come next to last, and ``dtype``, ``device``, ``requires_grad`` come last in
-          that order.
+          method's sole parameter, a ``value`` and ``_``-prefixed parameters.
+  API003  Arguments follow the standard order: required arguments, which
+          are positional, then optional ones, each in the group order of
+          ORDER_GROUPS and ending with the environment (ENVIRONMENT_RANK);
+          then boolean options, then ``dtype``, ``device`` and
+          ``requires_grad``, then private parameters. Boolean options,
+          tensor options and private parameters are keyword-only.
   API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only and
           default to ``None``, ``None`` and ``False``, except in ``to``
           methods and as a function's only parameter.
@@ -29,6 +31,8 @@ Rules (IDs match docs/style_guide.md):
           with a prefix in NEGATIVE_PREFIXES.
   API007  Public parameters don't hide built-in names.
   API008  Public names are not one of the banned names in BANNED_NAMES.
+  API009  Fields with a default in an attrs/dataclass-generated constructor
+          are keyword-only.
 
 Provisional rules (reported only with --extended; never fail, never baselined):
 
@@ -76,9 +80,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 12
+STYLE_GUIDE_VERSION = 24
 STYLE_GUIDE_FINGERPRINT = (
-    "f8689b9f9b43a0486f7e08e1c37b0faee7c4cfd1dc38aba7ccf714693eb5065e"
+    "7260f68c5b0417cdba4c1d4f66088c90adb3abd4ac924e239d3cd33f6876bf4e"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -94,9 +98,9 @@ PROVISIONAL_RULES = {
 DEVICE_NAMES = {"device", "torch_device"}
 
 # API003: argument-order ranks for the names whose role is unambiguous: the
-# primary input, then the operators (sub-group 4a) in pipeline order, with
-# score_type right after the score function it addresses. Lower ranks come
-# first. Other addressing, values and options are ordered in review.
+# primary input, then the configuration objects (groups 2c and 3c) in
+# pipeline order, with score_type right after the score function it addresses.
+# Lower ranks come first. Other addressing, values and options are ordered in review.
 ORDER_GROUPS = {
     "pose_stack": (1, "primary input"),
     "biotite_structure": (1, "primary input"),
@@ -107,6 +111,18 @@ ORDER_GROUPS = {
     "task": (4, "operator"),
     "fold_forest": (5, "operator"),
     "move_map": (6, "operator"),
+}
+# API003: the environment (groups 2d and 3d), broadest first. Aliases count
+# until they are renamed (API005, API008).
+ENVIRONMENT_RANK = {
+    "context": 0,
+    "param_db": 1,
+    "database": 1,
+    "chem_db": 2,
+    "chemical_db": 2,
+    "chemdb": 2,
+    "canonical_ordering": 3,
+    "co": 3,
 }
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
@@ -485,7 +501,7 @@ def _check_tensor_options_last(pairs, owner: str):
     for p, _ in pairs:
         if p.arg in TENSOR_OPTION_RANK:
             first_option = first_option or p.arg
-        elif first_option:
+        elif first_option and not p.arg.startswith("_"):
             yield p.lineno, owner, "API003", (
                 f"parameter {p.arg!r} after tensor option {first_option!r}"
             ), "put dtype, device and requires_grad last"
@@ -498,6 +514,127 @@ def _check_tensor_options_last(pairs, owner: str):
             ), "order tensor options dtype, device, requires_grad"
 
 
+def _is_configuration(p) -> bool:
+    """A parameter of groups 1-4: not a tensor option or private."""
+    return p.arg not in TENSOR_OPTION_RANK and not p.arg.startswith("_")
+
+
+VALUE_NAMES = {"value"}  # boolean values (groups 2b and 3b), not options
+
+
+def _is_boolean_option(p, default) -> bool:
+    return (
+        default is not None
+        and p.arg not in VALUE_NAMES
+        and _is_bool_parameter(p, default)
+    )
+
+
+def _check_boolean_options_late(pairs, owner: str):
+    """API003: boolean options come after every other parameter of groups 1-3.
+
+    A boolean without a default is an input or a value, not an option.
+    """
+    flags = [
+        i
+        for i, (p, d) in enumerate(pairs)
+        if _is_configuration(p) and _is_boolean_option(p, d)
+    ]
+    if not flags:
+        return
+    flag = pairs[flags[0]][0]
+    for q, d in pairs[flags[0] + 1 :]:
+        if _is_configuration(q) and not _is_bool_parameter(q, d):
+            yield q.lineno, owner, "API003", (
+                f"parameter {q.arg!r} after boolean option {flag.arg!r}"
+            ), "put boolean options after the other options"
+
+
+def _check_environment_last(pairs, owner: str):
+    """API003: the environment ends the required or the optional arguments
+    (group 2d or 3d), broadest first. A first parameter is the primary input,
+    not the environment."""
+    previous = None  # (rank, name, required) of the last environment seen
+    for i, (p, d) in enumerate(pairs):
+        if not _is_configuration(p) or _is_boolean_option(p, d):
+            continue
+        required = d is None
+        if previous and previous[2] and not required:
+            previous = None  # the optional arguments restart the order
+        rank = ENVIRONMENT_RANK.get(p.arg) if i else None
+        if rank is not None:
+            if previous and rank < previous[0]:
+                yield p.lineno, owner, "API003", (
+                    f"environment {p.arg!r} after {previous[1]!r}"
+                ), f"move {p.arg!r} before {previous[1]!r}"
+            elif not previous or rank > previous[0]:
+                previous = (rank, p.arg, required)
+            continue
+        if not previous:
+            continue
+        role = ORDER_GROUPS.get(p.arg, (0, None))[1]
+        if role in ("operator", "score type"):
+            detail = f"{role} {p.arg!r} after {previous[1]!r}"
+        elif required:
+            detail = f"required parameter {p.arg!r} after {previous[1]!r}"
+        else:
+            detail = f"parameter {p.arg!r} after {previous[1]!r}"
+        yield p.lineno, owner, "API003", detail, (
+            f"move {previous[1]!r} after the other "
+            + ("required arguments" if previous[2] else "optional arguments")
+        )
+
+
+def _public_pairs(func):
+    """(parameter, default) for each parameter but self and cls; None means
+    no default."""
+    a = func.args
+    positional = a.posonlyargs + a.args
+    defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    return [(p, d) for p, d in pairs if p.arg not in ("self", "cls")]
+
+
+def _keyword_only_group(func, pairs, p, default) -> str | None:
+    """The keyword-only group (4-6) of a parameter, or None. Exemptions match
+    API002 (a method's only parameter) and API004 (to(), a lone parameter)."""
+    if p.arg.startswith("_"):
+        return "private parameter"
+    alone = len(pairs) == 1 and not func.args.kwonlyargs
+    if p.arg in TENSOR_OPTION_NAMES:
+        return None if func.name == "to" or alone else "tensor option"
+    if _is_boolean_option(p, default):
+        is_method = len(pairs) < len(func.args.posonlyargs + func.args.args)
+        sole = is_method and func.name != "__init__" and alone
+        return None if sole else "boolean option"
+    return None
+
+
+def _check_required_positional(func, pairs, owner: str):
+    """API003: required arguments (groups 1-2) are not keyword-only."""
+    for p, default in pairs:
+        if default is None and p in func.args.kwonlyargs and _is_configuration(p):
+            yield p.lineno, owner, "API003", (
+                f"required parameter {p.arg!r} is keyword-only"
+            ), "make it positional, before the optional parameters, or give it a default"
+
+
+def _check_keyword_only_boundary(func, pairs, owner: str):
+    """API003: boolean options, tensor options and private parameters (groups
+    4-6) come after the '*'. Report the first that doesn't: the ones after it
+    are positional too."""
+    positional = func.args.posonlyargs + func.args.args
+    for p, default in pairs:
+        if p not in positional:
+            return
+        group = _keyword_only_group(func, pairs, p, default)
+        if group:
+            yield p.lineno, owner, "API003", (
+                f"{group} {p.arg!r} before the '*'"
+            ), f"put '*' before {p.arg!r}"
+            return
+
+
 def _check_argument_order(func, owner: str):
     """API003: arguments follow the standard group order."""
     a = func.args
@@ -507,25 +644,33 @@ def _check_argument_order(func, owner: str):
     pairs = [(p, d) for p, d in pairs if p.arg not in ("self", "cls")]
     names = [p.arg for p, _ in pairs]
 
-    # Known roles in group order: report each name placed after a later group.
-    latest = None  # (group, name) of the highest group seen so far
-    previous_kind = None
+    # The primary input comes before every configuration object. Other
+    # parameters may play the primary role, so only known roles are compared.
+    known = None  # the first configuration object or score type
+    for p, _ in pairs:
+        group = ORDER_GROUPS.get(p.arg, (None,))[0]
+        if group == 1 and known:
+            yield p.lineno, owner, "API003", (
+                f"primary input {p.arg!r} after {known!r}"
+            ), "put the primary input first"
+        elif group and group > 1 and not known:
+            known = p.arg
+
+    # Required arguments are positional, so they come before optional ones;
+    # the order restarts once, where the required arguments end. Groups 4-6
+    # follow both and are checked separately.
+    latest = None  # (group, name) of the highest known group seen so far
+    optional = None  # the first optional argument
     for p, default in pairs:
-        # Python's positional-only, required/defaulted positional and keyword-only
-        # boundaries take precedence over semantic ordering (API003).
-        kind = (
-            "posonly"
-            if p in a.posonlyargs
-            else "positional" if p in a.args else "keyword"
-        )
-        if kind != "keyword":
-            kind = (kind, default is not None)
-        if kind != previous_kind:
-            latest = None
-        previous_kind = kind
-        if p.arg not in ORDER_GROUPS:
+        if not _is_configuration(p) or _is_boolean_option(p, default):
             continue
-        group, role = ORDER_GROUPS[p.arg]
+        if default is None and p in a.kwonlyargs:
+            continue  # reported by _check_required_positional
+        if default is not None and not optional:
+            optional, latest = p.arg, None
+        group, role = ORDER_GROUPS.get(p.arg, (None, None))
+        if group is None or group == 1:
+            continue
         if latest and group < latest[0]:
             yield p.lineno, owner, "API003", (
                 f"{role} {p.arg!r} after {latest[1]!r}"
@@ -533,36 +678,26 @@ def _check_argument_order(func, owner: str):
         elif not latest or group > latest[0]:
             latest = (group, p.arg)
 
-    # param_db comes after the other required parameters and the operators,
-    # unless it is itself the primary input (the first parameter).
-    for i, (p, _) in enumerate(pairs):
-        if p.arg == "param_db" and i > 0:
-            for q, d in pairs[i + 1 :]:
-                role = ORDER_GROUPS.get(q.arg, (0, None))[1]
-                if role in ("operator", "score type"):
-                    yield q.lineno, owner, "API003", (
-                        f"{role} {q.arg!r} after 'param_db'"
-                    ), "move 'param_db' after the operators"
-                elif d is None and q.arg not in TENSOR_OPTION_RANK:
-                    if not q.arg.startswith("_"):
-                        yield q.lineno, owner, "API003", (
-                            f"required parameter {q.arg!r} after 'param_db'"
-                        ), "move 'param_db' after the other required parameters"
-            break
+    yield from _check_boolean_options_late(pairs, owner)
+    yield from _check_environment_last(pairs, owner)
 
-    # Tensor options come last, in the order dtype, device, requires_grad.
-    # to() methods follow torch.Tensor.to(device, dtype) instead.
+    # Tensor options come after every other public parameter, in the order
+    # dtype, device, requires_grad. to() methods follow
+    # torch.Tensor.to(device, dtype) instead.
     if func.name != "to":
         yield from _check_tensor_options_last(pairs, owner)
 
-    # Private parameters come after everything but the tensor options.
+    yield from _check_required_positional(func, pairs, owner)
+    yield from _check_keyword_only_boundary(func, pairs, owner)
+
+    # Private parameters come last of all.
     private = next((n for n in names if n.startswith("_")), None)
     if private:
         for p, _ in pairs[names.index(private) + 1 :]:
-            if not p.arg.startswith("_") and p.arg not in TENSOR_OPTION_RANK:
+            if not p.arg.startswith("_"):
                 yield p.lineno, owner, "API003", (
                     f"parameter {p.arg!r} after private {private!r}"
-                ), "put private parameters last, before tensor options"
+                ), "put private parameters last"
 
 
 def _check_annotations(func, owner: str):
@@ -622,7 +757,7 @@ def _check_keyword_only_flags(func, owner: str):
     if is_method and func.name != "__init__" and len(pairs) == 1 and not a.kwonlyargs:
         return  # the boolean is the method's only parameter, e.g. or_bump_check(setting)
     for p, default in pairs:
-        if default is None or p.arg.startswith("_"):
+        if default is None or p.arg.startswith("_") or p.arg in VALUE_NAMES:
             continue
         if _is_bool_parameter(p, default):
             yield p.lineno, owner, "API002", f"parameter {p.arg!r} is positional", (
@@ -1032,6 +1167,15 @@ def _check_instance_fields(node, owner):
                 yield item.lineno, owner, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
 
 
+def _check_optional_fields_keyword_only(constructor, owner: str):
+    """API009: generated constructors take optional fields by keyword."""
+    a = constructor.args
+    for p in a.args[len(a.args) - len(a.defaults) :]:
+        yield p.lineno, owner, "API009", f"optional field {p.arg!r} is positional", (
+            f"add kw_only=True to {p.arg!r}"
+        )
+
+
 # Rules that apply to attrs/dataclass-generated constructors.
 GENERATED_CONSTRUCTOR_RULES = {"API001", "API002", "API004"}
 
@@ -1068,7 +1212,8 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
     constructor = _generated_constructor(path, node, root)
     if constructor is not None:
         # Generated parameters are fields, which keep their naming exemptions;
-        # only the signature rules apply to the constructor itself.
+        # only the signature rules apply to the constructor itself, and of
+        # API003 only the keyword-only column: field order follows the class.
         add(
             path,
             (
@@ -1077,6 +1222,10 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
                 if finding[2] in GENERATED_CONSTRUCTOR_RULES
             ),
         )
+        pairs = _public_pairs(constructor)
+        add(path, _check_required_positional(constructor, pairs, node.name))
+        add(path, _check_keyword_only_boundary(constructor, pairs, node.name))
+        add(path, _check_optional_fields_keyword_only(constructor, node.name))
     for name, (source, class_name, items) in _class_members(path, node, root).items():
         if name == "__init__" and constructor is not None:
             continue

@@ -370,15 +370,15 @@ class RawResidueType:
     # not correspond to the input structure, so pose construction must rebuild
     # them rather than trust input H by name. False for canonical / params-file
     # residues, whose H are authoritative.
-    hydrogens_regenerated: bool = False
+    hydrogens_regenerated: bool = attr.ib(default=False, kw_only=True)
     # True only for blocks produced by user-defined ligand fragmentation.
-    is_ligand_fragment: bool = False
+    is_ligand_fragment: bool = attr.ib(default=False, kw_only=True)
     # reference restype supplying each torsion potential; None = no reference
     rama_reference: Optional[str] = None
     dunbrack_reference: Optional[str] = None
     na_base_reference: Optional[str] = None
     # D-AAs: residue is mirror image of reference
-    reference_mirrored: bool = False
+    reference_mirrored: bool = attr.ib(default=False, kw_only=True)
     # One-letter sequence code; unique only within a backbone type ...
     #   "a" is both DA and RA.
     one_letter_code: Optional[str] = None

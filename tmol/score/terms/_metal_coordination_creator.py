@@ -15,7 +15,7 @@ class MetalCoordinationTermCreator(TermCreator):
         import tmol.score.metal._metal_coordination_term
 
         return tmol.score.metal._metal_coordination_term.MetalCoordinationEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

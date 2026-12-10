@@ -39,7 +39,7 @@ def built():
         if (stem, device) not in cache:
             structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
             cache[stem, device] = pose_stack_from_atom_array(
-                structure, device, prepare_ligands=True, no_optH=True
+                structure, device=device, prepare_ligands=True, optimize_hydrogens=False
             )
         return cache[stem, device]
 
@@ -234,7 +234,7 @@ def test_site_pairing_matches_detection(built, stem, default_database):
 @pytest.mark.parametrize("stem", EXPECTED)
 def test_kernel_matches_oracle(built, stem, default_database, torch_device):
     pose_stack = built(stem, torch_device)
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     coords, _ = idealized(default_database, pose_stack)
     generator = torch.Generator().manual_seed(0)
     noise = 0.1 * torch.randn(coords.shape, generator=generator, dtype=coords.dtype)
@@ -266,7 +266,7 @@ def test_ideal_sites_score_zero(built, stem, default_database, torch_device):
     two ways keep is strain the ideal geometry cannot remove.
     """
     pose_stack = built(stem, torch_device)
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     coords, _ = idealized(default_database, pose_stack)
 
     settled, irreducible, detail = residuals(default_database, pose_stack, coords)
@@ -284,7 +284,7 @@ def test_a_donor_behind_its_zinc_site_is_penalized(
     built, default_database, torch_device
 ):
     pose_stack = built("zn_tetrahedral_3ks3", torch_device)
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     score = render(term, pose_stack)
     coords, rows = idealized(default_database, pose_stack)
     pose, mb, ma, _, db, da = rows[0]
@@ -331,7 +331,11 @@ def bridged_sod(device):
     """3F7L with His61 ND1 bonded to both its zinc and the copper."""
     structure = atom_array_from_file(FIXTURE_DIR / "cu_zn_sod_3f7l.cif.zst")
     pose_stack, context = pose_stack_from_atom_array(
-        structure, device, prepare_ligands=True, return_context=True, no_optH=True
+        structure,
+        device=device,
+        prepare_ligands=True,
+        return_context=True,
+        optimize_hydrogens=False,
     )
     cu, zn, his61, his118 = (
         block_index(pose_stack, "A", r) for r in (201, 203, 61, 118)
@@ -355,7 +359,7 @@ def test_bridge_matches_oracle(default_database, torch_device):
     rows, _ = metal_oracle.bridges(default_database, pose_stack)
     assert [(b1, b2) for _, b1, _, b2, _ in rows] in ([(cu, zn)], [(zn, cu)])
 
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     coords = pose_stack.coords.detach().clone().double()
     # bring the zinc inside the wall
     cu_at, zn_at = (
@@ -393,7 +397,7 @@ def test_bridge_is_zero_beyond_its_floor(default_database, torch_device):
 
 def test_known_distortions(built, default_database):
     pose_stack = built("zn_tetrahedral_3ks3")
-    term = MetalCoordinationEnergyTerm(default_database, torch.device("cpu"))
+    term = MetalCoordinationEnergyTerm(default_database, device=torch.device("cpu"))
     scorer = render(term, pose_stack)
     coords, site_rows = idealized(default_database, pose_stack)
     sd_radial, sd_lateral = default_database.scoring.metal_coordination.widths("Zn2p")
@@ -423,7 +427,7 @@ def test_known_distortions(built, default_database):
 def test_well_depth_counts_once_per_site(built, default_database):
     pose_stack = built("zn_tetrahedral_3ks3")
     param_db = with_well_depth(default_database, "Zn2p", "N", -5.0)
-    term = MetalCoordinationEnergyTerm(param_db, torch.device("cpu"))
+    term = MetalCoordinationEnergyTerm(param_db, device=torch.device("cpu"))
     site_rows, site_params, _, _ = metal_oracle.restraints(param_db, pose_stack)
     n_nitrogen = sum(1 for params in site_params if params[1] != 0)
     assert n_nitrogen > 0
@@ -473,7 +477,7 @@ def test_rotamer_scores_match_oracle(
     pose_stack, rotamer_set = build_rotamers(
         pose_stack, task, pose_stack.packed_block_types.chem_db
     )
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     render(term, pose_stack)
     scorer = term.render_rotamer_scoring_module(pose_stack, rotamer_set)
     energies = scorer.forward_split(rotamer_set.coords).coalesce()
@@ -533,7 +537,7 @@ def test_rotamer_scores_match_oracle(
 
 def test_block_pair_sums_to_whole_pose(built, default_database, torch_device):
     pose_stack = built("mg_one_donor_4e3y", torch_device)
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     coords, site_rows = idealized(default_database, pose_stack)
     pose, mblock, matom = site_rows[0][:3]
     coords[pose, global_index(pose_stack, pose, mblock, matom)] += 0.3
@@ -544,9 +548,12 @@ def test_block_pair_sums_to_whole_pose(built, default_database, torch_device):
 
 def test_pose_without_metals_is_zero(ubq_pdb, default_database, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
-    term = MetalCoordinationEnergyTerm(default_database, torch_device)
+    term = MetalCoordinationEnergyTerm(default_database, device=torch_device)
     render(term, pose_stack)
     assert term.pose_score_term_is_invariant_zero(pose_stack)
 
@@ -554,5 +561,5 @@ def test_pose_without_metals_is_zero(ubq_pdb, default_database, torch_device):
 def test_beta2016_includes_metal_coordination(torch_device):
     from tmol import beta2016_score_function
 
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     assert float(sfxn.get_weight(ScoreType.metal_coordination)) == 1.0

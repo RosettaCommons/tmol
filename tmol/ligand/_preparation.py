@@ -409,6 +409,7 @@ def _rename_atoms_to_cif(
 def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
+    *,
     assign_ring_chis: bool = False,
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
@@ -432,7 +433,7 @@ def prepare_single_ligand(
     :func:`_inject_ligand_preparations` consumes.
 
     Args:
-        ligand_info: A SMILES-derived ligand (``skip_protonation=True`` with
+        ligand_info: A SMILES-derived ligand (``protonate=False`` with
             authoritative ``partial_charges``). Raw CIF/atom-array ligands must
             be routed through :func:`prepare_ligands` / :func:`prepare_ligand_from_cif`.
         name_source: Optional ligand whose atom names the prepared residue should
@@ -446,11 +447,11 @@ def prepare_single_ligand(
         ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
             charges (there is no charge-generation fallback).
     """
-    if not ligand_info.skip_protonation or not ligand_info.partial_charges:
+    if ligand_info.protonate or not ligand_info.partial_charges:
         raise ValueError(
             f"{ligand_info.res_name}: prepare_single_ligand requires a ligand that "
             "already carries explicit hydrogens and authoritative partial charges "
-            "(skip_protonation=True). Route raw CIF/atom-array ligands through the "
+            "(protonate=False). Route raw CIF/atom-array ligands through the "
             "unified SMILES path (prepare_ligands / prepare_ligand_from_cif), which "
             "derives a SMILES and generates OpenBabel MMFF94 charges. No RDKit/"
             "Gasteiger charge fallback is used."
@@ -1850,18 +1851,19 @@ def _state_variants(
 
 def prepare_ligands(  # noqa: C901
     atom_array: struc.AtomArray,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
-    strict_atom_types: bool = False,
     params_files: list[str] | None = None,
     params_output: str | None = None,
+    chem_comp_types: dict[str, str] | None = None,
+    coordinating_atoms: dict[str, frozenset[str]] | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    *,
+    strict_atom_types: bool = False,
     strict_ligands: bool = True,
+    input_hydrogen_names: bool = True,
     return_fragment_definitions: bool = False,
     return_cut_partners: bool = False,
-    chem_comp_types: dict[str, str] | None = None,
-    seed: int | None = None,
-    coordinating_atoms: dict[str, frozenset[str]] | None = None,
-    input_hydrogen_names: bool = True,
 ) -> tuple:
     """Detect, prepare, and register all non-standard residues.
 
@@ -2408,11 +2410,11 @@ def _inject_single(
 def prepare_ligand_from_cif(
     cif_path: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
-    seed: int | None = None,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a CIF file and inject it into a database.
 
@@ -2444,12 +2446,12 @@ def prepare_ligand_from_cif(
 def prepare_ligand_from_smiles(
     smiles: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
-    protonate: bool = True,
     seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
+    protonate: bool = True,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a SMILES string and inject it into a database.
 
@@ -2563,7 +2565,7 @@ def _prepare_mol2(mol2_path, res_name=None, *, ph=7.4, mode="auto", seed=None):
     try:
         return (
             prepare_single_ligand(lig, name_source=lig)
-            if mode == "keep" or (mode == "auto" and lig.skip_protonation)
+            if mode == "keep" or (mode == "auto" and not lig.protonate)
             else _prepare_ligand_via_smiles(lig, ph=ph, seed=seed)
         )
     except ValueError as error:
@@ -2573,12 +2575,12 @@ def _prepare_mol2(mol2_path, res_name=None, *, ph=7.4, mode="auto", seed=None):
 def prepare_ligand_from_mol2(
     mol2_path: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
     mode: str = "auto",
-    seed: int | None = None,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a Tripos mol2 file and inject it.
 

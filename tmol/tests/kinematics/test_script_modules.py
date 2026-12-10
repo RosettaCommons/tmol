@@ -276,7 +276,7 @@ def test_pose_stack_kinematics_op_device(pose_stack_system1, torch_device):
         cpu_pbt.chem_db,
         cpu_pbt.restype_set,
         cpu_pbt.active_block_types,
-        cuda_device,
+        device=cuda_device,
     )
 
     def _to_cuda(x):

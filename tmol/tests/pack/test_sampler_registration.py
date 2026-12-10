@@ -15,20 +15,20 @@ def test_registration_samples_each_enabled_residue_once(
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_end=3,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             ),
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_end=5,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             ),
         ],
-        torch_device,
+        device=torch_device,
     )
     sampler = IncludeCurrentSampler()
     defaults = [sampler, sampler] if registration == "defaults" else []

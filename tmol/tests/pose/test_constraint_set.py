@@ -22,7 +22,7 @@ def _one_constraint(atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor:
 
 def test_constraint_set_empty_initialization(torch_device):
     requested_device = torch.device(torch_device.type)
-    created = ConstraintSet.create_empty(requested_device, 1)
+    created = ConstraintSet.create_empty(device=requested_device, n_poses=1)
     assert created.device == torch_device
     cs = created.to(requested_device)
 
@@ -37,7 +37,7 @@ def test_constraint_set_empty_initialization(torch_device):
 
 
 def test_constraint_set_replicates_parameterless_constraints(torch_device):
-    cs = ConstraintSet.create_empty(torch_device, n_poses=2)
+    cs = ConstraintSet.create_empty(device=torch_device, n_poses=2)
     atom_indices = torch.tensor(
         [[[0, 1], [1, 2]]], dtype=torch.int64, device=torch_device
     )
@@ -69,10 +69,10 @@ def test_constraint_set_replicates_parameterless_constraints(torch_device):
 
 def test_constraint_set_concatenation_remaps_functions_on_device(torch_device):
     atom_indices = torch.tensor([[[0, 0, 0]]], dtype=torch.int32, device=torch_device)
-    first = ConstraintSet.create_empty(torch_device, n_poses=1)
+    first = ConstraintSet.create_empty(device=torch_device, n_poses=1)
     first = first.add_constraints(_zero_constraint, atom_indices)
     first = first.add_constraints(_one_constraint, atom_indices)
-    second = ConstraintSet.create_empty(torch_device, n_poses=1)
+    second = ConstraintSet.create_empty(device=torch_device, n_poses=1)
     second = second.add_constraints(_one_constraint, atom_indices)
     second = second.add_constraints(_zero_constraint, atom_indices)
 
@@ -89,7 +89,7 @@ def test_constraint_set_concatenation_remaps_functions_on_device(torch_device):
 
 
 def test_constraint_set_validates_inputs():
-    cs = ConstraintSet.create_empty(torch.device("cpu"), n_poses=1)
+    cs = ConstraintSet.create_empty(device=torch.device("cpu"), n_poses=1)
 
     with pytest.raises(ValueError, match="atom_indices must have shape"):
         cs.add_constraints(_zero_constraint, torch.zeros((1, 2), dtype=torch.int32))
@@ -114,18 +114,18 @@ def test_constraint_set_add_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses)
         ],
-        torch_device,
+        device=torch_device,
     )
 
-    cs = ConstraintSet.create_empty(torch_device, n_poses)
+    cs = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses)
     # a distance constraint
     cnstr_atoms = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
     cnstr_params = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
@@ -156,18 +156,18 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses)
         ],
-        torch_device,
+        device=torch_device,
     )
 
-    cs1 = ConstraintSet.create_empty(torch_device, n_poses)
+    cs1 = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses)
     # a distance constraint
     cnstr_atoms1 = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
     cnstr_params1 = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
@@ -183,7 +183,7 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
         ConstraintEnergyTerm.harmonic, cnstr_atoms1, cnstr_params1
     )
 
-    cs2 = ConstraintSet.create_empty(torch_device, n_poses)
+    cs2 = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses)
     # a distance constraint
     cnstr_atoms2 = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
     cnstr_params2 = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
@@ -221,32 +221,32 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses_A)
         ],
-        torch_device,
+        device=torch_device,
     )
     pose_stack_B = PoseStackBuilder.from_poses(
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             )
             for i in range(n_poses_B)
         ],
-        torch_device,
+        device=torch_device,
     )
 
-    cs1 = ConstraintSet.create_empty(torch_device, n_poses_A)
+    cs1 = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses_A)
     # a distance constraint
     cnstr_atoms1 = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
     cnstr_params1 = torch.full((1, 2), 0, dtype=torch.float32, device=torch_device)
@@ -263,7 +263,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
         ConstraintEnergyTerm.harmonic, cnstr_atoms1, cnstr_params1
     )
 
-    cs2 = ConstraintSet.create_empty(torch_device, n_poses_B)
+    cs2 = ConstraintSet.create_empty(device=torch_device, n_poses=n_poses_B)
     # a distance constraint
     cnstr_atoms2 = torch.full((1, 2, 3), 0, dtype=torch.int32, device=torch_device)
     shifted_cnstr_atoms2 = torch.full(
@@ -303,10 +303,10 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
@@ -315,7 +315,7 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
     # let's create a bunch of harmonic constraints between adjacent C-N pairs
     # and set the distances to be slightly off from ideal, so that we generate
     # a non-zero constraint energy
-    cst_energy = ConstraintEnergyTerm(default_database, torch_device)
+    cst_energy = ConstraintEnergyTerm(default_database, device=torch_device)
     individual_constraint_energies = []
     for i in range(n_poses):
         cnstr_atoms1 = torch.full(
@@ -331,16 +331,16 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
             cnstr_atoms1[j, 1] = torch.tensor([0, j + 1, ij_res2_type.atom_to_idx["N"]])
             cnstr_params1[j, 0] = 1.6  # instead of 1.47
             cnstr_params1[j, 1] = 0.1
-        i_cst_set = ConstraintSet.create_empty(torch_device, 1).add_constraints(
-            ConstraintEnergyTerm.harmonic, cnstr_atoms1, cnstr_params1
-        )
+        i_cst_set = ConstraintSet.create_empty(
+            device=torch_device, n_poses=1
+        ).add_constraints(ConstraintEnergyTerm.harmonic, cnstr_atoms1, cnstr_params1)
         poses[i] = attr.evolve(poses[i], constraint_set=i_cst_set)
         i_whole_pose_energy = cst_energy.render_whole_pose_scoring_module(poses[i])
         i_whole_pose_energy_value = i_whole_pose_energy(poses[i].coords)
         individual_constraint_energies.append(i_whole_pose_energy_value)
 
-    pose_stack = PoseStackBuilder.from_poses(poses, torch_device)
-    cst_energy = ConstraintEnergyTerm(default_database, torch_device)
+    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
+    cst_energy = ConstraintEnergyTerm(default_database, device=torch_device)
     whole_stack_energy = cst_energy.render_whole_pose_scoring_module(pose_stack)
     whole_stack_energy_value = whole_stack_energy(pose_stack.coords)
     torch.testing.assert_close(

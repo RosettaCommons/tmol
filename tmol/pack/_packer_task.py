@@ -71,7 +71,7 @@ class PackerPalette:
             only where the input already has it.
     """
 
-    def __init__(self, noncanonical_design: bool = False):
+    def __init__(self, *, noncanonical_design: bool = False):
         self.noncanonical_design = noncanonical_design
 
     def block_types_from_original(

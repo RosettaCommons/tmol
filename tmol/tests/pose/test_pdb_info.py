@@ -9,15 +9,15 @@ def test_pdb_info_split(ubq_pdb, torch_device):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
     ]
-    pose_stack = PoseStackBuilder.from_poses(poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
     pdb_info = pose_stack.pdb_info
     for i in range(n_poses):
         split_pdb_info = pdb_info.split(i)

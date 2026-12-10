@@ -55,7 +55,7 @@ def test_canonical_aa_atom37_optimizes_hydrogens_by_default(
     chain_iid = ubq_atomworks["chain_iid"]
 
     ideal = pose_stack_from_canonical_aa_atom37(
-        coords, residue_type, chain_iid, no_optH=True
+        coords, residue_type, chain_iid, optimize_hydrogens=False
     )
     optimized = pose_stack_from_canonical_aa_atom37(
         coords, residue_type, chain_iid, packer_seed=0

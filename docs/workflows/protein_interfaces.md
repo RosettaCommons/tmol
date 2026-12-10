@@ -45,7 +45,7 @@ Construct one pose per requested site/state, then restrict task choices
 monotonically:
 
 ```python
-scan_batch = PoseStackBuilder.from_poses([pose_stack] * n_requests, device)
+scan_batch = PoseStackBuilder.from_poses([pose_stack] * n_requests, device=device)
 task = PackerTask(scan_batch, PackerPalette())
 
 mutation_mask = torch.zeros_like(scan_batch.block_type_ind, dtype=torch.bool)

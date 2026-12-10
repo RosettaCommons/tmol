@@ -71,19 +71,25 @@ class NaChiRotamerSampler(ChiSampler):
     params: NaTorsionParams
     element_for_atom_type: dict
     chi_sample_level: int = 0
-    sample_syn: bool = True
-    device: torch.device = torch.device("cpu")
+    sample_syn: bool = attr.ib(default=True, kw_only=True)
 
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
     chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        # device=None follows the parameter tables, not the CPU.
+        if self.device is None:
+            object.__setattr__(self, "device", self.params.backbone_means.device)
 
     @classmethod
     def from_database(
         cls,
         param_db: ParameterDatabase,
-        device: torch.device,
         chi_sample_level: int = 0,
+        *,
         sample_syn: bool = True,
+        device: torch.device | None = None,
     ) -> "NaChiRotamerSampler":
         """Create a nucleic-acid chi sampler on a concrete device.
 

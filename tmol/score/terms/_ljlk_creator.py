@@ -14,7 +14,7 @@ class LJLKTermCreator(TermCreator):
     def create_term(cls, param_db: ParameterDatabase, device: torch.device):
         import tmol.score.ljlk._ljlk_energy_term
 
-        return tmol.score.ljlk._ljlk_energy_term.LJLKEnergyTerm(param_db, device)
+        return tmol.score.ljlk._ljlk_energy_term.LJLKEnergyTerm(param_db, device=device)
 
     @classmethod
     def score_types(cls):

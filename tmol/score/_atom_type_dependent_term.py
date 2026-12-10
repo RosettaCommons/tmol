@@ -24,7 +24,12 @@ class AtomTypeDependentTerm(EnergyTerm):
     np_is_heavyatom: NDArray[bool]  # = attr.ib()
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
         device = resolve_device(device)
         atom_type_resolver = AtomTypeParamResolver.from_database(
             param_db.chemical, device=torch.device("cpu")

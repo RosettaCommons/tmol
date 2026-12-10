@@ -219,10 +219,10 @@ def test_sampler_without_any_buildable_types_needs_no_copy_plan(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
