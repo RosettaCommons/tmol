@@ -306,8 +306,9 @@ def test_a_hydroxyl_donates_with_its_hydrogen_and_a_thiol_or_phenol_does_not(
         (("HZ1", "HZ2", "HZ3"), False),
     ],
 )
+@pytest.mark.parametrize("allow_deprotonation", [False, True])
 def test_neutral_lysine_hydrogens_preserve_metal_donation(
-    default_database, hydrogens, donates
+    default_database, hydrogens, donates, allow_deprotonation
 ):
     # Neutral NZ has two H also present in ammonium. Their names alone cannot
     # exclude the valid neutral donor; ammonium's extra H must still exclude it.
@@ -316,9 +317,11 @@ def test_neutral_lysine_hydrogens_preserve_metal_donation(
     atoms = {"NZ": [2.2, 0.0, 0.0]}
     atoms.update({name: [2.6, 0.9, 0.1 * i] for i, name in enumerate(hydrogens)})
     _, ((_, got),) = find(
-        default_database, [("ZN", {"ZN": [0.0, 0.0, 0.0]}), ("LYS", atoms)]
+        default_database,
+        [("ZN", {"ZN": [0.0, 0.0, 0.0]}), ("LYS", atoms)],
+        protonated_donors=numpy.array([[False, allow_deprotonation]]),
     )
-    assert (donor in got.donor_atoms) == donates
+    assert (donor in got.donor_atoms) == (donates or allow_deprotonation)
 
 
 def test_geometry_is_carried_as_a_res_type_variant(
