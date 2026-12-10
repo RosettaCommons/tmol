@@ -525,8 +525,13 @@
 <span class="sd">    """</span>
 
     <span class="n">residue_params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">]</span>
-    <span class="nb">hash</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">database_hash</span><span class="p">:</span> <span class="nb">str</span>
     <span class="n">connection_params</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">ConnectionCartRes</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">hash</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Content hash, retained as a read alias for existing scoring code."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">database_hash</span>
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_file</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">generated</span><span class="o">=</span><span class="p">()):</span>
@@ -540,7 +545,8 @@
                 <span class="p">)</span>
         <span class="c1"># A serialized cache key is derived data, not part of its own input.</span>
         <span class="n">resparam_dict</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"hash"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">resparam_dict</span><span class="p">[</span><span class="s2">"hash"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
+        <span class="n">resparam_dict</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"database_hash"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">resparam_dict</span><span class="p">[</span><span class="s2">"database_hash"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="n">cattr</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">,</span> <span class="bp">cls</span><span class="p">)</span>
 
@@ -552,10 +558,10 @@
                 <span class="s2">"residue_params"</span><span class="p">:</span> <span class="n">resparam_dict</span><span class="p">,</span>
                 <span class="s2">"connection_params"</span><span class="p">:</span> <span class="n">cattr</span><span class="o">.</span><span class="n">unstructure</span><span class="p">(</span><span class="n">connection_params</span><span class="p">),</span>
             <span class="p">}</span>
-        <span class="nb">hash</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
+        <span class="n">database_hash</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="n">residue_params</span><span class="o">=</span><span class="n">cartres_dict</span><span class="p">,</span>
-            <span class="nb">hash</span><span class="o">=</span><span class="nb">hash</span><span class="p">,</span>
+            <span class="n">database_hash</span><span class="o">=</span><span class="n">database_hash</span><span class="p">,</span>
             <span class="n">connection_params</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">connection_params</span><span class="p">),</span>
         <span class="p">)</span>
 

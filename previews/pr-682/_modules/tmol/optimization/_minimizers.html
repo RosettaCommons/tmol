@@ -638,7 +638,7 @@
 <span class="sd">        A new pose stack containing the minimized coordinates.</span>
 
 <span class="sd">    Raises:</span>
-<span class="sd">        ValueError: ``pose_stack``, ``sfxn`` and ``mm`` are not all on one</span>
+<span class="sd">        ValueError: ``pose_stack``, ``sfxn`` and ``move_map`` are not all on one</span>
 <span class="sd">            device.</span>
 <span class="sd">    """</span>
     <span class="k">return</span> <span class="n">KinematicMinimizer</span><span class="p">(</span><span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="o">=</span><span class="n">kin_dtype</span><span class="p">)(</span>

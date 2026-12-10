@@ -543,8 +543,12 @@
         <span class="p">)</span>
 
         <span class="n">n_poses</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">ps</span><span class="p">)</span> <span class="k">for</span> <span class="n">ps</span> <span class="ow">in</span> <span class="n">pose_stacks</span><span class="p">)</span>
+        <span class="c1"># These offsets drive Python slices and NumPy metadata, so keep them</span>
+        <span class="c1"># on the host even when PyTorch's default device is an accelerator.</span>
         <span class="n">ps_offset</span> <span class="o">=</span> <span class="n">_exclusive_cumsum1d</span><span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="nb">len</span><span class="p">(</span><span class="n">ps</span><span class="p">)</span> <span class="k">for</span> <span class="n">ps</span> <span class="ow">in</span> <span class="n">pose_stacks</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
+                <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">ps</span><span class="p">)</span> <span class="k">for</span> <span class="n">ps</span> <span class="ow">in</span> <span class="n">pose_stacks</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span>
+            <span class="p">)</span>
         <span class="p">)</span>
 
         <span class="n">inter_residue_connections</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_inter_residue_connections_from_pose_stacks</span><span class="p">(</span>

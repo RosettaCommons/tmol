@@ -567,19 +567,19 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_atoms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
 
-    <span class="n">atom_names_set</span><span class="p">:</span> <span class="n">Set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">atom_names_set</span><span class="p">:</span> <span class="n">Set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@atom_names_set</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_atom_names_set</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">set</span><span class="p">([</span><span class="n">a</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">])</span>
 
-    <span class="n">atom_to_idx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">AtomIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">atom_to_idx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">AtomIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@atom_to_idx</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_atom_to_idx</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">((</span><span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">a</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">))</span>
 
-    <span class="n">aliases_map</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">aliases_map</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@aliases_map</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_atom_aliases_mapping</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -593,13 +593,13 @@
             <span class="n">aliases</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">)</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">((</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">,</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">atom_aliases</span><span class="p">)</span>
 
-    <span class="n">coord_dtype</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">coord_dtype</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@coord_dtype</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_coord_dtype</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">dtype</span><span class="p">([(</span><span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="nb">float</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">])</span>
 
-    <span class="n">bond_indices</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">bond_indices</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@bond_indices</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_bond_indices</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -614,7 +614,7 @@
         <span class="n">bond_array</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">writeable</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">return</span> <span class="n">bond_array</span>
 
-    <span class="n">bond_to_type</span><span class="p">:</span> <span class="n">Mapping</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">bond_to_type</span><span class="p">:</span> <span class="n">Mapping</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@bond_to_type</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_bond_to_type</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -629,7 +629,7 @@
                 <span class="n">bt_map</span><span class="p">[(</span><span class="n">bi</span><span class="p">,</span> <span class="n">ai</span><span class="p">)]</span> <span class="o">=</span> <span class="n">bt_int</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">(</span><span class="n">bt_map</span><span class="p">)</span>
 
-    <span class="n">bond_to_ringness</span><span class="p">:</span> <span class="n">Mapping</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">bond_to_ringness</span><span class="p">:</span> <span class="n">Mapping</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@bond_to_ringness</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_bond_to_ringness</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -649,20 +649,20 @@
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span>
 
     <span class="c1"># The index of the atom for a given inter-residue connection point</span>
-    <span class="n">connection_to_idx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">AtomIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">connection_to_idx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">AtomIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@connection_to_idx</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_connection_to_idx</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">((</span><span class="n">c</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span><span class="p">])</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">connections</span><span class="p">)</span>
 
-    <span class="n">connection_to_cidx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">ConnectionIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">connection_to_cidx</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">ConnectionIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@connection_to_cidx</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_connection_to_cidx</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="n">centries</span> <span class="o">=</span> <span class="p">[(</span><span class="kc">None</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)]</span> <span class="o">+</span> <span class="p">[(</span><span class="n">c</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">c</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">connections</span><span class="p">)]</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">(</span><span class="n">centries</span><span class="p">)</span>
 
-    <span class="n">ordered_connection_atoms</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">ordered_connection_atoms</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@ordered_connection_atoms</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_ordered_connections</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -670,7 +670,7 @@
             <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span><span class="p">]</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">connections</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
         <span class="p">)</span>
 
-    <span class="n">connection_bond_types</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">connection_bond_types</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@connection_bond_types</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_connection_bond_types</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -684,7 +684,7 @@
         <span class="n">arr</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">writeable</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">return</span> <span class="n">arr</span>
 
-    <span class="n">connection_bond_in_ring</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">connection_bond_in_ring</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@connection_bond_in_ring</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_connection_bond_in_ring</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -706,7 +706,7 @@
     <span class="c1"># conn-id is &gt;= 0 and represents the index of the connection on *this*</span>
     <span class="c1"># block that connects atom_ind1 to its partner when the partner is</span>
     <span class="c1"># on a different block and is -1 otherwise.</span>
-    <span class="n">all_bonds</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">all_bonds</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="c1"># NOTE: this also creates self.atom_all_bond_ranges</span>
     <span class="nd">@all_bonds</span><span class="o">.</span><span class="n">default</span>
@@ -717,7 +717,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">atom_all_bond_ranges</span> <span class="o">=</span> <span class="n">atom_all_bond_ranges</span>
         <span class="k">return</span> <span class="n">all_bonds</span>
 
-    <span class="n">down_connection_ind</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">down_connection_ind</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@down_connection_ind</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_down_connection_ind</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -725,7 +725,7 @@
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="p">[</span><span class="s2">"down"</span><span class="p">]</span>
         <span class="k">return</span> <span class="o">-</span><span class="mi">1</span>
 
-    <span class="n">up_connection_ind</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">up_connection_ind</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@up_connection_ind</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_up_connection_ind</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -736,7 +736,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_repr_pretty_</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">_cycle</span><span class="p">):</span>
         <span class="n">p</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="sa">f</span><span class="s2">"RefinedResidueType(name=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">,...)"</span><span class="p">)</span>
 
-    <span class="n">torsion_to_uaids</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">UnresolvedAtomID</span><span class="p">]]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">torsion_to_uaids</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">UnresolvedAtomID</span><span class="p">]]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@torsion_to_uaids</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_torsion_to_uaids</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -761,7 +761,7 @@
             <span class="n">torsion_to_uaids</span><span class="p">[</span><span class="n">tor</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">ats</span>
         <span class="k">return</span> <span class="nb">frozendict</span><span class="p">(</span><span class="n">torsion_to_uaids</span><span class="p">)</span>
 
-    <span class="n">ordered_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">ordered_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@ordered_torsions</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_ordered_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -777,7 +777,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ordered_torsions</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
-    <span class="n">is_torsion_mc</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">is_torsion_mc</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@is_torsion_mc</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_is_torsion_mc</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -809,7 +809,7 @@
 
     <span class="c1"># torsions are either "main chain" or they are "side chain"; if a residue is not</span>
     <span class="c1"># polymeric, then all of its named torsions are side chain.</span>
-    <span class="n">mc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">mc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@mc_torsions</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_mc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -819,7 +819,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_mc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mc_torsions</span><span class="p">)</span>
 
-    <span class="n">sc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">sc_torsions</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@sc_torsions</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_sc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -831,7 +831,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_sc_torsions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sc_torsions</span><span class="p">)</span>
 
-    <span class="n">which_mcsc_torsion</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">which_mcsc_torsion</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@which_mcsc_torsion</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_which_mcsc_torsion</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -842,7 +842,7 @@
             <span class="n">which_mcsc_torsion</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">sc_torsions</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span> <span class="o">=</span> <span class="n">i</span>
         <span class="k">return</span> <span class="n">which_mcsc_torsion</span>
 
-    <span class="n">path_distance</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">path_distance</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@path_distance</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_path_distance</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -859,7 +859,7 @@
         <span class="n">path_distance</span><span class="p">[</span><span class="n">path_distance</span> <span class="o">==</span> <span class="n">numpy</span><span class="o">.</span><span class="n">inf</span><span class="p">]</span> <span class="o">=</span> <span class="n">MAX_SIG_BOND_SEPARATION</span>
         <span class="k">return</span> <span class="n">path_distance</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 
-    <span class="n">atom_paths_from_conn</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">atom_paths_from_conn</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@atom_paths_from_conn</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_atom_paths_from_conn</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>  <span class="c1"># noqa: C901</span>
@@ -924,7 +924,7 @@
 
         <span class="k">return</span> <span class="n">atom_paths</span>
 
-    <span class="n">atom_downstream_of_conn</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">atom_downstream_of_conn</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@atom_downstream_of_conn</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_atom_downstream_of_conn</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -996,13 +996,13 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_icoors</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">icoors</span><span class="p">)</span>
 
-    <span class="n">icoors_index</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">IcoorIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">icoors_index</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">IcoorIndex</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@icoors_index</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_icoors_index</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="p">{</span><span class="n">icoor</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">icoor</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">icoors</span><span class="p">)}</span>
 
-    <span class="n">at_to_icoor_ind</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">at_to_icoor_ind</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@at_to_icoor_ind</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_at_to_icoor_ind</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1010,7 +1010,7 @@
             <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">icoors_index</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span>
         <span class="p">)</span>
 
-    <span class="n">icoors_ancestors</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">icoors_ancestors</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@icoors_ancestors</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_icoors_ancestors</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1030,7 +1030,7 @@
 
         <span class="k">return</span> <span class="n">icoors_ancestors</span>
 
-    <span class="n">icoors_geom</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">icoors_geom</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@icoors_geom</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_icoors_geom</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1044,13 +1044,13 @@
                 <span class="p">)</span>
         <span class="k">return</span> <span class="n">icoors_geom</span>
 
-    <span class="n">ideal_coords</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">ideal_coords</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@ideal_coords</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">compute_ideal_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_build_coords_from_icoors</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">icoors_ancestors</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">icoors_geom</span><span class="p">)</span>
 
-    <span class="n">default_jump_connection_atom_index</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">()</span>
+    <span class="n">default_jump_connection_atom_index</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="nd">@default_jump_connection_atom_index</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_default_jump_connection_atom_index</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
