@@ -1558,20 +1558,17 @@ Until one is agreed, match the code around your change and don't add a third
 variant.
 
 - `sfxn` vs `score_function` for `ScoreFunction` parameters.
-- `pose_ind` vs `pose_index` (and `block_ind` vs `block`) for indices.
 - Names for PDB-space labels: `chain` vs `chain_label` for chain letters,
   `residue_id` for residue labels with insertion codes, `atom_name` for atom
   names.
 - `res_*` vs `residue_*`, and `tor` vs `torsion`.
-- Whether non-boolean options after the main arguments are keyword-only
-  (boolean options are covered by API002).
+- Block vs residue cleanup and consistency: when a name says `block` and when
+  it says `residue`. Pose-level names use `block` (`block_type`,
+  `max_n_blocks`, `block_selection`), while chemistry and I/O names use
+  `residue` (`RefinedResidueType`, `residue_type`, `mutate_residue`), and
+  some name the same thing both ways.
 - Whether `get_` prefixes accessors (`get_sequence` vs `residue_label`).
 - How long a deprecated name keeps working: one release or two (the
   deprecation itself is covered by provisional rule API010).
 - Whether the sampler and energy-term extension classes are public API; their
   methods use internal abbreviations (`gbt`, `kto`, `bt_inds`).
-- Whether to run Ruff alongside `scripts/check_api_style.py`. Its `FBT`, `ANN`
-  and `A` rule sets implement API001, API002 and API007, and `B`, `D` and `UP`
-  would add checks for mutable defaults, docstrings and `X | None` syntax.
-  TMol's own checker would still be needed for the TMol-specific rules, the
-  public export resolution and the version check.
