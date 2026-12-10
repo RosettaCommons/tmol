@@ -222,15 +222,13 @@ PyTorch uses: `dtype`, then `device`, then `requires_grad`
 (`torch.zeros(*size, dtype=None, device=None, requires_grad=False)`).
 They are keyword-only (API004), so Python never forces another order.
 Methods named `to` are exempt and follow `torch.Tensor.to(device, dtype)`.
+A precision option such as `KinForestSfxnNetwork`'s `kin_dtype` is not a
+tensor option: it sets the precision of a computation, not the dtype of a
+created tensor, so it is ordered as an option (4c).
 
 > [!NOTE]
 > **TODO:**
 >
-> - Decide where a precision option such as `KinForestSfxnNetwork`'s
->   `kin_dtype` belongs. It sets the precision of a computation rather than
->   the dtype of a created tensor, so it is currently ordered as an option
->   (4c). If it counts as a tensor option, it moves last, after `cuda_graph`,
->   and becomes keyword-only.
 > - Confirm `fold_forest` → `move_map`. The fold forest defines the kinematic
 >   tree and the move map selects which of its degrees of freedom move, so
 >   the move map follows it, as `run_kin_min` and `KinForestSfxnNetwork`
