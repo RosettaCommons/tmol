@@ -81,17 +81,11 @@ def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
     # A CUDA default must not move CPU-only parameter/index calculations to CUDA.
     # Use an uncached score function so this actually exercises construction.
     from tmol.database import ParameterDatabase
-    from tmol.score import ScoreFunction
-    from tmol.score._score_types import ScoreType
 
     with torch.device(torch_device):
-        score_function = ScoreFunction(ParameterDatabase.get_default())
-        for score_type in (
-            ScoreType.fa_ljatr,
-            ScoreType.fa_ljrep,
-            ScoreType.dunbrack_rot,
-        ):
-            score_function.set_weight(score_type, 1.0)
+        score_function = beta2016_score_function(
+            param_db=ParameterDatabase.get_default()
+        )
         pose_stack = pose_stack_from_file(
             ubq_pdb, residue_end=4, optimize_hydrogens=False
         )

@@ -362,7 +362,7 @@ works on CUDA without being told.
 
 The cost is that every positional call changes: 46 public parameters are
 positional today, including `pose_stack_from_file(path, device)` in the
-quickstart. TMol has no public users yet, so it changes them now.
+quickstart. Downstream callers must migrate these calls when adopting the compliance changes.
 
 </details>
 
