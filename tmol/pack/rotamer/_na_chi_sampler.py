@@ -72,10 +72,15 @@ class NaChiRotamerSampler(ChiSampler):
     element_for_atom_type: dict
     chi_sample_level: int = 0
     sample_syn: bool = True
-    device: torch.device = torch.device("cpu")
 
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
     chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        # device=None follows the parameter tables, not the CPU.
+        if self.device is None:
+            object.__setattr__(self, "device", self.params.backbone_means.device)
 
     @classmethod
     def from_database(

@@ -496,14 +496,6 @@ API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.co
 API003 tmol/ops/_score_utils.py::block_energies primary input 'pose_stack' after 'score_function'
 API003 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork primary input 'pose_stack' after 'score_function'
 API003 tmol/relax/_fast_relax.py::KinematicRelaxMinimizer operator 'fold_forest' after 'move_map'
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' doesn't default to None
-API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' is positional
-API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' doesn't default to None
-API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' is positional
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' doesn't default to None
-API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' is positional
-API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' doesn't default to None
-API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' is positional
 API005 tmol/ops/_score_utils.py::calculate_block_pair_ddg parameter 'database' (ParameterDatabase)
 API005 tmol/pack/_packer_task.py::PackerTask parameter 'systems' (PoseStack)
 API005 tmol/pack/rotamer/_build_rotamers.py::build_rotamers parameter 'poses' (PoseStack)

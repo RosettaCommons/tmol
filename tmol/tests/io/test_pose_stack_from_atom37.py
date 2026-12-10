@@ -21,6 +21,17 @@ def _load(path) -> struc.AtomArray:
     return structure
 
 
+def test_slot_map_under_other_default_device(torch_device):
+    structure = _load(data_path("pdb", "1ubq.pdb"))
+    context = build_context_from_atom_array(structure, device=torch_device)
+    ordering = context.canonical_ordering
+    layout = _full_atom_layout(ordering)
+    expected = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
+    with torch.device("meta"):
+        actual = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
+    torch.testing.assert_close(actual, expected)
+
+
 def _full_atom_layout(canonical_ordering):
     """Give every residue type a slot per canonical atom, in order.
 

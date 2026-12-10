@@ -4,11 +4,15 @@
 any, and otherwise PyTorch's default device.
 """
 
+import inspect
+
+import attr
 import numpy
 import pytest
 import torch
 
 from tmol import (
+    ConstraintSet,
     MoveMap,
     PackedBlockTypes,
     PoseStackBuilder,
@@ -16,7 +20,11 @@ from tmol import (
     pose_stack_from_file,
 )
 from tmol.chemical import ResidueTypeSet
-from tmol.pack import SidechainSampler, create_dunbrack_sampler_from_database
+from tmol.pack import (
+    NaChiRotamerSampler,
+    SidechainSampler,
+    create_dunbrack_sampler_from_database,
+)
 from tmol.pack.rotamer._single_residue_kinforest import (
     _annotate_block_type_with_residue_kinforest_data,
     _rotamer_kinforest_from_data,
@@ -87,6 +95,33 @@ def test_tensor_input_device_wins_over_default_device():
 # The two helpers below build CPU tensors only to turn them into numpy arrays.
 # Under a non-CPU default device they used to put those tensors on that device,
 # and .numpy() failed. "meta" stands in for a GPU default on CPU-only machines.
+
+
+def test_generated_constructors_take_device_by_keyword_and_infer_it(
+    ubq_pdb, default_database, torch_device
+):
+    pose_stack = pose_stack_from_file(
+        ubq_pdb, residue_end=4, no_optH=True, device=torch_device
+    )
+    objects = (
+        pose_stack,
+        pose_stack.packed_block_types,
+        ConstraintSet.create_empty(1, device=torch_device),
+        NaChiRotamerSampler.from_database(default_database, device=torch_device),
+    )
+    for original in objects:
+        device = inspect.signature(type(original)).parameters["device"]
+        assert device.kind is inspect.Parameter.KEYWORD_ONLY
+        assert device.default is None
+        values = {
+            field.name: getattr(original, field.name)
+            for field in attr.fields(type(original))
+            if field.init and field.name != "device"
+        }
+        # device=None follows the tensors, not the default device.
+        with torch.device("meta"):
+            rebuilt = type(original)(**values)
+        assert rebuilt.device == original.device == torch_device
 
 
 def test_single_residue_kinforest_under_other_default_device(default_database):
