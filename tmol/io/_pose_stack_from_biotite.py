@@ -74,6 +74,9 @@ class _PreparedAtom37PoseTopology:
     pose_atom_is_missing: torch.Tensor
     block_has_missing_atoms: torch.Tensor
     real_atoms: torch.Tensor
+    mapped_is_nonleaf: torch.Tensor
+    mapped_has_sibling: torch.Tensor
+    mapped_sibling: torch.Tensor
 
     @classmethod
     def from_pose(
@@ -98,6 +101,22 @@ class _PreparedAtom37PoseTopology:
         pose_atom_is_missing = torch.zeros(
             pose_stack.coords.shape[:2], dtype=torch.bool, device=pose_stack.device
         )
+        # These routes depend only on the prepared topology. Cache them once;
+        # replay must still read atom presence from the current coordinates.
+        pose_ind, pose_atom = pose_atom_mapping.unbind(dim=1)
+        block_ind = canonical_atom_mapping[:, 1]
+        offsets = pose_stack.block_coord_offset64[pose_ind, block_ind]
+        block_atom = pose_atom - offsets
+        block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
+        pbt = pose_stack.packed_block_types
+        sibling = pbt.terminal_chi_sibling[block_type, block_atom]
+        pose_to_mapping = torch.full(
+            pose_stack.coords.shape[:2], -1, dtype=torch.int64, device=pose_stack.device
+        )
+        pose_to_mapping[pose_ind, pose_atom] = torch.arange(
+            len(canonical_atom_mapping), device=pose_stack.device
+        )
+        sibling_mapping = pose_to_mapping[pose_ind, (offsets + sibling).clamp_min(0)]
         pose_template = _clone_pose_topology(pose_stack)
         return cls(
             pose_stack=pose_template,
@@ -107,6 +126,9 @@ class _PreparedAtom37PoseTopology:
             pose_atom_is_missing=pose_atom_is_missing,
             block_has_missing_atoms=block_has_missing_atoms,
             real_atoms=pose_stack.real_atoms,
+            mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
+            mapped_has_sibling=(sibling >= 0) & (sibling_mapping >= 0),
+            mapped_sibling=sibling_mapping.clamp_min(0),
         )
 
     def pose_from_canonical(self, canonical_coords: torch.Tensor) -> PoseStack:
@@ -166,39 +188,15 @@ class _PreparedAtom37PoseTopology:
     def has_missing_nonleaf(self, canonical_coords: torch.Tensor) -> bool:
         """Return whether replay would require sidechain packing."""
         mapping = self.canonical_atom_mapping
-        pose_mapping = self.pose_atom_mapping
         source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
         missing = ~torch.isfinite(source_coords).all(dim=-1)
         if not bool(torch.any(missing)):
             return False
 
-        pose_ind = pose_mapping[:, 0]
-        pose_atom = pose_mapping[:, 1]
-        block_ind = mapping[:, 1]
-        block_atom = (
-            pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
-        )
-        block_type = self.pose_stack.block_type_ind64[pose_ind, block_ind]
-        pbt = self.pose_stack.packed_block_types
-        is_leaf = pbt.is_leaf_atom[block_type, block_atom]
-
         # An atom that ends a chi (OE1) is rebuilt from its sibling (NE2), so it
         # does not need packing as long as the sibling was supplied.
-        sibling = pbt.terminal_chi_sibling[block_type, block_atom]
-        has_sibling = sibling >= 0
-        present = torch.zeros(
-            self.pose_stack.coords.shape[:2],
-            dtype=torch.bool,
-            device=self.pose_stack.coords.device,
-        )
-        present[pose_ind, pose_atom] = ~missing
-        sibling_pose_atom = (
-            self.pose_stack.block_coord_offset64[pose_ind, block_ind] + sibling
-        )
-        sibling_present = (
-            has_sibling & present[pose_ind, sibling_pose_atom.clamp_min(0)]
-        )
-        return bool(torch.any(missing & ~is_leaf & ~sibling_present))
+        sibling_present = self.mapped_has_sibling & ~missing[self.mapped_sibling]
+        return bool(torch.any(missing & self.mapped_is_nonleaf & ~sibling_present))
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)

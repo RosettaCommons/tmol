@@ -877,3 +877,27 @@ def test_missing_gln_oe1_is_built_from_ne2_when_replayed(torch_device):
         assert 1.15 < float((xyz["CD"] - xyz["OE1"]).norm()) < 1.35
         assert float((xyz["OE1"] - xyz["NE2"]).norm()) < 2.5
     torch.testing.assert_close(replayed.coords, direct.coords)
+
+
+def test_cached_terminal_chi_routes_use_current_atom_presence(torch_device):
+    structure, atom37 = _gly_gln_gly_with_missing_oe1(torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
+    builder = prepare_atom37_pose_builder(structure, context)
+    expected = builder(atom37, optimize_hydrogens=False)
+
+    # A cached sibling route cannot substitute for an observed sibling. Both
+    # atoms missing must take the non-leaf path, which requires packing.
+    both_missing = atom37.clone()
+    both_missing[0, 1, 8] = torch.nan
+    with pytest.raises(ValueError, match="missing"):
+        builder(both_missing, optimize_hydrogens=False)
+
+    # Restoring the sibling must make the same cached topology usable again.
+    restored = atom37.clone().requires_grad_(True)
+    actual = builder(restored, optimize_hydrogens=False)
+    torch.testing.assert_close(actual.coords, expected.coords)
+    bt = actual.packed_block_types.active_block_types[int(actual.block_type_ind[0, 1])]
+    oxygen = int(actual.block_coord_offset[0, 1]) + bt.atom_to_idx["OE1"]
+    actual.coords[0, oxygen].sum().backward()
+    assert torch.isfinite(restored.grad).all()
+    assert torch.count_nonzero(restored.grad[0, 1, 8]) > 0
