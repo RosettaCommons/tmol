@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score import beta2016_score_function
@@ -79,71 +79,11 @@ def _ligand_pose_to(
 ) -> PoseStack:
     """Move a compact movable PoseStack and rebuild its device-local PBT."""
 
-    # Resolve to a concrete device (e.g. cuda -> cuda:0) so the PoseStack's
-    # declared device matches the device its tensors actually land on; an
-    # indexless "cuda" would otherwise mismatch the tensors' "cuda:0".
-    device = torch.empty(0, device=device).device
-
-    source_pbt = pose_stack.packed_block_types
-    # The whole palette, not the types this pose happens to hold: detection
-    # writes a bound ligand's own block type into a rendered stack, and a
-    # compacted palette would not contain it.
-    source_type_indices = list(range(len(source_pbt.active_block_types)))
-    block_types = list(source_pbt.active_block_types)
-    pbt = (
-        source_pbt
-        if source_pbt.device == device
-        else PackedBlockTypes.from_restype_list(
-            source_pbt.chem_db,
-            source_pbt.restype_set,
-            block_types,
-            device=device,
-        )
-    )
-
-    def moved(value: torch.Tensor) -> torch.Tensor:
-        return value.to(device=device).contiguous()
-
-    def moved_connections(value: torch.Tensor) -> torch.Tensor:
-        if value.shape[2] > pbt.max_n_conn:
-            # Compacting the PBT may remove padding, but never topology.
-            if bool((value[:, :, pbt.max_n_conn :, :] != -1).any()):
-                raise ValueError(
-                    "_ligand_pose_to cannot truncate inter_residue_connections "
-                    f"to max_n_conn={pbt.max_n_conn}: dropped slots must all be -1"
-                )
-            value = value[:, :, : pbt.max_n_conn, :]
-        return moved(value)
-
-    type_mapping = {
-        source_type_index: target_type_index
-        for target_type_index, source_type_index in enumerate(source_type_indices)
-    }
-    source_block_type_ind64 = pose_stack.block_type_ind64.to(device=device)
-    block_type_ind64 = torch.full_like(source_block_type_ind64, -1)
-    for source_type_index, target_type_index in type_mapping.items():
-        block_type_ind64[source_block_type_ind64 == source_type_index] = (
-            target_type_index
-        )
-    return PoseStack(
-        packed_block_types=pbt,
-        coords=pose_stack.coords.to(device=device, dtype=dtype).contiguous(),
-        block_coord_offset=moved(pose_stack.block_coord_offset),
-        block_coord_offset64=moved(pose_stack.block_coord_offset64),
-        inter_residue_connections=moved_connections(
-            pose_stack.inter_residue_connections
-        ),
-        inter_residue_connections64=moved_connections(
-            pose_stack.inter_residue_connections64
-        ),
-        inter_block_bondsep=pose_stack.inter_block_bondsep.to(device),
-        block_type_ind=block_type_ind64.to(torch.int32),
-        block_type_ind64=block_type_ind64,
-        chain_id=moved(pose_stack.chain_id),
-        chain_id64=moved(pose_stack.chain_id64),
-        pdb_info=pose_stack.pdb_info,
-        constraint_set=None,
-        device=device,
+    # Keep the complete type palette and the compact pose's constraint-free
+    # scoring semantics. PoseStack.to() handles topology and device resolution.
+    moved = pose_stack.to(device)
+    return attr.evolve(
+        moved, coords=moved.coords.to(dtype=dtype).contiguous(), constraint_set=None
     )
 
 
@@ -411,15 +351,17 @@ class _WholeMovableScorer:
             order.index(ScoreType.fa_ljrep) if ScoreType.fa_ljrep in order else None
         )
 
-        self._constant = torch.zeros((), dtype=dtype, device=device)
         coords = reference.coords.expand(n_poses, -1, -1).contiguous()
         with torch.no_grad():
-            # The frozen context's own energy: context block types never vary,
-            # so this stays on the reference topology and is never rewritten.
-            expected = _movable_block_pair_energy(
+            # Keep one unweighted constant per term so the repulsive ramp also
+            # reweights the frozen context removed from the whole-pose score.
+            expected = _movable_block_pair_scores(
                 data, reference.coords, register=False
-            )[0]
-            self._constant = (self(coords)[0] - expected).detach()
+            )[:, 0]
+            self._constant = (
+                self._whole(coords, sum_terms=False, apply_weights=False)[:, 0]
+                - expected
+            ).detach()
         # Both sides of the constant are now measured on the reference ligand;
         # give these stacks the population's own topology.
         data.set_pose_topology(*(data._pose_topology or (None, None)))
@@ -436,7 +378,7 @@ class _WholeMovableScorer:
 
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
         self._set_weights()
-        return self._whole(coords) - self._constant
+        return self._whole(coords) - (self._whole.weights[:, 0] * self._constant).sum()
 
 
 def _whole_movable_scorer_for(data: LiveLigandIntraData, n_poses: int):
@@ -488,12 +430,17 @@ def _movable_block_pair_energy(
     the full ``[term, pose, block, block]`` product is never materialized.
     """
 
+    pair_sum = _movable_block_pair_scores(data, ligand_coords, register)
+    weights = _pair_weights(data, ligand_coords.device, ligand_coords.dtype)
+    return (weights[:, None] * pair_sum).sum(dim=0)
+
+
+def _movable_block_pair_scores(data, ligand_coords, register=True):
+    """Unweighted per-term energies, excluding pairs of frozen context blocks."""
     scorer = _scorer_for(data, ligand_coords.shape[0], register)
     unweighted = scorer(
         ligand_coords.contiguous(), sum_terms=False, apply_weights=False
     )
-    weights = _pair_weights(data, ligand_coords.device, ligand_coords.dtype)
-
     pair_sum = unweighted.sum(dim=(2, 3))
     # Context blocks are frozen, so the scorer skips them and every pair of
     # two of them is both constant and incomplete here.
@@ -502,7 +449,7 @@ def _movable_block_pair_energy(
         pair_sum = pair_sum - unweighted[:, :, context][:, :, :, context].sum(
             dim=(2, 3)
         )
-    return (weights[:, None] * pair_sum).sum(dim=0)
+    return pair_sum
 
 
 def score_ligand_intra(

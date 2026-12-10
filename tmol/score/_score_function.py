@@ -1274,45 +1274,18 @@ class _WholePoseScore(torch.autograd.Function):
         return gradient, upstream, None, None
 
 
-# Terms dispatched over the (pose, block) grid cannot have that grid compacted,
-# so they take the movable mask as an argument and skip work whose blocks are
-# all frozen. Only cartbonded reads it so far; the rest still take the empty
-# view, which every kernel treats as "everything moves".
-_MOVABLE_BLOCK_TERMS = frozenset(
-    {"CartBonded", "BackboneTorsion", "Dunbrack", "GenBonded", "MetalCoordination"}
-)
-# Terms whose guard is trusted. The rest still take the argument -- the op
-# arity is fixed -- but receive the empty view, so they skip nothing.
-_MOVABLE_GUARD_ACTIVE = frozenset(
-    {"CartBonded", "BackboneTorsion", "Dunbrack", "GenBonded", "MetalCoordination"}
-)
-
-
 def _declare_movable_blocks(term_modules, pose_stack, mask) -> None:
-    """Hand the movable mask to each per-block term that accepts one.
-
-    Idempotent: the argument occupies one fixed slot, so a later call replaces
-    it rather than growing the term's argument list.
-    """
-
-    empty = torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device)
-    value = empty if mask is None else mask.to(torch.int32)
+    """Replace the mask slot declared by each term's takes_movable_blocks()."""
+    value = (
+        torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device)
+        if mask is None
+        else mask.to(torch.int32)
+    )
     for module in term_modules:
-        if str(getattr(module, "classname", "")) not in _MOVABLE_BLOCK_TERMS:
-            continue
-        # A term with nothing to score renders as a zero module, which has no
-        # argument list and no kernel to guard.
-        if not hasattr(module, "term_parameters"):
-            continue
-        active = str(getattr(module, "classname", "")) in _MOVABLE_GUARD_ACTIVE
-        parameter = torch.nn.Parameter(value if active else empty, requires_grad=False)
         slot = getattr(module, "_movable_blocks_slot", None)
         if slot is None:
-            module._movable_blocks_slot = len(module.term_parameters)
-            module.term_parameters.append(parameter)
-        else:
-            module.term_parameters[slot] = parameter
-        # Rebuilding must preserve the module's own block-pair output flag.
+            continue
+        module.term_parameters[slot] = torch.nn.Parameter(value, requires_grad=False)
         module._build_static_tails(bool(module._static_tail_f32[-1]))
 
 
@@ -1331,11 +1304,11 @@ def _whole_pose_module(weights, term_modules, pose_stack, mask):
     unmasked = WholePoseScoringModule(weights, term_modules)
     with torch.no_grad():
         coords = pose_stack.coords.detach()
-        reference = unmasked(coords)
+        reference = unmasked(coords, sum_terms=False, apply_weights=False)
     _declare_movable_blocks(term_modules, pose_stack, mask)
     masked = WholePoseScoringModule(weights, term_modules, movable_blocks=mask)
     with torch.no_grad():
-        offset = reference - masked(coords)
+        offset = reference - masked(coords, sum_terms=False, apply_weights=False)
     return FrozenContextScoringModule(masked, offset)
 
 
@@ -1399,11 +1372,9 @@ def _normalized_movable_blocks(
 class FrozenContextScoringModule:
     """A masked whole-pose scorer that restores the frozen-pair constant.
 
-    Pairs of two frozen blocks are skipped by the neighbor builder, so the
-    masked scorer omits an energy that cannot change while those blocks are
-    fixed. Adding it back keeps every reported energy equal to a whole-pose
-    score. Valid only while the frozen blocks hold the coordinates the offset
-    was measured at.
+    Offsets are unweighted per-term energies, so weight changes and decomposed
+    scoring preserve whole-pose scores. Re-render if frozen coordinates change;
+    minimizer reuse checks this before retaining the scorer.
     """
 
     def __init__(self, masked, offset: torch.Tensor):
@@ -1413,13 +1384,17 @@ class FrozenContextScoringModule:
     def __getattr__(self, name):
         return getattr(self._masked, name)
 
-    def __call__(self, coords: torch.Tensor, *args, **kwargs) -> torch.Tensor:
-        scores = self._masked(coords, *args, **kwargs)
-        if scores.shape == self.offset.shape:
-            return scores + self.offset
-        # Per-term lanes: the omitted energy belongs to the pair terms, which
-        # the unsummed layout cannot attribute, so it is not restored here.
-        return scores
+    def __call__(
+        self, coords: torch.Tensor, sum_terms: bool = True, apply_weights: bool = True
+    ) -> torch.Tensor:
+        scores = self._masked(coords, sum_terms=sum_terms, apply_weights=apply_weights)
+        offset = self.offset * self.weights if apply_weights else self.offset
+        return scores + (offset.sum(dim=0) if sum_terms else offset)
+
+    def _graph_capturable_module(self):
+        module = self._masked._graph_capturable_module()
+        module.frozen_offset = self.offset
+        return module
 
 
 class WholePoseScoringModule:
@@ -2037,6 +2012,7 @@ class WholePoseScoringModule:
             self.weights,
             self._execution_modules,
             force_weighted_fusion_for_cuda_graph=True,
+            movable_blocks=self.movable_blocks,
         )
 
 
@@ -2044,9 +2020,16 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
     """Graph-capturable default reduction for a whole-pose scorer."""
 
     def __init__(
-        self, weights, term_modules, *, force_weighted_fusion_for_cuda_graph=False
+        self,
+        weights,
+        term_modules,
+        *,
+        force_weighted_fusion_for_cuda_graph=False,
+        movable_blocks=None,
     ):
         super().__init__()
+        self.movable_blocks = movable_blocks
+        self.frozen_offset = None
         self.weights = weights
         self.term_modules = torch.nn.ModuleList(term_modules)
         self._force_weighted_fusion_for_cuda_graph = (
@@ -2083,10 +2066,12 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
 
     def forward(self, coords):
         shared_block_neighbors = None
-        if len(self._shared_neighbor_terms) >= 2:
+        if self._shared_neighbor_terms and (
+            len(self._shared_neighbor_terms) >= 2 or self.movable_blocks is not None
+        ):
             builder = self._shared_neighbor_terms[0]
             shared_block_neighbors = builder.build_compact_block_neighbors(
-                coords, self._shared_neighbor_cutoff
+                coords, self._shared_neighbor_cutoff, movable_blocks=self.movable_blocks
             )
         use_weighted_fusion = (
             self._fused_weight_range is not None
@@ -2115,8 +2100,13 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
             ],
             dim=0,
         )
+        offset = (
+            0
+            if self.frozen_offset is None
+            else torch.sum(self.weights * self.frozen_offset, dim=0)
+        )
         if not use_weighted_fusion:
-            return torch.sum(self.weights * score_lanes, dim=0)
+            return torch.sum(self.weights * score_lanes, dim=0) + offset
 
         from tmol.score.ljlk.potentials._compiled import _weighted_fused_score_sum
 
@@ -2127,7 +2117,7 @@ class _DefaultWholePoseScoringModule(torch.nn.Module):
         (scores,) = _weighted_fused_score_sum(
             score_lanes, score_weights, weight_begin, weight_end - weight_begin
         )
-        return scores
+        return scores + offset
 
 
 class _InferenceCUDAGraph:

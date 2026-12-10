@@ -16,7 +16,12 @@ from tmol.dock.ga import (
     search_layout,
 )
 from tmol.dock.scoring_backend import ScoringBackend
-from tmol.dock.ligand_dofs import per_pose_fold_forest_and_move_map
+from tmol.dock.ligand_dofs import (
+    per_pose_fold_forest_and_move_map,
+    build_ligand_docking_dofs,
+    _sidechain_coordinate_indices,
+)
+from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import (
     CartesianMinimizer,
     KinematicMinimizer,
@@ -55,7 +60,9 @@ class RefineProtocol:
     ``sidechains`` chooses what moves: ``"backend"`` takes the set the backend
     declared, ``()`` holds the receptor rigid, and an explicit sequence of
     block indices overrides both -- the relax stage need not use the same
-    freedom the search did.
+    freedom the search did. ``space`` selects Cartesian or torsion minimization;
+    torsion refinement does not support repacking. Hydrogen optimization and
+    neighboring-backbone motion are not implemented and are rejected explicitly.
     """
 
     steps: tuple[dict[str, float], ...]
@@ -73,6 +80,20 @@ class RefineProtocol:
     #: coordinates before refining it, so a ligand that reached an open site
     #: coordinates it.
     redetect_metal: bool = True
+
+    def __post_init__(self):
+        if self.space not in ("cartesian", "torsion"):
+            raise ValueError("refinement space must be 'cartesian' or 'torsion'")
+        if self.opt_h or self.backbone_neighbors != 0:
+            raise ValueError(
+                "refinement does not yet support opt_h or backbone_neighbors"
+            )
+        if self.space == "torsion" and self.repack:
+            raise ValueError("torsion refinement does not yet support repacking")
+        if isinstance(self.sidechains, str) and self.sidechains != "backend":
+            raise ValueError(
+                "sidechains must be 'backend' or a sequence of block indices"
+            )
 
     def ramp(self) -> tuple[tuple[float, float, int], ...]:
         """(fa_rep multiplier, tolerance, iterations) per step."""
@@ -99,12 +120,11 @@ RIGID_REFINE = RefineProtocol(
     sidechains=(),
 )
 
-# Rosetta dockflex "bbsc1": one cartesian ramp_repack_min at full fa_rep.
+# Cartesian sidechain refinement: one ramp_repack_min at full fa_rep.
 FLEX_REFINE = RefineProtocol(
     steps=({"fa_rep_pack_frac": 1.0, "fa_rep_min_frac": 1.0, "min_rtol": 1e-5},),
     cycles=1,
     max_iter=200,
-    backbone_neighbors=1,
     repack=True,
 )
 
@@ -197,19 +217,17 @@ def _soft_hard_refine(
     return attr.evolve(promoted, coords=best_coords), best_energy
 
 
-def _ligand_cartmin(
-    pose_stack, exact_sfxn, ligand_coord_mask, *, max_iter=50, rtol=1e-4, minimizer=None
+def _masked_cartmin(
+    pose_stack, exact_sfxn, coord_mask, *, max_iter=50, rtol=1e-4, minimizer=None
 ):
-    """Ligand-only Cartesian minimization at exact hard weights."""
+    """Cartesian minimization of the selected atoms at exact hard weights."""
     kwargs = {"max_iter": max_iter, "rtol": rtol}
     if minimizer is not None:
-        return minimizer(
-            pose_stack, exact_sfxn, ligand_coord_mask, optimizer_kwargs=kwargs
-        )
+        return minimizer(pose_stack, exact_sfxn, coord_mask, optimizer_kwargs=kwargs)
     return run_cart_min(
         pose_stack,
         exact_sfxn,
-        coord_mask=ligand_coord_mask,
+        coord_mask=coord_mask,
         optimizer_kwargs=kwargs,
     )
 
@@ -312,6 +330,22 @@ def _sidechain_block_atoms(
     return tuple((block, atoms) for _, block, atoms in layout.sidechain_atoms)
 
 
+def _refinement_sidechain_atoms(reference, ligand_block, blocks):
+    """Block-local moving atoms for an explicit refinement sidechain selection."""
+    if not blocks:
+        return ()
+    dofs = build_ligand_docking_dofs(reference, ligand_block, sidechain_blocks=blocks)
+    forest = PoseStackKinematicsModule(reference, dofs.fold_forest).kmd.forest
+    _, indices = _sidechain_coordinate_indices(reference, dofs, forest)
+    moving = indices[0]
+    result = []
+    for block in blocks:
+        start = int(reference.block_coord_offset64[0, block])
+        end = start + reference.block_type(0, block).n_atoms
+        result.append((block, moving[(moving >= start) & (moving < end)] - start))
+    return tuple(result)
+
+
 def _mapped_atom_indices(
     pose_stack: PoseStack,
     block_local_atoms: tuple[tuple[int, torch.Tensor], ...],
@@ -391,13 +425,16 @@ def count_non_proton_ligand_chis(pose_stack: PoseStack, ligand_block: int) -> in
     return nchi
 
 
-def _refine_flexible(promoted, exact_sfxn, param_db, coord_mask, protocol, pack_blocks):
-    """Rosetta dockflex: cartesian ramp_repack_min over ligand and sidechains.
+def _refine_cartesian(
+    promoted, exact_sfxn, param_db, coord_mask, protocol, pack_blocks
+):
+    """Cartesian ramp_repack_min over the selected ligand and receptor atoms.
 
     Runs tmol's own FastRelax so the repack at each ramp step, and the
     accept-to-best across cycles, are the shared implementation rather than a
     second one. ``pack_blocks`` selects the sidechains the packer may rebuild;
-    empty leaves the receptor fixed and the stage is minimization only.
+    an empty selection disables receptor packing. The coordinate mask controls
+    which atoms may move during minimization.
     """
     minimizer = CartesianRelaxMinimizer(
         CartesianMoveMap(coord_mask), max_iter=protocol.max_iter
@@ -450,26 +487,27 @@ def _repack_only_blocks(pose_stack, blocks):
     return operation
 
 
-def _refine_rigid(
+def _refine_torsion(
     promoted,
-    reference,
     exact_sfxn,
     param_db,
     ligand_block,
-    ligand_mask,
-    refine_schedule,
-    refine_cycles,
-    movable_blocks=None,
+    coord_mask,
+    protocol,
+    sidechain_blocks,
 ):
-    """Torsion-space soft-to-hard refinement bracketed by ligand Cartesian min."""
+    """Torsion-space soft-to-hard refinement bracketed by masked Cartesian min."""
+    reference_coords = promoted.coords
     # One minimizer per distinct score function, reused across refine cycles:
     # the rendered network and its topology tensors are setup, not numerics.
     cartesian = CartesianMinimizer()
     torsion_minimizers: dict[int, KinematicMinimizer] = {}
 
-    promoted = _ligand_cartmin(promoted, exact_sfxn, ligand_mask, minimizer=cartesian)
+    promoted = _masked_cartmin(promoted, exact_sfxn, coord_mask, minimizer=cartesian)
     # Redetection can leave the promoted poses holding different ligand forms.
-    fold_forest, move_map = per_pose_fold_forest_and_move_map(promoted, ligand_block)
+    fold_forest, move_map = per_pose_fold_forest_and_move_map(
+        promoted, ligand_block, sidechain_blocks
+    )
 
     def torsion_step(pose, step_sfxn, tol, max_iter):
         # Fixed-hydrogen harness: no whole-pose optH, ramp steps minimize only.
@@ -478,7 +516,7 @@ def _refine_rigid(
         minimizer = torsion_minimizers.get(id(step_sfxn))
         if minimizer is None:
             minimizer = KinematicMinimizer(
-                kin_dtype=pose.coords.dtype, movable_blocks=movable_blocks
+                kin_dtype=pose.coords.dtype, movable_blocks=coord_mask
             )
             torsion_minimizers[id(step_sfxn)] = minimizer
         return minimizer(
@@ -495,18 +533,18 @@ def _refine_rigid(
         param_db=param_db,
         device=promoted.device,
         exact_sfxn=exact_sfxn,
-        schedule=refine_schedule,
-        cycles=refine_cycles,
+        schedule=protocol.ramp(),
+        cycles=protocol.cycles,
     )
-    refined = _ligand_cartmin(promoted, exact_sfxn, ligand_mask, minimizer=cartesian)
+    refined = _masked_cartmin(promoted, exact_sfxn, coord_mask, minimizer=cartesian)
     # run_kin_min refolds the whole pose and float32 kinematics leave ~1e-3 A
-    # noise on the nominally fixed receptor; restore every non-ligand atom.
+    # noise on nominally fixed atoms; restore everything outside the mask.
     refined = attr.evolve(
         refined,
         coords=torch.where(
-            ligand_mask.unsqueeze(-1),
+            coord_mask.unsqueeze(-1),
             refined.coords,
-            reference.coords.expand(refined.n_poses, -1, -1),
+            reference_coords,
         ),
     )
     return refined, _score_pose_stack(refined, exact_sfxn)
@@ -614,8 +652,18 @@ def _finalize_promoted(
 ) -> DockingFinalization:
     """Refine complexes laid out as the reference, score dH and dG, and rank them."""
     ligand_block = backend.ligand_block
-    sidechain_blocks = tuple(backend.sidechain_blocks)
-    block_local_atoms = _sidechain_block_atoms(layout)
+    sidechain_blocks = (
+        tuple(backend.sidechain_blocks)
+        if refine.sidechains == "backend"
+        else tuple(refine.sidechains)
+    )
+    block_local_atoms = (
+        _sidechain_block_atoms(layout)
+        if sidechain_blocks == tuple(backend.sidechain_blocks)
+        else _refinement_sidechain_atoms(
+            reference_pose_stack, ligand_block, sidechain_blocks
+        )
+    )
     if refine.redetect_metal:
         try:
             promoted = redetect_metal_coordination(promoted)
@@ -626,29 +674,21 @@ def _finalize_promoted(
     exact_sfxn = beta2016_score_function(promoted.device, param_db=backend.param_db)
     pre_refine = _score_pose_stack(promoted, exact_sfxn)
     coord_mask = _ligand_atom_mask(promoted, ligand_block)
-    if sidechain_blocks:
+    if block_local_atoms:
         coord_mask.scatter_(1, _mapped_atom_indices(promoted, block_local_atoms), True)
-        # Reference-complex block indices: refinement runs on full complexes.
-        pack_blocks = (
-            sidechain_blocks
-            if refine.sidechains == "backend"
-            else tuple(refine.sidechains)
-        )
-        refined, complex_energy = _refine_flexible(
-            promoted, exact_sfxn, backend.param_db, coord_mask, refine, pack_blocks
+    if refine.space == "cartesian":
+        refined, complex_energy = _refine_cartesian(
+            promoted, exact_sfxn, backend.param_db, coord_mask, refine, sidechain_blocks
         )
     else:
-        # promoted, not the reference: redetection can change its atom layout
-        refined, complex_energy = _refine_rigid(
-            promoted,
+        refined, complex_energy = _refine_torsion(
             promoted,
             exact_sfxn,
             backend.param_db,
             ligand_block,
             coord_mask,
-            refine.ramp(),
-            refine.cycles,
-            movable_blocks=coord_mask,
+            refine,
+            sidechain_blocks,
         )
     free_ligand_energy, free_receptor_energy = _free_state_energies(
         refined,
@@ -656,7 +696,7 @@ def _finalize_promoted(
         exact_sfxn,
         backend.param_db,
         ligand_block,
-        sidechain_blocks and block_local_atoms,
+        block_local_atoms,
     )
     free_receptor_energies = free_receptor_energy.expand_as(complex_energy)
 

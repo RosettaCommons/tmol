@@ -26,7 +26,8 @@ result = run_docking(complex_pose, backend, schedule=GASchedule(), finalize=True
 ```
 
 `result.best_pose_stack` is the top-ranked complex and `result.best_energies` its
-score; `result.ranked_energies` scores every candidate, best first. Build the pose
+score; `result.ranked_energies` holds scores in candidate rank order (see
+[Refinement and ranking](#refinement-and-ranking) for finalized results). Build the pose
 on the device the search should run on; the genetic algorithm runs there.
 
 ## Scoring backends
@@ -110,12 +111,19 @@ function, and ranked by exact complex energy.
 
 The refinement protocol follows the backend's mode, `FLEX_REFINE` when it
 declares flexible sidechains and `RIGID_REFINE` otherwise. Pass a
-`RefineProtocol` to override it.
+`RefineProtocol` to override it. `sidechains=()` holds the receptor fixed;
+an explicit tuple selects the sidechains for both packing and minimization.
+`space` selects Cartesian or torsion minimization. Torsion refinement currently
+requires `repack=False`; `opt_h=True` and nonzero `backbone_neighbors` are not
+implemented and raise `ValueError`.
 
 `result.finalization` carries every refined candidate: `pose_stack` holds them
 all, ranked, alongside the interaction energy `dH`, the entropy estimate `TdS`,
-and the `dG` estimate they are ranked by. Those fields read as `None` when
-finalization did not run.
+and the `dG` estimate. The default ordering uses exact complex energy;
+`finalize_ga_docking(top_pose_metric="dG")` instead orders by dG. After
+`run_docking(..., finalize=True)`, `best_energies` and `ranked_energies` contain
+dG values in complex-energy order, so they need not increase with rank.
+`result.finalization` is `None` when finalization did not run.
 
 ## Reading the result
 

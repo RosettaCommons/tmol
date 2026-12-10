@@ -874,8 +874,9 @@ def variant_docking_dofs(
 ) -> LigandDockingDOFs:
     """DOFs of ``pose``'s ligand block type for ``n_poses`` poses.
 
-    Resolved once per block type on the single ``pose`` and tiled; the result
-    depends on neither its coordinates nor the batch size beyond the tiling.
+    Resolved once per block type on the reference conformation and tiled.
+    The cached torsion offsets belong to that reference frame; callers must
+    preserve it when rebinding a population to new ligand variants.
     """
     index = int(pose.block_type_ind64[0, ligand_block])
     key = (index, tuple(sidechain_blocks), ligand_block)
@@ -893,9 +894,9 @@ def _candidate_variants(
     """Union DOFs resolved against the line search's own, wider stack.
 
     Torsion offsets, the fold forest and the move map are all per pose, so the
-    pool's table cannot be reused at a different batch size. A variant's DOFs depend only on the batch size and the flexible sidechains,
-    not on any coordinate nor on which pose holds it, so each is resolved once
-    on a single pose, tiled, and cached; only the merge is redone.
+    pool's table cannot be reused at a different batch size. Reuse each
+    variant's cached reference-frame DOFs, tile them to the line-search batch,
+    and merge their columns without changing the gene convention.
     """
     if backend.ligand_variant_dofs is None:
         return None

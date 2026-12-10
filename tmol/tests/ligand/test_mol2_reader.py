@@ -99,3 +99,17 @@ def test_undefined_bond_order_is_rejected():
 def test_substructure_name_is_kept():
     mol = _mol2_skeleton(_mol2("C"))
     assert mol.GetAtomWithIdx(0).GetProp("_TriposSubstName") == "UNL1"
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    ["c1ccccc1", "c1ccncc1", "c1ccc2ccccc2c1", "c1cc[nH]c1", "c1ccc2[nH]ccc2c1"],
+)
+def test_omitted_aromatic_hydrogens_do_not_create_charges(smiles):
+    mol = Chem.MolFromSmiles(smiles)
+    mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()), assignId=True)
+    block = _write_mol2(mol, [0.0] * mol.GetNumAtoms(), "NO_CHARGES")
+    parsed = _read(block, None)
+    assert Chem.GetFormalCharge(parsed) == 0
+    # Missing H remains detectable by the ligand-preparation pipeline.
+    assert any(a.GetNumRadicalElectrons() for a in parsed.GetAtoms())
