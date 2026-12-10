@@ -25,3 +25,15 @@ def test_synchronize_device_targets_a_concrete_cuda_device(
     _synchronize_device(torch.device("cuda"))
 
     assert synchronized == [torch.device("cuda", 2)]
+
+
+def test_resolve_device_maps_none_to_the_default_device() -> None:
+    from tmol.utility._device import resolve_device
+
+    assert resolve_device(None) == torch.device("cpu")
+    previous = torch.get_default_device()
+    torch.set_default_device("meta")
+    try:
+        assert resolve_device(None) == torch.device("meta")
+    finally:
+        torch.set_default_device(previous)

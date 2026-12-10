@@ -1,9 +1,14 @@
 import torch
 
 
-def resolve_device(device: torch.device) -> torch.device:
-    """Resolve an unindexed CUDA device to the current device and any CPU to "cpu"."""
-    device = torch.device(device)
+def resolve_device(device: torch.device | str | None) -> torch.device:
+    """Resolve a device to the concrete device that tensors would land on.
+
+    ``None`` becomes PyTorch's default device (``torch.get_default_device()``),
+    an unindexed CUDA device becomes the current CUDA device, and any CPU
+    device becomes ``"cpu"``.
+    """
+    device = torch.get_default_device() if device is None else torch.device(device)
     if device.type == "cuda" and device.index is None:
         return torch.device("cuda", torch.cuda.current_device())
     return torch.device("cpu") if device.type == "cpu" else device
