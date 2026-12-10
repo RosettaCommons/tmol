@@ -280,9 +280,10 @@ def _annotate_residue_type_with_sampler_fingerprints(
     samplers: Tuple[ChiSampler, ...],
     chem_db: PatchedChemicalDatabase,
 ):
-    # Keep only the current task's ownership configurations. A sampler class
-    # may have several instances with different roots in the same task.
-    previous = list(getattr(restype, "_mc_fingerprint_annotations", {}).values())
+    # Publish only the current task's ownership configurations. The bounded
+    # history preserves fingerprints when shared types alternate databases;
+    # weak identity keys neither retain databases nor alias equal copies.
+    # Sampler instances with different roots remain distinct in the task.
     records, fingerprints, labels, aliases = {}, {}, {}, {}
     names = [sampler.sampler_name() for sampler in samplers]
     all_atom_fps = None
@@ -294,14 +295,7 @@ def _annotate_residue_type_with_sampler_fingerprints(
             slot = name if names.count(name) == 1 else id(sampler)
             roots = tuple(sorted(set(sampler.first_sc_atoms_for_rt(restype))))
             key = AnnotationKey.from_sources(chem_db, settings=roots)
-            cached = next(
-                (
-                    (old_key, value)
-                    for old_key, value in previous
-                    if key.matches(old_key)
-                ),
-                None,
-            )
+            cached = _cached_annotation(restype, "_mc_fingerprint_history", key)
             if cached is None:
                 # Atom descriptors do not depend on the selected roots. Compute
                 # them once for this call, then keep only each retained region.
@@ -320,7 +314,7 @@ def _annotate_residue_type_with_sampler_fingerprints(
                     at_for_fingerprint=at_for_fp,
                 )
                 cached = (key, value)
-                previous.append(cached)
+                _store_annotation(restype, "_mc_fingerprint_history", key, cached)
             records[slot] = cached
             fingerprints[slot] = cached[1]
             labels[slot] = (name, index)

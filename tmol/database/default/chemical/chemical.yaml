@@ -4581,7 +4581,8 @@ variants:
     - { name: H2  ,  alt_name: 2H }
 
     modify_atoms:
-    - { name: <N1> ,  atom_type: Nlys }
+    # A neutral NH2 terminus retains a lone pair, like neutral LYS_DEP NZ.
+    - { name: <N1> ,  atom_type: NlysDepro }
     add_connections: []
     add_bonds:
     - [  <N1>,    H1  , SINGLE, false ]

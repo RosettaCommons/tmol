@@ -193,6 +193,9 @@ class CanonicalMetalTables:
     # [n_classes, max_n_canonical_atoms, k], the hydrogens any type of the
     #    class bonds to each donor atom, -1 padded
     donor_hydrogens: Optional[numpy.ndarray] = None
+    # Nonempty bound-H patterns of donor-capable types. Shared hydrogen names
+    # do not distinguish a neutral amine from its protonated, non-donating form.
+    donor_hydrogen_patterns: Dict[Tuple[int, int], tuple] = attr.Factory(dict)
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -263,6 +266,7 @@ def _build_canonical_metal_tables_impl(
     n_atoms = canonical_ordering.max_n_canonical_atoms
     donor_element = numpy.full((len(classes), n_atoms), "", dtype=object)
     hydrogens_on = defaultdict(set)
+    donor_hydrogen_patterns = defaultdict(set)
     ion_for_class, metal_atom_index, cluster_for_class = {}, {}, {}
 
     for i, equiv_class in enumerate(classes):
@@ -277,7 +281,9 @@ def _build_canonical_metal_tables_impl(
                 j = index_of.get(atom.name)
                 if j is not None:
                     donor_element[i, j] = at.name if at.name in radii else at.element
-        # Bound H excludes donors only in types where that atom cannot donate.
+        # Observe every bound H, then compare the complete observed pattern
+        # against individual donor-capable types. A neutral LYS NZ keeps HZ1/HZ2;
+        # only the additional HZ3 makes it ammonium. Do not union allowed patterns.
         for res in members.get(equiv_class, ()):
             element_of = {
                 a.name: getattr(atom_type.get(a.atom_type), "element", "")
@@ -288,6 +294,7 @@ def _build_canonical_metal_tables_impl(
                 for a in res.atoms
                 if getattr(atom_type.get(a.atom_type), "is_metal_donor", False)
             }
+            attached = defaultdict(set)
             for a, b, *_ in res.bonds:
                 for heavy, h in ((a, b), (b, a)):
                     if (
@@ -295,9 +302,14 @@ def _build_canonical_metal_tables_impl(
                         and heavy in index_of
                         and h in index_of
                         and donor_element[i, index_of[heavy]]
-                        and heavy not in donates
                     ):
                         hydrogens_on[i, index_of[heavy]].add(index_of[h])
+                        attached[heavy].add(index_of[h])
+            for heavy in donates:
+                if heavy in index_of and attached[heavy]:
+                    donor_hydrogen_patterns[i, index_of[heavy]].add(
+                        frozenset(attached[heavy])
+                    )
         if equiv_class in ion_for_name3:
             sites = [r.metal_sites[0] for r in members[equiv_class] if r.metal_sites]
             ion_for_class[i] = ion_for_name3[equiv_class]
@@ -319,6 +331,7 @@ def _build_canonical_metal_tables_impl(
         donor_element,
         cluster_for_class,
         donor_hydrogens,
+        {key: tuple(patterns) for key, patterns in donor_hydrogen_patterns.items()},
     )
 
 
@@ -372,9 +385,17 @@ def _pose_donor_table(pose, rt, xyz, excluded, tables, protonated_donors=None):
     finite = numpy.isfinite(xyz[pose]).all(-1)
     keep = (element != "") & finite[:, :n_atoms]
     residue, atom = numpy.nonzero(keep)
-    # an atom presenting a hydrogen of its own cannot donate
     hydrogens = tables.donor_hydrogens[types[residue], atom]
-    held = ((hydrogens >= 0) & finite[residue[:, None], hydrogens]).any(-1)
+    present = (hydrogens >= 0) & finite[residue[:, None], hydrogens]
+    held = present.any(-1)
+    for row in numpy.flatnonzero(held):
+        observed = frozenset(hydrogens[row, present[row]])
+        patterns = tables.donor_hydrogen_patterns.get(
+            (int(types[residue[row]]), int(atom[row])), ()
+        )
+        # Missing coordinates do not assert a protonation state. Every observed
+        # hydrogen must nevertheless fit one donor-capable type, not their union.
+        held[row] = not any(observed <= pattern for pattern in patterns)
     if protonated_donors is not None:
         held &= ~protonated_donors[pose][residue]
     residue, atom = residue[~held], atom[~held]
@@ -801,12 +822,13 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
     """
     atom_type = {at.name: at for at in chemical_db.atom_types}
     bases = defaultdict(list)
-    patched = defaultdict(list)
+    donors_by_base = defaultdict(set)
     for res in chemical_db.residues:
         if res.name == res.base_name:
             bases[res.io_equiv_class].append(res)
-        else:
-            patched[res.base_name].append(res)
+        donors_by_base[res.base_name].update(
+            a.name for a in res.atoms if atom_type[a.atom_type].is_metal_donor
+        )
     classes = canonical_ordering.restype_io_equiv_classes
     n_metals = Counter(
         (pose, res, atom)
@@ -828,9 +850,8 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
                     if v.applies_to.matches(base)
                     for a in v.add_atoms
                 ),
-                *(a for form in patched[base.name] for a in form.atoms),
             ]
-            if any(
+            if name in donors_by_base[base.name] or any(
                 a.name == name and atom_type[a.atom_type].is_metal_donor for a in atoms
             ):
                 patches[(base.name, name, n)] = _metal_donor_patch(
