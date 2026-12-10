@@ -251,6 +251,16 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             find_additional_disulfides,
         )
 
+    # Make input-requested neutral terminal types available to metal detection;
+    # their amine donor is absent from the ordinary protonated terminal types.
+    if protonation_variants is not None:
+        pbt = _with_donor_patches(
+            pbt,
+            _neutral_terminus_patches(
+                canonical_ordering, pbt.chem_db, res_types, protonation_variants
+            ),
+        )
+
     # 3a: a metal's geometry rides the variant axis a disulfide does (they never
     #     collide); a disulfide cysteine cannot donate.
     metal_variants, metal_assignments = _find_metal_geometries(

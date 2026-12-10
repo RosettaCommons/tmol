@@ -524,6 +524,7 @@ def build_context_from_atom_array(
     *,
     ligand_ph: float = 7.4,
     ligand_params_files: list[str] | None = None,
+    ligand_params_output: str | None = None,
     chem_comp_types: dict | None = None,
     ligand_hydrogens: str = "names",
     ligand_seed: int | None = None,
@@ -576,6 +577,10 @@ def build_context_from_atom_array(
             "input" and "names" take the input's names where its hydrogens pair
             up parent by parent. Only used when prepare_ligands=True.
 
+        ligand_params_output: Optional path for the reusable prepared parameter
+            bundle. Only used when prepare_ligands=True; input normalization is
+            identical to ordinary context construction.
+
     Returns:
         PoseBuildContext containing canonical ordering, packed block
         types, parameter database, and residue type set.
@@ -624,6 +629,7 @@ def build_context_from_atom_array(
             ph=ligand_ph,
             strict_atom_types=strict_atom_types,
             params_files=ligand_params_files,
+            params_output=ligand_params_output,
             strict_ligands=strict_ligands,
             return_fragment_definitions=True,
             return_cut_partners=True,
@@ -673,6 +679,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     atom37_coords: torch.Tensor | None = None,
     ligand_ph: float = 7.4,
     ligand_params_files: list[str] | None = None,
+    ligand_params_output: str | None = None,
     chem_comp_types: dict | None = None,
     ligand_hydrogens: str = "names",
     ligand_seed: int | None = None,
@@ -694,9 +701,9 @@ def pose_stack_from_atom_array(  # noqa: C901
     To score many structures that share the same ligand(s) efficiently, build
     the (expensive, structure-independent) context once and reuse it::
 
-        context = build_context_from_atom_array(struct0, dev, prepare_ligands=True)
+        context = build_context_from_atom_array(struct0, device=dev, prepare_ligands=True)
         for struct in structures:
-            pose_stack = pose_stack_from_atom_array(struct, dev, context=context)
+            pose_stack = pose_stack_from_atom_array(struct, device=dev, context=context)
 
     Reusing a context skips rebuilding the parameter database, canonical
     ordering, residue-type set, and packed block types; only the per-structure
@@ -785,6 +792,10 @@ def pose_stack_from_atom_array(  # noqa: C901
             additional-disulfide detection are disabled so topology is fixed.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
+        ligand_params_output: Optional path for the reusable prepared parameter
+            bundle. Only used when prepare_ligands=True; input normalization is
+            identical to ordinary context construction.
+
     Returns:
         PoseStack when no optional values requested and return_context is False.
         ``(PoseStack, PoseBuildContext)`` when return_context is True.
@@ -830,6 +841,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             chem_comp_types=chem_comp_types,
             ligand_seed=ligand_seed,
             ligand_hydrogens=ligand_hydrogens,
+            ligand_params_output=ligand_params_output,
         )
     if atom37_coords is None:
         biotite_structure = _with_input_hydrogens(

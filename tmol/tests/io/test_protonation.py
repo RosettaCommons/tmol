@@ -3,6 +3,7 @@
 import biotite.structure
 import numpy
 import pytest
+import torch
 from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
 from tmol import ParameterDatabase, atom_array_from_file
@@ -194,6 +195,62 @@ def test_residue_types_take_the_atomworks_state(
         assert {a: got[a] for a in fixed} == fixed, name
         ring = [i for i in mine if i in free]
         assert sum(got[str(model.atom_name[i])] for i in ring) == count[ring].sum()
+
+
+@pytest.mark.parametrize(
+    "fixture, chain, number, atom",
+    [
+        ("metal_lysine_2r1w.cif.zst", "B", 62, "NZ"),
+        ("metal_amine_terminus_3ppd.cif.zst", "A", 1, "N"),
+    ],
+)
+def test_neutral_amine_keeps_its_metal_connection(
+    fixture, chain, number, atom, torch_device
+):
+    from tmol import (
+        atom_array_from_pose_stack,
+        beta2016_score_function,
+        pose_stack_from_atom_array,
+    )
+
+    structure = atom_array_from_file(data_path("sweep_regressions", fixture))
+    original = structure.copy()
+    pose, context = pose_stack_from_atom_array(
+        structure,
+        torch_device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        no_optH=True,
+        return_context=True,
+    )
+    assert _hydrogens_on(pose, chain, number)[2][atom] == 2
+    exported = atom_array_from_pose_stack(pose, context.canonical_ordering)
+    if isinstance(exported, (list, tuple)) or hasattr(exported, "stack_depth"):
+        exported = exported[0]
+    donor = numpy.flatnonzero(
+        (exported.chain_id == chain)
+        & (exported.res_id == number)
+        & (exported.atom_name == atom)
+    ).item()
+    coordination = exported.bonds.as_array()
+    coordination = coordination[coordination[:, 2] == 8, :2]
+    partners = [int(b if a == donor else a) for a, b in coordination if donor in (a, b)]
+    assert partners and all(
+        exported.element[i].upper() in {"MG", "ZN"} for i in partners
+    )
+    scorer = beta2016_score_function(
+        torch_device, param_db=context.parameter_database
+    ).render_whole_pose_scoring_module(pose)
+    coords = pose.coords.detach().requires_grad_()
+    energy = scorer(coords)
+    gradient = torch.autograd.grad(energy.sum(), coords)[0]
+    assert torch.isfinite(energy).all() and torch.isfinite(gradient).all()
+    numpy.testing.assert_equal(structure.coord, original.coord)
+    numpy.testing.assert_equal(structure.bonds.as_array(), original.bonds.as_array())
+    for category in original.get_annotation_categories():
+        numpy.testing.assert_equal(
+            structure.get_annotation(category), original.get_annotation(category)
+        )
 
 
 @pytest.mark.parametrize(

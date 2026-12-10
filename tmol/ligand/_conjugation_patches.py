@@ -309,6 +309,87 @@ def _linkage_torsion(name, frame, atom, chi_name, across_connection=False):
     )
 
 
+def _retained_atom_frames(residue_type, gone, chemdb):
+    """Reframe retained atoms whose icoors reference a departing atom.
+
+    Internal coordinates are only a construction representation. Recompute
+    them from the original ideal geometry in a surviving heavy-atom frame,
+    preserving each atom's Cartesian position and its bonded parent. Only
+    earlier atoms can become frame references, so no dependency cycle is added.
+    """
+    from tmol.ligand._fragmentation import _full_ideal_coords
+    from tmol.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
+
+    element = _element_for_atom(residue_type, chemdb)
+    xyz = None
+    replacements = []
+    positions = {ic.name: i for i, ic in enumerate(residue_type.icoors)}
+    for index, ic in enumerate(residue_type.icoors):
+        if (
+            ic.name in gone
+            or ic.parent in gone
+            or index < 3
+            or not {ic.parent, ic.grand_parent, ic.great_grand_parent} & gone
+        ):
+            continue
+        if xyz is None:
+            xyz = _full_ideal_coords(residue_type)
+        parent = ic.parent
+        neighbors = sorted(
+            {
+                b if a == parent else a
+                for a, b, *_ in residue_type.bonds
+                if parent in (a, b)
+            }
+            - gone
+            - {ic.name}
+        )
+        heavy = sorted(
+            (
+                n
+                for n, position in positions.items()
+                if position < index
+                and n not in gone
+                and n != parent
+                and element.get(n) not in (None, "H")
+            ),
+            key=lambda n: (n != ic.grand_parent, n not in neighbors, positions[n]),
+        )
+        pair = next(
+            (
+                (a, b)
+                for a in heavy
+                for b in heavy
+                if a != b
+                and np.linalg.norm(np.cross(xyz[a] - xyz[parent], xyz[b] - xyz[parent]))
+                > 1e-6
+            ),
+            None,
+        )
+        if pair is None:
+            # Keep the existing patch rules and orphan-frame error when no
+            # surviving frame can be established, rather than invent geometry.
+            continue
+        grandparent, greatgrandparent = pair
+        replacements.append(
+            IcoorVariant(
+                name=f"<{ic.name}>",
+                source=f"<{ic.name}>",
+                parent=f"<{parent}>",
+                grand_parent=f"<{grandparent}>",
+                great_grand_parent=f"<{greatgrandparent}>",
+                d=float(np.linalg.norm(xyz[ic.name] - xyz[parent])),
+                theta=float(
+                    np.pi - _vertex_angle(xyz[ic.name], xyz[parent], xyz[grandparent])
+                ),
+                phi=-_signed_dihedral_angle(
+                    xyz[ic.name], xyz[parent], xyz[grandparent], xyz[greatgrandparent]
+                ),
+            )
+        )
+    return tuple(replacements)
+
+
 def _conjugation_patch(
     residue_type,
     atom: str,
@@ -397,6 +478,12 @@ def _conjugation_patch(
             and ic.great_grand_parent == leaving
             and ic.parent not in gone
         )
+
+    retained_frames = _retained_atom_frames(residue_type, gone, chemdb)
+    reframed_names = {ic.name for ic in retained_frames}
+    icoors = (
+        tuple(ic for ic in icoors if ic.name not in reframed_names) + retained_frames
+    )
 
     torsions, chi_samples = (), ()
     if chi_name is not None and frame.grand_parent and frame.great_grand_parent:

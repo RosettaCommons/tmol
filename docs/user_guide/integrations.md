@@ -62,6 +62,45 @@ construction and scoring. Differentiate the score through `pose_stack.coords`
 without detaching it. Cache the named-layout mapping for repeated predictions;
 use the prepared topology path below for repeated Atom37 guidance or search.
 
+### Equivalent methyl labels in VAL and LEU predictions
+
+A named slot layout identifies atoms; it does not resolve a predictor's
+interchangeable atom labels. A model trained with permutation-invariant
+reconstruction can exchange the two equivalent methyl groups of ordinary VAL
+or LEU while preserving the same unlabeled heavy-atom geometry. TMol's residue
+templates use specific names for torsions and hydrogen construction frames:
+
+| Residue | Equivalent methyl names | Named template dependencies |
+| --- | --- | --- |
+| VAL | `CG1`, `CG2` | `chi1` uses `CG1`; the `HB` construction frame uses `CG2` |
+| LEU | `CD1`, `CD2` | `chi2` uses `CD1`; the `HG` construction frame uses `CD2` |
+
+For such model outputs, normalize these equivalent labels to the native
+template convention **before building missing hydrogens**. The tensor
+constructors map the names supplied by the caller; they do not automatically
+infer a VAL/LEU branch permutation from geometry. Inputs that already follow
+the template naming convention need no additional permutation.
+
+A caller can compare the signed triple product of the three
+center-to-substituent vectors with the corresponding template sign. Use
+`(CB, CA, CG1, CG2)` for VAL and `(CG, CB, CD1, CD2)` for LEU, with the first
+atom as the center. Exchange the two methyl labels when their orientation
+disagrees with the template. Determine this discrete permutation from detached
+coordinates, then apply it with a differentiable gather to the live prediction
+tensor. Preserve the mapping so coordinate gradients return to the original
+model slots. This is a scoring-view permutation, not a coordinate relaxation
+or a repair of backbone stereochemistry. It applies only when the branches are
+chemically equivalent; isotope labels, modifications or different connectivity
+require their own chemistry policy.
+
+Keep numerical ambiguity separate from geometry quality. TMol does not require
+an absolute normalized triple-product cutoff of `0.05`. A distorted but
+numerically resolved orientation can still determine the label permutation;
+an exactly planar center, coincident defining atoms, or non-finite coordinates
+cannot. Use sufficient precision and an explicit numerical-uncertainty policy
+for the orientation test. If an application also rejects poor geometry, expose
+that as a separate application policy rather than a TMol naming requirement.
+
 ## One tensor path for any chemistry
 
 When the residue types are already resolved, pose construction needs no

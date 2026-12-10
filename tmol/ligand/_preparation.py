@@ -2207,7 +2207,7 @@ def prepare_ligands(  # noqa: C901
 
     from tmol.ligand._conjugation_patches import _declared_heavy_leaving_groups
 
-    heavy_leaving = _declared_heavy_leaving_groups(atom_array, param_db.chemical)
+    heavy_leaving = {}
     hydrogen_counts, bond_types, open_geometries = {}, {}, {}
     if preparations or canonical_sites:
         # Base definitions suffice for identifying polymer caps. Avoid a second
@@ -2222,6 +2222,9 @@ def prepare_ligands(  # noqa: C901
         # Everything below reads conjugate models off this array, and a residue
         # the loop above skipped is still covalently bonded in it. Cut those
         # bonds once, here, rather than at each model-building call site.
+        # Generated glycan definitions carry the leaving groups too. Looking
+        # only in the initial database misses O1/HO1 on a prepared sugar.
+        heavy_leaving = _declared_heavy_leaving_groups(atom_array, chemistry)
         atom_array, cut = _without_unprepared_partners(
             atom_array, chemistry, strict_ligands
         )
