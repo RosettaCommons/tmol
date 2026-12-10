@@ -186,6 +186,24 @@ API001 tmol/pose/_util.py::get_named_torsions parameter 'blocks' has no type ann
 API001 tmol/pose/_util.py::get_named_torsions parameter 'names' has no type annotation
 API001 tmol/pose/_util.py::get_named_torsions parameter 'poses' has no type annotation
 API001 tmol/pose/_util.py::get_polymer_type_mask parameter 'polymer_type' has no type annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_cross_id_name no return annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_cross_id_name parameter 'atom_name' has no type annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_unique_id_name no return annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_unique_id_name parameter 'atom_name' has no type annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_unique_id_name parameter 'block_name' has no type annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_wildcard_id_name no return annotation
+API001 tmol/score/_atom_type_dependent_term.py::AtomTypeDependentTerm.get_atom_wildcard_id_name parameter 'atom_name' has no type annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.accepts_shared_rotamer_dispatch no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.block_pair_score_term_is_invariant_zero_off_diagonal no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.get_block_neighbor_cutoff no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.get_packing_rotamer_score_term_function no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.get_rotamer_score_term_attributes no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.pose_score_term_is_invariant_zero no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.render_block_pair_scoring_module no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.render_rotamer_scoring_module no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.render_whole_pose_scoring_module no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.rotamer_dispatch_key no return annotation
+API001 tmol/score/_energy_term.py::EnergyTerm.set_options no return annotation
 API001 tmol/score/_score_function.py::ScoreFunction.all_terms no return annotation
 API001 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file no return annotation
 API001 tmol/score/_score_function.py::ScoreFunction.from_sfxn_file parameter 'device' has no type annotation
@@ -415,6 +433,9 @@ API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_packed_block_type
 API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.factory_register no return annotation
+API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'hydrogens_regenerated' is positional
+API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'is_ligand_fragment' is positional
+API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'reference_mirrored' is positional
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'backprop_compatible_rebuild' is positional
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH' is positional
 API002 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'backprop_compatible_rebuild' is positional
@@ -446,6 +467,9 @@ API002 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks p
 API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
+API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'covalently_linked' is positional
+API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'in_polymer_entity' is positional
+API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'skip_protonation' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'input_hydrogen_names' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_cut_partners' is positional
 API002 tmol/ligand/_preparation.py::prepare_ligands parameter 'return_fragment_definitions' is positional
@@ -464,7 +488,9 @@ API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'cuda_graph' is p
 API002 tmol/optimization/_minimizers.py::run_kin_min parameter 'verbose' is positional
 API002 tmol/pack/_pack_rotamers.py::pack_rotamers parameter 'verbose' is positional
 API002 tmol/pack/_packer_task.py::PackerPalette parameter 'noncanonical_design' is positional
+API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'sample_syn' is positional
 API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'sample_syn' is positional
+API002 tmol/pack/rotamer/_opth_sampler.py::OptHSampler parameter 'flip_NHQ' is positional
 API002 tmol/pose/_constraint_set.py::ConstraintSet.concatenate parameter 'from_multiple_pose_stacks' is positional
 API002 tmol/pose/_util.py::get_named_torsions parameter 'degrees' is positional
 API002 tmol/score/constraint/_constraint_energy_term.py::ConstraintEnergyTerm.constraint_pose_scores parameter 'output_block_pair_energies' is positional
@@ -495,14 +521,20 @@ API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' doesn't
 API004 tmol/io/_structure_io.py::pose_stack_from_file parameter 'device' is positional
 API004 tmol/kinematics/_move_map.py::MoveMap parameter 'device' is positional
 API004 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
+API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' doesn't default to None
+API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'device' is positional
 API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' doesn't default to None
 API004 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler.from_database parameter 'device' is positional
 API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' doesn't default to None
 API004 tmol/pack/rotamer/_sidechain_sampler.py::SidechainSampler.from_database parameter 'device' is positional
 API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' doesn't default to None
 API004 tmol/pack/rotamer/dunbrack/_dunbrack_chi_sampler.py::create_dunbrack_sampler_from_database parameter 'device' is positional
+API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' doesn't default to None
+API004 tmol/pose/_constraint_set.py::ConstraintSet parameter 'device' is positional
 API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' doesn't default to None
 API004 tmol/pose/_constraint_set.py::ConstraintSet.create_empty parameter 'device' is positional
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' doesn't default to None
+API004 tmol/pose/_packed_block_types.py::PackedBlockTypes parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.count_n_atoms parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.determine_h_atoms parameter 'device' doesn't default to None
@@ -533,6 +565,8 @@ API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds p
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_sc_torsion_inds parameter 'device' is positional
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' doesn't default to None
 API004 tmol/pose/_packed_block_types.py::PackedBlockTypes.join_torsion_uaids parameter 'device' is positional
+API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' doesn't default to None
+API004 tmol/pose/_pose_stack.py::PoseStack parameter 'device' is positional
 API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' doesn't default to None
 API004 tmol/pose/_pose_stack_builder.py::PoseStackBuilder.from_poses parameter 'device' is positional
 API004 tmol/score/__init__.py::beta2016_score_function parameter 'device' doesn't default to None
@@ -590,3 +624,7 @@ API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topolog
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
 API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
+API008 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork field 'ff_copy'
+API008 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork field 'mm_copy'
+API008 tmol/pack/rotamer/_conformer_sampler.py::ConformerSampler.annotate_residue_type parameter 'rt'
+API008 tmol/pack/rotamer/_conformer_sampler.py::ConformerSampler.defines_rotamers_for_block_types parameter 'bt_inds'
