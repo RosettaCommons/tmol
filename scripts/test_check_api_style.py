@@ -259,6 +259,19 @@ def test_reports_keyword_only_flags(repo):
     ]
 
 
+def test_boolean_value_is_positional(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "class MoveMap:\n"
+        "    def set_move(self, pose_selection: int, block_selection: int | None = None,"
+        " value: bool = True) -> None:\n"
+        "        pass\n",
+    )
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert not [v for v in found if v.rule in ("API002", "API003")]
+
+
 def test_extended_never_fails_or_extends_baseline(repo, capsys):
     _flag_repo(repo)
     _write(  # API011, a provisional rule
