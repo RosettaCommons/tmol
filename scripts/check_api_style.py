@@ -15,8 +15,8 @@ Rules (IDs match docs/style_guide.md):
   API002  Boolean parameters with a default are keyword-only, except a
           method's sole parameter and ``_``-prefixed parameters.
   API003  Arguments follow the standard group order (ORDER_GROUPS), required
-          parameters precede ``param_db``, private parameters come next to
-          last, and ``dtype``, ``device``, ``requires_grad`` come last in
+          parameters and operators precede ``param_db``, private parameters
+          come next to last, and ``dtype``, ``device``, ``requires_grad`` come last in
           that order.
   API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only and
           default to ``None``, ``None`` and ``False``, except in ``to``
@@ -64,6 +64,7 @@ import hashlib
 import re
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -75,9 +76,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 8
+STYLE_GUIDE_VERSION = 12
 STYLE_GUIDE_FINGERPRINT = (
-    "e0f46fa0a60ed6a0a9dcff5f858953cec0013ca84ec7bdd7a524bf4313f82ca0"
+    "f8689b9f9b43a0486f7e08e1c37b0faee7c4cfd1dc38aba7ccf714693eb5065e"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -92,17 +93,20 @@ PROVISIONAL_RULES = {
 # Names of "the" device. *_device names such as anneal_device are not included.
 DEVICE_NAMES = {"device", "torch_device"}
 
-# API003: argument-order groups for the names whose role is unambiguous. Lower
-# groups come first. Addressing, values and options are ordered in review.
+# API003: argument-order ranks for the names whose role is unambiguous: the
+# primary input, then the operators (sub-group 4a) in pipeline order, with
+# score_type right after the score function it addresses. Lower ranks come
+# first. Other addressing, values and options are ordered in review.
 ORDER_GROUPS = {
     "pose_stack": (1, "primary input"),
     "biotite_structure": (1, "primary input"),
     "atom_array": (1, "primary input"),
     "score_function": (2, "operator"),
     "sfxn": (2, "operator"),
-    "task": (3, "operator"),
-    "fold_forest": (4, "operator"),
-    "move_map": (5, "operator"),
+    "score_type": (3, "score type"),  # addresses the score function
+    "task": (4, "operator"),
+    "fold_forest": (5, "operator"),
+    "move_map": (6, "operator"),
 }
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
@@ -169,6 +173,11 @@ class Violation:
 # --------------------------------------------------------------------------
 
 
+@cache
+def _parse_source(path: Path):
+    return ast.parse(path.read_text(), filename=str(path))
+
+
 def _module_file(root: Path, module: str) -> Path | None:
     base = root.joinpath(*module.split("."))
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
@@ -192,16 +201,23 @@ def _string_list(node: ast.AST) -> list[str] | None:
     return None
 
 
-def _package_exports(init_file: Path, package: str) -> dict[str, str]:
+def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]]:
     """Map each name in the package's ``__all__`` to the module that provides it."""
-    tree = ast.parse(init_file.read_text())
+    tree = _parse_source(init_file)
     exported: list[str] = []
-    source: dict[str, str] = {}
+    source: dict[str, tuple[str, str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
             exported = _string_list(node.value) or []
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "__all__"
+            and isinstance(node.op, ast.Add)
+        ):
+            exported += _string_list(node.value) or []
         elif isinstance(node, ast.ImportFrom):
             module = (
                 _resolve_relative(package, node.level, node.module)
@@ -209,7 +225,7 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                 else node.module
             )
             for alias in node.names:
-                source[alias.asname or alias.name] = module
+                source[alias.asname or alias.name] = (module, alias.name)
         elif isinstance(node, ast.Dict):
             # lazy maps: {"Name": "tmol.module"}
             for k, v in zip(node.keys, node.values):
@@ -220,7 +236,7 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                     and isinstance(v.value, str)
                     and v.value.startswith("tmol")
                 ):
-                    source[k.value] = v.value
+                    source[k.value] = (v.value, k.value)
         elif isinstance(node, ast.Tuple) and len(node.elts) == 2:
             # lazy maps: ("tmol.module", ("Name", ...))
             first, names = node.elts
@@ -232,8 +248,8 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                 and listed
             ):
                 for name in listed:
-                    source[name] = first.value
-    return {name: source.get(name, package) for name in exported}
+                    source[name] = (first.value, name)
+    return {name: source.get(name, (package, name)) for name in exported}
 
 
 def _find_definition(root: Path, module: str, name: str, depth: int = 0):
@@ -241,13 +257,20 @@ def _find_definition(root: Path, module: str, name: str, depth: int = 0):
     path = _module_file(root, module)
     if path is None or depth > 5:
         return None
-    tree = ast.parse(path.read_text())
-    for node in tree.body:
+    tree = _parse_source(path)
+    # The implementation comes after any @overload declarations.
+    for node in reversed(tree.body):
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and node.name == name
         ):
             return path, node
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+            and isinstance(node.value, ast.Name)
+        ):
+            return _find_definition(root, module, node.value.id, depth + 1)
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -262,23 +285,29 @@ def _find_definition(root: Path, module: str, name: str, depth: int = 0):
     return None
 
 
-def public_definitions(root: Path):
-    """Yield (file, node) for every public def/class, each source object once."""
-    seen = set()
+def _exported_definitions(root: Path):
+    """Yield (exported name, file, definition) without importing TMol."""
     for init_file in sorted(root.glob("tmol/**/__init__.py")):
         rel = init_file.relative_to(root)
         if EXCLUDED_DIRS & set(rel.parts):
             continue
         package = ".".join(rel.parts[:-1])
-        for name, module in _package_exports(init_file, package).items():
-            found = _find_definition(root, module, name)
+        for name, (module, original) in _package_exports(init_file, package).items():
+            found = _find_definition(root, module, original)
             if found is None:
                 continue
             path, node = found
-            key = (path, node.lineno)
-            if key not in seen:
-                seen.add(key)
-                yield path, node
+            yield name, path, node
+
+
+def public_definitions(root: Path):
+    """Yield (file, node) for every public def/class, each source object once."""
+    seen = set()
+    for _, path, node in _exported_definitions(root):
+        key = (path, node.lineno)
+        if key not in seen:
+            seen.add(key)
+            yield path, node
 
 
 # --------------------------------------------------------------------------
@@ -292,20 +321,46 @@ def _parameters(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
     return [p for p in params if p.arg not in ("self", "cls")]
 
 
+def _annotation_alternatives(annotation):
+    """Unwrap forward references and optional/union types, but not containers."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return []
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _annotation_alternatives(annotation.left) + _annotation_alternatives(
+            annotation.right
+        )
+    if isinstance(annotation, ast.Subscript):
+        kind = ast.unparse(annotation.value).rpartition(".")[2]
+        if kind == "Optional":
+            return _annotation_alternatives(annotation.slice) + [
+                ast.Constant(value=None)
+            ]
+        if kind == "Union" and isinstance(annotation.slice, ast.Tuple):
+            return [
+                part
+                for element in annotation.slice.elts
+                for part in _annotation_alternatives(element)
+            ]
+    return [annotation]
+
+
+def _type_name(annotation):
+    if isinstance(annotation, ast.Name):
+        return annotation.id
+    if isinstance(annotation, ast.Attribute):
+        return annotation.attr
+    if isinstance(annotation, ast.Constant) and annotation.value is None:
+        return "None"
+    return None
+
+
 def _annotation_type(annotation: ast.AST | None) -> str | None:
     """The TYPED_NAMES key an annotation refers to, if any."""
-    if annotation is None:
-        return None
-    text = ast.unparse(annotation)
-    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        text = annotation.value
-    # Only plain or Optional annotations, never containers such as list[PoseStack].
-    if re.search(r"\b(list|List|Sequence|tuple|Tuple|dict|Dict|Mapping)\b", text):
-        return None
-    for type_name in TYPED_NAMES:
-        if re.search(rf"(^|[.\s|\[]){type_name}\b", text):
-            return type_name
-    return None
+    names = {_type_name(part) for part in _annotation_alternatives(annotation)}
+    return next((name for name in TYPED_NAMES if name in names), None)
 
 
 def _name_rules(name: str, what: str):
@@ -454,7 +509,20 @@ def _check_argument_order(func, owner: str):
 
     # Known roles in group order: report each name placed after a later group.
     latest = None  # (group, name) of the highest group seen so far
-    for p, _ in pairs:
+    previous_kind = None
+    for p, default in pairs:
+        # Python's positional-only, required/defaulted positional and keyword-only
+        # boundaries take precedence over semantic ordering (API003).
+        kind = (
+            "posonly"
+            if p in a.posonlyargs
+            else "positional" if p in a.args else "keyword"
+        )
+        if kind != "keyword":
+            kind = (kind, default is not None)
+        if kind != previous_kind:
+            latest = None
+        previous_kind = kind
         if p.arg not in ORDER_GROUPS:
             continue
         group, role = ORDER_GROUPS[p.arg]
@@ -465,12 +533,17 @@ def _check_argument_order(func, owner: str):
         elif not latest or group > latest[0]:
             latest = (group, p.arg)
 
-    # param_db comes after the other required parameters, unless it is itself
-    # the primary input (the first parameter).
+    # param_db comes after the other required parameters and the operators,
+    # unless it is itself the primary input (the first parameter).
     for i, (p, _) in enumerate(pairs):
         if p.arg == "param_db" and i > 0:
             for q, d in pairs[i + 1 :]:
-                if d is None and q.arg not in TENSOR_OPTION_RANK:
+                role = ORDER_GROUPS.get(q.arg, (0, None))[1]
+                if role in ("operator", "score type"):
+                    yield q.lineno, owner, "API003", (
+                        f"{role} {q.arg!r} after 'param_db'"
+                    ), "move 'param_db' after the operators"
+                elif d is None and q.arg not in TENSOR_OPTION_RANK:
                     if not q.arg.startswith("_"):
                         yield q.lineno, owner, "API003", (
                             f"required parameter {q.arg!r} after 'param_db'"
@@ -506,16 +579,8 @@ def _check_annotations(func, owner: str):
 
 
 def _is_bool_annotation(annotation: ast.AST | None) -> bool:
-    if annotation is None:
-        return False
-    text = ast.unparse(annotation)
-    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        text = annotation.value
-    return bool(
-        re.fullmatch(
-            r"\s*(bool|Optional\[bool\]|bool\s*\|\s*None|None\s*\|\s*bool)\s*", text
-        )
-    )
+    names = {_type_name(part) for part in _annotation_alternatives(annotation)}
+    return "bool" in names and names <= {"bool", "None"}
 
 
 def _is_bool_parameter(arg: ast.arg, default: ast.AST | None) -> bool:
@@ -665,55 +730,407 @@ def _check_tensor_class_moves(node: ast.ClassDef, root: Path):
         ), "add to(device) returning a copy with every tensor on device"
 
 
-def check_definition(path: Path, node, root: Path) -> list[Violation]:
-    rel = path.relative_to(root).as_posix()
-    found = []
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        found += list(_check_function(node, node.name))
-        module = ast.parse(path.read_text(), filename=str(path))
-        overloaded = {node.name} & _overloaded_names(module.body)
-    else:
-        found += list(_check_tensor_class_moves(node, root))
-        overloaded = {
-            node.name if name == "__init__" else f"{node.name}.{name}"
-            for name in _overloaded_names(node.body)
-        }
-        for item in node.body:
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if item.name == "__init__":
-                    owner = node.name
-                    for line, o, rule, detail, hint in _check_function(item, owner):
-                        if detail != "name '__init__'":
-                            found.append((line, o, rule, detail, hint))
-                elif not item.name.startswith("_"):
-                    found += list(_check_function(item, f"{node.name}.{item.name}"))
-            elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                for rule, detail, hint in _name_rules(item.target.id, "field"):
-                    found.append((item.lineno, node.name, rule, detail, hint))
-                if _is_negative_name(item.target.id) and _is_bool_annotation(
-                    item.annotation
-                ):
-                    found.append(
-                        (
-                            item.lineno,
-                            node.name,
-                            "API006",
-                            f"field {item.target.id!r}",
-                            _NEGATIVE_HINT,
-                        )
-                    )
-    return [
-        Violation(rule, rel, line, owner, detail, hint)
-        for line, owner, rule, detail, hint in found
-        if not (rule == "API011" and owner in overloaded)  # overloads document it
+def _class_mro(path: Path, node: ast.ClassDef, root: Path, seen=frozenset()):
+    """Compute Python's C3 order for the TMol bases that can be resolved statically."""
+    key = (path, node.name)
+    if key in seen:
+        return []
+    relative = path.relative_to(root).with_suffix("")
+    module = ".".join(relative.parts).removesuffix(".__init__")
+    bases = []
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            found = _find_definition(root, module, base.id)
+            if found and isinstance(found[1], ast.ClassDef):
+                bases.append(found)
+    sequences = [_class_mro(*base, root, seen | {key}) for base in bases] + [
+        list(bases)
     ]
+    order = [(path, node)]
+    while any(sequences):
+        sequences = [sequence for sequence in sequences if sequence]
+        candidate = next(
+            (
+                sequence[0]
+                for sequence in sequences
+                if not any(sequence[0] in other[1:] for other in sequences)
+            ),
+            None,
+        )
+        if candidate is None:
+            raise ValueError(f"Cannot resolve method order for {path}:{node.name}")
+        order.append(candidate)
+        for sequence in sequences:
+            if sequence[0] == candidate:
+                sequence.pop(0)
+    return order
+
+
+def _class_members(path: Path, node: ast.ClassDef, root: Path):
+    """Resolve inherited TMol members, respecting overrides and diamond inheritance."""
+    members = {}
+    for source, parent in reversed(_class_mro(path, node, root)):
+        local = {}
+        for item in parent.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                previous = local.get(item.name, [])
+                accessor = any(
+                    isinstance(decorator, ast.Attribute)
+                    and decorator.attr in {"setter", "getter", "deleter"}
+                    for decorator in item.decorator_list
+                )
+                # Overloads and property accessors are separate public signatures.
+                # An ordinary redefinition replaces the previous implementation.
+                if (
+                    previous
+                    and not accessor
+                    and not all(
+                        isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and _is_overload(part)
+                        for part in previous
+                    )
+                ):
+                    previous = []
+                local[item.name] = previous + [item]
+            elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    item.targets if isinstance(item, ast.Assign) else [item.target]
+                )
+                for target in targets:
+                    for leaf in _assignment_leaves(target):
+                        if isinstance(leaf, ast.Name):
+                            local[leaf.id] = [item]
+        members.update(
+            (name, (source, parent.name, items)) for name, items in local.items()
+        )
+    return members
+
+
+def _imported_name(path, expression):
+    """Resolve a qualified name through the module's explicit import aliases."""
+    name = ast.unparse(expression)
+    first, dot, rest = name.partition(".")
+    for item in _parse_source(path).body:
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                if first == (alias.asname or alias.name.split(".")[0]):
+                    target = alias.name if alias.asname else first
+                    return target + (dot + rest if dot else "")
+        elif isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+            for alias in item.names:
+                if first == (alias.asname or alias.name):
+                    return item.module + "." + alias.name + (dot + rest if dot else "")
+    return name
+
+
+def _record_options(path, node):
+    """Options for the attrs/dataclass decorators used to generate constructors."""
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        name = _imported_name(path, call.func if call else decorator)
+        if name in {
+            "attr.s",
+            "attr.attrs",
+            "attr.define",
+            "attr.frozen",
+            "attrs.define",
+            "attrs.frozen",
+            "attrs.mutable",
+            "attr.mutable",
+            "dataclass",
+            "dataclasses.dataclass",
+        }:
+            options = {kw.arg: kw.value for kw in call.keywords} if call else {}
+            dataclass = name in {"dataclass", "dataclasses.dataclass"}
+            auto = dataclass or name.endswith((".define", ".frozen", ".mutable"))
+            return dataclass, auto, options
+    return None
+
+
+def _literal_option(options, name, default):
+    value = options.get(name)
+    return value.value if isinstance(value, ast.Constant) else default
+
+
+def _record_fields(source, parent, config):
+    """Constructor fields declared by one record, before inheritance is applied."""
+    fields = {}
+    dataclass, auto, options = config
+    auto = _literal_option(options, "auto_attribs", auto)
+    class_kw_only = _literal_option(options, "kw_only", False)
+    factories = {
+        decorator.value.id
+        for item in parent.body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in item.decorator_list
+        if isinstance(decorator, ast.Attribute)
+        and decorator.attr == "default"
+        and isinstance(decorator.value, ast.Name)
+    }
+    for item in parent.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            name, annotation, value = item.target.id, item.annotation, item.value
+            type_text = ast.unparse(annotation).strip("'\"")
+            if isinstance(annotation, ast.Subscript):
+                type_text = _imported_name(source, annotation.value)
+            if re.match(r"(?:typing\.)?ClassVar\b", type_text):
+                continue
+            if dataclass and _imported_name(source, annotation) in {
+                "KW_ONLY",
+                "dataclasses.KW_ONLY",
+            }:
+                class_kw_only = True
+                continue
+        elif (
+            isinstance(item, ast.Assign)
+            and len(item.targets) == 1
+            and isinstance(item.targets[0], ast.Name)
+        ):
+            name, annotation, value = item.targets[0].id, None, item.value
+        else:
+            continue
+        field_call = isinstance(value, ast.Call) and _imported_name(
+            source, value.func
+        ) in {
+            "attr.ib",
+            "attr.attrib",
+            "attr.field",
+            "attrs.field",
+            "field",
+            "dataclasses.field",
+        }
+        if not field_call and not (auto and annotation is not None):
+            continue
+        field_options = (
+            {kw.arg: kw.value for kw in value.keywords} if field_call else {}
+        )
+        if not _literal_option(field_options, "init", True):
+            fields[name] = None
+            continue
+        annotation = annotation or field_options.get("type")
+        default = field_options.get("default") if field_call else value
+        if field_call and value.args:
+            default = value.args[0]
+        if (
+            name in factories
+            or "factory" in field_options
+            or "default_factory" in field_options
+        ):
+            default = ast.Name(id="_factory_default", ctx=ast.Load())
+        alias = _literal_option(
+            field_options, "alias", name if dataclass else name.lstrip("_")
+        )
+        kw_only = _literal_option(field_options, "kw_only", class_kw_only)
+        fields[name] = (alias, annotation, default, kw_only)
+    return fields
+
+
+def _generated_constructor(path, node, root):
+    """Build a source-only signature for an attrs/dataclass-generated __init__."""
+    config = _record_options(path, node)
+    if any(
+        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and item.name == "__init__"
+        for item in node.body
+    ):
+        return None
+    if config is None or not _literal_option(config[2], "init", True):
+        # An undecorated subclass can inherit a generated constructor too.
+        for source, parent in _class_mro(path, node, root)[1:]:
+            if any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name == "__init__"
+                for item in parent.body
+            ):
+                return None
+            parent_config = _record_options(source, parent)
+            if parent_config and _literal_option(parent_config[2], "init", True):
+                inherited = _generated_constructor(source, parent, root)
+                inherited.lineno = node.lineno
+                for parameter in _parameters(inherited):
+                    parameter.lineno = node.lineno
+                return inherited
+        return None
+
+    fields = {}
+    for source, parent in reversed(_class_mro(path, node, root)):
+        parent_config = _record_options(source, parent)
+        if parent_config is not None:
+            fields.update(_record_fields(source, parent, parent_config))
+
+    arguments = ast.arguments(
+        posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]
+    )
+    for name, annotation, default, kw_only in (
+        f for f in fields.values() if f is not None
+    ):
+        if not config[0] and _literal_option(config[2], "kw_only", False):
+            kw_only = True  # attrs also makes inherited fields keyword-only.
+        parameter = ast.arg(
+            arg=name, annotation=annotation, lineno=node.lineno, col_offset=0
+        )
+        if kw_only:
+            arguments.kwonlyargs.append(parameter)
+            arguments.kw_defaults.append(default)
+        else:
+            arguments.args.append(parameter)
+            if default is not None:
+                arguments.defaults.append(default)
+    return ast.FunctionDef(
+        name="__init__",
+        args=arguments,
+        body=[],
+        decorator_list=[],
+        returns=None,
+        lineno=node.lineno,
+        col_offset=0,
+    )
+
+
+def _assignment_leaves(target):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _assignment_leaves(item)
+    elif isinstance(target, ast.Starred):
+        yield from _assignment_leaves(target.value)
+    else:
+        yield target
+
+
+def _scope_nodes(node):
+    """Walk a method's own scope without visiting nested definitions' self fields."""
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(
+            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            yield from _scope_nodes(child)
+
+
+def _check_instance_fields(node, owner):
+    """Apply field naming rules to attributes assigned on self."""
+    for item in _scope_nodes(node):
+        if not isinstance(item, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+        for target in (
+            leaf for target in targets for leaf in _assignment_leaves(target)
+        ):
+            if not (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+            ):
+                continue
+            for rule, detail, hint in _name_rules(target.attr, "field"):
+                yield item.lineno, owner, rule, detail, hint
+            if (
+                isinstance(item, ast.AnnAssign)
+                and _is_negative_name(target.attr)
+                and _is_bool_annotation(item.annotation)
+            ):
+                yield item.lineno, owner, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
+
+
+# Rules that apply to attrs/dataclass-generated constructors.
+GENERATED_CONSTRUCTOR_RULES = {"API001", "API002", "API004"}
+
+
+def check_definition(path: Path, node, root: Path, extended=False) -> list[Violation]:
+    result = []
+
+    def add(source, findings, overloaded=()):
+        result.extend(
+            Violation(
+                rule, source.relative_to(root).as_posix(), line, owner, detail, hint
+            )
+            for line, owner, rule, detail, hint in findings
+            if not (rule == "API011" and owner in overloaded)
+        )
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        module = _parse_source(path)
+        add(path, _check_function(node, node.name), _overloaded_names(module.body))
+        # Check every overload as well as the runtime implementation.
+        for item in module.body:
+            if (
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name == node.name
+                and item.lineno != node.lineno
+            ):
+                add(path, _check_function(item, item.name), {item.name})
+        return result
+
+    if extended:
+        add(path, _check_tensor_class_moves(node, root))
+    for rule, detail, hint in _name_rules(node.name, "name"):
+        add(path, [(node.lineno, node.name, rule, detail, hint)])
+    constructor = _generated_constructor(path, node, root)
+    if constructor is not None:
+        # Generated parameters are fields, which keep their naming exemptions;
+        # only the signature rules apply to the constructor itself.
+        add(
+            path,
+            (
+                finding
+                for finding in _check_function(constructor, node.name)
+                if finding[2] in GENERATED_CONSTRUCTOR_RULES
+            ),
+        )
+    for name, (source, class_name, items) in _class_members(path, node, root).items():
+        if name == "__init__" and constructor is not None:
+            continue
+        owner = class_name if name == "__init__" else f"{class_name}.{name}"
+        overloaded = {owner} if _overloaded_names(items) else set()
+        for item in items:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not name.startswith("_") or name in {"__init__", "__call__"}:
+                    add(source, _check_function(item, owner), overloaded)
+                add(source, _check_instance_fields(item, class_name))
+            else:
+                for rule, detail, hint in _name_rules(name, "field"):
+                    add(source, [(item.lineno, class_name, rule, detail, hint)])
+                if (
+                    isinstance(item, ast.AnnAssign)
+                    and _is_negative_name(name)
+                    and _is_bool_annotation(item.annotation)
+                ):
+                    add(
+                        source,
+                        [
+                            (
+                                item.lineno,
+                                class_name,
+                                "API006",
+                                f"field {name!r}",
+                                _NEGATIVE_HINT,
+                            )
+                        ],
+                    )
+
+    return result
 
 
 def collect_violations(root: Path, extended: bool = False) -> list[Violation]:
     """Violations of the checked rules, plus provisional ones if ``extended``."""
+    _CLASS_INDEX.pop(root, None)
+    _parse_source.cache_clear()
     violations = []
+    for name, path, node in _exported_definitions(root):
+        if name != node.name:
+            for rule, detail, hint in _name_rules(name, "exported name"):
+                violations.append(
+                    Violation(
+                        rule,
+                        path.relative_to(root).as_posix(),
+                        node.lineno,
+                        name,
+                        detail,
+                        hint,
+                    )
+                )
     for path, node in public_definitions(root):
-        violations += check_definition(path, node, root)
+        violations += check_definition(path, node, root, extended)
     if not extended:
         violations = [v for v in violations if v.rule not in PROVISIONAL_RULES]
     unique = {v.key: v for v in violations}
