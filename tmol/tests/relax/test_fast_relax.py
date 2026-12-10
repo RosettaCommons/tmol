@@ -39,10 +39,10 @@ def test_accept_best_with_different_atom_counts(
     large = extended_pose_stack_from_sequences(["AKA", "AKA"], device=torch_device)
     small_width = small.coords.shape[1]
     # Both alternatives must use one catalog, as they do after packing.
-    combined = PoseStackBuilder.from_poses([small, large], torch_device)
+    combined = PoseStackBuilder.from_poses([small, large], device=torch_device)
     small, large = (
         PoseStackBuilder.from_poses(
-            [combined.split(i), combined.split(i + 1)], torch_device
+            [combined.split(i), combined.split(i + 1)], device=torch_device
         )
         for i in (0, 2)
     )
@@ -145,7 +145,7 @@ def test_fast_relax_defaults_to_cartesian(
     """Without a minimizer, fast_relax minimizes every atom coordinate."""
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -164,21 +164,21 @@ def test_fast_relax_defaults_to_cartesian(
 def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     with pytest.raises(TypeError, match="needs a CartesianMoveMap"):
         CartesianRelaxMinimizer(MoveMap.from_pose_stack(pose_stack))
     with pytest.raises(TypeError, match="needs a MoveMap"):
-        KinematicRelaxMinimizer(CartesianMoveMap())
+        KinematicRelaxMinimizer(move_map=CartesianMoveMap())
 
 
 def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
     """Without a move map, every mainchain/sidechain torsion and jump moves."""
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -199,7 +199,7 @@ def test_relax_minimizer_graph_mode(ubq_pdb, torch_device):
     """None replays CUDA graphs on CUDA poses and runs CPU poses eagerly."""
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -215,14 +215,14 @@ def test_fast_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     sfxn = get_relax_sfxn(default_database, torch_device)
 
     def task_op(task):
@@ -266,7 +266,7 @@ def test_kin_fast_relax_ubq(
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         optimize_hydrogens=False,
@@ -274,7 +274,7 @@ def test_kin_fast_relax_ubq(
         ligand_hydrogens="input",
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     sfxn = get_relax_sfxn(default_database, torch_device)
 
     mm = MoveMap.from_pose_stack(pose_stack)
@@ -300,7 +300,7 @@ def test_kin_fast_relax_ubq(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,
@@ -329,14 +329,14 @@ def test_cart_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
 
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     sfxn = get_relax_sfxn(default_database, torch_device)
 
     # CartesianMoveMap with coord_mask=None moves all atoms.
@@ -382,7 +382,7 @@ def test_fast_relax_releases_minimizer_state_between_packing_stages(
     """Preserve pack/min results while releasing prior minimization storage."""
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=8,
         optimize_hydrogens=False,
@@ -552,13 +552,13 @@ def test_fast_relax_pertuz(
 
     p = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         res_not_connected=res_not_connected,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     sfxn = get_relax_sfxn(default_database, torch_device)
 
     edges = numpy.array(
@@ -604,7 +604,7 @@ def test_fast_relax_pertuz(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,
@@ -635,7 +635,7 @@ def test_fast_relax_for_different_shapes(
 
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=10,
         residue_end=50,
         res_not_connected=res_not_connected,
@@ -644,7 +644,7 @@ def test_fast_relax_for_different_shapes(
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -657,12 +657,12 @@ def test_fast_relax_for_different_shapes(
 
     p3 = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )  # lets pretend residues 100 and 101 are connected.
 
-    pose_stack = PoseStackBuilder.from_poses([p1, p2, p3], torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p1, p2, p3], device=torch_device)
     sfxn = get_relax_sfxn(default_database, torch_device)
 
     fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
@@ -687,7 +687,7 @@ def test_fast_relax_for_different_shapes(
     new_pose_stack = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(mm, fold_forest),
+        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
         packer_palette=palette,
         task_operations=[task_op],
         num_repeats=1,

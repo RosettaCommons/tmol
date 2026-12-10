@@ -310,7 +310,10 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
     corrected = install(database, result)
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=corrected, optimize_hydrogens=optimize_hydrogens
+        array,
+        device=torch_device,
+        param_db=corrected,
+        optimize_hydrogens=optimize_hydrogens,
     )
     assert torch.isfinite(pose.coords).all()
     old_by_name = {r.name: r for r in database.chemical.residues}
@@ -353,7 +356,7 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
     from tmol import beta2016_score_function
 
     scorer = beta2016_score_function(
-        torch_device, param_db=corrected
+        device=torch_device, param_db=corrected
     ).render_whole_pose_scoring_module(pose)
     coords = pose.coords.clone().requires_grad_(True)
     values = scorer(coords)
@@ -363,7 +366,9 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         from tmol.io import build_context_from_atom_array
         from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
 
-        context = build_context_from_atom_array(array, torch_device, param_db=corrected)
+        context = build_context_from_atom_array(
+            array, device=torch_device, param_db=corrected
+        )
         _score_and_minimize(pose, context)
 
 
@@ -523,9 +528,11 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
             params_output=str(params_path),
             seed=20260914,
         )
-        context = build_context_from_atom_array(array, torch_device, param_db=prepared)
+        context = build_context_from_atom_array(
+            array, device=torch_device, param_db=prepared
+        )
         pose = pose_stack_from_atom_array(
-            array, torch_device, context=context, optimize_hydrogens=False
+            array, device=torch_device, context=context, optimize_hydrogens=False
         )
         used = [
             pose.packed_block_types.active_block_types[index]
@@ -615,7 +622,7 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
         assert resolved_charges(reloaded, restored) == charges
 
         scorer = beta2016_score_function(
-            torch_device, param_db=prepared
+            device=torch_device, param_db=prepared
         ).render_whole_pose_scoring_module(pose)
         coords = pose.coords.clone().requires_grad_(True)
         score = scorer(coords)

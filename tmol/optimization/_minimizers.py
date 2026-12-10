@@ -64,14 +64,14 @@ def _build_kinforest_network(
     end_time2 = time.perf_counter()
 
     kf_network = KinForestSfxnNetwork(
-        sfxn,
         pose_stack,
+        sfxn,
         kin_module,
         minimizer_map.dof_mask,
-        kin_dtype=kin_dtype,
-        cuda_graph=cuda_graph,
         fold_forest=ff,
         move_map=mm,
+        kin_dtype=kin_dtype,
+        cuda_graph=cuda_graph,
     )
     if verbose:
         _synchronize_device(pose_stack.device)
@@ -181,9 +181,10 @@ def run_kin_min(
     move_map: MoveMap,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
-    verbose: bool = False,
-    cuda_graph: bool = False,
     kin_dtype: torch.dtype = torch.float32,
+    *,
+    cuda_graph: bool = False,
+    verbose: bool = False,
 ) -> PoseStack:
     """Run minimization on a PoseStack in internal DOF space.
 
@@ -428,8 +429,9 @@ def run_cart_min(
     coord_mask: Tensor[torch.bool][:, :] | None = None,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
-    verbose: bool = False,
+    *,
     cuda_graph: bool = False,
+    verbose: bool = False,
 ) -> PoseStack:
     """Run minimization on a PoseStack in Cartesian coordinate space.
 

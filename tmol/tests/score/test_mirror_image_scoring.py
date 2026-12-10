@@ -34,7 +34,7 @@ def _pose(stem, param_db, torch_device, hydrogen_policy="preserve"):
         array = array[~numpy.isin(array.element, ["H", "D"])]
     return pose_stack_from_atom_array(
         array,
-        torch_device,
+        device=torch_device,
         param_db=param_db,
         optimize_hydrogens=False,
         ligand_hydrogens="input" if hydrogen_policy == "preserve" else "names",
@@ -70,7 +70,7 @@ def test_mirror_image_scores_identically(
 ) -> None:
     left = _pose(f"{MIRROR_PAIR}_l", symmetric_gly_db, torch_device, hydrogen_policy)
     right = _pose(f"{MIRROR_PAIR}_d", symmetric_gly_db, torch_device, hydrogen_policy)
-    sfxn = beta2016_score_function(torch_device, param_db=symmetric_gly_db)
+    sfxn = beta2016_score_function(device=torch_device, param_db=symmetric_gly_db)
 
     left_scores = _scores_by_term(left, sfxn)
     right_scores = _scores_by_term(right, sfxn)
@@ -160,7 +160,7 @@ def test_repacking_a_d_structure_keeps_it_d(symmetric_gly_db, torch_device) -> N
     task.add_conformer_sampler(IncludeCurrentSampler())
     task.add_conformer_sampler(FixedAAChiSampler())
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(symmetric_gly_db, torch_device)
+        create_dunbrack_sampler_from_database(symmetric_gly_db, device=torch_device)
     )
 
     # Check every offered conformer, not just the winning input rotamer.
@@ -183,7 +183,7 @@ def test_repacking_a_d_structure_keeps_it_d(symmetric_gly_db, torch_device) -> N
         volume = _alpha_volume(coords, offset, types[bt])
         assert volume * expected > 0, f"rotamer {index} inverted the alpha stereocentre"
 
-    sfxn = beta2016_score_function(torch_device, param_db=symmetric_gly_db)
+    sfxn = beta2016_score_function(device=torch_device, param_db=symmetric_gly_db)
     repacked = pack_rotamers(pose_stack, sfxn, task)
 
     assert _chirality(repacked) == before
@@ -247,7 +247,7 @@ def test_mirror_image_per_term_gradients(symmetric_gly_db, torch_device, block_p
         ]
         assert names[0] == names[1]
     torch.testing.assert_close(poses[0].coords, -poses[1].coords, rtol=0, atol=0)
-    sfxn = beta2016_score_function(torch_device, param_db=symmetric_gly_db)
+    sfxn = beta2016_score_function(device=torch_device, param_db=symmetric_gly_db)
     render = (
         sfxn.render_block_pair_scoring_module
         if block_pairs

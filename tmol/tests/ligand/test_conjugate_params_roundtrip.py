@@ -67,7 +67,7 @@ def test_conjugate_params_roundtrip(tmp_path, fixture, torch_device, bundle_copi
     )
     poses = [
         pose_stack_from_atom_array(
-            array, torch_device, param_db=db, optimize_hydrogens=False
+            array, device=torch_device, param_db=db, optimize_hydrogens=False
         )
         for db in (prepared, loaded)
     ]
@@ -84,7 +84,7 @@ def test_conjugate_params_roundtrip(tmp_path, fixture, torch_device, bundle_copi
     values, gradients = [], []
     for db, pose in zip((prepared, loaded), poses):
         module = beta2016_score_function(
-            torch_device, param_db=db
+            device=torch_device, param_db=db
         ).render_whole_pose_scoring_module(pose)
         # Compare serialization in double precision so CUDA atomic reduction
         # noise does not obscure equality of the parameter records above.

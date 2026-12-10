@@ -40,7 +40,9 @@ def test_exact_variant_parameters_are_isolated(
     )
     databases = {"original": default_database, "changed": changed}
     modules = {}
-    AtomTypeDependentTerm(default_database, torch_device).setup_packed_block_types(pbt)
+    AtomTypeDependentTerm(
+        default_database, device=torch_device
+    ).setup_packed_block_types(pbt)
     global_ids = pbt.atom_unique_ids.clone()
     for name in (("changed", "original") if changed_first else ("original", "changed")):
         term = scoring_term(pose, databases[name])
@@ -216,7 +218,7 @@ def test_biotin_variant_params_survive_bundle_reload(tmp_path, torch_device):
     path = tmp_path / "biotin.tmol"
     prepared, _ = prepare_ligands(aa, seed=20250828, params_output=str(path))
     pose = pose_stack_from_atom_array(
-        aa, torch_device, param_db=prepared, optimize_hydrogens=False
+        aa, device=torch_device, param_db=prepared, optimize_hydrogens=False
     )
     pbt = pose.packed_block_types
     bi, bt = next(

@@ -82,7 +82,7 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
     source = atom_array_from_pose_stack(
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
@@ -102,7 +102,7 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
     np.testing.assert_allclose(
         array.coord[selected], source.coord[index][None], atol=0.001
     )
-    pose = pose_stack_from_file(path, device, optimize_hydrogens=False)
+    pose = pose_stack_from_file(path, device=device, optimize_hydrogens=False)
     restored = atom_array_from_pose_stack(pose)
     selected = (
         (restored.res_id == source.res_id[index])
@@ -113,9 +113,9 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
         restored.coord[selected], source.coord[index][None], atol=0.001
     )
     coords = pose.coords.detach().clone().requires_grad_()
-    energy = beta2016_score_function(device).render_whole_pose_scoring_module(pose)(
-        coords
-    )
+    energy = beta2016_score_function(device=device).render_whole_pose_scoring_module(
+        pose
+    )(coords)
     energy.sum().backward()
     assert torch.isfinite(energy).all()
     assert torch.isfinite(coords.grad).all()
@@ -156,7 +156,7 @@ def test_isolated_halogen_charge_provenance(
         ):
             pose_stack_from_atom_array(
                 source,
-                torch.device("cpu"),
+                device=torch.device("cpu"),
                 prepare_ligands=True,
                 ligand_seed=17,
                 optimize_hydrogens=False,
@@ -164,7 +164,7 @@ def test_isolated_halogen_charge_provenance(
     else:
         pose, context = pose_stack_from_atom_array(
             source,
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_seed=17,
             optimize_hydrogens=False,
@@ -256,7 +256,7 @@ def test_deposited_charge_its_bonded_atom_cannot_carry_is_ignored(
     assert array.charge[site].tolist() == [0]
     assert array.tmol_formal_charge_specified[site].tolist() == [False]
     pose = pose_stack_from_file(
-        path, torch_device, prepare_ligands=True, optimize_hydrogens=False
+        path, device=torch_device, prepare_ligands=True, optimize_hydrogens=False
     )
     assert torch.isfinite(pose.coords).all()
 
@@ -274,7 +274,7 @@ def test_declared_disulfides_sharing_a_sulfur_keep_the_nearest(torch_device, rec
 
     assert pairs == {(48, 51)}
     assert any("L:34-L:51" in str(w.message) for w in recwarn)
-    pose = pose_stack_from_file(path, torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_file(path, device=torch_device, optimize_hydrogens=False)
     assert torch.isfinite(pose.coords).all()
 
 
@@ -299,7 +299,7 @@ def test_residues_occupying_one_site_keep_one(
 
     assert kept <= read and not dropped & read
     pose = pose_stack_from_file(
-        path, torch_device, prepare_ligands=True, optimize_hydrogens=False
+        path, device=torch_device, prepare_ligands=True, optimize_hydrogens=False
     )
     assert torch.isfinite(pose.coords).all()
 
@@ -313,7 +313,7 @@ def test_alternate_chains_load_by_assembly(torch_device):
     for assembly_id in ("1", "2"):
         pose, context = pose_stack_from_file(
             path,
-            torch_device,
+            device=torch_device,
             assembly_id=assembly_id,
             prepare_ligands=True,
             optimize_hydrogens=False,
@@ -333,14 +333,14 @@ def test_label_chains_sharing_an_author_site_keep_one_residue(torch_device):
 
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,
     )
     coords = pose.coords.detach().clone().requires_grad_()
     energy = beta2016_score_function(
-        torch_device, param_db=context.parameter_database
+        device=torch_device, param_db=context.parameter_database
     ).render_whole_pose_scoring_module(pose)(coords)
     energy.sum().backward()
     assert torch.isfinite(coords).all()
@@ -374,7 +374,7 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
 
     pose, context = pose_stack_from_file(
         DATA / fixture,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         optimize_hydrogens=False,
@@ -592,7 +592,7 @@ def test_pdb_modified_polymer_preserves_chain_and_scores(tmp_path, torch_device)
     assert set(array.res_name) == set(source.res_name)
     pose, context = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         return_context=True,
         ligand_seed=17,
@@ -678,7 +678,7 @@ def test_known_and_unknown_chemistry_share_file_contract(
             ):
                 pose_stack_from_atom_array(
                     untyped,
-                    torch_device,
+                    device=torch_device,
                     prepare_ligands=True,
                     optimize_hydrogens=False,
                 )
@@ -689,7 +689,7 @@ def test_known_and_unknown_chemistry_share_file_contract(
             assert list(array.atom_name) == list(source.atom_name)
             pose, context = pose_stack_from_file(
                 path,
-                torch_device,
+                device=torch_device,
                 prepare_ligands=True,
                 param_db=param_db,
                 optimize_hydrogens=False,
@@ -698,7 +698,7 @@ def test_known_and_unknown_chemistry_share_file_contract(
             _score_and_minimize(pose, context, max_iter=10)
             reloaded, reloaded_context = pose_stack_from_file(
                 path,
-                torch_device,
+                device=torch_device,
                 ligand_params_files=[str(params_path)],
                 optimize_hydrogens=False,
                 return_context=True,
@@ -706,7 +706,10 @@ def test_known_and_unknown_chemistry_share_file_contract(
             _score_and_minimize(reloaded, reloaded_context, max_iter=1)
         with pytest.raises(LigandPreparationError, match="ZZQ.*chemical bond orders"):
             pose_stack_from_atom_array(
-                array, torch_device, prepare_ligands=True, optimize_hydrogens=False
+                array,
+                device=torch_device,
+                prepare_ligands=True,
+                optimize_hydrogens=False,
             )
 
 
@@ -782,7 +785,7 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
 
     pose = pose_stack_from_file(
         fixture,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=17,
         optimize_hydrogens=False,
@@ -833,7 +836,7 @@ def test_pdb_keeps_one_alternate_per_linked_group(
     assert (residue[pairs[:, 0]] == residue[pairs[:, 1]]).all()
     pose = pose_stack_from_file(
         path,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
         optimize_hydrogens=False,
@@ -849,7 +852,7 @@ def test_coordinate_only_pdb_keeps_its_caps_in_the_chain(torch_device):
     fixture = DATA / "sweep_regressions" / "capped_peptide_1coi.pdb.zst"
     pose = pose_stack_from_file(
         fixture,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
         optimize_hydrogens=False,

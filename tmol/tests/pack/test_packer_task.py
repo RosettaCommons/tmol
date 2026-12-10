@@ -88,19 +88,19 @@ def test_packer_palette_design_to_canonical_aas2_backward_compat(
 def test_packer_task_smoke(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     palette = PackerPalette()
     task = PackerTask(poses, palette)
     assert task
@@ -113,7 +113,7 @@ def test_residue_level_task_his_restrict_to_repacking_backward_compat(
 
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -173,19 +173,19 @@ def test_residue_level_task_his_restrict_to_repacking_backward_compat(
 def test_packer_task_masked_restrictions(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     task = PackerTask(poses, PackerPalette())
 
     initially_allowed = task.per_block_is_block_type_allowed.clone()
@@ -226,19 +226,19 @@ def test_packer_task_ctor(ubq_pdb, default_restype_set, torch_device):
     palette = PackerPalette()
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
 
     task = PackerTask(poses, palette)
     assert task.per_block_n_considered_block_types.shape == (2, 7)
@@ -270,19 +270,19 @@ def test_set_packer_task_ctor(ubq_pdb, torch_device):
     palette = PackerPalette()
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
 
     task = PackerTask(poses, palette)
     task.restrict_to_repacking()
@@ -360,7 +360,7 @@ def test_masked_name3_restriction_that_empties_a_block_raises(ubq_pdb, torch_dev
     """
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
@@ -391,7 +391,7 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(
     """A block that already had no allowed block type is not reported."""
     poses = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,

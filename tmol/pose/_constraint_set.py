@@ -19,7 +19,7 @@ class ConstraintSet:
 
     MAX_N_ATOMS = 4
 
-    device: torch.device
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
     n_poses: int
     constraint_function_inds: Tensor[torch.int32][:]
     constraint_atoms: Tensor[torch.int32][:, 4, 3]
@@ -28,8 +28,18 @@ class ConstraintSet:
     constraint_unique_blocks: Tensor[torch.int32][:, 3]
     constraint_functions: tuple[ConstraintFunction, ...]
 
+    def __attrs_post_init__(self) -> None:
+        # device=None follows the constraint tensors.
+        if self.device is None:
+            object.__setattr__(self, "device", self.constraint_atoms.device)
+
     @classmethod
-    def create_empty(cls, device: torch.device, n_poses: int) -> "ConstraintSet":
+    def create_empty(
+        cls,
+        n_poses: int,
+        *,
+        device: torch.device | None = None,
+    ) -> "ConstraintSet":
         """Create an empty constraint set on a concrete device."""
         device = resolve_device(device)
         return ConstraintSet(
@@ -55,9 +65,10 @@ class ConstraintSet:
     def concatenate(  # noqa: C901
         cls,
         constraint_sets: Sequence["ConstraintSet | None"],
-        from_multiple_pose_stacks: bool = True,
         n_poses: int | None = None,
         pose_stack_offset: Tensor[torch.int64][:] | None = None,
+        *,
+        from_multiple_pose_stacks: bool = True,
     ) -> "ConstraintSet | None":
         """Combine constraint sets while deduplicating their scoring functions.
 
@@ -115,6 +126,7 @@ class ConstraintSet:
                     for cs in constraint_sets
                 ],
                 dtype=torch.int64,
+                device=device,
             )
         )
 

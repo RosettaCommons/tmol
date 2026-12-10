@@ -19,7 +19,10 @@ def test_annotate_restypes(fresh_default_restype_set, default_database, torch_de
 
     rt_list = fresh_default_restype_set.residue_types
     pbt = PackedBlockTypes.from_restype_list(
-        default_database.chemical, fresh_default_restype_set, rt_list, torch_device
+        default_database.chemical,
+        fresh_default_restype_set,
+        rt_list,
+        device=torch_device,
     )
 
     for rt in rt_list:
@@ -44,7 +47,7 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     r2_not_cterm[0, 2, 1] = True
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=3,
         res_not_connected=r2_not_cterm,
         optimize_hydrogens=False,

@@ -77,7 +77,7 @@ def test_unresolved_biotin_attachment_has_finite_exported_geometry(
     _inject_ligand_preparations(database, load_params_file(path))
     for db in (database, restored):
         pose = pose_stack_from_atom_array(
-            array, torch_device, param_db=db, optimize_hydrogens=False
+            array, device=torch_device, param_db=db, optimize_hydrogens=False
         )
         assert torch.isfinite(pose.coords).all()
         active = [
@@ -89,7 +89,7 @@ def test_unresolved_biotin_attachment_has_finite_exported_geometry(
         from tmol import beta2016_score_function
 
         coords = pose.coords.detach().clone().requires_grad_()
-        score = beta2016_score_function(torch_device, param_db=db)
+        score = beta2016_score_function(device=torch_device, param_db=db)
         energy = score.render_whole_pose_scoring_module(pose)(coords).sum()
         assert torch.isfinite(energy)
         assert torch.isfinite(torch.autograd.grad(energy, coords)[0]).all()

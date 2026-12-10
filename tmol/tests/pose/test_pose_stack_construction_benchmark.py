@@ -18,7 +18,7 @@ def test_pose_construction_from_sequence(
 
     ubq_pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

@@ -60,7 +60,7 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     )
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

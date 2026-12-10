@@ -81,7 +81,7 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
     private = replace_libraries(default_database, {source.table_name: shifted})
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=12,
         optimize_hydrogens=False,
@@ -89,7 +89,7 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
     )
     results = []
     for database in (default_database, private):
-        term = DunbrackEnergyTerm(database, torch_device)
+        term = DunbrackEnergyTerm(database, device=torch_device)
         setup(term, pose)
         results.append(evaluate(render(term, pose, block_pairs), pose))
     for before, after in zip(*results):
@@ -165,7 +165,7 @@ def test_non_aligned_grid_mirrors_score_and_coordinate_gradients(
         ]
         assert names[0] == names[1]
     torch.testing.assert_close(poses[0].coords, -poses[1].coords, rtol=0, atol=0)
-    term = DunbrackEnergyTerm(database, torch_device)
+    term = DunbrackEnergyTerm(database, device=torch_device)
     results = []
     for pose in poses:
         setup(term, pose)

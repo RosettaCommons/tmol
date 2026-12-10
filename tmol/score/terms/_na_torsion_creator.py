@@ -15,7 +15,7 @@ class NaTorsionTermCreator(TermCreator):
         import tmol.score.na_torsion._na_torsion_energy_term
 
         return tmol.score.na_torsion._na_torsion_energy_term.NaTorsionEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

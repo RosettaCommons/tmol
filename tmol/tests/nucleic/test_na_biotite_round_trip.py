@@ -58,7 +58,7 @@ def test_dna_biotite_round_trip(fixture, request, torch_device):
     co = _default_canonical_ordering()
 
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, optimize_hydrogens=False
+        structure, device=torch_device, optimize_hydrogens=False
     )
     out = atom_array_from_pose_stack(pose_stack)
 
@@ -80,7 +80,7 @@ def test_dna_biotite_coords_preserved(fixture, request, torch_device):
     structure = request.getfixturevalue(fixture)
     co = _default_canonical_ordering()
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, optimize_hydrogens=False
+        structure, device=torch_device, optimize_hydrogens=False
     )
     out = atom_array_from_pose_stack(pose_stack)
 
@@ -108,9 +108,9 @@ def test_dna_biotite_scores_are_finite(fixture, request, torch_device):
 
     structure = request.getfixturevalue(fixture)
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, optimize_hydrogens=False
+        structure, device=torch_device, optimize_hydrogens=False
     )
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scores = sfxn.render_whole_pose_scoring_module(pose_stack).unweighted_scores(
         pose_stack.coords
     )
@@ -121,7 +121,7 @@ def test_dna_biotite_scores_are_finite(fixture, request, torch_device):
 def test_dna_biotite_keeps_all_nucleotides(biotite_dna, torch_device):
     """1BNA is 2 x 12 nt; none may be silently filtered out."""
     pose_stack = pose_stack_from_atom_array(
-        biotite_dna, torch_device, optimize_hydrogens=False
+        biotite_dna, device=torch_device, optimize_hydrogens=False
     )
     pbt = pose_stack.packed_block_types
     base = [

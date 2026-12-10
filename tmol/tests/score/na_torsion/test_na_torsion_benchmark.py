@@ -14,18 +14,18 @@ from tmol.score import NaTorsionEnergyTerm
 
 def _sfxn(variant, default_database, device):
     if variant == "na_torsion":
-        sfxn = ScoreFunction(default_database, device)
+        sfxn = ScoreFunction(default_database, device=device)
         for st in NaTorsionEnergyTerm.score_types():
             sfxn.set_weight(st, 1.0)
         return sfxn
 
-    beta2016 = beta2016_score_function(device, default_database)
+    beta2016 = beta2016_score_function(device=device, param_db=default_database)
     if variant == "beta2016":
         return beta2016
 
     # rebuild beta2016 without the DNA score types, so the term is never
     # created; zeroing its weight would leave it running and timed
-    sfxn = ScoreFunction(default_database, device)
+    sfxn = ScoreFunction(default_database, device=device)
     dna = set(NaTorsionEnergyTerm.score_types())
     for st in beta2016.all_score_types():
         weight = float(beta2016.get_weight(st))
@@ -50,11 +50,13 @@ def test_na_torsion_benchmark(
     n_poses = int(n_poses)
     pose_stack1 = pose_stack_from_file(
         dna_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack_n = PoseStackBuilder.from_poses([pose_stack1] * n_poses, torch_device)
+    pose_stack_n = PoseStackBuilder.from_poses(
+        [pose_stack1] * n_poses, device=torch_device
+    )
 
     sfxn = _sfxn(variant, default_database, torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack_n)

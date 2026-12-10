@@ -81,9 +81,9 @@ class NonStandardResidueInfo:
     elements: tuple[str, ...]
     coords: np.ndarray = attr.ib(eq=False, hash=False)
     atom_array: struc.AtomArray = attr.ib(eq=False, hash=False)
-    covalently_linked: bool = False
+    covalently_linked: bool = attr.ib(default=False, kw_only=True)
     partial_charges: Optional[dict[str, float]] = None
-    protonate: bool = True
+    protonate: bool = attr.ib(default=True, kw_only=True)
     original_single_bonds: Optional[frozenset[frozenset[str]]] = None
     # source atom-array index per mol2 heavy atom (SMILES-via-mol2 path only)
     source_atom_order: Optional[tuple[int, ...]] = None
@@ -91,7 +91,7 @@ class NonStandardResidueInfo:
     #    alone, None when the source cannot say (a bare SMILES)
     connection_atom_names: Optional[frozenset[str]] = None
     # whether the input file places this residue in a polymer entity
-    in_polymer_entity: Optional[bool] = None
+    in_polymer_entity: Optional[bool] = attr.ib(default=None, kw_only=True)
     # why this residue's chemistry cannot be trusted, or None
     chemistry_problem: Optional[str] = None
     # {own connection atom: {(partner residue name, partner atom name)}}
@@ -793,8 +793,8 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     res_name: str | None = None,
     *,
     ph: float = 7.4,
-    protonate: bool = True,
     seed: int | None = None,
+    protonate: bool = True,
 ) -> NonStandardResidueInfo:
     """Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.
 

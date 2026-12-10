@@ -11,7 +11,7 @@ from tmol.tests.data import data_path
 def test_capped_peptide_builds_bonds_scores_and_gradients(cap, torch_device):
     pose, context = pose_stack_from_file(
         data_path("ncaa_fixtures") / f"capped_peptide_ace_{cap}.cif",
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
         optimize_hydrogens=False,
@@ -52,7 +52,9 @@ def test_capped_peptide_builds_bonds_scores_and_gradients(cap, torch_device):
         vector = xyz(2, hydrogen) - nitrogen
         assert 0.95 < float(vector.norm()) < 1.1
         assert abs(float(vector.dot(normal))) < 0.02
-    score = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    score = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     module = score.render_whole_pose_scoring_module(pose)
     coords = pose.coords.detach().clone().requires_grad_(True)
     values = module(coords)

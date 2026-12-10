@@ -73,7 +73,7 @@ def main():
     source = ROOT / "tmol/tests/data/pdb/1ubq.pdb"
     pose = pose_stack_from_file(
         source,
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -106,7 +106,7 @@ def main():
             atol=0.001,
         )
 
-    sfxn = beta2016_score_function(pose.device)
+    sfxn = beta2016_score_function(device=pose.device)
     scorer = sfxn.render_whole_pose_scoring_module(pose)
     pair_scorer = sfxn.render_block_pair_scoring_module(pose)
     terms = [st.name for st in sfxn.all_score_types()]

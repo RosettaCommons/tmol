@@ -134,7 +134,7 @@ def _weighted_ddg_from_fixtures(target: str, torch_device: torch.device) -> floa
 
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(tmol_path)],
         optimize_hydrogens=False,
@@ -143,7 +143,9 @@ def _weighted_ddg_from_fixtures(target: str, torch_device: torch.device) -> floa
     )
 
     ligand_mask = _ligand_block_mask(pose_stack, torch_device)
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     ddg = calculate_block_pair_ddg(
         pose_stack,
         ligand_mask,

@@ -38,7 +38,9 @@ def _create_pose_stack_from_sequences(
     (PoseStack, PoseBuildContext) when return_context is set; the context
     carries the database extended with any ligands the sequence names.
     """
-    device = resolve_device(device if device is not None else torch.device("cpu"))
+    if device is None and context is not None:
+        device = context.packed_block_types.device
+    device = resolve_device(device)
     if context is not None and param_db is not None:
         raise ValueError("pass either context= or param_db=, not both")
 
@@ -83,7 +85,10 @@ def _create_pose_stack_from_sequences(
             packed_block_types = _default_packed_block_types(device)
         else:
             packed_block_types = PackedBlockTypes.from_restype_list(
-                restype_set.chem_db, restype_set, restype_set.residue_types, device
+                restype_set.chem_db,
+                restype_set,
+                restype_set.residue_types,
+                device=device,
             )
 
     pose_stack = PoseStackBuilder.from_block_type_names(
@@ -131,11 +136,12 @@ EXTENDED_BACKBONE_TORSIONS = {
 
 def extended_pose_stack_from_sequences(
     seqs,  # str | Sequence[str]
-    device: Optional[torch.device] = None,
-    param_db=None,
-    termini: bool = True,
     context=None,
+    param_db=None,
+    *,
+    termini: bool = True,
     return_context: bool = False,
+    device: Optional[torch.device] = None,
 ):
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.

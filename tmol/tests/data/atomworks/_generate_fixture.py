@@ -31,7 +31,7 @@ def main():
     print("Loading 1UBQ...")
     pose_stack = tmol.pose_stack_from_file(
         pdb_string,
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

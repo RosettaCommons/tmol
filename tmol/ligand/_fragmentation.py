@@ -920,7 +920,7 @@ def _build_split_block_mapping(
     if missing_orig:
         extended = list(pbt.active_block_types) + list(missing_orig.values())
         new_pbt = PackedBlockTypes.from_restype_list(
-            pbt.chem_db, pbt.restype_set, extended, pose_stack.device
+            pbt.chem_db, pbt.restype_set, extended, device=pose_stack.device
         )
         pose_stack = _attr.evolve(pose_stack, packed_block_types=new_pbt)
         pbt = new_pbt

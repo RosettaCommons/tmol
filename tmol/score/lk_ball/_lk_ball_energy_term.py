@@ -14,6 +14,7 @@ from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.common._stack_condense import _arg_tile_subset_indices
 from tmol.score.common._convert_float64 import _convert_float64
+from tmol.utility import resolve_device
 
 
 class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -21,7 +22,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     ljlk_global_params: LJLKGlobalParams
     ljlk_param_resolver: LJLKParamResolver
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(LKBallEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.ljlk_param_resolver = LJLKParamResolver.from_database(

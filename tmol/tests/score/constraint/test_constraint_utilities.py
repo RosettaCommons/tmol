@@ -13,11 +13,11 @@ def test_create_mainchain_coordinate_constraints(
 ):
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack10 = PoseStackBuilder.from_poses([pose_stack1] * 10, torch_device)
+    pose_stack10 = PoseStackBuilder.from_poses([pose_stack1] * 10, device=torch_device)
 
     pose_stack10 = create_mainchain_coordinate_constraints(pose_stack10)
     assert pose_stack10.constraint_set is not None
@@ -31,7 +31,7 @@ def test_create_mainchain_coordinate_constraints(
 def test_constrain_all_ca(ubq_pdb, default_database, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -70,7 +70,7 @@ def test_constrain_closest_interchain_ca_pair_finds_true_minimum(
     """The constrained distance matches an independent brute-force minimum."""
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -97,7 +97,7 @@ def test_constrain_closest_interchain_ca_pair_custom_std_dev(
     """std_dev is stored as the second constraint parameter."""
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -115,7 +115,7 @@ def test_constrain_closest_interchain_ca_pair_merges_with_existing_constraints(
     """Calling it again on an already-constrained pose accumulates constraints."""
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
@@ -132,7 +132,7 @@ def test_constrain_closest_interchain_ca_pair_raises_when_chain_missing(
     """A chain letter absent from the pose raises ValueError."""
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

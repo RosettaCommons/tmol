@@ -41,12 +41,12 @@ def test_reasonable_fold_forest_smoke(default_database, erbb2_and_pertuzumab_pdb
     torch_device = torch.device("cpu")
     p = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p], torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p], device=torch_device)
 
     fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
 
@@ -59,18 +59,18 @@ def test_jagged_reasonable_fold_forest(
 ):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
-    pose_stack = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
 
     assert fold_forest.n_edges.shape[0] == pose_stack.n_poses

@@ -405,7 +405,7 @@ def test_create_coordinate_constraints(
         constraint_set=constraints,
     )
 
-    cst_sfxn = ScoreFunction(default_database.scoring, torch_device)
+    cst_sfxn = ScoreFunction(default_database.scoring, device=torch_device)
     cst_sfxn.set_weight(ScoreType.constraint, 1.0)
     wpsm = cst_sfxn.render_whole_pose_scoring_module(ps)
     s = wpsm(ps.coords)
@@ -474,10 +474,12 @@ def _jagged_stack_with_every_constraint_type(ubq_pdb, torch_device):
     from tmol import PoseStackBuilder
 
     poses = [
-        pose_stack_from_file(ubq_pdb, torch_device, residue_start=0, residue_end=n)
+        pose_stack_from_file(
+            ubq_pdb, device=torch_device, residue_start=0, residue_end=n
+        )
         for n in (12, 20, 16)
     ]
-    stack = PoseStackBuilder.from_poses(poses, torch_device)
+    stack = PoseStackBuilder.from_poses(poses, device=torch_device)
 
     def atom(p, b, name):
         return [p, b, stack.block_type(p, b).atom_to_idx[name]]
@@ -520,7 +522,7 @@ def test_whole_pose_constraints_match_block_pair_sums(
     ubq_pdb, default_database, torch_device
 ):
     stack = _jagged_stack_with_every_constraint_type(ubq_pdb, torch_device)
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
 
     coords = stack.coords.detach().clone().requires_grad_(True)
@@ -540,7 +542,7 @@ def test_cuda_graphed_constraint_score_matches_eager(
     if torch_device.type != "cuda":
         pytest.skip("CUDA graph test")
     stack = _jagged_stack_with_every_constraint_type(ubq_pdb, torch_device)
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
     sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
 

@@ -191,15 +191,15 @@ def test_interacting_coord_mask_matches_per_pose_reference(
     biotite_1ubq: struc.AtomArray, systems_bysize, torch_device
 ):
     pose = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, optimize_hydrogens=False
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
     )
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([pose, shorter_pose, pose], torch_device)
+    poses = PoseStackBuilder.from_poses([pose, shorter_pose, pose], device=torch_device)
     block_mask = torch.zeros_like(poses.block_type_ind, dtype=torch.bool)
     block_mask[0, 0] = True
     block_mask[1, 5] = True
@@ -282,7 +282,7 @@ def test_build_coord_mask_and_minimize_for_first_residue(
 
     # Convert biotite structure to a PoseStack
     pose_stack = pose_stack_from_atom_array(
-        biotite_1ubq, torch_device, optimize_hydrogens=False
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
     )
 
     # Build a mask: True for the first residue (block 0)
@@ -306,7 +306,7 @@ def test_build_coord_mask_and_minimize_for_first_residue(
     ), "coord_mask should have at least one True entry for the first residue"
 
     # Run cartesian minimization with the coord_mask
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     minimized_pose = run_cart_min(pose_stack, sfxn, coord_mask)
 
     # Convert the minimized pose back to a biotite structure

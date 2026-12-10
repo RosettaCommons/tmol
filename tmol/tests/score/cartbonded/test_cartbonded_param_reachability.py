@@ -156,7 +156,7 @@ def test_real_pose_bonds_and_angles_are_parameterized():
         data_path("sweep_regressions", "five_prime_phosphate_9cf0.cif.zst")
     )
     pose_stack, context = pose_stack_from_atom_array(
-        structure, device, return_context=True, optimize_hydrogens=False
+        structure, device=device, return_context=True, optimize_hydrogens=False
     )
     term = CartBondedEnergyTerm(param_db=context.parameter_database, device=device)
     pbt = pose_stack.packed_block_types
@@ -207,11 +207,13 @@ def test_his_pos_keeps_its_bonds_in_minimization(torch_device):
         data_path("sweep_regressions", "his_pos_nmr_2lny.cif.zst")
     )
     pose_stack, context = pose_stack_from_atom_array(
-        structure, torch_device, return_context=True, optimize_hydrogens=False
+        structure, device=torch_device, return_context=True, optimize_hydrogens=False
     )
     before = _bond_lengths(pose_stack, "HIS_POS")
     assert len(before) == 18
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     after = _bond_lengths(run_cart_min(pose_stack, sfxn), "HIS_POS")
     stretched = {
         key: round(after[key] - length, 3)
@@ -229,7 +231,7 @@ def test_a_residue_type_without_parameters_is_reported(caplog, monkeypatch):
         data_path("sweep_regressions", "his_pos_nmr_2lny.cif.zst")
     )
     pose_stack, context = pose_stack_from_atom_array(
-        structure, device, return_context=True, optimize_hydrogens=False
+        structure, device=device, return_context=True, optimize_hydrogens=False
     )
     database = context.parameter_database
     cartbonded = database.scoring.cartbonded

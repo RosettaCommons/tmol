@@ -76,13 +76,13 @@ def test_optH_rotamer_sampler_flipNHQ(ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(pose_stack, palette)
     task.restrict_to_repacking()
@@ -150,7 +150,7 @@ def test_optH_flips_a_doubly_protonated_histidine_ring_back(torch_device):
     rings = []
     for structure in (array, flipped):
         pose = pose_stack_from_atom_array(
-            structure, torch_device, optimize_hydrogens=True
+            structure, device=torch_device, optimize_hydrogens=True
         )
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
         assert bt.name == "HIS_POS"
@@ -165,13 +165,13 @@ def test_optH_rotamer_sampler_no_flipNHQ(ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(pose_stack, palette)
     task.restrict_to_repacking()

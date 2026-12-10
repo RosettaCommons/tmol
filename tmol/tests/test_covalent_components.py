@@ -165,7 +165,7 @@ def test_free_oligosaccharide_still_prepares():
 
 def assert_canonical_bonds_match_source(atom_array, ordering):
     form = canonical_form_from_biotite(
-        atom_array, torch.device("cpu"), canonical_ordering=ordering
+        atom_array, device=torch.device("cpu"), canonical_ordering=ordering
     )
     residue = struc.get_residue_positions(atom_array, range(len(atom_array)))
 
@@ -285,7 +285,7 @@ def test_attachment_matrix_h_geometry_score_and_gradient(fixture, torch_device):
     atom_array = structure(stem)
     pose, context = pose_stack_from_atom_array(
         atom_array,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
         optimize_hydrogens=False,
@@ -327,7 +327,7 @@ def test_attachment_matrix_h_geometry_score_and_gradient(fixture, torch_device):
 
     coords = pose.coords.detach().clone().requires_grad_(True)
     score = beta2016_score_function(
-        torch_device, param_db=context.parameter_database
+        device=torch_device, param_db=context.parameter_database
     ).render_whole_pose_scoring_module(pose)
     values = score(coords, sum_terms=False, apply_weights=False)
     (gradient,) = torch.autograd.grad(values.sum(), coords)

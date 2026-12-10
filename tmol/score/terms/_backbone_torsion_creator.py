@@ -15,7 +15,7 @@ class BackboneTorsionTermCreator(TermCreator):
         import tmol.score.backbone_torsion._bb_torsion_energy_term
 
         return tmol.score.backbone_torsion._bb_torsion_energy_term.BackboneTorsionEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

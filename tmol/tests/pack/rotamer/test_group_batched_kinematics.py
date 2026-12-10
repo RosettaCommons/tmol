@@ -124,7 +124,7 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
 
         first, context = pose_stack_from_atom_array(
             crosslinked_lysines(fixture),
-            torch_device,
+            device=torch_device,
             prepare_ligands=True,
             optimize_hydrogens=False,
             ligand_seed=503,
@@ -140,7 +140,7 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
     n = int(second.block_coord_offset[0, group.anchor]) + bt.atom_to_idx["N"]
     second.coords[0, n, 0] += 0.2
     library = create_dunbrack_sampler_from_database(
-        context.parameter_database, torch_device
+        context.parameter_database, device=torch_device
     )
     shared = ConjugatedChiSampler(library_sampler=library)
 
@@ -167,7 +167,7 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
     assert not torch.allclose(
         anchor_coordinates(individual[0]), anchor_coordinates(individual[1])
     )
-    batch = PoseStackBuilder.from_poses([first, second], torch_device)
+    batch = PoseStackBuilder.from_poses([first, second], device=torch_device)
     batch, rotamers = build(batch)
     for pose, reference in enumerate(individual):
         torch.testing.assert_close(

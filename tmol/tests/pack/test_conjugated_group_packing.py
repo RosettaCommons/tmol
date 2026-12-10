@@ -50,7 +50,7 @@ def _pose(stem, device):
     aa = atom_array_from_file(data_path("covalent_fixtures", stem + ".cif"))
     return pose_stack_from_atom_array(
         aa,
-        device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=17,
         optimize_hydrogens=False,
@@ -60,7 +60,9 @@ def _pose(stem, device):
 
 def _task(pose_stack, param_db, device):
     task = PackerTask(pose_stack, PackerPalette())
-    task.add_conformer_sampler(create_dunbrack_sampler_from_database(param_db, device))
+    task.add_conformer_sampler(
+        create_dunbrack_sampler_from_database(param_db, device=device)
+    )
     task.add_conformer_sampler(FixedAAChiSampler())
     sampler = _add_conjugated_group_sampler(task, pose_stack)
     task.restrict_to_repacking()
@@ -171,7 +173,7 @@ def test_the_bond_survives_packing(fixture, torch_device):
     """Every bond joining a group's blocks keeps its length through a pack."""
     pose_stack, ctx = _pose(FIXTURES[fixture], torch_device)
     param_db = ctx.parameter_database
-    sfxn = beta2016_score_function(torch_device, param_db=param_db)
+    sfxn = beta2016_score_function(device=torch_device, param_db=param_db)
 
     groups = _find_conjugated_groups(pose_stack)
     before = _linkage_lengths(pose_stack, groups)
@@ -201,7 +203,7 @@ def test_the_packers_energy_matches_what_the_pose_scores(fixture, torch_device):
 
 def _pack_and_check_score(pose_stack, param_db, torch_device, task=None):
     """Return the imposed pose after checking the annealer's complete energy."""
-    sfxn = beta2016_score_function(torch_device, param_db=param_db)
+    sfxn = beta2016_score_function(device=torch_device, param_db=param_db)
     default_task = task is None
     if default_task:
         task, _ = _task(pose_stack, param_db, torch_device)
@@ -283,12 +285,12 @@ def test_default_relax_samples_general_chemistry(
 
         pose = pose_stack_from_file(
             dna_pdb,
-            torch_device,
+            device=torch_device,
             optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         database = default_database
-    score = beta2016_score_function(torch_device, param_db=database)
+    score = beta2016_score_function(device=torch_device, param_db=database)
     groups = _find_conjugated_groups(pose)
     initial = _linkage_lengths(pose, groups)
     build = packing.build_rotamers

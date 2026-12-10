@@ -52,7 +52,7 @@ def test_used_nonfinite_charge_rejected(default_database, ala, torch_device, cha
             for r in rows
         ),
     )
-    term = ElecEnergyTerm(database, torch_device)
+    term = ElecEnergyTerm(database, device=torch_device)
     with pytest.raises(ValueError, match="ALA.*CB.*non-finite"):
         term.setup_block_type(ala)
 
@@ -61,14 +61,14 @@ def test_reused_packed_set_does_not_hide_missing_charges(
     default_database, fresh_default_restype_set, ala, torch_device
 ):
     packed = PackedBlockTypes.from_restype_list(
-        default_database.chemical, fresh_default_restype_set, [ala], torch_device
+        default_database.chemical, fresh_default_restype_set, [ala], device=torch_device
     )
-    valid = ElecEnergyTerm(default_database, torch_device)
+    valid = ElecEnergyTerm(default_database, device=torch_device)
     valid.setup_packed_block_types(packed)
     expected = packed.elec_partial_charge.clone()
     missing = change_charges(default_database, without_ala)
     with pytest.raises(KeyError, match="ALA,N not found"):
-        ElecEnergyTerm(missing, torch_device).setup_packed_block_types(packed)
+        ElecEnergyTerm(missing, device=torch_device).setup_packed_block_types(packed)
     valid.setup_packed_block_types(packed)
     numpy.testing.assert_array_equal(packed.elec_partial_charge.cpu(), expected.cpu())
 

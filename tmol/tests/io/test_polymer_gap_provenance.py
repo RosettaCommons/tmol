@@ -89,9 +89,9 @@ def test_supplied_polymer_bond_is_not_silently_cut(tmp_path, torch_device, sourc
     with pytest.raises(
         ValueError, match="Declared polymer bond crosses a geometry gap"
     ):
-        canonical_form_from_biotite(atoms, torch_device)
+        canonical_form_from_biotite(atoms, device=torch_device)
     retained = canonical_form_from_biotite(
-        atoms, torch_device, missing_density_distance_threshold=0
+        atoms, device=torch_device, missing_density_distance_threshold=0
     )
     assert retained.covalent_bonds.shape[0] == 1
     np.testing.assert_equal(atoms.coord, coordinates)
@@ -194,10 +194,10 @@ def test_gap_uses_the_connected_ports_not_the_reverse_contact(torch_device, infe
     assert np.linalg.norm(atoms.coord[carbon] - atoms.coord[nitrogen]) > 2.4
     if inferred:
         _mark_inferred_polymer_bonds(atoms, set())
-        result = canonical_form_from_biotite(atoms, torch_device)
+        result = canonical_form_from_biotite(atoms, device=torch_device)
         assert result.covalent_bonds.shape[0] == 0
         assert bool(result.res_not_connected[0, 0, 1])
         assert bool(result.res_not_connected[0, 1, 0])
     else:
         with pytest.raises(ValueError, match="Declared polymer bond"):
-            canonical_form_from_biotite(atoms, torch_device)
+            canonical_form_from_biotite(atoms, device=torch_device)

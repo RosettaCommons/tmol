@@ -27,7 +27,7 @@ from tmol.tests.data import data_path
 def test_proton_rotamers_and_packing_preserve_heavy_atoms(fixture, torch_device):
     pose, context = pose_stack_from_file(
         data_path("ncaa_fixtures") / f"{fixture}.cif",
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=20250828,
         optimize_hydrogens=False,
@@ -64,7 +64,9 @@ def test_proton_rotamers_and_packing_preserve_heavy_atoms(fixture, torch_device)
                 rtol=0,
                 msg=f"{fixture}, {bt.name}, block {block}, rotamer {rot - first}",
             )
-    score = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    score = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     packed = pack_rotamers(pose, score, task, verbose=False)
     indices = torch.cat(heavy_indices)
     torch.testing.assert_close(

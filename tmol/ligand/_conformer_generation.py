@@ -132,7 +132,10 @@ def _generate_conformer_impl(smiles: str, minimize_steps: int, seed: Optional[in
     if rd is None:
         raise ValueError(f"could not parse ligand chemistry for SMILES {smiles!r}")
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
-    with _flush_denormals():
+    # The embedding is a small CPU optimisation whose result goes back to numpy
+    # and OpenBabel. Pin its tensors to the CPU so a GPU default device
+    # (torch.set_default_device) can't move them, which would break .numpy().
+    with _flush_denormals(), torch.device("cpu"):
         _set_coords(obmol, _embed_coordinates(targets, seed=seed))
     _forcefield_minimize(obmol, steps=minimize_steps, frozen=targets["frozen_atoms"])
     return pybel.Molecule(obmol)

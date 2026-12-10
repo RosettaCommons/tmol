@@ -27,7 +27,7 @@ def _score_and_minimize_ligand(pose, database):
 
     coords = pose.coords.detach().clone().requires_grad_()
     module = beta2016_score_function(
-        pose.device, param_db=database
+        device=pose.device, param_db=database
     ).render_whole_pose_scoring_module(pose)
     energy = module(coords).sum()
     assert torch.isfinite(energy)
@@ -74,7 +74,10 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
         smiles, res_name="LG1", protonate=False, seed=47
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=database, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     heavy = info.atom_array[info.atom_array.element != "H"]
@@ -170,7 +173,10 @@ def test_prepare_ligand_from_mol2_registers_residue(fixture, torch_device, tmp_p
         for atom in info.atom_array[info.atom_array.element != "H"]:
             assert charges[atom.atom_name] == info.partial_charges[atom.atom_name]
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=param_db, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=param_db,
+        optimize_hydrogens=False,
     )
     if fixture == "ammonia":
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
@@ -217,7 +223,7 @@ def test_partially_protonated_atom_array_builds_complete_ligand(torch_device):
 
     pose, context = pose_stack_from_atom_array(
         partial,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
@@ -315,7 +321,10 @@ def test_neutralized_mol2_protonation_workflow(
         # Generated ligand types rebuild source H by default, including names
         # that now belong to a different hydrogen after protonation.
         pose = pose_stack_from_atom_array(
-            source.atom_array, torch_device, param_db=database, optimize_hydrogens=False
+            source.atom_array,
+            device=torch_device,
+            param_db=database,
+            optimize_hydrogens=False,
         )
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
         assert bt.n_atoms == len(source.atom_names) + charge
@@ -399,7 +408,10 @@ def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path
         ordering.restypes_ordered_atom_names["LONG_LIGAND"]
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=database, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     observed = pose.coords[0, [bt.atom_to_idx[name] for name in info.atom_names]]
@@ -816,7 +828,7 @@ def test_a_component_of_unbonded_fragments_builds_scores_packs_and_minimizes(
     )
     pose, context = pose_stack_from_atom_array(
         array,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         return_context=True,
         ligand_seed=0,
@@ -841,11 +853,11 @@ def test_a_component_of_unbonded_fragments_builds_scores_packs_and_minimizes(
     # the packer's rotamer tree and the torsion-space minimizer reach both
     #    fragments through the same tree-only edge
     packed = pose_stack_from_atom_array(
-        array, torch_device, param_db=database, optimize_hydrogens=True
+        array, device=torch_device, param_db=database, optimize_hydrogens=True
     )
     assert torch.isfinite(packed.coords[packed.real_atoms]).all()
 
-    sfxn = beta2016_score_function(pose.device, param_db=database)
+    sfxn = beta2016_score_function(device=pose.device, param_db=database)
     move_map = MoveMap.from_pose_stack(pose)
     move_map.move_all_jumps = True
     move_map.move_all_named_torsions = True
@@ -873,7 +885,7 @@ def test_localized_mol2_oxyanions_survive_fallback_reader(torch_device):
     assert source.charge[source.atom_name == "O3P"].tolist() == [-1]
     pose, context = pose_stack_from_atom_array(
         source,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         return_context=True,
         optimize_hydrogens=False,

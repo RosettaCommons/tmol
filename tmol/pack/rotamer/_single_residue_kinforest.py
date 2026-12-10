@@ -154,8 +154,10 @@ def _rotamer_kinforest_from_data(rkd, n_atoms, atom_names, mainchain_atoms, idea
     frame_z[other_root_children] = c1
 
     # --- Build KinForest with global root at position 0 (required by inverse_kin) ---
+    # These tensors only feed numpy results, so they live on the CPU whatever
+    # PyTorch's default device is; .numpy() below needs CPU tensors.
     def _t(x):
-        return torch.tensor(numpy.asarray(x, dtype=numpy.int32))
+        return torch.tensor(numpy.asarray(x, dtype=numpy.int32), device="cpu")
 
     # kfo_parents[0] == 0 is a self-loop in KFO space (the jump root is its own parent).
     # After the +1 shift to kinforest positions this gives parent[1] = 1, which
@@ -185,8 +187,8 @@ def _rotamer_kinforest_from_data(rkd, n_atoms, atom_names, mainchain_atoms, idea
 
     ideal_coords = torch.cat(
         (
-            torch.zeros((1, 3), dtype=torch.float32),
-            torch.tensor(ideal[kfo_2_to], dtype=torch.float32),
+            torch.zeros((1, 3), dtype=torch.float32, device="cpu"),
+            torch.tensor(ideal[kfo_2_to], dtype=torch.float32, device="cpu"),
         )
     )
 

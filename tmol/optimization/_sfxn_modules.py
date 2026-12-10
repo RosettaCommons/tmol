@@ -242,15 +242,15 @@ class KinForestSfxnNetwork(torch.nn.Module):
 
     def __init__(
         self,
-        score_function: ScoreFunction,
         pose_stack: PoseStack,
+        score_function: ScoreFunction,
         kin_module: PoseStackKinematicsModule,
         dof_mask=None,
+        fold_forest: FoldForest | None = None,
+        move_map: MoveMap | None = None,
         kin_dtype=torch.float32,
         *,
         cuda_graph: bool | str = False,
-        fold_forest: FoldForest | None = None,
-        move_map: MoveMap | None = None,
     ):
         super(KinForestSfxnNetwork, self).__init__()
 

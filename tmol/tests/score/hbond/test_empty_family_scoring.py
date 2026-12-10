@@ -24,11 +24,11 @@ def test_empty_family_scores_zero(default_database, ubq_pdb, torch_device, empty
     )
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    term = HBondEnergyTerm(database, torch_device)
+    term = HBondEnergyTerm(database, device=torch_device)
     term.setup_packed_block_types(pose.packed_block_types)
     term.setup_poses(pose)
     coords = pose.coords.detach().requires_grad_(True)
