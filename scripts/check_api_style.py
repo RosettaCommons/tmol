@@ -62,8 +62,10 @@ import ast
 import builtins
 import hashlib
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -75,9 +77,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 10
+STYLE_GUIDE_VERSION = 11
 STYLE_GUIDE_FINGERPRINT = (
-    "50c6b7b7e447dcc34f3446db490a8f8f14d154d19767b7ff0b40bf4d565ec260"
+    "e6a236bd7fb0e2ff1feb12e35221496736cc1e910735225cd002efba6492fb27"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -172,6 +174,11 @@ class Violation:
 # --------------------------------------------------------------------------
 
 
+@cache
+def _parse_source(path: Path):
+    return ast.parse(path.read_text(), filename=str(path))
+
+
 def _module_file(root: Path, module: str) -> Path | None:
     base = root.joinpath(*module.split("."))
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
@@ -195,16 +202,23 @@ def _string_list(node: ast.AST) -> list[str] | None:
     return None
 
 
-def _package_exports(init_file: Path, package: str) -> dict[str, str]:
+def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]]:
     """Map each name in the package's ``__all__`` to the module that provides it."""
-    tree = ast.parse(init_file.read_text())
+    tree = _parse_source(init_file)
     exported: list[str] = []
-    source: dict[str, str] = {}
+    source: dict[str, tuple[str, str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
             exported = _string_list(node.value) or []
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "__all__"
+            and isinstance(node.op, ast.Add)
+        ):
+            exported += _string_list(node.value) or []
         elif isinstance(node, ast.ImportFrom):
             module = (
                 _resolve_relative(package, node.level, node.module)
@@ -212,7 +226,7 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                 else node.module
             )
             for alias in node.names:
-                source[alias.asname or alias.name] = module
+                source[alias.asname or alias.name] = (module, alias.name)
         elif isinstance(node, ast.Dict):
             # lazy maps: {"Name": "tmol.module"}
             for k, v in zip(node.keys, node.values):
@@ -223,7 +237,7 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                     and isinstance(v.value, str)
                     and v.value.startswith("tmol")
                 ):
-                    source[k.value] = v.value
+                    source[k.value] = (v.value, k.value)
         elif isinstance(node, ast.Tuple) and len(node.elts) == 2:
             # lazy maps: ("tmol.module", ("Name", ...))
             first, names = node.elts
@@ -235,8 +249,8 @@ def _package_exports(init_file: Path, package: str) -> dict[str, str]:
                 and listed
             ):
                 for name in listed:
-                    source[name] = first.value
-    return {name: source.get(name, package) for name in exported}
+                    source[name] = (first.value, name)
+    return {name: source.get(name, (package, name)) for name in exported}
 
 
 def _find_definition(root: Path, module: str, name: str, depth: int = 0):
@@ -244,13 +258,20 @@ def _find_definition(root: Path, module: str, name: str, depth: int = 0):
     path = _module_file(root, module)
     if path is None or depth > 5:
         return None
-    tree = ast.parse(path.read_text())
-    for node in tree.body:
+    tree = _parse_source(path)
+    # The implementation comes after any @overload declarations.
+    for node in reversed(tree.body):
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and node.name == name
         ):
             return path, node
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+            and isinstance(node.value, ast.Name)
+        ):
+            return _find_definition(root, module, node.value.id, depth + 1)
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -265,23 +286,29 @@ def _find_definition(root: Path, module: str, name: str, depth: int = 0):
     return None
 
 
-def public_definitions(root: Path):
-    """Yield (file, node) for every public def/class, each source object once."""
-    seen = set()
+def _exported_definitions(root: Path):
+    """Yield (exported name, file, definition) without importing TMol."""
     for init_file in sorted(root.glob("tmol/**/__init__.py")):
         rel = init_file.relative_to(root)
         if EXCLUDED_DIRS & set(rel.parts):
             continue
         package = ".".join(rel.parts[:-1])
-        for name, module in _package_exports(init_file, package).items():
-            found = _find_definition(root, module, name)
+        for name, (module, original) in _package_exports(init_file, package).items():
+            found = _find_definition(root, module, original)
             if found is None:
                 continue
             path, node = found
-            key = (path, node.lineno)
-            if key not in seen:
-                seen.add(key)
-                yield path, node
+            yield name, path, node
+
+
+def public_definitions(root: Path):
+    """Yield (file, node) for every public def/class, each source object once."""
+    seen = set()
+    for _, path, node in _exported_definitions(root):
+        key = (path, node.lineno)
+        if key not in seen:
+            seen.add(key)
+            yield path, node
 
 
 # --------------------------------------------------------------------------
@@ -295,20 +322,46 @@ def _parameters(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
     return [p for p in params if p.arg not in ("self", "cls")]
 
 
+def _annotation_alternatives(annotation):
+    """Unwrap forward references and optional/union types, but not containers."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return []
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _annotation_alternatives(annotation.left) + _annotation_alternatives(
+            annotation.right
+        )
+    if isinstance(annotation, ast.Subscript):
+        kind = ast.unparse(annotation.value).rpartition(".")[2]
+        if kind == "Optional":
+            return _annotation_alternatives(annotation.slice) + [
+                ast.Constant(value=None)
+            ]
+        if kind == "Union" and isinstance(annotation.slice, ast.Tuple):
+            return [
+                part
+                for element in annotation.slice.elts
+                for part in _annotation_alternatives(element)
+            ]
+    return [annotation]
+
+
+def _type_name(annotation):
+    if isinstance(annotation, ast.Name):
+        return annotation.id
+    if isinstance(annotation, ast.Attribute):
+        return annotation.attr
+    if isinstance(annotation, ast.Constant) and annotation.value is None:
+        return "None"
+    return None
+
+
 def _annotation_type(annotation: ast.AST | None) -> str | None:
     """The TYPED_NAMES key an annotation refers to, if any."""
-    if annotation is None:
-        return None
-    text = ast.unparse(annotation)
-    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        text = annotation.value
-    # Only plain or Optional annotations, never containers such as list[PoseStack].
-    if re.search(r"\b(list|List|Sequence|tuple|Tuple|dict|Dict|Mapping)\b", text):
-        return None
-    for type_name in TYPED_NAMES:
-        if re.search(rf"(^|[.\s|\[]){type_name}\b", text):
-            return type_name
-    return None
+    names = {_type_name(part) for part in _annotation_alternatives(annotation)}
+    return next((name for name in TYPED_NAMES if name in names), None)
 
 
 def _name_rules(name: str, what: str):
@@ -457,7 +510,20 @@ def _check_argument_order(func, owner: str):
 
     # Known roles in group order: report each name placed after a later group.
     latest = None  # (group, name) of the highest group seen so far
-    for p, _ in pairs:
+    previous_kind = None
+    for p, default in pairs:
+        # Python's positional-only, required/defaulted positional and keyword-only
+        # boundaries take precedence over semantic ordering (API003).
+        kind = (
+            "posonly"
+            if p in a.posonlyargs
+            else "positional" if p in a.args else "keyword"
+        )
+        if kind != "keyword":
+            kind = (kind, default is not None)
+        if kind != previous_kind:
+            latest = None
+        previous_kind = kind
         if p.arg not in ORDER_GROUPS:
             continue
         group, role = ORDER_GROUPS[p.arg]
@@ -514,16 +580,8 @@ def _check_annotations(func, owner: str):
 
 
 def _is_bool_annotation(annotation: ast.AST | None) -> bool:
-    if annotation is None:
-        return False
-    text = ast.unparse(annotation)
-    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        text = annotation.value
-    return bool(
-        re.fullmatch(
-            r"\s*(bool|Optional\[bool\]|bool\s*\|\s*None|None\s*\|\s*bool)\s*", text
-        )
-    )
+    names = {_type_name(part) for part in _annotation_alternatives(annotation)}
+    return "bool" in names and names <= {"bool", "None"}
 
 
 def _is_bool_parameter(arg: ast.arg, default: ast.AST | None) -> bool:
@@ -673,55 +731,163 @@ def _check_tensor_class_moves(node: ast.ClassDef, root: Path):
         ), "add to(device) returning a copy with every tensor on device"
 
 
-def check_definition(path: Path, node, root: Path) -> list[Violation]:
-    rel = path.relative_to(root).as_posix()
-    found = []
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        found += list(_check_function(node, node.name))
-        module = ast.parse(path.read_text(), filename=str(path))
-        overloaded = {node.name} & _overloaded_names(module.body)
-    else:
-        found += list(_check_tensor_class_moves(node, root))
-        overloaded = {
-            node.name if name == "__init__" else f"{node.name}.{name}"
-            for name in _overloaded_names(node.body)
-        }
-        for item in node.body:
+def _class_mro(path: Path, node: ast.ClassDef, root: Path, seen=frozenset()):
+    """Compute Python's C3 order for the TMol bases that can be resolved statically."""
+    key = (path, node.name)
+    if key in seen:
+        return []
+    relative = path.relative_to(root).with_suffix("")
+    module = ".".join(relative.parts).removesuffix(".__init__")
+    bases = []
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            found = _find_definition(root, module, base.id)
+            if found and isinstance(found[1], ast.ClassDef):
+                bases.append(found)
+    sequences = [_class_mro(*base, root, seen | {key}) for base in bases] + [
+        list(bases)
+    ]
+    order = [(path, node)]
+    while any(sequences):
+        sequences = [sequence for sequence in sequences if sequence]
+        candidate = next(
+            (
+                sequence[0]
+                for sequence in sequences
+                if not any(sequence[0] in other[1:] for other in sequences)
+            ),
+            None,
+        )
+        if candidate is None:
+            raise ValueError(f"Cannot resolve method order for {path}:{node.name}")
+        order.append(candidate)
+        for sequence in sequences:
+            if sequence[0] == candidate:
+                sequence.pop(0)
+    return order
+
+
+def _class_members(path: Path, node: ast.ClassDef, root: Path):
+    """Resolve inherited TMol members, respecting overrides and diamond inheritance."""
+    members = {}
+    for source, parent in reversed(_class_mro(path, node, root)):
+        for item in parent.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if item.name == "__init__":
-                    owner = node.name
-                    for line, o, rule, detail, hint in _check_function(item, owner):
-                        if detail != "name '__init__'":
-                            found.append((line, o, rule, detail, hint))
-                elif not item.name.startswith("_"):
-                    found += list(_check_function(item, f"{node.name}.{item.name}"))
+                members[item.name] = (source, parent.name, item)
             elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                for rule, detail, hint in _name_rules(item.target.id, "field"):
-                    found.append((item.lineno, node.name, rule, detail, hint))
-                if _is_negative_name(item.target.id) and _is_bool_annotation(
-                    item.annotation
-                ):
-                    found.append(
+                members[item.target.id] = (source, parent.name, item)
+    return members
+
+
+def _check_instance_fields(node):
+    """Apply field naming rules to attributes assigned on self."""
+    for item in ast.walk(node):
+        if not isinstance(item, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+        for target in targets:
+            if not (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+            ):
+                continue
+            for rule, detail, hint in _name_rules(target.attr, "field"):
+                yield item.lineno, node.name, rule, detail, hint
+            if (
+                isinstance(item, ast.AnnAssign)
+                and _is_negative_name(target.attr)
+                and _is_bool_annotation(item.annotation)
+            ):
+                yield item.lineno, node.name, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
+
+
+def check_definition(path: Path, node, root: Path, extended=False) -> list[Violation]:
+    result = []
+
+    def add(source, findings, overloaded=()):
+        result.extend(
+            Violation(
+                rule, source.relative_to(root).as_posix(), line, owner, detail, hint
+            )
+            for line, owner, rule, detail, hint in findings
+            if not (rule == "API011" and owner in overloaded)
+        )
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        module = _parse_source(path)
+        add(path, _check_function(node, node.name), _overloaded_names(module.body))
+        # Check every overload as well as the runtime implementation.
+        for item in module.body:
+            if (
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name == node.name
+                and item.lineno != node.lineno
+            ):
+                add(path, _check_function(item, item.name), {item.name})
+        return result
+
+    if extended:
+        add(path, _check_tensor_class_moves(node, root))
+    for rule, detail, hint in _name_rules(node.name, "name"):
+        add(path, [(node.lineno, node.name, rule, detail, hint)])
+    overloaded = {
+        node.name if name == "__init__" else f"{node.name}.{name}"
+        for name in _overloaded_names(node.body)
+    }
+    for source, class_name, item in _class_members(path, node, root).values():
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if item.name == "__init__":
+                add(source, _check_function(item, class_name), overloaded)
+            elif not item.name.startswith("_") or item.name == "__call__":
+                add(
+                    source,
+                    _check_function(item, f"{class_name}.{item.name}"),
+                    overloaded,
+                )
+        elif isinstance(item, ast.AnnAssign):
+            for rule, detail, hint in _name_rules(item.target.id, "field"):
+                add(source, [(item.lineno, class_name, rule, detail, hint)])
+            if _is_negative_name(item.target.id) and _is_bool_annotation(
+                item.annotation
+            ):
+                add(
+                    source,
+                    [
                         (
                             item.lineno,
-                            node.name,
+                            class_name,
                             "API006",
                             f"field {item.target.id!r}",
                             _NEGATIVE_HINT,
                         )
-                    )
-    return [
-        Violation(rule, rel, line, owner, detail, hint)
-        for line, owner, rule, detail, hint in found
-        if not (rule == "API011" and owner in overloaded)  # overloads document it
-    ]
+                    ],
+                )
+    add(path, _check_instance_fields(node))
+
+    return result
 
 
 def collect_violations(root: Path, extended: bool = False) -> list[Violation]:
     """Violations of the checked rules, plus provisional ones if ``extended``."""
+    _CLASS_INDEX.pop(root, None)
+    _parse_source.cache_clear()
     violations = []
+    for name, path, node in _exported_definitions(root):
+        if name != node.name:
+            for rule, detail, hint in _name_rules(name, "exported name"):
+                violations.append(
+                    Violation(
+                        rule,
+                        path.relative_to(root).as_posix(),
+                        node.lineno,
+                        name,
+                        detail,
+                        hint,
+                    )
+                )
     for path, node in public_definitions(root):
-        violations += check_definition(path, node, root)
+        violations += check_definition(path, node, root, extended)
     if not extended:
         violations = [v for v in violations if v.rule not in PROVISIONAL_RULES]
     unique = {v.key: v for v in violations}
@@ -807,11 +973,43 @@ BASELINE_HEADER = """\
 def read_baseline(path: Path) -> set[str]:
     if not path.is_file():
         return set()
+    return _baseline_entries(path.read_text())
+
+
+def _baseline_entries(text: str) -> set[str]:
     return {
         line.strip()
-        for line in path.read_text().splitlines()
+        for line in text.splitlines()
         if line.strip() and not line.startswith("#")
     }
+
+
+def _baseline_additions(root: Path, path: Path, ref: str) -> set[str]:
+    """Compare a PR's baseline against its base commit, including hand edits."""
+    commit = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            ref + "^{commit}",
+        ],
+        text=True,
+        stderr=subprocess.PIPE,
+    ).strip()
+    relative = path.resolve().relative_to(root).as_posix()
+    existed = subprocess.check_output(
+        ["git", "-C", str(root), "ls-tree", "--name-only", commit, "--", relative],
+        text=True,
+    ).strip()
+    if not existed:
+        return set()  # Initial adoption of the guide has no previous baseline.
+    previous = subprocess.check_output(
+        ["git", "-C", str(root), "show", f"{commit}:{relative}"], text=True
+    )
+    return read_baseline(path) - _baseline_entries(previous)
 
 
 def write_baseline(path: Path, violations: list[Violation]) -> None:
@@ -823,6 +1021,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("--baseline", type=Path, default=None)
+    parser.add_argument(
+        "--baseline-ref", help="reject baseline entries added since this git commit"
+    )
     parser.add_argument("--all", action="store_true", help="ignore the baseline")
     parser.add_argument(
         "--update-baseline",
@@ -854,11 +1055,41 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: checker out of date with style guide: {error}", file=sys.stderr)
         return 2
 
+    if args.baseline_ref:
+        try:
+            additions = _baseline_additions(root, baseline_path, args.baseline_ref)
+        except (subprocess.CalledProcessError, ValueError) as error:
+            print(
+                f"error: cannot compare the API style baseline: {error}",
+                file=sys.stderr,
+            )
+            return 2
+        if additions:
+            print(
+                "error: new API style baseline exceptions are forbidden:",
+                file=sys.stderr,
+            )
+            for entry in sorted(additions):
+                print(entry, file=sys.stderr)
+            return 1
+
     found = collect_violations(root, extended=args.extended)
     violations = [v for v in found if v.rule not in PROVISIONAL_RULES]
     provisional = [v for v in found if v.rule in PROVISIONAL_RULES]
     if args.update_baseline:
         # the baseline only ever holds checked rules
+        if baseline_path.exists():
+            known = read_baseline(baseline_path)
+            new = [v for v in violations if v.key not in known]
+            if new:
+                for violation in new:
+                    print(violation.format())
+                print(
+                    "error: refusing to add new violations to the baseline; "
+                    "fix them before updating it",
+                    file=sys.stderr,
+                )
+                return 1
         write_baseline(baseline_path, violations)
         print(f"wrote {len(violations)} entries to {baseline_path}")
         return 0

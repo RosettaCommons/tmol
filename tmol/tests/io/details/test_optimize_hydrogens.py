@@ -48,7 +48,9 @@ def _primary_frame_dihedral(pose, coords, p, b, a, i):
 
 
 def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
-    pose = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     p, b, a, i = _atoms_named(pose, "SER", "HG")
     pbt = pose.packed_block_types
 
@@ -98,7 +100,9 @@ def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
 def test_optimized_hydrogens_match_packing_and_carry_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     sfxn = beta2016_score_function(device=torch_device)
     packed = _build_missing_sidechains(
         pose,
@@ -296,7 +300,9 @@ def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
 def test_minimized_hydrogens_lower_the_energy_and_keep_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     sfxn = beta2016_score_function(device=torch_device)
     coords = pose.coords.detach().clone().requires_grad_(True)
     pose = copy.copy(pose)
@@ -342,7 +348,9 @@ def test_loader_optimizes_input_hydrogens_as_master(biotite_1ubq, torch_device):
     # 1UBQ comes with its hydrogens; optH moves them, and flips, as on master,
     # where it packed every residue after construction
     sfxn = beta2016_score_function(device=torch_device)
-    given = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    given = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     packed = _build_missing_sidechains(
         given,
         sfxn,

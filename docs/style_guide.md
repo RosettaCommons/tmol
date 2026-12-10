@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 10
+Version: 11
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -24,10 +24,34 @@ python scripts/check_api_style.py   # the checked API rules alone, in under a se
 python scripts/check_api_style.py --extended   # also report provisional rules
 ```
 
+## Migrating existing callers
+
+The compliance changes update public signatures. Existing notebooks and downstream
+packages must update their calls before adopting this branch; the provisional
+API010 deprecation policy has not yet been adopted.
+
+| Existing call | Updated call |
+|---|---|
+| `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` |
+| `beta2016_score_function(device)` | `beta2016_score_function(device=device)` |
+| `ConstraintSet.create_empty(device, n_poses)` | `ConstraintSet.create_empty(n_poses, device=device)` |
+| `no_optH=True` / `no_optH=False` | `optimize_hydrogens=False` / `optimize_hydrogens=True` |
+| Builder `opt_h=True` | `optimize_hydrogens=True` |
+| Structure I/O `format="cif"` | `file_format="cif"` |
+| `ScoreFunction.set_weight(st=..., weight=...)` | `ScoreFunction.set_weight(score_type=..., weight=...)` |
+| `block_energies(sfxn, pose_stack, score_type, pose, blocks)` | `block_energies(pose_stack, pose, blocks, sfxn, score_type)` |
+
+Pass boolean options and tensor options by keyword. Use the names in the vocabulary
+table for renamed parameters and fields. Device-bearing inputs must agree; move
+inputs explicitly before a call when a transfer is intended.
+
 ## What counts as public
 
 A name is public when it is listed in an `__all__` of a `tmol` package, along
-with the public methods and fields of public classes. Implementation modules
+with the public methods and fields of public classes, including inherited TMol
+methods, callable instances (`__call__`), and fields assigned on `self`. Re-exported
+aliases are checked under their public names; overloads and their implementation
+are checked as well. Implementation modules
 are underscore-prefixed (`tmol/pose/_pose_stack.py`) and their objects are
 re-exported through a package `__init__.py`. Helpers that are not exported
 start with `_`.
@@ -140,7 +164,8 @@ pack_rotamers(pose_stack, sfxn, task, verbose=True)
 ```
 
 A parameter counts as boolean when it is annotated `bool`, `Optional[bool]` or
-`bool | None`, or is unannotated with a `True` or `False` default. Exempt:
+`bool | None` (including qualified `typing.Optional` and `typing.Union`
+spellings), or is unannotated with a `True` or `False` default. Exempt:
 
 - a method whose only parameter is the boolean, such as
   `PackerTask.or_bump_check(setting)`, where the value is the subject of the
@@ -397,8 +422,8 @@ annotated `bool`. Words that merely begin with "non", such as `non_ideal` or
 `noncanonical_design`, are not flagged: they name a property, not the absence
 of a behaviour.
 
-Not yet decided: the positive name for `no_optH`. The atom37 builder already
-uses `opt_h`; `optimize_hydrogens` would also satisfy API008.
+The hydrogen-optimization option is `optimize_hydrogens=True` throughout the
+public builders. Use `optimize_hydrogens=False` to preserve input hydrogens.
 
 <details>
 <summary>Reasoning</summary>
@@ -433,8 +458,7 @@ def pose_stack_from_file(source, *, file_format=None, device=None): ...
 Fields and methods are exempt: `pose.type` is reached through its object, so
 it doesn't hide `type()`.
 
-Not yet decided: the replacement for `format` in the four structure I/O
-functions (`file_format` or `structure_format`).
+The four structure I/O functions use `file_format`.
 
 <details>
 <summary>Reasoning</summary>
@@ -1028,6 +1052,11 @@ code doesn't block commits while new code has to follow the rules.
 - To fix a baselined violation, fix the code, then run
   `python scripts/check_api_style.py --update-baseline`. The check reminds you
   when the file has entries that are already fixed.
+- The remaining baseline is limited to legacy API001 annotation omissions.
+  API002–API008 have no grandfathered exceptions. `--update-baseline` can
+  remove fixed entries but refuses to add new violations to an existing baseline.
+  CI also compares the baseline with the PR base commit and rejects added
+  entries, including hand edits. Review baseline diffs as part of every API change.
 - Never add an entry by hand to get a new violation past the check. If a rule
   is wrong for a case, change the rule (and this page) instead.
 - `python scripts/check_api_style.py --all` shows every violation, including
@@ -1047,8 +1076,6 @@ variant.
 - `res_*` vs `residue_*`, and `tor` vs `torsion`.
 - Whether non-boolean options after the main arguments are keyword-only
   (boolean options are covered by API002).
-- The positive replacement name for `no_optH` (negative flags themselves are
-  covered by API006).
 - Whether `get_` prefixes accessors (`get_sequence` vs `residue_label`).
 - How long a deprecated name keeps working: one release or two (the
   deprecation itself is covered by provisional rule API010).

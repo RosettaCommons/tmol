@@ -140,7 +140,7 @@ def extended_pose_stack_from_sequences(
     backbone torsions.
 
     See tmol.pose._sequence for the grammar. ``device`` defaults to the
-    device of ``context`` when one is given, and to the CPU otherwise; an
+    device of ``context`` when one is given, and to PyTorch's default otherwise; an
     explicit ``device`` that differs from the context's raises ``ValueError``.
     Returns (PoseStack, PoseBuildContext) when return_context is set.
     """

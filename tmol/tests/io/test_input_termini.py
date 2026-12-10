@@ -58,7 +58,9 @@ def test_declared_aldehyde_does_not_become_a_carboxylate(
         match=rf"Unsupported terminal hydrogen count at {chain}:{residue}:\w+/C: "
         "supplied 1, database forms support at most 0",
     ):
-        pose_stack_from_atom_array(structure, device=torch.device("cpu"), optimize_hydrogens=False)
+        pose_stack_from_atom_array(
+            structure, device=torch.device("cpu"), optimize_hydrogens=False
+        )
     np.testing.assert_array_equal(structure.coord, original.coord)
     np.testing.assert_array_equal(structure.atom_name, original.atom_name)
     np.testing.assert_array_equal(structure.bonds.as_array(), original.bonds.as_array())
@@ -75,7 +77,9 @@ def test_supplied_neutral_terminus_breaks_a_short_gap(
         terminal_residue = 131
         structure.res_id[structure.res_id == 132] = terminal_residue
     original = structure.copy()
-    pose = pose_stack_from_atom_array(structure, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        structure, device=torch_device, optimize_hydrogens=False
+    )
     assert _hydrogens_on(pose, "A", terminal_residue)[2]["N"] == 2
     assert pose.inter_residue_connections[0, 0, :, 0].lt(0).all()
     assert pose.inter_residue_connections[0, 1, :, 0].lt(0).all()
@@ -152,8 +156,12 @@ def test_pdb_reader_preserves_supplied_short_gap_termini(
     bonds = structure.bonds.as_array()
     assert (structure.res_id[bonds[:, 0]] == structure.res_id[bonds[:, 1]]).all()
     with pytest.raises(ValueError, match="Unsupported terminal hydrogen count"):
-        pose_stack_from_atom_array(structure, device=torch_device, optimize_hydrogens=False)
-    pose = pose_stack_from_atom_array(terminal, device=torch_device, optimize_hydrogens=False)
+        pose_stack_from_atom_array(
+            structure, device=torch_device, optimize_hydrogens=False
+        )
+    pose = pose_stack_from_atom_array(
+        terminal, device=torch_device, optimize_hydrogens=False
+    )
     assert _hydrogens_on(pose, "A", residue)[2]["N"] == 2
     assert pose.inter_residue_connections[0, :, :, 0].lt(0).all()
     block_type = pose.packed_block_types.active_block_types[

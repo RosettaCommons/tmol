@@ -74,7 +74,10 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
         smiles, res_name="LG1", protonate=False, seed=47
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, device=torch_device, param_db=database, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     heavy = info.atom_array[info.atom_array.element != "H"]
@@ -170,7 +173,10 @@ def test_prepare_ligand_from_mol2_registers_residue(fixture, torch_device, tmp_p
         for atom in info.atom_array[info.atom_array.element != "H"]:
             assert charges[atom.atom_name] == info.partial_charges[atom.atom_name]
     pose = pose_stack_from_atom_array(
-        info.atom_array, device=torch_device, param_db=param_db, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=param_db,
+        optimize_hydrogens=False,
     )
     if fixture == "ammonia":
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
@@ -402,7 +408,10 @@ def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path
         ordering.restypes_ordered_atom_names["LONG_LIGAND"]
     )
     pose = pose_stack_from_atom_array(
-        info.atom_array, device=torch_device, param_db=database, optimize_hydrogens=False
+        info.atom_array,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     observed = pose.coords[0, [bt.atom_to_idx[name] for name in info.atom_names]]

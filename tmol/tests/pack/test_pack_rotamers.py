@@ -398,7 +398,9 @@ def test_seeded_packing_is_reproducible(
 
     state = torch.random.get_rng_state()
     ubq = biotite_1ubq[~biotite_1ubq.hetero]
-    pose_stack_from_atom_array(ubq, device=torch_device, optimize_hydrogens=True, packer_seed=0)
+    pose_stack_from_atom_array(
+        ubq, device=torch_device, optimize_hydrogens=True, packer_seed=0
+    )
     assert torch.equal(torch.random.get_rng_state(), state)
 
 

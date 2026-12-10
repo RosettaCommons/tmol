@@ -348,7 +348,7 @@ def test_a_ligand_whose_only_hydrogens_a_metal_displaces_is_prepared_without_the
         site, device=torch_device, prepare_ligands=True, ligand_seed=20260928
     )
     pose = pose_stack_from_atom_array(
-        site, device=torch_device, context=context, no_optH=True
+        site, device=torch_device, context=context, optimize_hydrogens=False
     )
 
     types = pose.packed_block_types.active_block_types
@@ -553,7 +553,10 @@ def test_macrocycle_preserves_every_bond_across_residue_order(torch_device):
     for order in (np.arange(18), np.arange(18)[::-1]):
         indices = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in order])
         pose = pose_stack_from_atom_array(
-            array[indices], device=torch_device, context=context, optimize_hydrogens=False
+            array[indices],
+            device=torch_device,
+            context=context,
+            optimize_hydrogens=False,
         )
         _assert_all_source_connections(pose, array[indices])
         energies.append(_score_and_minimize(pose, context)[0])
@@ -851,7 +854,9 @@ def test_conflicting_myristate_connections_are_reported(torch_device):
 
 def test_a_histidine_bridging_two_zinc_is_the_imidazolate(torch_device):
     array = atom_array_from_file(DATA / "bridging_histidine_6iu8.cif.zst")
-    pose_stack = pose_stack_from_atom_array(array, device=torch_device, optimize_hydrogens=False)
+    pose_stack = pose_stack_from_atom_array(
+        array, device=torch_device, optimize_hydrogens=False
+    )
     block_types = pose_stack.packed_block_types.active_block_types
     names = [
         block_types[i].name.split(":") for i in pose_stack.block_type_ind64[0] if i >= 0

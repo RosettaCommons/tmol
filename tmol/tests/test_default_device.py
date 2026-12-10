@@ -50,7 +50,7 @@ def test_dunbrack_block_type_data_without_device_follows_term(
 
 
 def test_pose_stack_from_file_without_device_uses_default_device(ubq_pdb):
-    pose_stack = pose_stack_from_file(ubq_pdb, residue_end=4, no_optH=True)
+    pose_stack = pose_stack_from_file(ubq_pdb, residue_end=4, optimize_hydrogens=False)
     assert pose_stack.device == resolve_device(None)
     assert pose_stack.coords.device == resolve_device(None)
 
@@ -62,7 +62,7 @@ def test_move_map_without_device_uses_default_device():
 
 def test_from_poses_without_device_follows_input(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, no_optH=True, device=torch_device
+        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
     )
     combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
     assert combined.device == pose_stack.device
@@ -75,3 +75,31 @@ def test_tensor_input_device_wins_over_default_device():
     n_atoms = torch.tensor([2, 3], dtype=torch.int32, device="meta")
     real = PackedBlockTypes.determine_real_atoms(4, n_atoms)
     assert real.device == torch.device("meta")
+
+
+def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
+    # A CUDA default must not move CPU-only parameter/index calculations to CUDA.
+    # Use an uncached score function so this actually exercises construction.
+    from tmol.database import ParameterDatabase
+    from tmol.score import ScoreFunction
+    from tmol.score._score_types import ScoreType
+
+    with torch.device(torch_device):
+        score_function = ScoreFunction(ParameterDatabase.get_default())
+        for score_type in (
+            ScoreType.fa_ljatr,
+            ScoreType.fa_ljrep,
+            ScoreType.dunbrack_rot,
+        ):
+            score_function.set_weight(score_type, 1.0)
+        pose_stack = pose_stack_from_file(
+            ubq_pdb, residue_end=4, optimize_hydrogens=False
+        )
+        assert score_function.device == torch_device
+        assert pose_stack.device == torch_device
+        scorer = score_function.render_whole_pose_scoring_module(pose_stack)
+        coords = pose_stack.coords.detach().clone().requires_grad_(True)
+        scores = scorer(coords)
+        assert torch.isfinite(scores).all()
+        scores.sum().backward()
+        assert torch.isfinite(coords.grad).all()

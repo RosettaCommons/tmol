@@ -81,7 +81,10 @@ def test_chelated_iron_keeps_its_stated_oxidation_state(charge, name):
     assert iron.sum() == 1
     structure.charge[iron] = charge
     pose = pose_stack_from_atom_array(
-        structure, device=torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     used = [
         pose.packed_block_types.active_block_types[i]
@@ -97,7 +100,10 @@ def test_a_ligand_named_with_a_colon_coordinates_and_keeps_its_name():
     structure = atom_array_from_file(FIXTURE_DIR / "heme_myoglobin_5yce.cif.zst")
     structure.res_name[structure.res_name == "HEM"] = "L:0"
     pose = pose_stack_from_atom_array(
-        structure, device=torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     heme = [types[i].name3 for i in pose.block_type_ind64[0].tolist()].index("L:0")
@@ -515,7 +521,10 @@ def test_declared_bond_beyond_cutoff_is_kept(built):
     structure, _ = zinc_with_declared_bonds([far_donor], struc.BondType.ANY)
 
     rebuilt = pose_stack_from_atom_array(
-        structure, device=torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
+        structure,
+        device=torch.device("cpu"),
+        prepare_ligands=True,
+        optimize_hydrogens=False,
     )
     bonds = labeled_metal_bonds(rebuilt)
     assert (("A", 262), ("A", far_donor[0]), "O") in bonds

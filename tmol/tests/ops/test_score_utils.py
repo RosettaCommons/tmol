@@ -194,7 +194,9 @@ def test_calculate_ddg_retains_diagonal_terms_for_overlapping_masks(torch_device
 def test_interacting_coord_mask_matches_per_pose_reference(
     biotite_1ubq: struc.AtomArray, systems_bysize, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
         device=torch_device,

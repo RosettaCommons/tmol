@@ -310,7 +310,10 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
     corrected = install(database, result)
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, param_db=corrected, optimize_hydrogens=opt_h
+        array,
+        device=torch_device,
+        param_db=corrected,
+        optimize_hydrogens=optimize_hydrogens,
     )
     assert torch.isfinite(pose.coords).all()
     old_by_name = {r.name: r for r in database.chemical.residues}

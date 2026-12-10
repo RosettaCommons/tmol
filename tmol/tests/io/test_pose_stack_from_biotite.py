@@ -47,7 +47,9 @@ def test_load_score_roundtrip_cif(pdb_code, tmp_path):
     if isinstance(bt_struct, biotite.structure.AtomArrayStack):
         bt_struct = bt_struct[0]
 
-    pose_stack = pose_stack_from_atom_array(bt_struct, device=device, optimize_hydrogens=False)
+    pose_stack = pose_stack_from_atom_array(
+        bt_struct, device=device, optimize_hydrogens=False
+    )
     sfxn = beta2016_score_function(device=device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
     scores = scorer.unweighted_scores(pose_stack.coords)
@@ -86,7 +88,9 @@ def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
     )
     authored.coord[:] = numpy.round(authored.coord, 3)
 
-    before = pose_stack_from_atom_array(authored, device=torch_device, optimize_hydrogens=False)
+    before = pose_stack_from_atom_array(
+        authored, device=torch_device, optimize_hydrogens=False
+    )
     before_array = atom_array_from_pose_stack(before)
     numpy.testing.assert_array_equal(before_array.atom_name, authored.atom_name)
     numpy.testing.assert_array_equal(before_array.coord, authored.coord)
@@ -125,7 +129,9 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
     authored.coord[hd1] += numpy.array([0.173, -0.119, 0.087])
     authored.coord[:] = numpy.round(authored.coord, 3)
 
-    before = pose_stack_from_atom_array(authored, device=torch_device, optimize_hydrogens=False)
+    before = pose_stack_from_atom_array(
+        authored, device=torch_device, optimize_hydrogens=False
+    )
     before_array = atom_array_from_pose_stack(before)
     assert "HD1" in before_array.atom_name
     assert "HE2" not in before_array.atom_name
@@ -158,7 +164,9 @@ def test_canonical_form_from_biotite_smoke(biotite_1r21, torch_device):
 
 
 def test_pose_stack_from_biotite_1ubq_smoke(biotite_1ubq, torch_device):
-    pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
 
 
 def test_complete_protein_skips_na_sampler_setup(
@@ -170,7 +178,9 @@ def test_complete_protein_skips_na_sampler_setup(
         raise AssertionError("NA sampler is unnecessary for a complete protein")
 
     monkeypatch.setattr(NaChiRotamerSampler, "from_database", unexpected_na_sampler)
-    pose_stack_from_atom_array(biotite_1ubq, device=torch_device, optimize_hydrogens=False)
+    pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
 
 
 def test_default_pose_builds_reuse_packing_setup(biotite_1ubq, torch_device):
@@ -221,7 +231,9 @@ def test_pose_stack_from_biotite_1ubq_err_smoke(biotite_1ubq_err, torch_device):
 
 
 def test_pose_stack_from_biotite_1ubq_cif_smoke(biotite_1ubq_cif, torch_device):
-    pose_stack_from_atom_array(biotite_1ubq_cif, device=torch_device, optimize_hydrogens=False)
+    pose_stack_from_atom_array(
+        biotite_1ubq_cif, device=torch_device, optimize_hydrogens=False
+    )
 
 
 def test_pose_stack_from_and_to_biotite_1ubq_smoke(biotite_1ubq, torch_device):
@@ -278,7 +290,9 @@ def test_pose_stack_from_and_to_biotite_multiple_poses(
     canonical = canonical_form_from_biotite(source, device=torch_device)
     single = canonical_form_from_biotite(source[0], device=torch_device)
     torch.testing.assert_close(canonical.coords[0], single.coords[0], equal_nan=True)
-    pose = pose_stack_from_atom_array(source, device=torch_device, optimize_hydrogens=False)
+    pose = pose_stack_from_atom_array(
+        source, device=torch_device, optimize_hydrogens=False
+    )
     restored = atom_array_from_pose_stack(pose)
     restored_coords = restored.coord
     if restored_coords.ndim == 2:
@@ -376,7 +390,9 @@ def test_pose_stack_from_biotite_his_d_smoke(biotite_1r21, torch_device):
 
 def test_pose_stack_from_biotite_missing_sidechain_smoke(biotite_1bl8, torch_device):
     bt = biotite_1bl8
-    pose_stack = pose_stack_from_atom_array(bt, device=torch_device, optimize_hydrogens=False)
+    pose_stack = pose_stack_from_atom_array(
+        bt, device=torch_device, optimize_hydrogens=False
+    )
     atom_array_from_pose_stack(pose_stack)
 
 
@@ -385,7 +401,9 @@ def test_pose_stack_from_biotite_missing_single_sidechain_smoke(
 ):
     starts = biotite.structure.get_residue_starts(biotite_1bl8)
     bt = biotite_1bl8[starts[0] : starts[6]]
-    pose_stack = pose_stack_from_atom_array(bt, device=torch_device, optimize_hydrogens=False)
+    pose_stack = pose_stack_from_atom_array(
+        bt, device=torch_device, optimize_hydrogens=False
+    )
     atom_array_from_pose_stack(pose_stack)
 
 
@@ -886,7 +904,9 @@ def test_nothing_buildable_is_refused_with_the_reason():
         data_path("sweep_regressions", "ca_trace_1a1d.cif.zst")
     )
     with pytest.raises(ValueError, match="3 polymer residues lack mainchain atoms"):
-        pose_stack_from_atom_array(trace, device=torch.device("cpu"), optimize_hydrogens=False)
+        pose_stack_from_atom_array(
+            trace, device=torch.device("cpu"), optimize_hydrogens=False
+        )
     with pytest.raises(ValueError, match="no recognized residues"):
         pose_stack_from_atom_array(
             trace[:0],

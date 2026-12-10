@@ -15,7 +15,10 @@ from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 def _term_and_pose(pdb, torch_device):
     ps = pose_stack_from_file(
-        pdb, device=torch_device, optimize_hydrogens=False, missing_density_distance_threshold=0.0
+        pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     term = NaTorsionEnergyTerm(ParameterDatabase.get_default(), device=torch_device)
     for bt in ps.packed_block_types.active_block_types:

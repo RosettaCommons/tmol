@@ -2172,7 +2172,10 @@ def test_soft_score_function_all_score_types(ubq_pdb, default_database, torch_de
 def test_score_function_all_score_types(ubq_pdb):
     device = torch.device("cpu")
     ps = pose_stack_from_file(
-        ubq_pdb, device=device, optimize_hydrogens=False, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     sfxn = beta2016_score_function(device=device)
 

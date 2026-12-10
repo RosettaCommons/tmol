@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from collections.abc import Callable, Hashable
 
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
@@ -47,15 +48,15 @@ class EnergyTerm:
         """
         raise NotImplementedError()
 
-    def accepts_shared_rotamer_dispatch(self):
+    def accepts_shared_rotamer_dispatch(self) -> bool:
         """Whether this term accepts a compatible rotamer-pair index list."""
         return False
 
-    def rotamer_dispatch_key(self):
+    def rotamer_dispatch_key(self) -> Hashable | None:
         """Compatibility key for reusable rotamer-pair dispatch layouts."""
         return None
 
-    def get_packing_rotamer_score_term_function(self):
+    def get_packing_rotamer_score_term_function(self) -> Callable | None:
         """Return an optional bounded packing-score iterator."""
         return None
 
@@ -102,7 +103,7 @@ class EnergyTerm:
         """
         pass
 
-    def set_options(self, options: dict):
+    def set_options(self, options: dict) -> None:
         """Receive a dictionary of options from the ScoreFunction.
 
         Subclasses may override this method to extract configuration values
@@ -122,7 +123,7 @@ class EnergyTerm:
     def get_rotamer_score_term_function(self):
         raise NotImplementedError()
 
-    def get_block_neighbor_cutoff(self):
+    def get_block_neighbor_cutoff(self) -> float | None:
         """Maximum whole-pose block-neighbor reach, or ``None`` if unused."""
         return None
 
@@ -130,7 +131,7 @@ class EnergyTerm:
 
     def get_rotamer_score_term_attributes(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
-    ):
+    ) -> list[object]:
         """Return immutable parameters for a rendered rotamer scorer.
 
         Most terms use the same topology data for pose and rotamer scoring.
@@ -139,13 +140,13 @@ class EnergyTerm:
         """
         return self.get_score_term_attributes(pose_stack)
 
-    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack):
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
         """Whether this term is identically zero for this fixed pose topology."""
         return False
 
     def block_pair_score_term_is_invariant_zero_off_diagonal(
         self, pose_stack: PoseStack
-    ):
+    ) -> bool:
         """Whether this term contributes only to self-block matrix entries.
 
         One-body terms are diagonal by definition. Terms with a higher body
@@ -154,7 +155,9 @@ class EnergyTerm:
         """
         return self.n_bodies() == 1
 
-    def render_whole_pose_scoring_module(self, pose_stack: PoseStack):
+    def render_whole_pose_scoring_module(
+        self, pose_stack: PoseStack
+    ) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule:
         if self.pose_score_term_is_invariant_zero(pose_stack):
             return ZeroTermPoseScoringModule(
                 self.class_name(),
@@ -176,7 +179,7 @@ class EnergyTerm:
 
     def render_block_pair_scoring_module(
         self, pose_stack: PoseStack, *, interaction_only: bool = False
-    ):
+    ) -> TermBlockPairScoringModule | ZeroTermPoseScoringModule:
         if self.pose_score_term_is_invariant_zero(pose_stack) or (
             interaction_only
             and self.block_pair_score_term_is_invariant_zero_off_diagonal(pose_stack)
@@ -199,7 +202,7 @@ class EnergyTerm:
 
     def render_rotamer_scoring_module(
         self, pose_stack: PoseStack, rotamer_set: RotamerSet
-    ):
+    ) -> TermRotamerScoringModule:
         try:
             f = self.get_rotamer_score_term_function()
         except NotImplementedError:

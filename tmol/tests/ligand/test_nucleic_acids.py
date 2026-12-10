@@ -443,10 +443,10 @@ def test_a_substituted_three_prime_oxygen_leaves_no_three_prime_port(
 
 
 @pytest.mark.xfail(
-    version("atomworks") == "3.1.0",
+    version("atomworks") in {"3.1.0", "3.1.2"},
     raises=LigandPreparationError,
     strict=True,
-    reason="AtomWorks 3.1.0 cannot complete legacy LCC names with the Biotite 2 CCD; upstream fix pending",
+    reason="AtomWorks 3.1.0 and 3.1.2 cannot complete legacy LCC names with the Biotite 2 CCD; upstream fix pending",
 )
 def test_the_component_definition_breaks_a_leaving_oxygen_tie(torch_device) -> None:
     """LCC's 5'-terminal copy is completed with the definition's O1P and OXT.

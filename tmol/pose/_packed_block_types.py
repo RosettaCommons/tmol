@@ -264,7 +264,7 @@ class PackedBlockTypes:
         *,
         device: torch.device | None = None,
     ):
-        device = n_atoms.device if device is None else device
+        device = _check_same_device(("device", device), ("n_atoms", n_atoms))
         atype_element = {atype.name: atype.element for atype in chem_db.atom_types}
         atom_is_hydrogen = [
             [int(atype_element[atom.atom_type] == "H") for atom in bt.atoms]

@@ -268,8 +268,8 @@ class KinForestSfxnNetwork(torch.nn.Module):
         # coordinate-input scoring graph would only retain more memory.
         wpsm = score_function.render_whole_pose_scoring_module(pose_stack)
         kmd = kin_module.kmd
-        self.ff_copy = None if fold_forest is None else deepcopy(fold_forest)
-        self.mm_copy = None if move_map is None else deepcopy(move_map)
+        self.fold_forest_copy = None if fold_forest is None else deepcopy(fold_forest)
+        self.move_map_copy = None if move_map is None else deepcopy(move_map)
         self.kin_module = kin_module
         self.whole_pose_scoring_module = wpsm
         self.kin_dtype = kin_dtype
@@ -436,15 +436,15 @@ class KinForestSfxnNetwork(torch.nn.Module):
             and pose_stack.inter_residue_connections
             is self.pose_stack.inter_residue_connections
             and pose_stack.inter_block_bondsep is self.pose_stack.inter_block_bondsep
-            and self.ff_copy is not None
-            and self.mm_copy is not None
-            and _same_fold_forest(fold_forest, self.ff_copy)
+            and self.fold_forest_copy is not None
+            and self.move_map_copy is not None
+            and _same_fold_forest(fold_forest, self.fold_forest_copy)
         ):
             return False
 
         # The fold forest and move map are mutable, so compare their contents
         # against the copies taken at construction rather than identity.
-        if not _same_move_map(move_map, self.mm_copy):
+        if not _same_move_map(move_map, self.move_map_copy):
             return False
 
         return (

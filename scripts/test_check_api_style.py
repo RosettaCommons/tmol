@@ -524,3 +524,200 @@ class Other(TensorGroup):
 """
     assert _api017(repo, inherited) == []
     assert _api017(repo, "class Thing:\n    names: list[str]\n") == []
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "typing.Optional[bool]",
+        "typing.Union[bool, None]",
+        "Union[None, bool]",
+        '"typing.Optional[bool]"',
+    ],
+)
+def test_qualified_boolean_annotations_are_checked(repo, annotation):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        f"def good(value: int, no_cache: {annotation} = None) -> None: pass",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert {v.rule for v in found if v.owner == "good"} >= {"API002", "API006"}
+
+
+def test_aliased_exports_and_augmented_all_are_checked(repo):
+    _write(
+        repo,
+        "tmol/__init__.py",
+        "\n".join(
+            [
+                "from tmol._impl import _implementation as good",
+                "from tmol._impl import other as ff",
+                '__all__ = ["good"]',
+                '__all__ += ["ff"]',
+            ]
+        ),
+    )
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def _implementation(value, verbose=False): pass\ndef other(value: int) -> None: pass\n",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.rule == "API002" and "verbose" in v.detail for v in found)
+    assert any(v.rule == "API008" and "ff" in v.detail for v in found)
+
+
+def test_inherited_public_methods_are_checked(repo):
+    _write(
+        repo,
+        "tmol/_base.py",
+        "class Base:\n    def run(self, value, no_cache=False): pass\n",
+    )
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        "from tmol._base import Base as Parent\nclass Thing(Parent): pass\n",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.rule == "API002" and v.path == "tmol/_base.py" for v in found)
+    assert any(v.rule == "API006" and v.path == "tmol/_base.py" for v in found)
+
+
+def test_instance_fields_and_call_signatures_are_checked(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Thing:
+    def __init__(self):
+        self.ff = None
+        self.skip_cache: bool = False
+    def __call__(self, value: int, verbose: bool = False) -> None: pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.rule == "API008" and v.detail == "field 'ff'" for v in found)
+    assert any(v.rule == "API006" and v.detail == "field 'skip_cache'" for v in found)
+    assert any(v.rule == "API002" and v.owner == "Thing.__call__" for v in found)
+
+
+def test_overload_implementation_is_checked(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        """
+@overload
+def good(value: int, *, verbose: bool = False) -> None: ...
+def good(value, verbose=False): pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.rule == "API002" and v.owner == "good" for v in found)
+    assert any(
+        v.rule == "API001" and v.detail == "parameter 'value' has no type annotation"
+        for v in found
+    )
+
+
+def test_python_signature_constraints_take_precedence(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def good(task: object, /, *, pose_stack: object) -> None: pass",
+    )
+    assert not [
+        v
+        for v in check_api_style.collect_violations(repo)
+        if v.owner == "good" and v.rule == "API003"
+    ]
+
+
+def test_baseline_update_cannot_hide_new_violations(repo, capsys):
+    baseline = repo / "baseline.txt"
+    args = ["--root", str(repo), "--baseline", str(baseline)]
+    assert check_api_style.main(args + ["--update-baseline"]) == 0
+    before = baseline.read_text()
+    _write(repo, "tmol/_impl.py", "def good(value, no_cache=False): pass")
+    assert check_api_style.main(args + ["--update-baseline"]) == 1
+    assert baseline.read_text() == before
+    assert "refusing to add new violations" in capsys.readouterr().err
+
+
+def test_repository_baseline_only_contains_legacy_annotations():
+    baseline = check_api_style.read_baseline(check_api_style.DEFAULT_BASELINE)
+    assert all(entry.startswith("API001 ") for entry in baseline)
+
+
+@pytest.mark.parametrize(
+    "annotation", ["typing.Optional['bool']", "typing.Union['bool', None]"]
+)
+def test_nested_forward_boolean_annotations_are_checked(repo, annotation):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        f"def good(value: int, no_cache: {annotation} = None) -> None: pass",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert {v.rule for v in found if v.owner == "good"} >= {"API002", "API006"}
+
+
+def test_type_names_handle_forward_references_and_all_containers(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "def good(poses: set[PoseStack], other: Optional['PoseStack']) -> None: pass",
+    )
+    found = [
+        v
+        for v in check_api_style.collect_violations(repo)
+        if v.rule == "API005" and v.owner == "good"
+    ]
+    assert len(found) == 1
+    assert "'other'" in found[0].detail
+
+
+def test_baseline_ref_rejects_hand_added_exceptions(repo, capsys):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        )
+
+    git("init", "-q")
+    baseline = repo / "scripts/api_style_baseline.txt"
+    baseline.parent.mkdir()
+    baseline.write_text("API001 old annotation\n")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "baseline",
+    )
+    baseline.write_text("API001 old annotation\nAPI001 new exception\n")
+    assert check_api_style.main(["--root", str(repo), "--baseline-ref", "HEAD"]) == 1
+    assert "new exception" in capsys.readouterr().err
+    baseline.write_text("")
+    assert check_api_style._baseline_additions(repo, baseline, "HEAD") == set()
+
+
+def test_diamond_inheritance_checks_the_method_python_selects(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Base:
+    def run(self, value: int, *, verbose: bool = False) -> None: pass
+class Left(Base): pass
+class Right(Base):
+    def run(self, value: int, verbose: bool = False) -> None: pass
+class Thing(Left, Right): pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.owner == "Right.run" and v.rule == "API002" for v in found)

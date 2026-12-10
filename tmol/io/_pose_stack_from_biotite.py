@@ -2822,9 +2822,7 @@ def canonical_form_from_biotite(
               should be treated as chemically bonded.
 
     """
-    device = _check_same_device(
-        ("device", device), ("atom37_coords", atom37_coords)
-    )
+    device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
     if canonical_ordering is None:
         canonical_ordering = _canonical_ordering_for_biotite()
 

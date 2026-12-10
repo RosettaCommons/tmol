@@ -29,7 +29,7 @@ def cpu_pose(cpu_pose_and_context):
 
 @pytest.fixture
 def meta_sfxn():
-    return ScoreFunction(ParameterDatabase.get_default(), META)
+    return ScoreFunction(ParameterDatabase.get_default(), device=META)
 
 
 def _block_mask(pose, device):
@@ -74,20 +74,20 @@ def test_mutate_rejects_score_function_on_other_device(cpu_pose, meta_sfxn):
 
 
 def test_cartesian_minimization_rejects_mask_on_other_device(cpu_pose):
-    sfxn = tmol.beta2016_score_function(torch.device("cpu"))
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
     coord_mask = torch.ones(cpu_pose.coords.shape[:2], dtype=torch.bool, device=META)
     with pytest.raises(ValueError, match="coord_mask is on device 'meta'"):
         tmol.run_cart_min(cpu_pose, sfxn, coord_mask=coord_mask)
 
 
 def test_kinematic_minimization_rejects_move_map_on_other_device(cpu_pose):
-    sfxn = tmol.beta2016_score_function(torch.device("cpu"))
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
     move_map = tmol.MoveMap(
         cpu_pose.n_poses,
         cpu_pose.max_n_blocks,
         cpu_pose.packed_block_types.max_n_torsions,
         cpu_pose.max_n_block_atoms,
-        META,
+        device=META,
     )
     fold_forest = tmol.FoldForest.reasonable_fold_forest(cpu_pose)
     with pytest.raises(ValueError, match="move_map is on device 'meta'"):
@@ -95,7 +95,7 @@ def test_kinematic_minimization_rejects_move_map_on_other_device(cpu_pose):
 
 
 def test_fast_relax_rejects_move_map_on_other_device(cpu_pose):
-    sfxn = tmol.beta2016_score_function(torch.device("cpu"))
+    sfxn = tmol.beta2016_score_function(device=torch.device("cpu"))
     minimizer = tmol.CartesianRelaxMinimizer(
         tmol.CartesianMoveMap(
             coord_mask=torch.ones(
@@ -126,7 +126,9 @@ def test_packer_task_rejects_mask_on_other_device(cpu_pose):
 
 
 def test_constraint_set_rejects_indices_on_other_device():
-    constraint_set = tmol.ConstraintSet.create_empty(torch.device("cpu"), n_poses=1)
+    constraint_set = tmol.ConstraintSet.create_empty(
+        n_poses=1, device=torch.device("cpu")
+    )
     atom_indices = torch.zeros((1, 2, 3), dtype=torch.int32, device=META)
     with pytest.raises(ValueError, match="atom_indices is on device 'meta'"):
         constraint_set.add_constraints(lambda *args: None, atom_indices)
@@ -147,15 +149,21 @@ def test_atom_array_builder_rejects_context_on_other_device(cpu_pose):
     from tmol.io import build_context_from_atom_array
 
     atom_array = tmol.atom_array_from_pose_stack(cpu_pose)
-    context = build_context_from_atom_array(atom_array, torch.device("cpu"))
-    with pytest.raises(ValueError, match="context is on device 'cpu' but torch_device"):
-        tmol.pose_stack_from_atom_array(atom_array, META, context=context)
+    context = build_context_from_atom_array(atom_array, device=torch.device("cpu"))
+    with pytest.raises(ValueError, match="context is on device 'cpu' but device"):
+        tmol.pose_stack_from_atom_array(atom_array, device=META, context=context)
 
 
 def test_packed_block_types_infers_device_from_atom_counts():
     from tmol.pose._packed_block_types import PackedBlockTypes
 
     n_atoms = torch.tensor([2, 3], dtype=torch.int32, device=META)
-    assert PackedBlockTypes.determine_real_atoms(3, n_atoms, None).device == META
+    assert PackedBlockTypes.determine_real_atoms(3, n_atoms).device == META
     with pytest.raises(ValueError, match="n_atoms is on device 'meta'"):
-        PackedBlockTypes.determine_real_atoms(3, n_atoms, torch.device("cpu"))
+        PackedBlockTypes.determine_real_atoms(3, n_atoms, device=torch.device("cpu"))
+
+
+def test_hydrogen_atom_mask_rejects_device_mismatch_before_database_access():
+    n_atoms = torch.tensor([2], dtype=torch.int32, device=META)
+    with pytest.raises(ValueError, match="n_atoms is on device 'meta'"):
+        tmol.PackedBlockTypes.determine_h_atoms(None, 2, n_atoms, [], device="cpu")

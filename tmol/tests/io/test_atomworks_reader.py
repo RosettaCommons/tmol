@@ -81,7 +81,10 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
     device = torch.device("cpu")
     source = atom_array_from_pose_stack(
         pose_stack_from_file(
-            ubq_pdb, device=device, optimize_hydrogens=False, missing_density_distance_threshold=0.0
+            ubq_pdb,
+            device=device,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
         )
     )
     index = np.flatnonzero((source.res_name == "ALA") & (source.element == "H"))[0]
@@ -703,7 +706,10 @@ def test_known_and_unknown_chemistry_share_file_contract(
             _score_and_minimize(reloaded, reloaded_context, max_iter=1)
         with pytest.raises(LigandPreparationError, match="ZZQ.*chemical bond orders"):
             pose_stack_from_atom_array(
-                array, device=torch_device, prepare_ligands=True, optimize_hydrogens=False
+                array,
+                device=torch_device,
+                prepare_ligands=True,
+                optimize_hydrogens=False,
             )
 
 
@@ -778,7 +784,11 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
     assert read_links(extra)[1] == found
 
     pose = pose_stack_from_file(
-        fixture, device=torch_device, prepare_ligands=True, ligand_seed=17, optimize_hydrogens=False
+        fixture,
+        device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=17,
+        optimize_hydrogens=False,
     )
     labels = pose.pdb_info.residue_labels[0]
     joined = set()
@@ -825,7 +835,11 @@ def test_pdb_keeps_one_alternate_per_linked_group(
     pairs = cKDTree(heavy.coord).query_pairs(1.2, output_type="ndarray")
     assert (residue[pairs[:, 0]] == residue[pairs[:, 1]]).all()
     pose = pose_stack_from_file(
-        path, device=torch_device, prepare_ligands=True, ligand_seed=0, optimize_hydrogens=False
+        path,
+        device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        optimize_hydrogens=False,
     )
     assert torch.isfinite(pose.coords).all()
 
@@ -837,7 +851,11 @@ def test_coordinate_only_pdb_keeps_its_caps_in_the_chain(torch_device):
 
     fixture = DATA / "sweep_regressions" / "capped_peptide_1coi.pdb.zst"
     pose = pose_stack_from_file(
-        fixture, device=torch_device, prepare_ligands=True, ligand_seed=0, optimize_hydrogens=False
+        fixture,
+        device=torch_device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     names = [types[i].name for i in pose.block_type_ind64[0].tolist() if i >= 0]

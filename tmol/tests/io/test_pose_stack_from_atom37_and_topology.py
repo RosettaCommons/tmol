@@ -409,7 +409,9 @@ def test_atom37_opth_does_not_flip(biotite_1ubq, torch_device):
         return pose.coords[0, rows]
 
     # a structure loaded from a file has amides flipped
-    unflipped = pose_stack_from_atom_array(structure, device=torch_device, optimize_hydrogens=False)
+    unflipped = pose_stack_from_atom_array(
+        structure, device=torch_device, optimize_hydrogens=False
+    )
     loaded = pose_stack_from_atom_array(structure, device=torch_device, packer_seed=0)
     assert torch.any((od1(loaded) - od1(unflipped)).norm(dim=-1) > 0.5)
 
