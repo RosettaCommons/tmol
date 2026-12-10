@@ -1,12 +1,22 @@
 # Style guide
 
-Version: 21
+Version: 22
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
 pre-commit, so a violation fails the commit; rules marked **Review** are
 checked by reviewers; [provisional rules](#provisional-rules) are proposals
 that are reported only on request.
+
+TMol is used alongside PyTorch: its inputs and outputs are tensors, and the
+people and agents who call it write PyTorch code around those calls. So one
+goal of these rules is that TMol follows PyTorch's conventions wherever they
+apply, so that what a caller knows from PyTorch (argument names, where
+keyword-only arguments start, what `device=None` means, how objects move
+between devices) carries over to TMol without a second set of habits. Where a
+rule departs from PyTorch, it says why. Each rule has a collapsed
+**Comparison with PyTorch** block, and differences that no rule settles yet
+are listed under [Inconsistencies with PyTorch](#inconsistencies-with-pytorch).
 
 Each rule has a collapsed **Reasoning** block that explains it. When a case seems
 to call for breaking a rule, read it first; if the reasoning doesn't apply,
@@ -56,6 +66,13 @@ written by an agent and by a person looks the same.
 </details>
 
 <details>
+<summary>Comparison with PyTorch: FMT1</summary>
+
+PyTorch also formats its Python with automatic formatters, run through its `lintrunner` setup, so formatting isn't discussed in review there either.
+
+</details>
+
+<details>
 <summary>Reasoning: FMT2</summary>
 
 It catches real mistakes cheaply: undefined and unused names,
@@ -66,11 +83,25 @@ element-wise comparison on tensors and arrays.
 </details>
 
 <details>
+<summary>Comparison with PyTorch: FMT2</summary>
+
+PyTorch lints its Python with flake8 and Ruff rules through `lintrunner`, for the same kinds of mistakes.
+
+</details>
+
+<details>
 <summary>Reasoning: FMT3</summary>
 
 TMol's C++ and CUDA kernels live next to their Python modules
 and are reviewed together, so they get the same mechanical formatting for the
 same reasons as FMT1.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch: FMT3</summary>
+
+PyTorch formats its C++ and CUDA with clang-format too.
 
 </details>
 
@@ -128,6 +159,19 @@ needed for that.
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches.** PyTorch's public Python API is annotated: `torch` ships a
+`py.typed` marker and generated stubs for its native functions
+(`torch/_C/_VariableFunctions.pyi`), and its Python modules annotate their
+signatures (`def forward(self, input: Tensor) -> Tensor`). Editors and type
+checkers therefore know the types of every torch call, and TMol's annotations
+give callers the same for TMol calls. PyTorch also runs mypy over its own
+code; TMol checks only that annotations are present.
+
+</details>
+
 ### API002: boolean options are keyword-only
 
 > [!CAUTION]
@@ -176,6 +220,22 @@ then fails loudly with a `TypeError` instead of silently changing what existing
 calls do, which matters while negative flags like `no_optH` are under
 discussion. A setter's single argument is exempt because there the value is the
 subject of the call.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches PyTorch's newer signatures; stricter than its older ones.**
+PyTorch's recent functions make flags keyword-only
+(`torch.std(input, dim=None, *, correction=1, keepdim=False)`), as does the
+Python array API standard that PyTorch implements
+(`sum(x, /, *, axis=None, dtype=None, keepdims=False)`). Many older
+signatures keep flags positional for backward compatibility:
+`torch.sum(input, dim, keepdim=False, *, dtype=None)`,
+`torch.sort(input, dim=-1, descending=False, ...)` and
+`nn.Linear(in_features, out_features, bias=True, ...)`. TMol has no such
+compatibility to keep, so it follows the newer style throughout.
 
 </details>
 
@@ -328,6 +388,27 @@ values and options are left to review, because the same name (`path`,
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches in outline.** PyTorch also puts the input first, required arguments
+before optional ones, addressing before the value
+(`masked_fill(input, mask, value)`, `scatter(input, dim, index, src)`), and
+keyword-only options and tensor options at the end
+(`torch.zeros(*size, *, out=None, dtype=None, layout=torch.strided, device=None, requires_grad=False)`).
+Differences:
+
+- PyTorch has no counterpart to the environment group (2d): its functions
+  don't take databases. TMol puts it last among the arguments, next to the
+  tensor options, as PyTorch puts `device`.
+- PyTorch's `nn` module constructors take `device` and `dtype` positionally,
+  in that order (`nn.Linear(in_features, out_features, bias=True, device=None, dtype=None)`).
+  TMol follows the factory functions instead (API004).
+- PyTorch's `out=` argument, keyword-only and before the tensor options, has
+  no TMol equivalent.
+
+</details>
+
 ### API004: `device`, `dtype` and `requires_grad` are keyword-only, with PyTorch's defaults
 
 > [!CAUTION]
@@ -422,6 +503,24 @@ quickstart. TMol has no public users yet, so it changes them now.
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches PyTorch's tensor-creation functions.** Every factory function takes
+`dtype`, `device` and `requires_grad` keyword-only, in that order, with
+defaults `None`, `None` and `False`
+(`torch.zeros(*size, *, out=None, dtype=None, layout=torch.strided, device=None, requires_grad=False)`),
+and `None` means `torch.get_default_dtype()` and
+`torch.get_default_device()`. `Tensor.to(device, dtype)` takes them
+positionally, which is why TMol's `to` methods are exempt. Differences:
+
+- PyTorch's `nn` module constructors take `device=None, dtype=None`
+  positionally, in the opposite order. TMol follows the factory functions,
+  which are what callers write most often.
+- TMol has no `layout` option.
+
+</details>
+
 ### API005: names follow types
 
 > [!CAUTION]
@@ -450,6 +549,18 @@ function to the next. Before this rule a `PoseStack` was called `pose_stack`,
 annotation also makes the rule checkable without guessing what a parameter
 holds. The suffix form exists because some signatures take two objects of one
 type (`anneal_device` alongside `device`).
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches in spirit.** PyTorch uses one name per role across its API: the
+main tensor is `input` (`self` on methods), and `dim`, `dtype`, `device`,
+`generator` and `out` mean the same thing in every function, because its
+native functions are declared in one schema file with shared argument names.
+PyTorch doesn't tie names to type annotations as this rule does; TMol does so
+because that makes the rule checkable.
 
 </details>
 
@@ -504,6 +615,17 @@ apart; one rule picks a direction.
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches.** PyTorch names flags after what they turn on: `requires_grad`,
+`keepdim`, `bias=True`, `affine=True`, `track_running_stats=True`,
+`inplace=False`, `pin_memory=False`. It has few negative flags; one is
+`torch.compile(..., disable=False)`. Turning behaviour off globally is done
+with context managers such as `torch.no_grad()`, which aren't flags.
+
+</details>
+
 ### API007: no built-in names as public parameters
 
 > [!CAUTION]
@@ -536,6 +658,19 @@ fail with a confusing error. Built-in names are also vague as parameters:
 Fields are exempt for the same reason Ruff made its attribute check
 optional: an attribute is always reached through its object, so it hides
 nothing.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Departs from PyTorch.** PyTorch names its main tensor `input` in almost
+every function (`torch.add(input, other)`), and uses `min` and `max` in
+`torch.clamp(input, min=None, max=None)`. TMol's primary inputs have domain
+names (`pose_stack`, `biotite_structure`, `path`), so the cases this rule
+covers are rare and mostly `format` and `type`. The cost of the departure is
+small, since callers rarely pass `input=` by keyword to torch either, and it
+keeps TMol functions from shadowing the built-ins they may need.
 
 </details>
 
@@ -582,6 +717,18 @@ With one spelling per concept, names can be guessed. Short names such as
 documentation, and TMol is used from notebooks by scientists and by agents
 that read signatures. An abbreviation inside a longer name is just as
 opaque, so the ban covers name parts too.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches in spirit.** PyTorch keeps abbreviations that are standard in its
+field (`dim`, `keepdim`, `ndim`, `numel`, `eps`, `lr`, `src`), and spells out
+the rest: `index` and `indices`, never `ind`; `num_` for counts. This rule
+likewise bans only abbreviations that had a spelled-out twin in TMol or that
+a reader can't decode. `ind` and `n_` are listed under
+[Inconsistencies with PyTorch](#inconsistencies-with-pytorch).
 
 </details>
 
@@ -651,6 +798,20 @@ fields stay positional so that a record's identity, such as a residue type's
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Stricter than PyTorch.** PyTorch's public API has few attrs or dataclass
+records; its configuration-heavy constructors are `nn` modules, which keep
+optional arguments positional for backward compatibility
+(`nn.Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1, bias=True, ...)`).
+Its newer configuration APIs are keyword-only
+(`torch.compile(model=None, *, fullgraph=False, dynamic=None, ...)`).
+TMol follows the newer style, and its records are larger than any torch
+constructor.
+
+</details>
+
 ## Provisional rules
 
 Provisional rules are proposed but not yet enforced. Pre-commit ignores them;
@@ -707,6 +868,17 @@ developers and is hidden in most user code. This follows NumPy's policy
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches.** PyTorch deprecates before it removes: the old behaviour keeps
+working for at least one release and emits a warning. It uses `FutureWarning`
+for user-visible changes, such as the change of `torch.load`'s `weights_only`
+default, and `UserWarning` in many older deprecations. TMol uses
+`FutureWarning` throughout, so the warning is shown by default.
+
+</details>
+
 ### API011: the return type doesn't depend on a flag (provisional)
 
 > [!TIP]
@@ -748,6 +920,17 @@ return type, so editors, type checkers and readers know what they get back.
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Stricter than PyTorch.** PyTorch has flags that change the return type:
+`torch.unique(..., return_inverse=False, return_counts=False)` returns a
+tensor or a tuple, and `F.max_pool2d(..., return_indices=False)` a tensor or
+a pair. It declares overloads for some of these in its stubs and leaves
+others as unions. TMol requires overloads or a split function for every one.
+
+</details>
+
 ### API012: no `assert` for checking caller input (provisional, review)
 
 > [!TIP]
@@ -780,6 +963,18 @@ also doesn't say which argument was wrong. This is a review rule because
 TMol has about 150 asserts outside its tests, most of them internal
 invariants, and telling those apart from input checks means following where
 each value comes from.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches.** PyTorch checks caller input with explicit checks that raise
+specific errors naming the problem: `TORCH_CHECK` and its variants in C++,
+which raise `RuntimeError`, `ValueError`, `IndexError` or `TypeError`, and
+`raise ValueError(...)` in Python. Its messages say what was wrong, as in
+"Expected all tensors to be on the same device, but found at least two
+devices".
 
 </details>
 
@@ -830,6 +1025,18 @@ TMol already has `to` on `ConstraintSet`, `InterBlockBondsep` and every
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches `Tensor.to`.** PyTorch gives every tensor and module a `to` method
+that moves all of its state. `Tensor.to` returns a new tensor, or `self` when
+nothing changes, and leaves the original alone; this rule asks the same of
+TMol classes. `nn.Module.to` instead moves the module in place and returns
+`self`. TMol follows `Tensor.to`, because its objects are passed around and
+shared like tensors.
+
+</details>
+
 ### API014: inputs on different devices fail early (provisional, review)
 
 > [!CAUTION]
@@ -870,6 +1077,21 @@ carry a device or whether the function compares them.
 
 </details>
 
+<details>
+<summary>Comparison with PyTorch</summary>
+
+**Matches, with one difference.** PyTorch also refuses to mix devices: an
+operation on tensors on two devices raises
+`RuntimeError: Expected all tensors to be on the same device`, and it never
+copies an operand silently. It does make two exceptions: a 0-dimensional CPU
+tensor can be combined with a CUDA tensor, and a CUDA tensor can be indexed
+with CPU indices or masks. TMol checks before doing any work and raises
+`ValueError` naming both arguments, so the error comes from the call that
+caused it rather than from a kernel. Whether TMol should also accept CPU
+masks and index tensors, as PyTorch's indexing does, is not decided.
+
+</details>
+
 ## Conventions checked in review
 
 These conventions are checked by people in code review, not by
@@ -897,12 +1119,26 @@ API, so an object missing from `__all__` escapes the API rules.
 </details>
 
 <details>
+<summary>Comparison with PyTorch: REV1</summary>
+
+**Matches.** PyTorch defines its public API with `__all__`, keeps private modules underscore-prefixed (`torch._C`, `torch._tensor`), and tests the boundary in `test/test_public_bindings.py`.
+
+</details>
+
+<details>
 <summary>Reasoning: REV2</summary>
 
 The API reference pages are generated from docstrings, so a
 missing or unstructured docstring is a missing or broken reference page. A
 consistent style lets Sphinx render parameters and return values as structured
 fields.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch: REV2</summary>
+
+**Matches.** PyTorch's docstrings use Google-style `Args:` sections (with a separate `Keyword args:` section), and its API reference is generated from them.
 
 </details>
 
@@ -914,6 +1150,13 @@ test catches: tutorial notebooks only run in their own CI job, and agent skills
 are instructions that silently go out of date. Doing the whole rename in one
 change also keeps the old name from lingering as a second spelling, which
 API005 and API008 exist to prevent.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch: REV3</summary>
+
+PyTorch has no written equivalent; a rename there goes through deprecation (API010), and the change that adds the new name updates the repository's own callers.
 
 </details>
 
@@ -932,12 +1175,26 @@ because the checker can't tell whether a docstring's shape is correct.
 </details>
 
 <details>
+<summary>Comparison with PyTorch: REV4</summary>
+
+**Matches.** PyTorch documents tensor shapes in its docstrings, as in the `Shape:` sections of `nn` modules (`Input: (N, C, H, W)`). It uses single capital letters for dimensions; TMol uses descriptive names because its dimensions (poses, blocks, atoms) aren't the generic batch and channel axes.
+
+</details>
+
+<details>
 <summary>Reasoning: REV5</summary>
 
 Most converters already follow it, so a user who
 knows the input and output types can guess the function name, and the reverse
 conversion is easy to find (`atom_array_from_pose_stack`,
 `pose_stack_from_atom_array`).
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch: REV5</summary>
+
+**Differs in form.** PyTorch names converters after the other side only: `torch.from_numpy(ndarray)`, `torch.from_dlpack(x)`, `Tensor.numpy()`, `Tensor.tolist()`, because the tensor is always one side. TMol converts between many types, so it names both sides.
 
 </details>
 
