@@ -31,7 +31,7 @@ def test_gamma_junction_length_angle_energy_and_gradient(
             device=torch_device,
             prepare_ligands=True,
             ligand_seed=20260909,
-            no_optH=True,
+            optimize_hydrogens=False,
             return_context=True,
         )
         database = context.parameter_database

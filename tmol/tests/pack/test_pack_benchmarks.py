@@ -9,10 +9,12 @@ from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
 
 
 @pytest.mark.parametrize("n_poses", [1, 3, 10])
-@pytest.mark.parametrize("no_optH", [True, False], ids=["rotamers_only", "with_optH"])
+@pytest.mark.parametrize(
+    "optimize_hydrogens", [False, True], ids=["rotamers_only", "with_optH"]
+)
 @pytest.mark.benchmark(group="build_missing_sidechains")
 def test_build_missing_sidechains_benchmark(
-    benchmark, ubq_pdb, torch_device, dun_sampler, n_poses, no_optH
+    benchmark, ubq_pdb, torch_device, dun_sampler, n_poses, optimize_hydrogens
 ):
     """Rebuild sidechains on CPU/CUDA, with optional proton optimization.
 
@@ -42,7 +44,7 @@ def test_build_missing_sidechains_benchmark(
             pose_stack=pose_stack,
             sfxn=sfxn,
             dunbrack_sampler=dun_sampler,
-            no_optH=no_optH,
+            optimize_hydrogens=optimize_hydrogens,
             block_has_missing_atoms=block_has_missing_atoms,
             flip_NHQ=False,
         )

@@ -146,7 +146,7 @@ def test_fast_relax_defaults_to_cartesian(
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     chosen = []
@@ -165,7 +165,7 @@ def test_relax_minimizers_reject_the_other_move_map(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     with pytest.raises(TypeError, match="needs a CartesianMoveMap"):
@@ -179,7 +179,7 @@ def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     minimizer = KinematicRelaxMinimizer()
@@ -200,7 +200,7 @@ def test_relax_minimizer_graph_mode(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     assert _graph_mode(None, pose_stack) == (torch_device.type == "cuda")
@@ -218,7 +218,7 @@ def test_fast_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -269,7 +269,7 @@ def test_kin_fast_relax_ubq(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
         ligand_hydrogens="input",
     )
@@ -332,7 +332,7 @@ def test_cart_relax_ubq(default_database, ubq_pdb, dun_sampler, torch_device, n_
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -385,7 +385,7 @@ def test_fast_relax_releases_minimizer_state_between_packing_stages(
         device=torch_device,
         residue_start=0,
         residue_end=8,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     palette = PackerPalette()
@@ -554,7 +554,7 @@ def test_fast_relax_pertuz(
         erbb2_and_pertuzumab_pdb,
         device=torch_device,
         res_not_connected=res_not_connected,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -639,13 +639,13 @@ def test_fast_relax_for_different_shapes(
         residue_start=10,
         residue_end=50,
         res_not_connected=res_not_connected,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -658,7 +658,7 @@ def test_fast_relax_for_different_shapes(
     p3 = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )  # lets pretend residues 100 and 101 are connected.
 

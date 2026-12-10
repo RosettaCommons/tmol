@@ -35,7 +35,7 @@ def dont_test_res_centric_score_benchmark_setup(
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -96,7 +96,7 @@ def test_res_centric_score_benchmark(
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack_n = PoseStackBuilder.from_poses(
@@ -173,7 +173,7 @@ def test_combined_res_centric_score_benchmark(
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack_n = PoseStackBuilder.from_poses(

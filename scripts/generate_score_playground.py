@@ -74,7 +74,7 @@ def main():
     pose = pose_stack_from_file(
         source,
         device=torch.device("cpu"),
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     residue_index = 44

@@ -25,7 +25,7 @@ def test_empty_family_scores_zero(default_database, ubq_pdb, torch_device, empty
     pose = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     term = HBondEnergyTerm(database, device=torch_device)

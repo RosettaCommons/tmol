@@ -15,7 +15,7 @@ def _build_missing_sidechains(
     sfxn: ScoreFunction,
     dunbrack_sampler: DunbrackChiSampler,
     block_has_missing_atoms: Tensor[torch.bool][:, :],
-    no_optH: bool = False,
+    optimize_hydrogens: bool = True,
     na_sampler: NaChiRotamerSampler = None,
     has_missing_atoms: bool | None = None,
     seed: int | None = None,
@@ -38,8 +38,8 @@ def _build_missing_sidechains(
     - Complete blocks that OptHSampler cannot change (ALA, GLY, etc.) are
       frozen instead of becoming one-rotamer packing positions.
 
-    When no_optH=True the old behavior is preserved: only Dunbrack runs for
-    blocks with missing heavy atoms; all other blocks are frozen.
+    When optimize_hydrogens=False the old behavior is preserved: only Dunbrack
+    runs for blocks with missing heavy atoms; all other blocks are frozen.
 
     Note: IncludeCurrentSampler is intentionally not used.  For Dunbrack
     blocks the native conformation is broken and must not appear as a rotamer.
@@ -53,7 +53,8 @@ def _build_missing_sidechains(
             omitted, nucleotides with missing atoms get no rotamers.
         block_has_missing_atoms: Boolean tensor [n_poses, max_n_blocks]; True
             for blocks that have missing non-leaf (heavy) atoms.
-        no_optH: When True, skip OptH and preserve old Dunbrack-only behavior.
+        optimize_hydrogens: When False, skip OptH and preserve old
+            Dunbrack-only behavior.
         has_missing_atoms: Cached value of ``block_has_missing_atoms.any()``.
             Supplying it avoids a device synchronization in repeated builds.
         seed: Packer seed, as for :func:`~tmol.pack_rotamers`.
@@ -75,7 +76,7 @@ def _build_missing_sidechains(
     task.restrict_to_repacking()
 
     fixed_sampler = FixedAAChiSampler()
-    opth_sampler = None if no_optH else OptHSampler(flip_NHQ=flip_NHQ)
+    opth_sampler = OptHSampler(flip_NHQ=flip_NHQ) if optimize_hydrogens else None
 
     if has_missing_atoms:
         task.add_conformer_sampler_by_block_mask(
@@ -94,7 +95,7 @@ def _build_missing_sidechains(
         if torch.any(missing_na_blocks):
             task.add_conformer_sampler_by_block_mask(na_sampler, missing_na_blocks)
     block_does_not_have_missing_atoms = torch.logical_not(block_has_missing_atoms)
-    if not no_optH:
+    if optimize_hydrogens:
         block_type_ind = pose_stack.block_type_ind64
         real_blocks = block_type_ind >= 0
         complete_blocks = block_does_not_have_missing_atoms & real_blocks

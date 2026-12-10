@@ -359,7 +359,7 @@ def test_terminal_conjugate_charge_bundle_energy_gradient(tmp_path, torch_device
     path = tmp_path / "terminal-conjugate.tmol"
     prepared, _ = prepare_ligands(array, seed=20250828, params_output=str(path))
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, param_db=prepared, no_optH=True
+        array, device=torch_device, param_db=prepared, optimize_hydrogens=False
     )
     types = [
         pose.packed_block_types.active_block_types[t]

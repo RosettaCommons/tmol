@@ -21,7 +21,7 @@ def heavy_pose_stack(array, device):
     array = array[np.char.upper(array.element.astype(str)) != "H"]
     context = build_context_from_atom_array(array, device=device)
     return pose_stack_from_atom_array(
-        array, device=device, context=context, no_optH=True
+        array, device=device, context=context, optimize_hydrogens=False
     )
 
 
@@ -89,14 +89,14 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
                     ubq_pdb,
                     device=torch_device,
                     residue_end=9,
-                    no_optH=True,
+                    optimize_hydrogens=False,
                     missing_density_distance_threshold=0.0,
                 ),
                 pose_stack_from_file(
                     pertuzumab_pdb,
                     device=torch_device,
                     residue_end=100,
-                    no_optH=True,
+                    optimize_hydrogens=False,
                     missing_density_distance_threshold=0.0,
                 ),
             ],

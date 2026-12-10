@@ -14,7 +14,7 @@ def test_capped_peptide_builds_bonds_scores_and_gradients(cap, torch_device):
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     types = [

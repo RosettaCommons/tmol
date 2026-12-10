@@ -54,7 +54,7 @@ def pose_for(pair, device, reverse=False, mirror=False):
     if reverse:
         residues.reverse()
     pose = pose_stack_from_atom_array(
-        struc.concatenate(residues), device=device, no_optH=True
+        struc.concatenate(residues), device=device, optimize_hydrogens=False
     )
     return pose, scoring_atoms(pose)
 
@@ -122,7 +122,7 @@ def test_heterochiral_fixture_matches_rosetta_goldens(torch_device):
         model=1,
         include_bonds=True,
     )
-    pose = pose_stack_from_atom_array(array, device=torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(array, device=torch_device, optimize_hydrogens=False)
     block_types = [
         pose.packed_block_types.active_block_types[int(i)]
         for i in pose.block_type_ind[0]

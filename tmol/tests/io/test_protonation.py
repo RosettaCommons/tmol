@@ -179,7 +179,7 @@ def test_residue_types_take_the_atomworks_state(
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     model, count, free = reference[0]
     for chain, number in residues:
@@ -219,7 +219,7 @@ def test_residues_without_a_free_resolved_state_keep_their_type(
         prepare_ligands=True,
         ligand_seed=0,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     assert _hydrogens_on(pose, chain, number)[0].split(":")[0] == name
     state = re.compile(rf"{name}_[0-9A-F]{{6}}")
@@ -243,7 +243,7 @@ def test_a_capped_peptide_after_an_on_demand_terminus_builds(torch_device):
             ligand_seed=0,
             param_db=database,
             return_context=True,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
         database = context.parameter_database
         if pose.packed_block_types.chem_db is not database.chemical:

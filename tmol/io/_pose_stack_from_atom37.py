@@ -216,7 +216,7 @@ def pose_stack_from_atom37(
     cyclic_bonds: Optional[torch.Tensor] = None,
     covalent_bonds: Optional[torch.Tensor] = None,
     res_not_connected: Optional[torch.Tensor] = None,
-    no_optH: bool = False,
+    optimize_hydrogens: bool = True,
     backprop_compatible_rebuild: bool = True,
     **kwargs: object,
 ) -> PoseStack:
@@ -240,9 +240,10 @@ def pose_stack_from_atom37(
       cyclic_bonds: Explicit head-to-tail closures.
       covalent_bonds: Explicit ``(pose, res1, atom1, res2, atom2)`` links.
       res_not_connected: Suppressed polymer connections.
-      no_optH: True keeps input hydrogens at their input positions and builds
-        missing ones from ideal geometry. By default the missing ones are then
-        optimized (no ASN/GLN/HIS flips); input hydrogens keep their
+      optimize_hydrogens: Optimize the hydrogens the input lacks after
+        building them from ideal geometry (default; no ASN/GLN/HIS flips).
+        False keeps input hydrogens at their input positions and leaves the
+        missing ones at ideal geometry; input hydrogens keep their
         coordinates either way. Pass ``optH_minimize=True`` to also minimize
         the optimized proton chis.
       backprop_compatible_rebuild: Optimize hydrogens differentiably, and
@@ -280,7 +281,7 @@ def pose_stack_from_atom37(
     return _pose_stack_from_canonical_form_and_context(
         canonical_form,
         context,
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=atom37_coords,
         **kwargs,

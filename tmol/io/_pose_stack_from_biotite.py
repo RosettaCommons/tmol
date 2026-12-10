@@ -217,7 +217,7 @@ class PreparedAtom37PoseBuilder:
         self,
         atom37_coords: torch.Tensor,
         *,
-        opt_h: bool = True,
+        optimize_hydrogens: bool = True,
         opt_h_minimize: bool = False,
         backprop_compatible_rebuild: bool = True,
     ) -> PoseStack:
@@ -226,12 +226,12 @@ class PreparedAtom37PoseBuilder:
         Args:
             atom37_coords: Float32 coordinates shaped
                 ``[n_poses, n_tokens, 37, 3]`` on the context's device.
-            opt_h: Optimize the placement of hydrogens the input lacks
-                (default), without flipping ASN/GLN/HIS. False keeps input
-                hydrogens at their input positions and builds missing ones
-                from ideal geometry.
-            opt_h_minimize: With ``opt_h``, also minimize the optimized proton
-                chis after packing them.
+            optimize_hydrogens: Optimize the placement of hydrogens the
+                input lacks (default), without flipping ASN/GLN/HIS. False
+                keeps input hydrogens at their input positions and builds
+                missing ones from ideal geometry.
+            opt_h_minimize: With ``optimize_hydrogens``, also minimize the
+                optimized proton chis after packing them.
             backprop_compatible_rebuild: Optimize hydrogens differentiably,
                 and raise ``ValueError`` if a block is missing heavy atoms,
                 which only the packer can build, without gradients (default).
@@ -247,7 +247,7 @@ class PreparedAtom37PoseBuilder:
             return _pose_stack_from_canonical_form_and_context(
                 self._canonical_form(canonical_coords),
                 self.context,
-                no_optH=not opt_h,
+                optimize_hydrogens=optimize_hydrogens,
                 optH_minimize=opt_h_minimize,
                 backprop_compatible_rebuild=backprop_compatible_rebuild,
                 atom37_coords=atom37_coords,
@@ -261,7 +261,7 @@ class PreparedAtom37PoseBuilder:
             pose_stack, details = _pose_stack_from_canonical_form_and_context(
                 cf,
                 self.context,
-                no_optH=True,
+                optimize_hydrogens=False,
                 backprop_compatible_rebuild=backprop_compatible_rebuild,
                 atom37_coords=atom37_coords,
                 fragment_mapping=self.fragment_mapping,
@@ -269,12 +269,12 @@ class PreparedAtom37PoseBuilder:
             )
             block_has_missing_atoms = details["block_has_missing_atoms"]
             if bool(torch.any(block_has_missing_atoms)):
-                if not opt_h:
+                if not optimize_hydrogens:
                     return pose_stack
                 return _pose_stack_from_canonical_form_and_context(
                     cf,
                     self.context,
-                    no_optH=not opt_h,
+                    optimize_hydrogens=optimize_hydrogens,
                     optH_minimize=opt_h_minimize,
                     backprop_compatible_rebuild=backprop_compatible_rebuild,
                     atom37_coords=atom37_coords,
@@ -293,7 +293,7 @@ class PreparedAtom37PoseBuilder:
                 return _pose_stack_from_canonical_form_and_context(
                     self._canonical_form(canonical_coords),
                     self.context,
-                    no_optH=not opt_h,
+                    optimize_hydrogens=optimize_hydrogens,
                     optH_minimize=opt_h_minimize,
                     backprop_compatible_rebuild=backprop_compatible_rebuild,
                     atom37_coords=atom37_coords,
@@ -305,7 +305,7 @@ class PreparedAtom37PoseBuilder:
             self._pose_topologies.pop(next(iter(self._pose_topologies)))
         self._pose_topologies[n_poses] = topology
 
-        if opt_h:
+        if optimize_hydrogens:
             from tmol.io.details._optimize_hydrogens import (
                 _minimize_proton_chis,
                 _optimize_hydrogens,
@@ -328,7 +328,7 @@ class PreparedAtom37PoseBuilder:
                     self.context._opth_score_function,
                     self.context._dunbrack_sampler,
                     topology.block_has_missing_atoms,
-                    no_optH=False,
+                    optimize_hydrogens=True,
                     has_missing_atoms=False,
                     flip_NHQ=False,
                 )
@@ -345,7 +345,7 @@ class PreparedAtom37PoseBuilder:
         # Pose construction validates the initial topology. Check the initial
         # packed result too, but do not force a CUDA-to-host synchronization on
         # every replay of an already validated fixed topology.
-        if opt_h and not topology_was_cached:
+        if optimize_hydrogens and not topology_was_cached:
             _assert_no_nan_coords(pose_stack, topology.real_atoms)
         return pose_stack
 
@@ -436,8 +436,9 @@ def prepare_atom37_pose_builder(
     connectivity, fragmentation, and Atom37 routing are resolved once. Calling
     the returned builder with a coordinate tensor constructs a differentiable
     pose while retaining TMol's usual missing-atom behavior. The returned
-    builder preserves finite input hydrogens by default; pass ``opt_h=True`` to
-    optimize them after construction.
+    builder keeps finite input hydrogens and, by default, optimizes the missing
+    ones after construction; pass ``optimize_hydrogens=False`` to leave them at
+    ideal geometry.
     """
     device = context.packed_block_types.device
     fragment_mapping = None
@@ -668,7 +669,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
-    no_optH: bool = False,
+    optimize_hydrogens: bool = True,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
     prepare_ligands: bool = False,
@@ -718,20 +719,21 @@ def pose_stack_from_atom_array(  # noqa: C901
             Adjacent polymer residues whose connection atoms exceed this distance
             are disconnected only where topology was inferred. A supplied bond
             across a gap raises; set to 0 to retain it. Default is 2.4.
-        no_optH: Residues the input gives no hydrogens take AtomWorks'
-            protonation state: database residues then get hydrogens built by
-            tmol, other residues those AtomWorks places. When True,
-            preserve finite input hydrogen coordinates and build only missing
-            hydrogens and heavy-atom sidechains. When False (default),
-            residues with complete heavy atoms are packed with OptHSampler to
-            optimize hydrogen positions and NHQ flips, while residues with
-            missing heavy atoms are rebuilt with DunbrackChiSampler. With
+        optimize_hydrogens: Residues the input gives no hydrogens take
+            AtomWorks' protonation state: database residues then get hydrogens
+            built by tmol, other residues those AtomWorks places. When True
+            (default), residues with complete heavy atoms are packed with
+            OptHSampler to optimize hydrogen positions and NHQ flips, while
+            residues with missing heavy atoms are rebuilt with
+            DunbrackChiSampler. When False, preserve finite input hydrogen
+            coordinates and build only missing hydrogens and heavy-atom
+            sidechains. With
             ``atom37_coords``, nothing is flipped and input hydrogens keep
             their coordinates; only missing ones are optimized. Generated
             ligand hydrogens follow ``ligand_hydrogens`` instead.
-        optH_minimize: Unless ``no_optH``, minimize the proton chis in torsion
-            space after packing them, rather than leaving them at the sampled
-            values.
+        optH_minimize: With ``optimize_hydrogens``, minimize the proton chis
+            in torsion space after packing them, rather than leaving them at
+            the sampled values.
         backprop_compatible_rebuild: Set when gradients through construction
             will be used. Hydrogen optimization then rebuilds the atoms it
             moves differentiably from the input atoms, and a residue missing
@@ -893,7 +895,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     return _pose_stack_from_canonical_form_and_context(
         cf,
         context,
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         optH_minimize=optH_minimize,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=atom37_coords,
@@ -909,7 +911,7 @@ def _pose_stack_from_canonical_form_and_context(
     cf: CanonicalForm,
     context: PoseBuildContext,
     *,
-    no_optH: bool,
+    optimize_hydrogens: bool,
     atom37_coords: torch.Tensor | None,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
@@ -938,10 +940,10 @@ def _pose_stack_from_canonical_form_and_context(
     Args:
       cf: Canonical-form tensors describing residue identity and coordinates.
       context: Structure-independent chemistry resolved once.
-      no_optH: Preserve finite input hydrogens instead of optimizing them.
-        Otherwise optH runs after construction, flipping ASN/GLN/HIS unless
-        ``atom37_coords`` is given, in which case finite input coordinates,
-        hydrogens included, are kept.
+      optimize_hydrogens: Run optH after construction, flipping ASN/GLN/HIS
+        unless ``atom37_coords`` is given, in which case finite input
+        coordinates, hydrogens included, are kept. False preserves finite input
+        hydrogens instead of optimizing them.
       optH_minimize: Minimize the optimized proton chis after packing them.
       backprop_compatible_rebuild: The caller will use gradients through
         construction. optH then rebuilds the atoms it moves differentiably
@@ -1031,7 +1033,7 @@ def _pose_stack_from_canonical_form_and_context(
     flip_NHQ = atom37_coords is None
     # Differentiably: optH packs without gradients, then rebuilds what it
     # moved from the input atoms.
-    optimized = backprop_compatible_rebuild and not no_optH
+    optimized = backprop_compatible_rebuild and optimize_hydrogens
     if optimized:
         from tmol.io.details._optimize_hydrogens import _optimize_hydrogens
 
@@ -1050,7 +1052,7 @@ def _pose_stack_from_canonical_form_and_context(
     needs_packing = (
         not backprop_compatible_rebuild
         and block_has_missing_atoms is not None
-        and (has_missing_atoms or not no_optH)
+        and (has_missing_atoms or optimize_hydrogens)
     )
     if needs_packing:
         pose_stack = _pack_after_construction(
@@ -1058,7 +1060,7 @@ def _pose_stack_from_canonical_form_and_context(
             context,
             block_has_missing_atoms,
             has_missing_atoms,
-            no_optH=no_optH,
+            optimize_hydrogens=optimize_hydrogens,
             optH_minimize=optH_minimize,
             packer_seed=packer_seed,
             flip_NHQ=flip_NHQ,
@@ -1096,13 +1098,13 @@ def _pack_after_construction(
     block_has_missing_atoms: torch.Tensor,
     has_missing_atoms: bool,
     *,
-    no_optH: bool,
+    optimize_hydrogens: bool,
     optH_minimize: bool,
     packer_seed: int | None,
     flip_NHQ: bool,
 ) -> PoseStack:
     """Master's packing run, without gradients: build missing heavy atoms and,
-    unless no_optH, optimize hydrogens on the complete residues."""
+    with optimize_hydrogens, optimize hydrogens on the complete residues."""
     from tmol.pack._build_missing_sidechains import _build_missing_sidechains
 
     sfxn = (
@@ -1121,13 +1123,13 @@ def _pack_after_construction(
         sfxn,
         context._dunbrack_sampler,
         block_has_missing_atoms,
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         na_sampler=na_sampler,
         has_missing_atoms=has_missing_atoms,
         seed=packer_seed,
         flip_NHQ=flip_NHQ,
     )
-    if optH_minimize and not no_optH:
+    if optH_minimize and optimize_hydrogens:
         from tmol.io.details._optimize_hydrogens import _minimize_proton_chis
 
         pose_stack = _minimize_proton_chis(pose_stack, context._opth_score_function)

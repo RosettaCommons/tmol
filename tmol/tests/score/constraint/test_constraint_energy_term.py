@@ -362,7 +362,7 @@ def test_create_coordinate_constraints(
     ps = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pbt = ps.packed_block_types
@@ -414,7 +414,7 @@ def test_create_coordinate_constraints(
     ps2 = pose_stack_from_file(
         kin_minimized_ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     constraints2 = ps2.get_constraint_set()

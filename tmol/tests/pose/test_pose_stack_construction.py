@@ -17,7 +17,7 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
             ubq_pdb,
             device=device,
             residue_end=n_res,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for device, n_res in [(torch_device, 3), (torch.device("cpu"), 2)]
@@ -62,14 +62,14 @@ def test_concatenate_pose_stacks_ctor(ubq_pdb, default_database, torch_device):
         ubq_pdb,
         device=torch_device,
         residue_end=40,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
         residue_end=60,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses(

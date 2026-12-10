@@ -268,10 +268,10 @@ def test_attached_asparagine_is_not_flipped_independently(conjugate_input):
             )
 
 
-@pytest.mark.parametrize("opt_h", [False, True])
+@pytest.mark.parametrize("optimize_hydrogens", [False, True])
 @pytest.mark.parametrize("parameter_source", ["generator-ideals", "mmff94-harmonic"])
 def test_corrected_attachment_pose_charge_geometry_and_gradient(
-    conjugate_input, torch_device, opt_h, parameter_source
+    conjugate_input, torch_device, optimize_hydrogens, parameter_source
 ):
     fixture, array, database = conjugate_input
     if parameter_source == "generator-ideals":
@@ -310,7 +310,7 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
         assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
     corrected = install(database, result)
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, param_db=corrected, no_optH=not opt_h
+        array, device=torch_device, param_db=corrected, optimize_hydrogens=opt_h
     )
     assert torch.isfinite(pose.coords).all()
     old_by_name = {r.name: r for r in database.chemical.residues}
@@ -529,7 +529,7 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
             array, device=torch_device, param_db=prepared
         )
         pose = pose_stack_from_atom_array(
-            array, device=torch_device, context=context, no_optH=True
+            array, device=torch_device, context=context, optimize_hydrogens=False
         )
         used = [
             pose.packed_block_types.active_block_types[index]

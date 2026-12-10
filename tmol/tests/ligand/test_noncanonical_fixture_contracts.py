@@ -130,7 +130,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     assert torch.isfinite(prepared.coords[prepared.real_atoms]).all()
@@ -158,7 +158,7 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
         pdb_path,
         device=torch_device,
         param_db=context.parameter_database,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
 
     assert torch.isfinite(reloaded.coords[reloaded.real_atoms]).all()
@@ -181,7 +181,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
 
@@ -201,7 +201,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
                 device=torch_device,
                 prepare_ligands=True,
                 ligand_seed=SEED,
-                no_optH=True,
+                optimize_hydrogens=False,
                 return_context=True,
             )
         del named_context
@@ -212,7 +212,7 @@ def test_renamed_components_process_identically(fixture, torch_device):
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=SEED,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
 

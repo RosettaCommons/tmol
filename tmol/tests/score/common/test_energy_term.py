@@ -105,7 +105,7 @@ def pose_stack_from_pdb_and_resnums(pdb, torch_device, resnums=None):
         return pose_stack_from_file(
             pdb,
             device=torch_device,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
 

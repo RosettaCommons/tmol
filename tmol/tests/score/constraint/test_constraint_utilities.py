@@ -14,7 +14,7 @@ def test_create_mainchain_coordinate_constraints(
     pose_stack1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack10 = PoseStackBuilder.from_poses([pose_stack1] * 10, device=torch_device)
@@ -32,7 +32,7 @@ def test_constrain_all_ca(ubq_pdb, default_database, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -71,7 +71,7 @@ def test_constrain_closest_interchain_ca_pair_finds_true_minimum(
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     expected_distance = _brute_force_closest_ca_pair(pose_stack, "C", "D")
@@ -98,7 +98,7 @@ def test_constrain_closest_interchain_ca_pair_custom_std_dev(
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     constrained = constrain_closest_interchain_ca_pair(
@@ -116,7 +116,7 @@ def test_constrain_closest_interchain_ca_pair_merges_with_existing_constraints(
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     once = constrain_closest_interchain_ca_pair(pose_stack, "C", "D")
@@ -133,7 +133,7 @@ def test_constrain_closest_interchain_ca_pair_raises_when_chain_missing(
     pose_stack = pose_stack_from_file(
         pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     with pytest.raises(ValueError, match="no residue with a CA atom"):

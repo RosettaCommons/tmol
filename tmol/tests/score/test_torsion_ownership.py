@@ -159,7 +159,7 @@ def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, torch_de
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     sfxn = ScoreFunction(default_database, device=torch_device)

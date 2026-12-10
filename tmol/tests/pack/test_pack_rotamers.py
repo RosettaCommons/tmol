@@ -242,7 +242,7 @@ def test_pack_rotamers(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -288,7 +288,7 @@ def test_raw_rotamer_entries_match_coalesced_interaction_graph(
         device=torch_device,
         residue_start=0,
         residue_end=20,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose] * 2, torch_device, dun_sampler)
@@ -341,7 +341,7 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
         device=torch_device,
         residue_start=0,
         residue_end=20,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose] * 4, torch_device, dun_sampler)
@@ -384,7 +384,7 @@ def test_seeded_packing_is_reproducible(
         device=torch_device,
         residue_start=0,
         residue_end=40,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
@@ -398,7 +398,7 @@ def test_seeded_packing_is_reproducible(
 
     state = torch.random.get_rng_state()
     ubq = biotite_1ubq[~biotite_1ubq.hetero]
-    pose_stack_from_atom_array(ubq, device=torch_device, no_optH=False, packer_seed=0)
+    pose_stack_from_atom_array(ubq, device=torch_device, optimize_hydrogens=True, packer_seed=0)
     assert torch.equal(torch.random.get_rng_state(), state)
 
 
@@ -436,7 +436,7 @@ def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
         device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
@@ -497,7 +497,7 @@ def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
         device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
@@ -566,7 +566,7 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
         device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
@@ -755,14 +755,14 @@ def test_bonded_packing_topology_without_scores(
         ubq_pdb,
         device=torch_device,
         residue_end=4,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     long = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -820,7 +820,7 @@ def test_packing_pages_shared_lk_ball_dispatch(
         device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
@@ -929,7 +929,7 @@ def test_pack_rotamers_optH(default_database, ubq_pdb, torch_device):
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
@@ -1015,7 +1015,7 @@ def test_pack_rotamers_w_cst(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -1110,7 +1110,7 @@ def test_pack_rotamers_w_empty_interaction_graph(
     p = pose_stack_from_file(
         disulfide_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -1155,7 +1155,7 @@ def test_pack_rotamers_w_dslf(
     p = pose_stack_from_file(
         disulfide_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -1202,7 +1202,7 @@ def test_pack_rotamers2(default_database, ubq_pdb, dun_sampler, torch_device):
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task(
@@ -1225,7 +1225,7 @@ def test_pack_rotamers_irregular_sized_poses(
             device=torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
@@ -1253,7 +1253,7 @@ def test_pack_a_capped_structure(stem, torch_device):
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     prepared = context.parameter_database
     sfxn = beta2016_score_function(device=torch_device, param_db=prepared)

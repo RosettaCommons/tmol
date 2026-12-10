@@ -67,7 +67,7 @@ def test_conjugate_params_roundtrip(tmp_path, fixture, torch_device, bundle_copi
     )
     poses = [
         pose_stack_from_atom_array(
-            array, device=torch_device, param_db=db, no_optH=True
+            array, device=torch_device, param_db=db, optimize_hydrogens=False
         )
         for db in (prepared, loaded)
     ]

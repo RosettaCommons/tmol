@@ -126,7 +126,7 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
             crosslinked_lysines(fixture),
             device=torch_device,
             prepare_ligands=True,
-            no_optH=True,
+            optimize_hydrogens=False,
             ligand_seed=503,
             return_context=True,
         )

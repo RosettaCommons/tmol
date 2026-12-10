@@ -44,7 +44,7 @@ def test_empty_families_preserve_scores_and_gradients(
         device=torch_device,
         residue_start=0,
         residue_end=12,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     results = []

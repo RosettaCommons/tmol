@@ -39,7 +39,7 @@ def built():
         if (stem, device) not in cache:
             structure = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif.zst")
             cache[stem, device] = pose_stack_from_atom_array(
-                structure, device=device, prepare_ligands=True, no_optH=True
+                structure, device=device, prepare_ligands=True, optimize_hydrogens=False
             )
         return cache[stem, device]
 
@@ -335,7 +335,7 @@ def bridged_sod(device):
         device=device,
         prepare_ligands=True,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     cu, zn, his61, his118 = (
         block_index(pose_stack, "A", r) for r in (201, 203, 61, 118)
@@ -550,7 +550,7 @@ def test_pose_without_metals_is_zero(ubq_pdb, default_database, torch_device):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     term = MetalCoordinationEnergyTerm(default_database, device=torch_device)

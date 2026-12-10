@@ -19,7 +19,7 @@ def test_pose_construction_from_sequence(
     ubq_pose_stack = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pbt = ubq_pose_stack.packed_block_types

@@ -61,7 +61,7 @@ def test_noncanonical_parameter_replay_and_minimization(
             array,
             device=torch_device,
             param_db=database,
-            no_optH=True,
+            optimize_hydrogens=False,
             return_context=True,
         )
         poses.append(pose)

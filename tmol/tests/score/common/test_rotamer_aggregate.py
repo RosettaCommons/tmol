@@ -21,7 +21,7 @@ def test_cpu_aggregate_rotamer_scores_match_serial(ubq_pdb, default_database):
             ubq_pdb,
             device=device,
             residue_end=n,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for n in (12, 17, 25)
