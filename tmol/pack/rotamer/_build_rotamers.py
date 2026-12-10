@@ -1,3 +1,4 @@
+import attr
 import numpy
 import torch
 
@@ -753,7 +754,9 @@ def _correlated_groups_for_samples(task, samples):
     declarations = [
         (i, gbts)
         for i, sample in enumerate(samples)
-        for gbts in sample[2].get("correlated_gbts", ())
+        for gbts in (
+            sample[2]["correlated_gbts"] if "correlated_gbts" in sample[2] else ()
+        )
         if gbts
     ]
     if not declarations:
@@ -764,7 +767,7 @@ def _correlated_groups_for_samples(task, samples):
     total = {}
     for gbt, count in enumerate(counts.sum(axis=0)):
         key = int(pose_of[gbt]), int(block_of[gbt])
-        total[key] = total.get(key, 0) + int(count)
+        total[key] = (total[key] if key in total else 0) + int(count)
     groups, claimed = [], set()
     for sampler, gbts in declarations:
         if len(set(gbts)) != len(gbts) or any(g < 0 or g >= len(pose_of) for g in gbts):
@@ -832,6 +835,11 @@ def build_rotamers(
 
     # Step 1
     samplers = tuple(task.conformer_samplers)
+    # Rotamer dofs and coordinates are built in float32 throughout; a pose of
+    # another precision is read in float32 and returned to the caller as given.
+    orig_pose_stack = pose_stack
+    if pose_stack.coords.dtype != torch.float32:
+        pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
     pbt = pose_stack.packed_block_types
 
     # Step 2
@@ -996,7 +1004,11 @@ def build_rotamers(
     copied = [
         indices
         for indices, samples in zip(new_ind_for_sampler_rotamer, conformer_samples)
-        if samples[2].get("copy_input_coordinates", False)
+        if (
+            samples[2]["copy_input_coordinates"]
+            if "copy_input_coordinates" in samples[2]
+            else False
+        )
     ]
     if copied:
         copied = torch.cat(copied)
@@ -1011,7 +1023,7 @@ def build_rotamers(
         rotamer_coords[destination] = pose_stack.coords[pose, source]
 
     return (
-        pose_stack,
+        orig_pose_stack,
         RotamerSet(
             max_n_rots_per_pose=torch.max(n_rots_for_pose).item(),
             n_rots_for_pose=n_rots_for_pose,

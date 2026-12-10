@@ -202,13 +202,11 @@ def test_docs_workflow_uses_hosted_cpu_and_gpu_ci_executes_gpu_cells():
     gpu_script = (ROOT / ".github/ci/run_ci_gpu_work.sh").read_text(encoding="utf-8")
     assert "--gpu-smoke" in gpu_script
     assert "--execution-device cuda" in gpu_script
-    flagged = [
-        path.name
-        for path in _tutorial_notebooks()
-        if json.loads(path.read_text(encoding="utf-8"))["metadata"]
-        .get("tmol", {})
-        .get("gpu_smoke")
-    ]
+    flagged = []
+    for path in _tutorial_notebooks():
+        metadata = json.loads(path.read_text(encoding="utf-8"))["metadata"]
+        if "tmol" in metadata and metadata["tmol"].get("gpu_smoke"):
+            flagged.append(path.name)
     # Every tutorial must run on CUDA: CPU-only runs hide device-mismatch bugs.
     assert flagged == [path.name for path in _tutorial_notebooks()]
 

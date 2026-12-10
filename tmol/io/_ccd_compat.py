@@ -126,7 +126,7 @@ def _supplement_mixed_name_templates(array, block=None):
             candidate,
             reference,
             [array[bounds[i] : bounds[i + 1]] for i in copies],
-            [linked.get(i, set()) for i in copies],
+            [(linked[i] if i in linked else set()) for i in copies],
         )
         if mapping is None:
             continue
@@ -174,7 +174,8 @@ def _with_authored_stereo(template, block, code):
     )
     candidate = template.copy()
     candidate.set_annotation(
-        "stereo", np.array([stereo.get(n, "N") for n in template.atom_name])
+        "stereo",
+        np.array([(stereo[n] if n in stereo else "N") for n in template.atom_name]),
     )
     return candidate
 

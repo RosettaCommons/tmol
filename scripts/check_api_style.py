@@ -5,7 +5,7 @@ The public API is every name listed in an ``__all__`` of a ``tmol`` package,
 followed to the module that defines it. For each public function, class,
 public method and public class field, the checker applies the rules below.
 It reads source with ``ast`` only, so it needs neither a build nor an import
-of TMol, and runs in well under a second.
+of TMol. Dictionary rules also scan project-owned implementation and examples.
 
 Rules (IDs match docs/style_guide.md):
 
@@ -62,7 +62,9 @@ import argparse
 import ast
 import builtins
 import hashlib
+import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from functools import cache
@@ -72,17 +74,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_DIRS = {"tests", "extern"}
 
 # The docs/style_guide.md version this checker implements, and the fingerprint
-# of that guide's API rules and Provisional rules sections (see "Versioning" in
+# of that guide's API, Code and Provisional rules sections (see "Versioning" in
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 17
+STYLE_GUIDE_VERSION = 20
 STYLE_GUIDE_FINGERPRINT = (
-    "457d08bbaeaf6a97bd2e7ef9b459a79588acfafc18e0e44fc8ad3421c2bd0b6b"
+    "89136d1bc658ee276b9768f8b096cb6af57fd49819c02338b2e3e746b9f092dc"
 )
 
 # Sections of the guide whose text the fingerprint covers.
-GUIDE_RULE_SECTIONS = ("API rules", "Provisional rules")
+GUIDE_RULE_SECTIONS = ("API rules", "Code rules", "Provisional rules")
 
 # Rules from the guide's Provisional rules section: reported only with --extended.
 PROVISIONAL_RULES = {
@@ -261,7 +263,9 @@ def _package_exports(init_file: Path, package: str) -> dict[str, tuple[str, str]
             ):
                 for name in listed:
                     source[name] = (first.value, name)
-    return {name: source.get(name, (package, name)) for name in exported}
+    return {
+        name: (source[name] if name in source else (package, name)) for name in exported
+    }
 
 
 def _find_definition(root: Path, module: str, name: str, depth: int = 0):
@@ -568,7 +572,7 @@ def _check_environment_last(pairs, owner: str):
             continue
         if not previous:
             continue
-        role = ORDER_GROUPS.get(p.arg, (0, None))[1]
+        role = (ORDER_GROUPS[p.arg] if p.arg in ORDER_GROUPS else (0, None))[1]
         if role in ("operator", "score type"):
             detail = f"{role} {p.arg!r} after {previous[1]!r}"
         elif required:
@@ -644,7 +648,7 @@ def _check_argument_order(func, owner: str):
     # parameters may play the primary role, so only known roles are compared.
     known = None  # the first configuration object or score type
     for p, _ in pairs:
-        group = ORDER_GROUPS.get(p.arg, (None,))[0]
+        group = (ORDER_GROUPS[p.arg] if p.arg in ORDER_GROUPS else (None,))[0]
         if group == 1 and known:
             yield p.lineno, owner, "API003", (
                 f"primary input {p.arg!r} after {known!r}"
@@ -664,7 +668,7 @@ def _check_argument_order(func, owner: str):
             continue  # reported by _check_required_positional
         if default is not None and not optional:
             optional, latest = p.arg, None
-        group, role = ORDER_GROUPS.get(p.arg, (None, None))
+        group, role = ORDER_GROUPS[p.arg] if p.arg in ORDER_GROUPS else (None, None)
         if group is None or group == 1:
             continue
         if latest and group < latest[0]:
@@ -904,7 +908,7 @@ def _class_members(path: Path, node: ast.ClassDef, root: Path):
         local = {}
         for item in parent.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                previous = local.get(item.name, [])
+                previous = local[item.name] if item.name in local else []
                 accessor = any(
                     isinstance(decorator, ast.Attribute)
                     and decorator.attr in {"setter", "getter", "deleter"}
@@ -1256,11 +1260,153 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
     return result
 
 
+def _project_sources(root: Path):
+    """Project-owned Python and notebook sources, including private code/tests."""
+    try:
+        top = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if Path(top).resolve() != root.resolve():
+            raise ValueError("the fixture is not the repository root")
+        names = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            text=True,
+        ).split("\0")
+        paths = {root / name for name in names if name}
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        paths = set(root.rglob("*.py")) | set(root.rglob("*.ipynb"))
+    for path in sorted(paths):
+        relative = path.relative_to(root)
+        if (
+            path.suffix not in {".py", ".ipynb"}
+            or not path.is_file()
+            or relative.parts[:2] == ("tmol", "extern")
+            or any(
+                part in {".git", ".venv", "__pycache__", "node_modules", "_build"}
+                for part in relative.parts
+            )
+        ):
+            continue
+        if path.suffix == ".py":
+            yield relative.as_posix(), path.read_text()
+        else:
+            notebook = json.loads(path.read_text())
+            for number, cell in enumerate(notebook["cells"], 1):
+                if cell["cell_type"] != "code":
+                    continue
+                source = "".join(cell["source"])
+                # Notebook commands are not Python; preserve line positions.
+                source = "\n".join(
+                    "" if line.lstrip().startswith(("%", "!")) else line
+                    for line in source.splitlines()
+                )
+                yield f"{relative.as_posix()}#cell-{number}", source
+
+
+def _dictionary_tree(path: str, source: str):
+    try:
+        return ast.parse(source)
+    except SyntaxError:
+        # Magics can contain multiline shell bodies. Check independently
+        # parseable Python statements while retaining their original lines.
+        if "#cell-" not in path:
+            raise
+        statements = []
+        for line_number, line in enumerate(source.splitlines(), 1):
+            try:
+                part = ast.parse(line.strip())
+            except SyntaxError:
+                continue
+            ast.increment_lineno(part, line_number - 1)
+            statements.extend(part.body)
+        return ast.Module(body=statements, type_ignores=[])
+
+
+def _lookup_arity(node, aliases):
+    if isinstance(node, ast.Attribute) and node.attr == "get":
+        # dict.get(mapping, key) is the unbound spelling with no default.
+        return 2 if isinstance(node.value, ast.Name) and node.value.id == "dict" else 1
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id)
+    return None
+
+
+def _get_method_aliases(tree):
+    aliases = {}
+    assignments = [
+        node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+    ]
+    for _ in range(len(assignments) + 1):
+        previous = aliases.copy()
+        for node in assignments:
+            arity = _lookup_arity(node.value, aliases)
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and arity is not None:
+                    aliases[target.id] = arity
+        if previous == aliases:
+            break
+    return aliases
+
+
+def _check_dictionary_defaults(root: Path):
+    """CODE001/2 apply to implementation code, tools, tests and notebooks."""
+    for path, source in _project_sources(root):
+        tree = _dictionary_tree(path, source)
+        get_aliases = _get_method_aliases(tree)
+        for node in ast.walk(tree):
+            default_dict = (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "collections"
+                and any(name.name == "defaultdict" for name in node.names)
+            ) or (isinstance(node, ast.Attribute) and node.attr == "defaultdict")
+            default_dict |= (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "__missing__"
+            )
+            if default_dict:
+                yield Violation(
+                    "CODE001",
+                    path,
+                    node.lineno,
+                    "dictionary",
+                    "default dictionaries and custom __missing__ are forbidden",
+                    "use an ordinary dict and explicit insertion or missing-key handling",
+                )
+            if not isinstance(node, ast.Call):
+                continue
+            arity = _lookup_arity(node.func, get_aliases)
+            if arity is not None and (
+                len(node.args) > arity
+                or any(isinstance(arg, ast.Starred) for arg in node.args)
+                or any(k.arg in {"default", None} for k in node.keywords)
+            ):
+                yield Violation(
+                    "CODE002",
+                    path,
+                    node.lineno,
+                    "dictionary",
+                    "get() supplies a silent default",
+                    "index required keys; handle optional absence explicitly",
+                )
+
+
 def collect_violations(root: Path, extended: bool = False) -> list[Violation]:
     """Violations of the checked rules, plus provisional ones if ``extended``."""
     _CLASS_INDEX.pop(root, None)
     _parse_source.cache_clear()
-    violations = []
+    violations = list(_check_dictionary_defaults(root))
     for name, path, node in _exported_definitions(root):
         if name != node.name:
             for rule, detail, hint in _name_rules(name, "exported name"):
@@ -1278,7 +1424,7 @@ def collect_violations(root: Path, extended: bool = False) -> list[Violation]:
         violations += check_definition(path, node, root, extended)
     if not extended:
         violations = [v for v in violations if v.rule not in PROVISIONAL_RULES]
-    unique = {v.key: v for v in violations}
+    unique = {(v.key, v.line): v for v in violations}
     return sorted(unique.values(), key=lambda v: (v.path, v.line, v.key))
 
 

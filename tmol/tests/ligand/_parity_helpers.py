@@ -120,7 +120,11 @@ def reference_view_from_params(ref) -> SimpleNamespace:
     bonds = []
     for pair, order, ring in ref.bond_types:
         a, b = sorted(pair)
-        label = BOND_TOKEN_TO_TYPE.get(str(order).upper(), "SINGLE")
+        label = (
+            BOND_TOKEN_TO_TYPE[str(order).upper()]
+            if str(order).upper() in BOND_TOKEN_TO_TYPE
+            else "SINGLE"
+        )
         bonds.append((a, b, label, ring == "RING"))
     cart = SimpleNamespace(
         length_parameters=(), angle_parameters=(), improper_parameters=()

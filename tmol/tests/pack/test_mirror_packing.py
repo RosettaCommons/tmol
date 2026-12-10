@@ -1,6 +1,5 @@
 """Mirror packing must preserve full conformers and their interaction energies."""
 
-from collections import defaultdict
 from itertools import permutations
 
 import numpy
@@ -21,11 +20,11 @@ def full_conformer_groups(pose, rotamers):
         names = tuple(sorted(rt.atom_to_idx))
         indices = numpy.array([rt.atom_to_idx[n] for n in names])
         atom_types = {a.name: a.atom_type for a in rt.atoms}
-        neighbors = defaultdict(set)
+        neighbors = {}
         for first, second, *_ in rt.bonds:
-            neighbors[first].add(second)
-            neighbors[second].add(first)
-        equivalent_h = defaultdict(list)
+            neighbors.setdefault(first, set()).add(second)
+            neighbors.setdefault(second, set()).add(first)
+        equivalent_h = {}
         heavy = []
         for index, name in enumerate(names):
             if elements[atom_types[name]] != "H":
@@ -33,12 +32,12 @@ def full_conformer_groups(pose, rotamers):
             else:
                 # Only indistinguishable H atoms attached to the same named
                 # neighbors and having the same chemical atom type may swap.
-                equivalent_h[tuple(sorted(neighbors[name])), atom_types[name]].append(
-                    index
-                )
+                equivalent_h.setdefault(
+                    (tuple(sorted(neighbors[name])), atom_types[name]), list()
+                ).append(index)
         metadata.append((names, indices, heavy, list(equivalent_h.values())))
     coords = rotamers.coords.detach().cpu().numpy()
-    groups = defaultdict(list)
+    groups = {}
     for index, (block, ti, offset) in enumerate(
         zip(
             rotamers.block_ind_for_rot.cpu().tolist(),
@@ -47,7 +46,7 @@ def full_conformer_groups(pose, rotamers):
         )
     ):
         names, indices, heavy, hydrogen_groups = metadata[ti]
-        groups[block, names].append(
+        groups.setdefault((block, names), list()).append(
             (index, coords[offset + indices], heavy, hydrogen_groups)
         )
     return groups

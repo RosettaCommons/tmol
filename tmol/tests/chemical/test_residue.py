@@ -1,5 +1,6 @@
 import attr
 import cattr
+from cattrs.errors import ClassValidationError
 import numpy
 import pytest
 
@@ -178,3 +179,29 @@ def test_mc_sc_torsion_properties(fresh_default_restype_set):
     assert leu_restype.which_mcsc_torsion[2] == 2
     assert leu_restype.which_mcsc_torsion[3] == 0
     assert leu_restype.which_mcsc_torsion[4] == 1
+
+
+@pytest.mark.parametrize("field", ["bonds", "connections"])
+def test_unknown_declared_bond_order_is_rejected(default_database, field):
+    residue = next(r for r in default_database.chemical.residues if r.name == "ALA")
+    record = cattr.unstructure(residue)
+    if field == "bonds":
+        record["bonds"][0] = (*record["bonds"][0][:2], "SINGEL")
+    else:
+        record["connections"][0]["type"] = "SINGEL"
+    with pytest.raises(ClassValidationError) as error:
+        cattr.structure(record, RefinedResidueType)
+    assert isinstance(error.value.exceptions[0], ValueError)
+    assert "Unsupported declared bond order: 'SINGEL'" in str(error.value.exceptions[0])
+
+
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_numeric_bond_orders_preserve_declared_chemistry(default_database, order):
+    residue = next(r for r in default_database.chemical.residues if r.name == "ALA")
+    record = cattr.unstructure(residue)
+    a, b = record["bonds"][0][:2]
+    record["bonds"][0] = (a, b, order)
+    refined = cattr.structure(record, RefinedResidueType)
+    ai, bi = refined.atom_to_idx[a], refined.atom_to_idx[b]
+    assert refined.bond_to_type[ai, bi] == order
+    assert refined.bond_to_type[bi, ai] == order

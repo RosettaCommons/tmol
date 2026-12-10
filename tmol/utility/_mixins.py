@@ -24,7 +24,7 @@ def _gather_superclass_properies(
     vals = dict()
 
     for base_class in obj.__class__.__mro__:
-        prop = base_class.__dict__.get(property_name, None)
+        prop = base_class.__dict__.get(property_name)
         if prop:
             vals[_qualified_name(base_class)] = prop.fget(obj)
 

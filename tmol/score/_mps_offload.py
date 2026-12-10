@@ -50,7 +50,9 @@ _MPS = torch.device("mps")
 
 def mps_offload_enabled() -> bool:
     """Whether CPU scoring should hand its Metal-capable terms to the GPU."""
-    if os.environ.get("TMOL_MPS_OFFLOAD", "1").lower() in ("0", "false", "off"):
+    if (
+        os.environ["TMOL_MPS_OFFLOAD"] if "TMOL_MPS_OFFLOAD" in os.environ else "1"
+    ).lower() in ("0", "false", "off"):
         return False
     if not torch.backends.mps.is_available():
         return False

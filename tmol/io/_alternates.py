@@ -2,7 +2,7 @@
 
 import io
 import warnings
-from collections import Counter, defaultdict
+from collections import Counter
 
 import biotite.structure as struc
 import numpy as np
@@ -210,11 +210,11 @@ def _one_residue_per_site(array):
         for h in hits
         if residue[site[h]] != residue[site[k]] and (ion[h] or not ion[k])
     }
-    partners = defaultdict(set)
+    partners = {}
     for (a, b), n in Counter((a, b) for a, b, _ in covering).items():
         if 2 * n >= n_heavy[a]:
-            partners[a].add(b)
-            partners[b].add(a)
+            partners.setdefault(a, set()).add(b)
+            partners.setdefault(b, set()).add(a)
     if not partners:
         return array
     first = struc.get_residue_starts(array)
@@ -228,7 +228,7 @@ def _one_residue_per_site(array):
     for r in sorted(
         partners, key=lambda r: (letter[first[r]], -occupancy[first[r]], r)
     ):
-        if partners[r] & kept:
+        if r in partners and partners[r] & kept:
             dropped.append(r)
         else:
             kept.add(r)

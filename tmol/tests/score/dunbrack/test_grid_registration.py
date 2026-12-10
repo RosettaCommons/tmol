@@ -42,7 +42,11 @@ def replace_libraries(database, replacements):
             dun=attr.evolve(
                 dun,
                 semi_rotameric_libraries=tuple(
-                    replacements.get(lib.table_name, lib)
+                    (
+                        replacements[lib.table_name]
+                        if lib.table_name in replacements
+                        else lib
+                    )
                     for lib in dun.semi_rotameric_libraries
                 ),
             ),

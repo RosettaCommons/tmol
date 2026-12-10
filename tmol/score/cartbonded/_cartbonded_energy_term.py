@@ -109,6 +109,10 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
     def class_name(cls) -> str:
         return "CartBonded"
 
+    def takes_movable_blocks(self) -> bool:
+        """This term's pose-score kernel takes a movable-block mask."""
+        return True
+
     @classmethod
     def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._cartbonded_creator
@@ -164,7 +168,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
         for improper_root in self.improper_roots:
             if improper_root in block_type.atom_to_idx:
                 atom3 = block_type.atom_to_idx[improper_root]
-                for atom1, atom2, atom4 in permutations(bondmap.get(atom3, ()), 3):
+                for atom1, atom2, atom4 in permutations(
+                    (bondmap[atom3] if atom3 in bondmap else ()), 3
+                ):
                     improper.append((atom1, atom2, atom3, atom4))
 
         return (
@@ -347,7 +353,11 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
 
     @staticmethod
     def _lookup_param_index(key, param_key_to_index):
-        return param_key_to_index.get(CartBondedEnergyTerm._padded_param_key(key), -1)
+        return (
+            param_key_to_index[CartBondedEnergyTerm._padded_param_key(key)]
+            if CartBondedEnergyTerm._padded_param_key(key) in param_key_to_index
+            else -1
+        )
 
     def _precompute_subgraph_param_indices(
         self,
@@ -623,7 +633,11 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
                 for names in (exact, borrowed):
                     for key, value in rows:
                         choices = [
-                            names.get(atom, ()) if atom.startswith(prefix) else (atom,)
+                            (
+                                (names[atom] if atom in names else ())
+                                if atom.startswith(prefix)
+                                else (atom,)
+                            )
                             for atom in key
                         ]
                         for mapped in product(*choices):

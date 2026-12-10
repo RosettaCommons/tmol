@@ -28,14 +28,14 @@ _torch_dtype_mapping = {
 @singledispatch
 def _torch_dtype(dt):
     """Resolve a torch dtype via numpy's dtype parsing system."""
-    explict_dtype = _torch_dtype_mapping.get(dt, None)
+    explict_dtype = _torch_dtype_mapping.get(dt)
 
     if explict_dtype:
         return explict_dtype
 
     numeric_type = numpy.dtype(dt).type
 
-    torch_type = _torch_dtype_mapping.get(numeric_type, None)
+    torch_type = _torch_dtype_mapping.get(numeric_type)
     if not torch_type:
         raise ValueError(f"Unsupported dtype: {dt} numeric type: {numeric_type}")
 

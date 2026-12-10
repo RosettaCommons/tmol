@@ -376,7 +376,13 @@ def _mol2_single_bond_ids(mol2_text: str) -> frozenset[frozenset[int]]:
     # A fragment carrying no ATOM section declares nothing to resolve against,
     # so its own numbering is all it can mean.
     return frozenset(
-        frozenset((atom_ids.get(a, a), atom_ids.get(b, b))) for a, b in pairs
+        frozenset(
+            (
+                (atom_ids[a] if a in atom_ids else a),
+                (atom_ids[b] if b in atom_ids else b),
+            )
+        )
+        for a, b in pairs
     )
 
 
@@ -553,7 +559,7 @@ def _without_misplaced_mol2_hydrogens(mol2_block: str) -> str:
     rows = _mol2_atom_rows(mol2_block)
     declared = _mol2_formal_charges(mol2_block)
     for atom, row in zip(mol.GetAtoms(), rows):
-        atom.SetFormalCharge(declared.get(int(row[0]), 0))
+        atom.SetFormalCharge((declared[int(row[0])] if int(row[0]) in declared else 0))
     types = [row[5] for row in rows]
     table = Chem.GetPeriodicTable()
     oxyacid = {
@@ -980,7 +986,11 @@ def _detect_nonstandard_residues(
             continue
         seen.add(res_name)
 
-        connections = connection_atoms_by_name.get(res_name, ())
+        connections = (
+            connection_atoms_by_name[res_name]
+            if res_name in connection_atoms_by_name
+            else ()
+        )
         sub = _representative_instance(
             atom_array, residue_starts, start, connections, heavy_counts
         )
@@ -1010,14 +1020,22 @@ def _detect_nonstandard_residues(
                 atom_array=sub,
                 covalently_linked=covalently_linked,
                 connection_atom_names=frozenset(
-                    connection_atoms_by_name.get(res_name, ())
+                    (
+                        connection_atoms_by_name[res_name]
+                        if res_name in connection_atoms_by_name
+                        else ()
+                    )
                 ),
                 in_polymer_entity=(
                     None if polymer_names is None else res_name in polymer_names
                 ),
                 connection_partners={
                     atom: frozenset(far_side)
-                    for atom, far_side in partners_by_name.get(res_name, {}).items()
+                    for atom, far_side in (
+                        partners_by_name[res_name]
+                        if res_name in partners_by_name
+                        else {}
+                    ).items()
                 },
                 chemistry_problem=(
                     _isolated_atom_charge_problem(

@@ -21,7 +21,7 @@ JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
 
 
 def dependencies(job):
-    needs = JOBS[job].get("needs", [])
+    needs = JOBS[job]["needs"] if "needs" in JOBS[job] else []
     return [needs] if isinstance(needs, str) else needs
 
 
@@ -34,7 +34,7 @@ def allows(
     case supplies a skipped build ancestor even when every direct gate passed.
     The live fixture below independently checks that scheduler behavior.
     """
-    expression = JOBS[job].get("if", "success()")
+    expression = JOBS[job]["if"] if "if" in JOBS[job] else "success()"
     expression = expression.removeprefix("${{").removesuffix("}}").strip()
     if not re.search(r"\b(?:success|failure|cancelled|always)\(", expression):
         expression = f"success() && ({expression})"
@@ -186,3 +186,34 @@ if __name__ == "__main__":
         "# No secrets or publication commands; only the real scheduling graph.\n"
         + fixture_yaml()
     )
+
+
+@pytest.mark.parametrize("has_notes", [True, False])
+def test_release_notes_are_selected_from_verified_source(tmp_path, has_notes):
+    import os
+    import subprocess
+    import tomllib
+
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    notes = Path("docs/release_notes") / f"{version}.md"
+    assert (ROOT / notes).is_file()
+    if has_notes:
+        destination = tmp_path / notes
+        destination.parent.mkdir(parents=True)
+        destination.write_text((ROOT / notes).read_text())
+    output = tmp_path / "github-output"
+    steps = JOBS["upload"]["steps"]
+    checkout = next(step for step in steps if step.get("uses") == "actions/checkout@v5")
+    assert (
+        checkout["with"]["ref"]
+        == "${{ needs.verify_release_version.outputs.build_sha }}"
+    )
+    selection = next(step for step in steps if step.get("id") == "release_notes")
+    subprocess.run(
+        ["bash", "-eu", "-c", selection["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "RELEASE_VERSION": version, "GITHUB_OUTPUT": str(output)},
+        check=True,
+    )
+    expected = f"path={notes}\ngenerate=false\n" if has_notes else "generate=true\n"
+    assert output.read_text() == expected

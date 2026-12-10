@@ -139,13 +139,17 @@ class GenBondedDatabase:
             covered = _BOND_CHAR_COVERED_BINS.get(entry.bond)
             if covered is None:
                 continue
-            bin_count = _BOND_CHAR_BIN_COUNT.get(entry.bond, 1)
+            bin_count = (
+                _BOND_CHAR_BIN_COUNT[entry.bond]
+                if entry.bond in _BOND_CHAR_BIN_COUNT
+                else 1
+            )
             et1, et2, et3, et4 = entry.atoms
             atom_cov = (
-                self.coverage.get(et1, 1)
-                * self.coverage.get(et2, 1)
-                * self.coverage.get(et3, 1)
-                * self.coverage.get(et4, 1)
+                (self.coverage[et1] if et1 in self.coverage else 1)
+                * (self.coverage[et2] if et2 in self.coverage else 1)
+                * (self.coverage[et3] if et3 in self.coverage else 1)
+                * (self.coverage[et4] if et4 in self.coverage else 1)
             )
             mult = bin_count * mm4 + atom_cov
             record = ((mult, order), covered, entry)
@@ -167,11 +171,15 @@ class GenBondedDatabase:
         # --- atom hierarchy -------------------------------------------
         atom_hierarchy: Dict[str, List[str]] = {}
         for section in ("atoms", "rosetta_atoms"):
-            for atom_type, fallbacks in raw.get(section, {}).items():
+            for atom_type, fallbacks in (
+                raw[section] if section in raw else {}
+            ).items():
                 # BOND / ANGLE sentinel entries have empty lists; skip them
                 if fallbacks:
                     atom_hierarchy[atom_type] = list(fallbacks)
-        rosetta_typed = frozenset(raw.get("rosetta_atoms", {}))
+        rosetta_typed = frozenset(
+            (raw["rosetta_atoms"] if "rosetta_atoms" in raw else {})
+        )
 
         # --- coverage map (Rosetta: indices_i.size() per atom type) ---
         # For each group/wildcard type string, count how many concrete types
@@ -179,16 +187,16 @@ class GenBondedDatabase:
         coverage: Dict[str, int] = {}
         for hier in atom_hierarchy.values():
             for h_type in hier:
-                coverage[h_type] = coverage.get(h_type, 0) + 1
+                coverage[h_type] = (coverage[h_type] if h_type in coverage else 0) + 1
 
         # multi_max = indicesX.size() / 2  (X covers all concrete types).
         # Use integer division to match Rosetta's int arithmetic and keep
         # the resulting multiplicities integer-valued.
-        multi_max = coverage.get("X", 1) // 2
+        multi_max = (coverage["X"] if "X" in coverage else 1) // 2
 
         # --- torsion entries ------------------------------------------
         torsion_list: List[GenBondedTorsionEntry] = []
-        for entry in raw.get("torsions", []):
+        for entry in (raw["torsions"] if "torsions" in raw else []):
             atoms_raw = entry["atoms"]
             assert len(atoms_raw) == 4, f"Expected 4 atoms, got {atoms_raw}"
 
@@ -203,21 +211,21 @@ class GenBondedDatabase:
                     k2=float(k_list[1]),
                     k3=float(k_list[2]),
                     k4=float(k_list[3]),
-                    offset=float(entry.get("offset", 0.0)),
+                    offset=float((entry["offset"] if "offset" in entry else 0.0)),
                 )
             )
 
         # --- improper entries -----------------------------------------
         impropers_list: List[GenBondedImproperEntry] = []
-        for entry in raw.get("impropers", []):
+        for entry in (raw["impropers"] if "impropers" in raw else []):
             atoms_raw = [entry["center"], *entry["bonded"]]
             assert len(atoms_raw) == 4, f"Expected 4 atoms, got {atoms_raw}"
 
             impropers_list.append(
                 GenBondedImproperEntry(
                     atoms=tuple(atoms_raw),
-                    k=float(entry.get("k", 0.0)),
-                    delta=float(entry.get("delta", 0.0)),
+                    k=float((entry["k"] if "k" in entry else 0.0)),
+                    delta=float((entry["delta"] if "delta" in entry else 0.0)),
                 )
             )
 
@@ -259,7 +267,11 @@ class GenBondedDatabase:
 
     def hierarchy_for(self, atom_type: str) -> List[str]:
         """Return the fallback list for *atom_type*, defaulting to [atom_type]."""
-        return self.atom_hierarchy.get(atom_type, [atom_type])
+        return (
+            self.atom_hierarchy[atom_type]
+            if atom_type in self.atom_hierarchy
+            else [atom_type]
+        )
 
     def find_torsion_params(
         self,

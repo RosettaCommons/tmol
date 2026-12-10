@@ -29,7 +29,7 @@ def _validate_args(f):
         bound.apply_defaults()
 
         for n, val in bound.arguments.items():
-            validator = f._validators.get(n, None)
+            validator = f._validators.get(n)
             if validator:
                 try:
                     validator(val)
@@ -38,7 +38,7 @@ def _validate_args(f):
 
         retval = f(*args, **kwargs)
 
-        validator = f._validators.get("return", None)
+        validator = f._validators.get("return")
         if validator:
             try:
                 validator(retval)
@@ -60,7 +60,7 @@ def _convert_args(f):
         bound.apply_defaults()
 
         for n, val in bound.arguments.items():
-            converter = f._converters.get(n, None)
+            converter = f._converters.get(n)
             if converter:
                 try:
                     bound.arguments[n] = converter(val)
@@ -69,7 +69,7 @@ def _convert_args(f):
 
         retval = f(*bound.args, **bound.kwargs)
 
-        converter = f._converters.get("return", None)
+        converter = f._converters.get("return")
         if converter:
             try:
                 retval = converter(retval)

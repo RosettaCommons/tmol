@@ -3,7 +3,6 @@ import numpy
 import torch
 import attr
 import pandas
-from collections import defaultdict
 
 from tmol.types._torch import Tensor
 from tmol.types._functional import _validate_args
@@ -220,7 +219,7 @@ class CanonicalOrdering:
 
     def resolve_name3(self, name3: str) -> str:
         """The residue name to read this input name as."""
-        return self.name3_aliases.get(name3, name3)
+        return self.name3_aliases[name3] if name3 in self.name3_aliases else name3
 
     # placeholder names an input may use when a histidine's tautomer is not
     # yet decided; every histidine class needs them, d as well as l
@@ -256,22 +255,23 @@ class CanonicalOrdering:
         def newset():
             return ordered_set()
 
-        restypes_all_atom_names = defaultdict(newset)
-        restypes_atom_elements = defaultdict(dict)
+        restypes_all_atom_names = {}
+        restypes_atom_elements = {}
         elements = {at.name: at.element for at in chemdb.atom_types}
-        restypes_alt_atom_name_mapping = defaultdict(dict)
+        restypes_alt_atom_name_mapping = {}
 
         for restype in chemdb.residues:
             for at in restype.atoms:
-                restypes_all_atom_names[restype.name3].add(at.name)
+                restypes_all_atom_names.setdefault(restype.name3, newset()).add(at.name)
                 element = elements[at.atom_type]
-                previous = restypes_atom_elements[restype.name3].setdefault(
-                    at.name, element
-                )
+                previous = restypes_atom_elements.setdefault(
+                    restype.name3, dict()
+                ).setdefault(at.name, element)
                 if previous != element:
                     raise ValueError(
                         f"Conflicting elements for {restype.name3} atom {at.name}"
                     )
+            restypes_alt_atom_name_mapping.setdefault(restype.name3, {})
             for at in restype.atom_aliases:
                 if at.alt_name in restypes_alt_atom_name_mapping[restype.name3]:
                     assert (
@@ -279,14 +279,18 @@ class CanonicalOrdering:
                         == at.name
                     )
                 else:
-                    restypes_alt_atom_name_mapping[restype.name3][at.alt_name] = at.name
+                    restypes_alt_atom_name_mapping.setdefault(restype.name3, dict())[
+                        at.alt_name
+                    ] = at.name
 
         # note that extra atoms are internal-use only and do not have "alternate" names
         extra = cls.extra_atoms(chemdb)
         for rt_name3, atoms in extra.items():
             for at in atoms:
-                restypes_all_atom_names[rt_name3].add(at)
-                restypes_atom_elements[rt_name3][at] = "H" if at == "HN" else "N"
+                restypes_all_atom_names.setdefault(rt_name3, newset()).add(at)
+                restypes_atom_elements.setdefault(rt_name3, dict())[at] = (
+                    "H" if at == "HN" else "N"
+                )
 
         restypes_ordered_atom_names = {
             name3: ats.ordered_vals for name3, ats in restypes_all_atom_names.items()
@@ -314,7 +318,7 @@ class CanonicalOrdering:
         restypes_required_mainchain_atoms = cls._required_mainchain_atoms(chemdb)
 
         default_termini_mapping = cls._default_termini_mapping(chemdb)
-        terminal_patches = defaultdict(list)
+        terminal_patches = {}
 
         # we need to know which variants create down- and up termini
         # so we can build the right termini types
@@ -327,7 +331,7 @@ class CanonicalOrdering:
                 elif rm == "<{up}>":
                     up_termini_patches.add(patch.display_name)
             if "<{down}>" in patch.remove_atoms or "<{up}>" in patch.remove_atoms:
-                terminal_patches[patch.display_name].append(patch)
+                terminal_patches.setdefault(patch.display_name, list()).append(patch)
         termini_patch_added_atoms = {
             (base, display): tuple(
                 sorted(
@@ -358,18 +362,20 @@ class CanonicalOrdering:
         equiv_for_base = {}
         for residue in chemdb.residues:
             equiv_for_base.setdefault(residue.base_name, residue.io_equiv_class)
-        by_class = defaultdict(set)
+        by_class = {}
         for (base, _display), atoms in termini_only_atoms.items():
             equiv = equiv_for_base.get(base)
             if equiv is not None:
-                by_class[equiv].update(atoms)
+                by_class.setdefault(equiv, set()).update(atoms)
         termini_only_atoms_by_class = {
             equiv: tuple(sorted(atoms)) for equiv, atoms in by_class.items()
         }
 
-        virtual_atoms = defaultdict(set)
+        virtual_atoms = {}
         for restype in chemdb.residues:
-            virtual_atoms[restype.io_equiv_class].update(restype.properties.virtual)
+            virtual_atoms.setdefault(restype.io_equiv_class, set()).update(
+                restype.properties.virtual
+            )
 
         return cls(
             max_n_canonical_atoms=max_n_canonical_atoms,
@@ -770,7 +776,7 @@ def _canonical_form_from_atom_records(  # noqa: C901
         res = residues[model][row.chain, row.resi, row.insert]
         pos = (model, res)
         name = canonical_ordering.resolve_name3(row.resn)
-        res_types[pos] = types.get(name, -1)
+        res_types[pos] = types[name] if name in types else -1
         chain_id[pos] = chains[model][row.chaini]
         chain_labels[pos] = row.chain
         res_labels[pos] = row.resi

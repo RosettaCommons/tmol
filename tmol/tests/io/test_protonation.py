@@ -217,10 +217,10 @@ def test_neutral_amine_keeps_its_metal_connection(
     original = structure.copy()
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     assert _hydrogens_on(pose, chain, number)[2][atom] == 2
@@ -239,7 +239,7 @@ def test_neutral_amine_keeps_its_metal_connection(
         exported.element[i].upper() in {"MG", "ZN"} for i in partners
     )
     scorer = beta2016_score_function(
-        torch_device, param_db=context.parameter_database
+        device=torch_device, param_db=context.parameter_database
     ).render_whole_pose_scoring_module(pose)
     coords = pose.coords.detach().requires_grad_()
     energy = scorer(coords)

@@ -104,7 +104,7 @@ def test_partial_sugar_rings_construct_score_and_minimize(torch_device, monkeypa
     (pbt, coords, missing, targets, offsets, types, connections), kwargs, result = (
         calls[0]
     )
-    assert kwargs.get("heavy_only", True)
+    assert kwargs["heavy_only"] if "heavy_only" in kwargs else True
     completed, built = result
     assert int(targets.sum()) == 23
     torch.testing.assert_close(built, targets, rtol=0, atol=0)

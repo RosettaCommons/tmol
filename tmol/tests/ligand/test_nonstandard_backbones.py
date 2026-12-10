@@ -120,14 +120,18 @@ def _leaving_group(atom_array, connection_atom: str) -> set[str]:
     """
     adj = _adjacency(atom_array)
     element = {str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)}
-    neighbours = sorted(adj.get(connection_atom, ()))
+    neighbours = sorted((adj[connection_atom] if connection_atom in adj else ()))
     if element.get(connection_atom) == "N":
         protons = [n for n in neighbours if element.get(n) == "H"]
         return {protons[-1]} if protons else set()
     for neighbour in neighbours:
         if element.get(neighbour) != "O":
             continue
-        protons = [n for n in adj.get(neighbour, ()) if element.get(n) == "H"]
+        protons = [
+            n
+            for n in (adj[neighbour] if neighbour in adj else ())
+            if element.get(n) == "H"
+        ]
         if protons:
             return {neighbour, *protons}
     return set()
@@ -259,7 +263,7 @@ def test_the_amide_nitrogen_rule_separates_proline_from_n_methyl() -> None:
             str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)
         }
         out = []
-        for substituent in adj.get("N", ()):
+        for substituent in (adj["N"] if "N" in adj else ()):
             if element.get(substituent) == "H" or substituent == "CA":
                 continue
             seen, stack, reaches = {"N"}, [substituent], False
@@ -271,7 +275,7 @@ def test_the_amide_nitrogen_rule_separates_proline_from_n_methyl() -> None:
                 if current in seen:
                     continue
                 seen.add(current)
-                stack.extend(adj.get(current, ()))
+                stack.extend((adj[current] if current in adj else ()))
             if not reaches:
                 out.append(substituent)
         return out
@@ -308,7 +312,9 @@ def _prepare_alpha(atom_array, renames: dict | None = None):
     """Prepare it, with the connections named the way the input spells them."""
     param_db = ParameterDatabase.get_default()
     renames = renames or {}
-    connections = frozenset(renames.get(a, a) for a in _ALPHA_CONNECTIONS)
+    connections = frozenset(
+        (renames[a] if a in renames else a) for a in _ALPHA_CONNECTIONS
+    )
     return _prepare_polymer_residue(
         atom_array,
         _rebuild_canonical_ordering(param_db),
@@ -1093,7 +1099,9 @@ def test_every_variant_carries_charges_for_all_of_its_atoms(stem: str) -> None:
         variants.append("")  # unpatched last, as the elec resolver does
         total = 0.0
         for atom in restype.atoms:
-            by_variant = charges.get(base_name, {}).get(atom.name)
+            by_variant = (charges[base_name] if base_name in charges else {}).get(
+                atom.name
+            )
             hit = next((v for v in variants if by_variant and v in by_variant), None)
             if hit is None:
                 missing.append(f"{restype.name}/{atom.name}")

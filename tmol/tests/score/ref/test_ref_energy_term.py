@@ -14,7 +14,7 @@ def test_smoke(default_database, torch_device: torch.device):
 def test_reused_key_observes_override_edits_and_resets(
     fresh_default_packed_block_types, default_database, torch_device
 ):
-    term = RefEnergyTerm(default_database, torch_device)
+    term = RefEnergyTerm(default_database, device=torch_device)
     block = fresh_default_packed_block_types.active_block_types[0]
     original = term.setup_block_type(block)
     original_key = term._annotation_key()

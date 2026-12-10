@@ -306,8 +306,9 @@ def test_a_hydroxyl_donates_with_its_hydrogen_and_a_thiol_or_phenol_does_not(
         (("HZ1", "HZ2", "HZ3"), False),
     ],
 )
+@pytest.mark.parametrize("allow_deprotonation", [False, True])
 def test_neutral_lysine_hydrogens_preserve_metal_donation(
-    default_database, hydrogens, donates
+    default_database, hydrogens, donates, allow_deprotonation
 ):
     # Neutral NZ has two H also present in ammonium. Their names alone cannot
     # exclude the valid neutral donor; ammonium's extra H must still exclude it.
@@ -316,9 +317,11 @@ def test_neutral_lysine_hydrogens_preserve_metal_donation(
     atoms = {"NZ": [2.2, 0.0, 0.0]}
     atoms.update({name: [2.6, 0.9, 0.1 * i] for i, name in enumerate(hydrogens)})
     _, ((_, got),) = find(
-        default_database, [("ZN", {"ZN": [0.0, 0.0, 0.0]}), ("LYS", atoms)]
+        default_database,
+        [("ZN", {"ZN": [0.0, 0.0, 0.0]}), ("LYS", atoms)],
+        protonated_donors=numpy.array([[False, allow_deprotonation]]),
     )
-    assert (donor in got.donor_atoms) == donates
+    assert (donor in got.donor_atoms) == (donates or allow_deprotonation)
 
 
 def test_geometry_is_carried_as_a_res_type_variant(
@@ -356,11 +359,11 @@ def test_a_lone_metal_takes_its_declared_or_default_geometry(
     assert int(variants[0, 0]) == _metal_geometry_variant_index(expected)
 
 
-def _assignment_with_donors(donor_atoms):
+def _assignment_with_donors(donor_atoms, element="Zn", oxidation_state=2):
     return MetalSiteAssignment(
         metal=0,
-        element="Zn",
-        oxidation_state=2,
+        element=element,
+        oxidation_state=oxidation_state,
         geometry="tetrahedral",
         how_chosen="declared",
         donors=tuple(range(len(donor_atoms))),
@@ -447,6 +450,45 @@ def test_protonation_variant_follows_coordination_and_hydrogens(
     )
     assert int(got[0, 1]) == _special_case_variant_index(expected)
     assert torch.equal(variants, given), "the input variants are not modified"
+
+
+@pytest.mark.parametrize(
+    "metal, element, oxidation_state, res, coordinating, expected_base",
+    [
+        # neither strips a hydrogen: TYR and CYS keep theirs and cannot donate
+        ("NA", "Na", 1, "TYR", "OH", "TYR"),
+        ("NA", "Na", 1, "CYS", "SG", "CYS"),
+        ("MG", "Mg", 2, "CYS", "SG", "CYS"),
+        # a tautomer moves a hydrogen without removing one
+        ("MG", "Mg", 2, "HIS", "NE2", "HIS_D"),
+        ("NA", "Na", 1, "SER", "OG", "SER"),
+    ],
+)
+def test_a_metal_that_does_not_deprotonate_keeps_the_donor_hydrogen(
+    default_database: tmol.database.ParameterDatabase,
+    metal,
+    element,
+    oxidation_state,
+    res,
+    coordinating,
+    expected_base,
+):
+    co = canonical_ordering(default_database)
+    index_of = {c: i for i, c in enumerate(co.restype_io_equiv_classes)}
+    res_types = torch.tensor([[index_of[metal], index_of[res]]], dtype=torch.int32)
+    expected = next(
+        r for r in default_database.chemical.residues if r.name == expected_base
+    )
+    j = co.restypes_atom_index_mapping[res][coordinating]
+    got = _select_protonation_variants(
+        co,
+        default_database.chemical,
+        res_types,
+        torch.zeros_like(res_types),
+        _present(co, default_database, [(metal, ()), (res, ())]),
+        [((0, 0), _assignment_with_donors([(1, j)], element, oxidation_state))],
+    )
+    assert int(got[0, 1]) == _special_case_variant_index(expected)
 
 
 def test_deprotonated_forms_are_never_the_default_variant(

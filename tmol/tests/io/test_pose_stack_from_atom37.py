@@ -147,8 +147,13 @@ def test_tensor_path_matches_the_atom_array_path(source, torch_device):
                 continue
             bt = pbt.active_block_types[block_type]
             excluded = set(
-                context.canonical_ordering.termini_only_atoms_by_class.get(
-                    bt.io_equiv_class, ()
+                (
+                    context.canonical_ordering.termini_only_atoms_by_class[
+                        bt.io_equiv_class
+                    ]
+                    if bt.io_equiv_class
+                    in context.canonical_ordering.termini_only_atoms_by_class
+                    else ()
                 )
             )
             offset = int(pose.block_coord_offset[pose_ind, block])
@@ -198,7 +203,7 @@ def test_slot_map_leaves_terminus_atoms_unmapped(torch_device):
         # Per residue type, not pooled: H1, H2 and H3 are terminus-only on an
         # amino acid but ordinary base atoms of DG, DA, DT and water, and a
         # pooled set would demand they go unrouted there too.
-        terminus_atoms = by_class.get(name3, ())
+        terminus_atoms = by_class[name3] if name3 in by_class else ()
         for slot, atom_name in enumerate(layout[name3]):
             if atom_name in terminus_atoms:
                 assert int(slot_map[restype_index, slot]) == -1

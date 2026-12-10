@@ -12,8 +12,6 @@ tell one hydroxyl of a sugar from another. They are therefore scoped to the one
 residue type they were generated for.
 """
 
-from collections import defaultdict
-
 import attr
 import biotite.structure as struc
 import networkx
@@ -144,14 +142,14 @@ def _declared_heavy_leaving_groups(atom_array, chemdb):
             heavy, sites = groups[name]
             removed = frozenset(
                 missing
-                for group in sites.get(atom, ())
+                for group in (sites[atom] if atom in sites else ())
                 if group.isdisjoint(present[ri])
                 for missing in group
             )
             absent = _get_absent_substitution_leaving_groups(
                 templates[name], names_coords[starts[ri] : starts[ri + 1]], {atom}
             )
-            removed |= frozenset(absent.get(atom, ())) & heavy
+            removed |= frozenset((absent[atom] if atom in absent else ())) & heavy
         key = (name, atom)
         if result.setdefault(key, removed) != removed:
             raise ValueError(f"Incompatible declared leaving groups at {key}")
@@ -162,10 +160,12 @@ def _database_leaving_atoms(restype, atom, element, present):
     """Heavy atoms bonded only to ``atom`` in ``restype`` that are not ``present``.
     An unresolved atom is kept by the reader, so it does not count."""
     heavy = {a.name for a in restype.atoms if element[a.atom_type] != "H"}
-    neighbors = defaultdict(set)
+    neighbors = {}
     for a, b, *_ in restype.bonds:
-        neighbors[a].add(b)
-        neighbors[b].add(a)
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+    if atom not in neighbors:
+        return frozenset()
     return frozenset(
         n
         for n in neighbors[atom] & heavy
@@ -570,8 +570,8 @@ def _conjugation_patches(
             distances.get(atom),
             chi_name,
             (hydrogens or {}).get(atom),
-            (bond_types or {}).get(atom, "SINGLE"),
-            (heavy_leaving or {}).get(atom, ()),
+            ((bond_types or {})[atom] if atom in (bond_types or {}) else "SINGLE"),
+            ((heavy_leaving or {})[atom] if atom in (heavy_leaving or {}) else ()),
             (open_geometries or {}).get(atom),
         )
         if patch is not None:
@@ -705,7 +705,7 @@ def _conjugation_charge_entries(
             atom,
             chemdb,
             (hydrogens or {}).get(atom),
-            (heavy_leaving or {}).get(atom, ()),
+            ((heavy_leaving or {})[atom] if atom in (heavy_leaving or {}) else ()),
         )
         if not leaving:
             continue

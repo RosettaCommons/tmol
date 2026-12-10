@@ -246,7 +246,9 @@ def _without_misstated_charges(array, templates):
     from atomworks.constants import METAL_ELEMENTS
 
     element = np.char.upper(array.element.astype(str))
-    valence = np.array([_CHARGE_VALENCE.get(e, 0) for e in element])
+    valence = np.array(
+        [(_CHARGE_VALENCE[e] if e in _CHARGE_VALENCE else 0) for e in element]
+    )
     charge = array.charge.astype(int)
     if array.bonds is None or not ((valence > 0) & (charge != 0)).any():
         return array
@@ -334,7 +336,11 @@ def _with_component_type_annotation(array, block):
         "chem_comp_type",
         np.array(
             [
-                declared.get(str(name).upper(), str(old))
+                (
+                    declared[str(name).upper()]
+                    if str(name).upper() in declared
+                    else str(old)
+                )
                 for name, old in zip(array.res_name, previous)
             ]
         ),
@@ -400,7 +406,7 @@ def _with_unresolved_atoms(atom_array, declared: dict):
         template = templates.get(res_name)
         if template is None:
             continue
-        linked = frozenset(connections.get(ri, ()))
+        linked = frozenset((connections[ri] if ri in connections else ()))
         key = (
             res_name,
             tuple(atom_names[start:stop].tolist()),
@@ -460,7 +466,7 @@ def _unresolved_heavy_atoms(
     ends = _completed_connection_atoms(template, linked)
     missing = set(heavy - present)
     for end in ends or ():
-        for group in leaving.get(end, ()):
+        for group in (leaving[end] if end in leaving else ()):
             if present.isdisjoint(group):
                 missing.difference_update(group)
     for group in _get_absent_substitution_leaving_groups(

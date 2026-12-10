@@ -33,9 +33,9 @@ repos:
   - repo: local
     hooks:
       - id: tmol-api-style
-        name: tmol API style (docs/style_guide.md)
+        name: tmol API and code style (docs/style_guide.md)
         entry: python scripts/check_api_style.py
         language: python
         pass_filenames: false
-        files: ^(tmol/.*\.py|docs/style_guide\.md|scripts/check_api_style\.py)$
-        exclude: ^tmol/(extern|tests)/
+        files: (\.py$|\.ipynb$|^docs/style_guide\.md$)
+        exclude: ^tmol/extern/

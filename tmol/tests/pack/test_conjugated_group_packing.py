@@ -278,7 +278,9 @@ def test_default_relax_samples_general_chemistry(
     from tmol import fast_relax
 
     if chemistry != "dna":
-        pose, context = _pose(FIXTURES.get(chemistry, chemistry), torch_device)
+        pose, context = _pose(
+            (FIXTURES[chemistry] if chemistry in FIXTURES else chemistry), torch_device
+        )
         database = context.parameter_database
     else:
         from tmol import pose_stack_from_file

@@ -162,8 +162,10 @@ def _bond_type_name(bond: tuple) -> str:
         return value.upper()
     if hasattr(value, "name"):
         return str(value.name)
-    return {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}.get(
-        int(value), "SINGLE"
+    return (
+        {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}[int(value)]
+        if int(value) in {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}
+        else "SINGLE"
     )
 
 
@@ -223,22 +225,23 @@ def _fragment_atom_tree(  # noqa: C901
     grandparents: dict[str, tuple[str, str]] = {}
     for name in order:
         par = parent[name]
-        gp = parent.get(par, par)
+        gp = parent[par] if par in parent else par
         if name != root and gp == par:
             alternatives = [
                 n
                 for n in adjacency[par]
-                if n != name and position.get(n, len(order)) < position[name]
+                if n != name
+                and (position[n] if n in position else len(order)) < position[name]
             ]
             if alternatives:
                 gp = alternatives[0]
-        ggp = parent.get(gp, gp)
+        ggp = parent[gp] if gp in parent else gp
         if name != root and ggp in (name, par, gp):
             alternatives = [
                 n
-                for n in (*adjacency[par], *adjacency.get(gp, []))
+                for n in (*adjacency[par], *(adjacency[gp] if gp in adjacency else []))
                 if n not in (name, par, gp)
-                and position.get(n, len(order)) < position[name]
+                and (position[n] if n in position else len(order)) < position[name]
             ]
             if alternatives:
                 ggp = alternatives[0]
@@ -371,7 +374,9 @@ def _validate_scoring_cut_layout(restype: RawResidueType, cut_bonds: Sequence[tu
         a, b = bond[:2]
         for atom_name, neighbor_name in ((a, b), (b, a)):
             atom_type = atom_type_by_name[atom_name]
-            if hbond_properties.get(atom_type, {}).get("is_acceptor", False):
+            if atom_type in hbond_properties and hbond_properties[atom_type].get(
+                "is_acceptor"
+            ):
                 bad_cuts.append(f"{atom_name}-{neighbor_name} ({atom_type})")
 
     if bad_cuts:
@@ -521,7 +526,11 @@ def _build_ligand_fragment_definition(  # noqa: C901
         element_by_name = {
             atom.name: (
                 source_elements.get(atom.name)
-                or (preparation.atom_type_elements or {}).get(atom.atom_type, "")
+                or (
+                    (preparation.atom_type_elements or {})[atom.atom_type]
+                    if atom.atom_type in (preparation.atom_type_elements or {})
+                    else ""
+                )
                 or ("H" if atom.atom_type.upper().startswith("H") else "")
             ).upper()
             for atom in restype.atoms
@@ -977,15 +986,14 @@ def _build_split_block_mapping(
 
 def _unsplit_group_entries(sbm):
     """Return (groups, split_block_set, entry_lookup) from a SplitBlockMapping."""
-    from collections import defaultdict
 
-    groups = defaultdict(list)
-    split_block_set = defaultdict(set)
+    groups = {}
+    split_block_set = {}
     for e in sbm.entries:
-        groups[(e.pose_ind, e.group_ind)].append(e)
-        split_block_set[e.pose_ind].add(e.block_ind)
+        groups.setdefault((e.pose_ind, e.group_ind), list()).append(e)
+        split_block_set.setdefault(e.pose_ind, set()).add(e.block_ind)
     for key in groups:
-        groups[key].sort(key=lambda e: e.block_ind)
+        groups.setdefault(key, list()).sort(key=lambda e: e.block_ind)
     entry_lookup = {(e.pose_ind, e.block_ind): e for e in sbm.entries}
     return groups, split_block_set, entry_lookup
 
@@ -1001,7 +1009,7 @@ def _unsplit_per_pose_blocks(pose_stack, split_block_set, entry_lookup):
             bt = int(pose_stack.block_type_ind64[p, b].item())
             if bt < 0:
                 continue
-            if b not in split_block_set[p]:
+            if p not in split_block_set or b not in split_block_set[p]:
                 blocks.append((bt, "orig", b))
             else:
                 e = entry_lookup[(p, b)]
@@ -1049,7 +1057,7 @@ def _unsplit_old_to_new(per_pose_blocks, pose_stack, split_block_set, entry_look
         for b in range(old_max):
             if int(pose_stack.block_type_ind64[p, b].item()) < 0:
                 continue
-            if b not in split_block_set[p]:
+            if p not in split_block_set or b not in split_block_set[p]:
                 m[b] = idx
                 idx += 1
             else:
@@ -1105,7 +1113,7 @@ def _unsplit_connections(
                 ):
                     continue
                 pc = int(partner[1].item())
-                npb = m.get(pb, -1)
+                npb = m[pb] if pb in m else -1
                 if npb >= 0:
                     out[p, new_b, c] = torch.tensor(
                         [npb, pc], dtype=torch.int64, device=device

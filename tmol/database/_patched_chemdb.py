@@ -1,7 +1,6 @@
 from collections.abc import Iterable
 
 from typing import Tuple
-from collections import defaultdict
 
 from tmol.database.chemical import (
     Element,
@@ -110,7 +109,9 @@ def _update_icoor(res, patch, atoms_remove, namemap):
             return namemap[name] if name in namemap else name
 
         icoor_i = Icoor(
-            name=namemap.get(target_i.name, target_i.name),
+            name=(
+                namemap[target_i.name] if target_i.name in namemap else target_i.name
+            ),
             phi=inherited("phi"),
             theta=inherited("theta"),
             d=inherited("d"),
@@ -303,13 +304,15 @@ def _validate_raw_residue_metal_sites(res, allatoms):
 def _validate_raw_residue_atoms(res, allatoms):
     # No duplicate atom names
     if len(allatoms) != len(res.atoms):
-        duplicated = defaultdict(int)
+        duplicated = {}
         for i, at in enumerate(res.atoms):
             if at.name in duplicated:
                 continue
             for j, at2 in enumerate(res.atoms[(i + 1) :]):
                 if at.name == at2.name:
-                    duplicated[at.name] += 1
+                    duplicated[at.name] = (
+                        duplicated[at.name] if at.name in duplicated else int()
+                    ) + 1
 
         err_msg = "".join(
             [
@@ -649,11 +652,20 @@ def _patch_preserves_torsion_support(res, variant, namemap, deleted):
     }
     for torsion in variant.add_torsions:
         for ref in (torsion.a, torsion.b, torsion.c, torsion.d):
-            if ref.atom is not None and namemap.get(ref.atom, ref.atom) not in atoms:
+            if (
+                ref.atom is not None
+                and (namemap[ref.atom] if ref.atom in namemap else ref.atom)
+                not in atoms
+            ):
                 return False
             if (
                 ref.connection is not None
-                and namemap.get(ref.connection, ref.connection) not in connections
+                and (
+                    namemap[ref.connection]
+                    if ref.connection in namemap
+                    else ref.connection
+                )
+                not in connections
             ):
                 return False
     for torsion in res.torsions:
@@ -790,7 +802,7 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
             *(
                 a
                 for a in variant.add_atom_aliases
-                if claimed.get(a.alt_name, a.name) == a.name
+                if (claimed[a.alt_name] if a.alt_name in claimed else a.name) == a.name
             ),
         )
 
@@ -832,7 +844,9 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         newtorsions = []
         for torsion in variant.add_torsions:
             ats = {
-                x: attr.evolve(a, atom=namemap.get(a.atom, a.atom))
+                x: attr.evolve(
+                    a, atom=(namemap[a.atom] if a.atom in namemap else a.atom)
+                )
                 for x, a in (
                     ("a", torsion.a),
                     ("b", torsion.b),
@@ -845,12 +859,12 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         newres.chi_samples = (*newres.chi_samples, *variant.add_chi_samples)
 
         # 6. update modified atoms
-        # a) directly modified/added; an atom whose type, placement or
-        #    connections the patch changed, as against one it only anchored
+        # a) directly modified/added; an atom whose placement or connections the
+        #    patch changed, as against one it only anchored or retyped: a retyped
+        #    atom may still take a connection (2G8F's 3' O3' hydroxyl binds Mg)
         changed = {
-            namemap.get(x, x)
+            (namemap[x] if x in namemap else x)
             for x in (
-                *(a.name for a in variant.modify_atoms),
                 *(i.name for i in variant.icoors),
                 *(c.atom for c in variant.add_connections),
             )

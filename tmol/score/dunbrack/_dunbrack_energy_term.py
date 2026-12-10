@@ -103,6 +103,10 @@ class DunbrackEnergyTerm(EnergyTerm):
     def class_name(cls) -> str:
         return "Dunbrack"
 
+    def takes_movable_blocks(self) -> bool:
+        """This term's pose-score kernel takes a movable-block mask."""
+        return True
+
     @classmethod
     def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._dunbrack_creator
@@ -141,7 +145,8 @@ class DunbrackEnergyTerm(EnergyTerm):
             return _empty_dunbrack_attrs()
 
         rotamer_table_set, rotameric_index, semirotameric_index = (
-            table.get(block_type.base_name, -1) for table in self._table_indices
+            (table[block_type.base_name] if block_type.base_name in table else -1)
+            for table in self._table_indices
         )
         semirotameric = semirotameric_index != -1
 

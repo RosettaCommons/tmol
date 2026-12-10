@@ -106,7 +106,11 @@ def _validate_replacements(parameter_database, rows, *, allow_missing=False):
         actual = _local_identity(
             rt,
             _baseline_charges(charge_index, rt),
-            cart.residue_params.get(name, cart.residue_params.get(rt.base_name)),
+            (
+                cart.residue_params[name]
+                if name in cart.residue_params
+                else cart.residue_params.get(rt.base_name)
+            ),
         )
         if actual not in (row.baseline_sha256, expected):
             raise ValueError(f"Residue baseline changed for {name}")
@@ -169,7 +173,8 @@ def _install_replacements(parameter_database, rows, connections=(), *, atom_type
         chemical=attr.evolve(
             extended.chemical,
             residues=tuple(
-                updates.get(r.name, r) for r in parameter_database.chemical.residues
+                (updates[r.name] if r.name in updates else r)
+                for r in parameter_database.chemical.residues
             ),
         ),
     )

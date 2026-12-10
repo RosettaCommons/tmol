@@ -122,8 +122,10 @@ def test_explicit_baseline_bonded_records_survive_combined_export(bundle, tmp_pa
     _, baseline, additions, corrections, result = bundle
     records = baseline.scoring.cartbonded.residue_params
     old = {
-        p.residue_type.name: records.get(
-            p.residue_type.name, records[p.residue_type.base_name]
+        p.residue_type.name: (
+            records[p.residue_type.name]
+            if p.residue_type.name in records
+            else records[p.residue_type.base_name]
         )
         for p in corrections
     }

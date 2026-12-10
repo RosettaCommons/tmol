@@ -16,7 +16,13 @@ from tmol.utility.weak_identity_cache import (
 
 # Training can alternate among many ligand databases on shared canonical types.
 # Keep the small interactive default, with an explicit bounded training override.
-_ANNOTATION_CACHE_SIZE = int(os.environ.get("TMOL_ANNOTATION_CACHE_SIZE", "2"))
+_ANNOTATION_CACHE_SIZE = int(
+    (
+        os.environ["TMOL_ANNOTATION_CACHE_SIZE"]
+        if "TMOL_ANNOTATION_CACHE_SIZE" in os.environ
+        else "2"
+    )
+)
 if _ANNOTATION_CACHE_SIZE < 1:
     raise ValueError("TMOL_ANNOTATION_CACHE_SIZE must be a positive integer")
 
@@ -98,7 +104,11 @@ class _AnnotationLRU:
 
     def get(self, key, *, restore_owner=None):
         with self._lock:
-            candidates = self._by_source.get(key._source_ids, {})
+            candidates = (
+                self._by_source[key._source_ids]
+                if key._source_ids in self._by_source
+                else {}
+            )
             for token in reversed(candidates):
                 entry = self._entries[token]
                 if key.matches(entry.key):
@@ -154,7 +164,13 @@ class _AnnotationLRU:
 
     def _invalidate_matching(self, key):
         # Called with the lock held. Settings need not be hashable.
-        for token in tuple(self._by_source.get(key._source_ids, ())):
+        for token in tuple(
+            (
+                self._by_source[key._source_ids]
+                if key._source_ids in self._by_source
+                else ()
+            )
+        ):
             if key.matches(self._entries[token].key):
                 self._remove(token)
 

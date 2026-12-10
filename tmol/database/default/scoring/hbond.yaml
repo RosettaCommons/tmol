@@ -64,8 +64,10 @@ acceptor_atom_types:
   - { a: Oal,       acceptor_type: hbacc_GENERIC_SP2SC }
   - { a: Oat,       acceptor_type: hbacc_GENERIC_SP2SC }
   - { a: OG2,       acceptor_type: hbacc_GENERIC_SP2SC }
+  - { a: OS2,       acceptor_type: hbacc_GENERIC_SP2SC }
   - { a: Ohx,       acceptor_type: hbacc_GENERIC_SP3SC }
   - { a: OG3,       acceptor_type: hbacc_GENERIC_SP3SC }
+  - { a: OS3,       acceptor_type: hbacc_GENERIC_SP3SC }
   - { a: OG31,      acceptor_type: hbacc_GENERIC_SP3SC }
   - { a: Nim,       acceptor_type: hbacc_GENERIC_RINGSC }
   # DNA (Rosetta assigns these by residue+atom name in hbonds_geom.cc)

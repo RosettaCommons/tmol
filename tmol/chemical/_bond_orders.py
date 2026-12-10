@@ -1,7 +1,5 @@
 """Chemical (Lewis) bond orders for a residue type's intra-residue bonds."""
 
-from collections import defaultdict
-
 from tmol.chemical._restypes import BondType
 
 
@@ -23,11 +21,11 @@ def _chemical_bond_orders(block_type, chem_db):
         in_ring[key] = bool(rest[0]) if rest else False
     for a, b, order in block_type.io_bond_orders:
         order_of[frozenset((a, b))] = order
-    neighbors = defaultdict(set)
+    neighbors = {}
     for key in order_of:
         a, b = tuple(key)
-        neighbors[a].add(b)
-        neighbors[b].add(a)
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
 
     def terminal_heteroatom(name):
         heavy = [n for n in neighbors[name] if element_of[n] != "H"]
@@ -36,11 +34,11 @@ def _chemical_bond_orders(block_type, chem_db):
     delocalized = [
         k for k, order in order_of.items() if order == "AROMATIC" and not in_ring[k]
     ]
-    ends_of = defaultdict(list)
+    ends_of = {}
     for key in delocalized:
         for center, end in (tuple(key), tuple(key)[::-1]):
             if terminal_heteroatom(end):
-                ends_of[center].append(end)
+                ends_of.setdefault(center, list()).append(end)
     for center in sorted(ends_of):
         has_double = any(
             order_of[frozenset((center, n))] == "DOUBLE"

@@ -101,7 +101,9 @@ class SidechainGraph:
 
     def sidechain_neighbours(self, atom):
         return frozenset(
-            n for n in self.adjacency.get(atom, ()) if n not in self.mainchain_set
+            n
+            for n in (self.adjacency[atom] if atom in self.adjacency else ())
+            if n not in self.mainchain_set
         )
 
     def attachments(self):
@@ -129,7 +131,7 @@ class SidechainGraph:
                 touching = {attachment}
                 while stack:
                     node = stack.pop()
-                    for nbr in self.adjacency.get(node, ()):
+                    for nbr in (self.adjacency[node] if node in self.adjacency else ()):
                         if nbr in self.mainchain_set:
                             touching.add(nbr)
                         elif nbr not in component:
@@ -150,12 +152,19 @@ def _degenerate_turn(graph: "SidechainGraph", previous: str, atom: str) -> bool:
     carboxylate's two oxygens, is not this: its plane still has an orientation,
     which is why glutamate's last chi is a chi.
     """
-    substituents = [n for n in graph.adjacency.get(atom, ()) if n != previous]
+    substituents = [
+        n
+        for n in (graph.adjacency[atom] if atom in graph.adjacency else ())
+        if n != previous
+    ]
     if len(substituents) < 3 or atom in graph.planar:
         return False
     if len({graph.element[n] for n in substituents}) != 1:
         return False
-    return all(not (graph.adjacency.get(n, frozenset()) - {atom}) for n in substituents)
+    return all(
+        not ((graph.adjacency[n] if n in graph.adjacency else frozenset()) - {atom})
+        for n in substituents
+    )
 
 
 def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
@@ -177,7 +186,9 @@ def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
             return
         if depth == n_chi and _degenerate_turn(graph, path[-2], path[-1]):
             return
-        for nbr in sorted(graph.adjacency.get(path[-1], ())):
+        for nbr in sorted(
+            (graph.adjacency[path[-1]] if path[-1] in graph.adjacency else ())
+        ):
             if nbr in path:
                 continue
             if depth < n_chi:
@@ -219,7 +230,9 @@ def _longest_chi(graph: SidechainGraph) -> int:
         best = max(best, turns_along(path))
         if len(path) > 2 and path[-1] in mainchain:
             return
-        for nbr in sorted(graph.adjacency.get(path[-1], ())):
+        for nbr in sorted(
+            (graph.adjacency[path[-1]] if path[-1] in graph.adjacency else ())
+        ):
             if nbr in path:
                 continue
             # a ring closing on the backbone ends the chain at the atom it
@@ -259,7 +272,7 @@ def _distances(graph, path) -> dict:
     queue = [root]
     while queue:
         node = queue.pop(0)
-        for nbr in sorted(graph.adjacency.get(node, ())):
+        for nbr in sorted((graph.adjacency[node] if node in graph.adjacency else ())):
             if nbr in distance or nbr in graph.mainchain_set:
                 continue
             distance[nbr] = distance[node] + 1
@@ -303,7 +316,9 @@ def _embed(graph, path, reference, horizon):
     queue = list(forward)
     while queue:
         node = queue.pop(0)
-        for nbr in sorted(ref_graph.adjacency.get(node, ())):
+        for nbr in sorted(
+            (ref_graph.adjacency[node] if node in ref_graph.adjacency else ())
+        ):
             if nbr in seen or nbr in ref_graph.mainchain_set:
                 continue
             seen.add(nbr)
@@ -311,17 +326,27 @@ def _embed(graph, path, reference, horizon):
             queue.append(nbr)
 
     def consistent(ref_atom, atom):
-        for nbr in ref_graph.adjacency.get(ref_atom, ()):
+        for nbr in (
+            ref_graph.adjacency[ref_atom] if ref_atom in ref_graph.adjacency else ()
+        ):
             image = forward.get(nbr)
             if image is None:
                 continue
-            if image not in graph.adjacency.get(atom, ()):
+            if image not in (graph.adjacency[atom] if atom in graph.adjacency else ()):
                 return False
         return True
 
     def handed(ref_atom, atom):
         placed = [
-            n for n in sorted(ref_graph.adjacency.get(ref_atom, ())) if n in forward
+            n
+            for n in sorted(
+                (
+                    ref_graph.adjacency[ref_atom]
+                    if ref_atom in ref_graph.adjacency
+                    else ()
+                )
+            )
+            if n in forward
         ]
         mine = _parity(graph, atom, [forward[n] for n in placed])
         theirs = _parity(ref_graph, ref_atom, placed)
@@ -333,7 +358,11 @@ def _embed(graph, path, reference, horizon):
         ref_atom, ref_from = order[index]
         anchor = forward.get(ref_from)
         candidates = (
-            sorted(n for n in graph.adjacency.get(anchor, ()) if n not in used)
+            sorted(
+                n
+                for n in (graph.adjacency[anchor] if anchor in graph.adjacency else ())
+                if n not in used
+            )
             if anchor is not None
             else []
         )

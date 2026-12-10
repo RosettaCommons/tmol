@@ -14,7 +14,6 @@ atom types, and MMFF94 its charges. None of those need a conformer, so no
 structure is generated for it.
 """
 
-import collections
 import logging
 from tmol.ligand._rdkit_backend import mmff94_charges
 from tmol.ligand._polymer_builder import _adjacency
@@ -41,7 +40,7 @@ def _renamed(name, renames):
     """A patch's own atom name, remapped; pattern placeholders pass through."""
     if not isinstance(name, str) or name.startswith(_PLACEHOLDER):
         return name
-    return renames.get(name, name)
+    return renames[name] if name in renames else name
 
 
 def _free_name(wanted, taken):
@@ -88,7 +87,10 @@ def _terminus_templates(chemdb, profile):
 
 def _added_heavy_elements(template, element_of):
     """The elements of the heavy atoms a patch template adds."""
-    return {element_of.get(a.atom_type, "") for a in template.add_atoms} - {"", "H"}
+    return {
+        (element_of[a.atom_type] if a.atom_type in element_of else "")
+        for a in template.add_atoms
+    } - {"", "H"}
 
 
 def _template_for(residue_type, connection_atom, candidates):
@@ -135,11 +137,20 @@ def _renumbered_chi(template, chi_taken):
         chi_taken.add(f"chi{number}")
     return (
         tuple(
-            attr.evolve(t, name=renumbered.get(t.name, t.name))
+            attr.evolve(
+                t, name=(renumbered[t.name] if t.name in renumbered else t.name)
+            )
             for t in template.add_torsions
         ),
         tuple(
-            attr.evolve(c, chi_dihedral=renumbered.get(c.chi_dihedral, c.chi_dihedral))
+            attr.evolve(
+                c,
+                chi_dihedral=(
+                    renumbered[c.chi_dihedral]
+                    if c.chi_dihedral in renumbered
+                    else c.chi_dihedral
+                ),
+            )
             for c in template.add_chi_samples
         ),
     )
@@ -264,7 +275,7 @@ def _cap_subtree(profile, root):
         if name in reached:
             continue
         reached.add(name)
-        stack.extend(by_parent.get(name, ()))
+        stack.extend((by_parent[name] if name in by_parent else ()))
     return reached
 
 
@@ -280,7 +291,10 @@ def _terminal_cap_profile(profile, chemdb, template, at_down):
     if partner is None:
         return None
     elements = {at.name: at.element for at in chemdb.atom_types}
-    added = {elements.get(a.atom_type, "") for a in template.add_atoms}
+    added = {
+        (elements[a.atom_type] if a.atom_type in elements else "")
+        for a in template.add_atoms
+    }
     dropped = _cap_subtree(profile, partner)
     kept = [cap for cap in profile.caps if cap.name not in dropped]
     heavy = sorted(added - {"H"})
@@ -298,9 +312,7 @@ def _pattern_binding(chemdb, residue_type, template):
     None where the pattern does not bind exactly one way, since then no single
     atom answers for a placeholder.
     """
-    elements = collections.defaultdict(
-        str, {at.name: at.element for at in chemdb.atom_types}
-    )
+    elements = {at.name: at.element for at in chemdb.atom_types}
     patchgraph = read_smiles(
         template.pattern, explicit_hydrogen=True, do_fill_valence=False
     )
@@ -332,8 +344,9 @@ def _atoms_the_patch_strips(template, residue_type, binding, chemdb):
         name
         for name in removed
         if name in types
-        and element_of.get(types[name], "") not in ("", "H")
-        and element_of.get(types[name], "") not in added
+        and (element_of[types[name]] if types[name] in element_of else "")
+        not in ("", "H")
+        and (element_of[types[name]] if types[name] in element_of else "") not in added
     )
 
 
@@ -374,7 +387,9 @@ def _terminal_chemistry(
     site_name = connection[1]
     placeholder = _connection_placeholder(template, template.add_atoms)
     if binding is not None and placeholder is not None:
-        site_name = binding.get(str(placeholder), site_name)
+        site_name = (
+            binding[str(placeholder)] if str(placeholder) in binding else site_name
+        )
 
     names = [str(n) for n in capped.atom_name]
     if site_name not in names:
@@ -535,10 +550,13 @@ def _fallback_chemistry(residue_type, base_charges, template, connection_atom, c
                 return name
         return None
 
-    heavy_source = like(lambda t: element_of.get(t, "") in added_elements, neighbours)
-    hydrogen_source = like(lambda t: element_of.get(t, "") == "H", neighbours) or like(
-        lambda t: element_of.get(t, "") == "H", list(types)
+    heavy_source = like(
+        lambda t: (element_of[t] if t in element_of else "") in added_elements,
+        neighbours,
     )
+    hydrogen_source = like(
+        lambda t: (element_of[t] if t in element_of else "") == "H", neighbours
+    ) or like(lambda t: (element_of[t] if t in element_of else "") == "H", list(types))
     if heavy_source is None and added_elements:
         return None
     if hydrogen_source is None and not added_elements:
@@ -547,27 +565,40 @@ def _fallback_chemistry(residue_type, base_charges, template, connection_atom, c
     n_heavy = sum(
         1
         for a in template.add_atoms
-        if element_of.get(a.atom_type, "") in added_elements
+        if (element_of[a.atom_type] if a.atom_type in element_of else "")
+        in added_elements
     )
     return {
         "measured": False,
         "element_of": element_of,
         "added_elements": added_elements,
         "n_hydrogens": sum(
-            1 for a in template.add_atoms if element_of.get(a.atom_type, "") == "H"
+            1
+            for a in template.add_atoms
+            if (element_of[a.atom_type] if a.atom_type in element_of else "") == "H"
         ),
         "hydrogen_type": types.get(hydrogen_source),
-        "hydrogen_charge": base_charges.get(hydrogen_source, 0.0),
+        "hydrogen_charge": (
+            base_charges[hydrogen_source] if hydrogen_source in base_charges else 0.0
+        ),
         "site_type": types.get(connection_atom),
-        "site_charge": base_charges.get(connection_atom, 0.0),
+        "site_charge": (
+            base_charges[connection_atom] if connection_atom in base_charges else 0.0
+        ),
         "site_is_planar": False,
         "heavy": [
             {
                 "name": None,
                 "in_base": False,
-                "element": element_of.get(types[heavy_source], ""),
+                "element": (
+                    element_of[types[heavy_source]]
+                    if types[heavy_source] in element_of
+                    else ""
+                ),
                 "atom_type": types[heavy_source],
-                "charge": base_charges.get(heavy_source, 0.0),
+                "charge": (
+                    base_charges[heavy_source] if heavy_source in base_charges else 0.0
+                ),
             }
             for _ in range(n_heavy)
         ],
@@ -695,7 +726,7 @@ def _terminal_group_heavy(chemistry, atoms):
     ]
     # For unmatched names, prefer the added atom, then off-backbone atoms:
     # a terminal group hangs off the mainchain rather than being part of it.
-    mainchain = chemistry.get("mainchain", ())
+    mainchain = chemistry["mainchain"] if "mainchain" in chemistry else ()
     heavy = sorted(
         heavy, key=lambda e: (e["in_base"], e["name"] in mainchain, e["name"] or "")
     )
@@ -759,10 +790,21 @@ def _with_every_added_atom(delta, variant, patch, chemistry):
     for atom in patch.add_atoms:
         if atom.name not in present or atom.name in delta:
             continue
-        if element_of.get(by_name.get(atom.name, ""), "") == "H":
+        if (
+            element_of[(by_name[atom.name] if atom.name in by_name else "")]
+            if (by_name[atom.name] if atom.name in by_name else "") in element_of
+            else ""
+        ) == "H":
             delta[atom.name] = chemistry["hydrogen_charge"]
             continue
-        parent = next((n for n in neighbours.get(atom.name, ()) if n in delta), None)
+        parent = next(
+            (
+                n
+                for n in (neighbours[atom.name] if atom.name in neighbours else ())
+                if n in delta
+            ),
+            None,
+        )
         delta[atom.name] = delta[parent] if parent else chemistry["site_charge"]
     return delta
 
@@ -848,7 +890,10 @@ def _computed_delta(variant, patch, chemistry):
     neighbours = _adjacency(variant.bonds)
     element_of = chemistry["element_of"]
     is_hydrogen = {
-        a.name: element_of.get(a.atom_type, a.atom_type[:1]) == "H"
+        a.name: (
+            element_of[a.atom_type] if a.atom_type in element_of else a.atom_type[:1]
+        )
+        == "H"
         for a in variant.atoms
     }
 
@@ -859,11 +904,11 @@ def _computed_delta(variant, patch, chemistry):
             continue
         if not is_hydrogen.get(atom.name):
             continue
-        for parent in neighbours.get(atom.name, ()):
+        for parent in (neighbours[atom.name] if atom.name in neighbours else ()):
             source = by_parent.get(parent)
             if not source:
                 continue
-            index = taken.get(parent, 0)
+            index = taken[parent] if parent in taken else 0
             if index < len(source):
                 delta[atom.name] = source[index]
                 taken[parent] = index + 1

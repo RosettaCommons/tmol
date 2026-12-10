@@ -74,7 +74,11 @@ def atom37_slot_map_for_ordering(
         # Per residue type, not pooled: H1, H2 and H3 are terminus-only on an
         # amino acid but ordinary base atoms of DG, DA, DT and water, and a
         # pooled set would leave those unrouted and silently rebuilt.
-        terminus_atoms = canonical_ordering.termini_only_atoms_by_class.get(name3, ())
+        terminus_atoms = (
+            canonical_ordering.termini_only_atoms_by_class[name3]
+            if name3 in canonical_ordering.termini_only_atoms_by_class
+            else ()
+        )
         atom_index = canonical_ordering.restypes_atom_index_mapping[name3]
         for slot, atom_name in enumerate(names):
             if not atom_name or atom_name in terminus_atoms:

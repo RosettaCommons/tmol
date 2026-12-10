@@ -1,6 +1,6 @@
 """Protonation of structure inputs: AtomWorks decides it, tmol builds the hydrogens."""
 
-from collections import Counter, OrderedDict, defaultdict
+from collections import Counter, OrderedDict
 from threading import RLock
 from typing import Collection, Mapping
 
@@ -72,8 +72,8 @@ def _database_forms_impl(chemdb) -> dict[str, Forms]:
 
     known = set(_canonical_ordering_for_biotite().restype_io_equiv_classes)
     element = {t.name: t.element.upper() for t in chemdb.atom_types}
-    counts = defaultdict(dict)
-    linked = defaultdict(set)
+    counts = {}
+    linked = {}
     amine = {}
     for res in chemdb.residues:
         variant = _special_case_variant_index(res)
@@ -89,8 +89,10 @@ def _database_forms_impl(chemdb) -> dict[str, Forms]:
             for heavy, h in ((a, b), (b, a)):
                 if heavy in on and h not in on:
                     on[heavy] += 1
-        counts[res.io_equiv_class].setdefault(variant, on)
-        linked[res.io_equiv_class].update(c.atom for c in res.connections)
+        counts.setdefault(res.io_equiv_class, dict()).setdefault(variant, on)
+        linked.setdefault(res.io_equiv_class, set()).update(
+            c.atom for c in res.connections
+        )
         down = {c.name: c.atom for c in res.connections}.get("down")
         if variant == 0 and res.properties.polymer.backbone_type == "alpha_aa":
             amine.setdefault(res.io_equiv_class, down if on.get(down) == 1 else None)
@@ -105,7 +107,7 @@ def _database_forms_impl(chemdb) -> dict[str, Forms]:
         )
         table = {}
         for variant, on in sorted(by_variant.items()):
-            table.setdefault(tuple(on.get(a, -1) for a in atoms), variant)
+            table.setdefault(tuple((on[a] if a in on else -1) for a in atoms), variant)
         fixed = {
             a: n
             for a, n in next(iter(by_variant.values())).items()
@@ -147,7 +149,9 @@ def _residues_lacking_hydrogens(
         for name in set(names[has_h].tolist()) & set(forms):
             mine = names[residue_of] == name
             fixed = forms[name][2]
-            expected[mine] = [fixed.get(a, -1) for a in template.atom_name[mine]]
+            expected[mine] = [
+                (fixed[a] if a in fixed else -1) for a in template.atom_name[mine]
+            ]
         off = (expected >= 0) & resolved & (count != expected)
         lacking |= has_h & numpy.logical_or.reduceat(off, first)
     if residue_names is not None:
@@ -455,10 +459,12 @@ def _contexts(template, starts, residue_of, bonds, residues, ph, declared) -> li
     )
     categories = template.get_annotation_categories()
     charge = template.charge.tolist() if "charge" in categories else [0] * len(name)
-    tokens = defaultdict(list)
+    tokens = {}
     resolved = numpy.isfinite(template.coord).all(-1)
     for i in numpy.flatnonzero(mine[residue_of] & resolved).tolist():
-        tokens[residue_of[i]].append(f"{name[i]}{charge[i]}h{declared[i]}")
+        tokens.setdefault(residue_of[i], list()).append(
+            f"{name[i]}{charge[i]}h{declared[i]}"
+        )
     across = bonds[residue_of[bonds[:, 0]] != residue_of[bonds[:, 1]]]
     for i, j, k in numpy.r_[across, across[:, [1, 0, 2]]].tolist():
         if mine[residue_of[i]]:
@@ -466,9 +472,9 @@ def _contexts(template, starts, residue_of, bonds, residues, ph, declared) -> li
             if metal[j]:
                 length = numpy.linalg.norm(template.coord[i] - template.coord[j])
                 token += f"@{float(length)!r}"
-            tokens[residue_of[i]].append(token)
+            tokens.setdefault(residue_of[i], list()).append(token)
     return [
-        f"{ph}|{template.res_name[starts[r]]}|{'|'.join(sorted(tokens[r]))}"
+        f"{ph}|{template.res_name[starts[r]]}|{'|'.join(sorted(tokens[r] if r in tokens else ()))}"
         for r in residues
     ]
 
@@ -480,9 +486,15 @@ def _variant(
 
     A ``terminal`` residue whose amine keeps two hydrogens is a neutral amino terminus.
     """
-    got = tuple(state.get(a, (-1, 0))[0] for a in forms[0])
-    variant = -1 if any(n < 0 for n in got) else forms[1].get(got, -1)
-    if variant >= 0 and terminal and state.get(forms[3], (0, 0))[0] == 2:
+    got = tuple((state[a] if a in state else (-1, 0))[0] for a in forms[0])
+    variant = (
+        -1 if any(n < 0 for n in got) else (forms[1][got] if got in forms[1] else -1)
+    )
+    if (
+        variant >= 0
+        and terminal
+        and (state[forms[3]] if forms[3] in state else (0, 0))[0] == 2
+    ):
         variant += NEUTRAL_TERMINUS_VAR_BASE
     return variant
 

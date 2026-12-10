@@ -37,7 +37,7 @@ def _disambiguated_atom_names(raw_names: list[str]) -> list[str]:
     reserved = set(raw_names)
     used = set()
     for raw in raw_names:
-        seen[raw] = seen.get(raw, 0) + 1
+        seen[raw] = (seen[raw] if raw in seen else 0) + 1
         name = _disambiguate_mol2_atom_name(raw, seen[raw])
         while name in used or (seen[raw] > 1 and name in reserved):
             seen[raw] += 1

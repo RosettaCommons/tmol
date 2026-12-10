@@ -61,7 +61,9 @@ def delocalized_center(neighbors, center, substituents):
         mol.AddBond(center_index, mol.AddAtom(Chem.Atom(6)), Chem.BondType.SINGLE)
     conformer = Chem.Conformer(mol.GetNumAtoms())
     for index in range(mol.GetNumAtoms()):
-        conformer.SetAtomPosition(index, coordinates.get(index, (0.0, 0.0, 5.0)))
+        conformer.SetAtomPosition(
+            index, (coordinates[index] if index in coordinates else (0.0, 0.0, 5.0))
+        )
     mol.AddConformer(conformer)
     return mol.GetMol(), delocalized_bonds
 

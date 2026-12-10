@@ -152,11 +152,19 @@ def test_gamma_junction_length_angle_energy_and_gradient(
             # hydrogens are named after their parent, so match them through it
             renamed_h = hydrogens_by_parent(types[block])
             name_for = {
-                h: renamed_h[(heavy_name.get(heavy, heavy), rank)]
+                h: renamed_h[
+                    ((heavy_name[heavy] if heavy in heavy_name else heavy), rank)
+                ]
                 for (heavy, rank), h in hydrogens_by_parent(bt).items()
             }
             for atom in bt.atoms:
-                name = name_for.get(atom.name, heavy_name.get(atom.name, atom.name))
+                name = (
+                    name_for[atom.name]
+                    if atom.name in name_for
+                    else (
+                        heavy_name[atom.name] if atom.name in heavy_name else atom.name
+                    )
+                )
                 indices.append(
                     int(pose.block_coord_offset[0, block])
                     + types[block].atom_to_idx[name]

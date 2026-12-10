@@ -989,3 +989,88 @@ class Thing:
     assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API009"] == [
         "optional field 'names' is positional"
     ]
+
+
+@pytest.mark.parametrize(
+    "source, rule",
+    [
+        (
+            "from collections import defaultdict as buckets\nx = buckets(list)",
+            "CODE001",
+        ),
+        ("import collections as c\nx = c.defaultdict(list)", "CODE001"),
+        ("value = settings.get('charge', 0)", "CODE002"),
+        ("lookup = settings.get\nvalue = lookup('charge', 0)", "CODE002"),
+        (
+            "lookup: object = settings.get\nother = lookup\nvalue = other('charge', 0)",
+            "CODE002",
+        ),
+        ("value = dict.get(settings, 'charge', 0)", "CODE002"),
+        ("lookup = dict.get\nvalue = lookup(settings, 'charge', 0)", "CODE002"),
+        ("value = settings.get(*args)", "CODE002"),
+        ("value = settings.get('charge', **options)", "CODE002"),
+        ("class Implicit(dict):\n def __missing__(self, key): return 0", "CODE001"),
+    ],
+)
+@pytest.mark.parametrize(
+    "path", ["tmol/_private.py", "tmol/tests/test_local.py", "scripts/helper.py"]
+)
+def test_dictionary_rules_cover_private_code_tests_and_tools(repo, source, rule, path):
+    _write(repo, path, source)
+    found = check_api_style.collect_violations(repo)
+    assert any(v.path == path and v.rule == rule for v in found)
+
+
+def test_dictionary_rules_check_notebook_python_after_magics(repo):
+    import json
+
+    _write(
+        repo,
+        "docs/example.ipynb",
+        json.dumps(
+            {
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "source": [
+                            "%matplotlib inline\n",
+                            "value = record.get('charge', 0)\n",
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(
+        v.path == "docs/example.ipynb#cell-1" and v.rule == "CODE002" for v in found
+    )
+
+
+def test_dictionary_rules_allow_explicit_absence_and_ignore_vendored_code(repo):
+    _write(
+        repo,
+        "tmol/extern/vendor.py",
+        "from collections import defaultdict\nx = data.get('x', 1)",
+    )
+    _write(
+        repo,
+        "tmol/_private.py",
+        """
+required = record['charge']
+optional = record['labels'] if 'labels' in record else ()
+maybe = record.get('optional')
+other = dict.get(record, 'optional')
+groups.setdefault(name, []).append(atom)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not any(v.rule.startswith("CODE") for v in found)
+
+
+def test_dictionary_violations_report_each_line(repo):
+    _write(repo, "tmol/_private.py", "x = data.get('x', 0)\ny = data.get('y', 0)")
+    found = check_api_style.collect_violations(repo)
+    assert [
+        v.line for v in found if v.path == "tmol/_private.py" and v.rule == "CODE002"
+    ] == [1, 2]

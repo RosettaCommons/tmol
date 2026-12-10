@@ -70,7 +70,11 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
     """
     orders = {}
     for (a, b), order in block_type.bond_to_type.items():
-        ring = block_type.bond_to_ringness.get((a, b), False)
+        ring = (
+            block_type.bond_to_ringness[(a, b)]
+            if (a, b) in block_type.bond_to_ringness
+            else False
+        )
         orders.setdefault(int(a), []).append(None if ring else int(order))
     return frozenset(
         a
@@ -132,6 +136,10 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
     @classmethod
     def class_name(cls) -> str:
         return "GenBonded"
+
+    def takes_movable_blocks(self) -> bool:
+        """This term's pose-score kernel takes a movable-block mask."""
+        return True
 
     @classmethod
     def score_types(cls) -> list[ScoreType]:
@@ -292,10 +300,16 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
                 continue
 
             # Look up bond type and ring membership for the central bond (j,k).
-            bond_type_int = block_type.bond_to_type.get(
-                (int(j), int(k)), int(BondType.SINGLE)
+            bond_type_int = (
+                block_type.bond_to_type[(int(j), int(k))]
+                if (int(j), int(k)) in block_type.bond_to_type
+                else int(BondType.SINGLE)
             )
-            is_ring = block_type.bond_to_ringness.get((int(j), int(k)), False)
+            is_ring = (
+                block_type.bond_to_ringness[(int(j), int(k))]
+                if (int(j), int(k)) in block_type.bond_to_ringness
+                else False
+            )
 
             # find_torsion_params tries both forward and reversed directions
             # internally and returns the most specific match.
@@ -388,7 +402,7 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
             )
         result = []
         for ht in hierarchy:
-            idx = self._type_to_idx.get(ht, -1)
+            idx = self._type_to_idx[ht] if ht in self._type_to_idx else -1
             result.append(idx)
         # Pad to MAX_HIER_DEPTH
         while len(result) < MAX_HIER_DEPTH:
@@ -596,13 +610,19 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
         source_block_type_index = numpy.empty(n_block_types, dtype=numpy.int32)
         for bt_idx, bt in enumerate(block_types):
             if bt.is_ligand_fragment:
-                source = source_by_base.get(bt.base_name, bt)
+                source = (
+                    source_by_base[bt.base_name]
+                    if bt.base_name in source_by_base
+                    else bt
+                )
             else:
                 source = bt
             source_block_type_index[bt_idx] = block_type_index_by_name[source.name]
             for atom_idx, atom in enumerate(bt.atoms):
-                source_atom_index[bt_idx, atom_idx] = source.atom_to_idx.get(
-                    atom.name, atom_idx
+                source_atom_index[bt_idx, atom_idx] = (
+                    source.atom_to_idx[atom.name]
+                    if atom.name in source.atom_to_idx
+                    else atom_idx
                 )
 
         def to_dev(arr):

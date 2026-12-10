@@ -1,8 +1,10 @@
 # Style guide
 
-Version: 17
+Version: 20
 
-These rules apply to code under `tmol/`. The API and review rules are enforced on the
+The code rules apply to all project-owned Python code and notebook cells,
+including tools, tests and private implementations; vendored dependencies are
+excluded. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
 pre-commit, so a violation fails the commit; rules marked **Review** are
 checked by reviewers; [provisional rules](#provisional-rules) are proposals
@@ -20,7 +22,7 @@ Run the checks before committing:
 
 ```bash
 pre-commit run --all-files
-python scripts/check_api_style.py   # the checked API rules alone, in under a second
+python scripts/check_api_style.py   # checked API and code rules
 python scripts/check_api_style.py --extended   # also report provisional rules
 ```
 
@@ -45,6 +47,7 @@ API010 deprecation policy has not yet been adopted.
 | `extended_pose_stack_from_sequences(seqs, db)` | `extended_pose_stack_from_sequences(seqs, param_db=db)` |
 | `prepare_ligands(atoms, db, ph)` | `prepare_ligands(atoms, param_db=db, ph=ph)` |
 | `OptHSampler(False)` | `OptHSampler(flip_NHQ=False)` |
+| `CartesianMoveMap(mask)` | `CartesianMoveMap(coord_mask=mask)` |
 | `CartBondedDatabase(..., hash=key)` | `CartBondedDatabase(..., database_hash=key)` |
 | `block_energies(sfxn, pose_stack, score_type, pose, blocks)` | `block_energies(pose_stack, pose, blocks, sfxn, score_type)` |
 
@@ -661,6 +664,53 @@ fields stay positional so that a record's identity, such as a residue type's
 
 </details>
 
+## Code rules
+
+### CODE001: no default dictionaries
+
+**Checked**. Do not import or use `collections.defaultdict`, including through
+an alias. Use an ordinary dictionary. Insert entries explicitly while building
+an index or accumulating groups; a lookup must not create a key. Do not recreate
+automatic insertion with a custom `__missing__` implementation.
+
+### CODE002: no silent dictionary fallback
+
+**Checked**. Do not use `mapping.get(key, fallback)` or an alias of that lookup.
+Do not obscure the arguments with `*args` or `**kwargs`.
+This also covers environment and configuration mappings. Use `mapping[key]` for
+required values. For optional values, make the missing case explicit with an
+`if key in mapping` branch or conditional expression. A single-argument
+`mapping.get(key)` is appropriate only when `None` deliberately represents
+absence; handle that case rather than substituting a hidden fallback.
+
+```python
+# Required scientific input: absence is an error.
+charge = atom_record["formal_charge"]
+
+# Explicit aggregation: insertion is a write, never a side effect of reading.
+groups.setdefault(residue_name, []).append(atom)
+
+# Optional annotation: the empty case is visible where it is used.
+labels = record["labels"] if "labels" in record else ()
+```
+
+Do not replace these lookups with `value or fallback`: zero, `False` and an empty
+collection may be valid supplied values. Do not add a generic fallback helper
+that merely conceals the same decision. Configuration presets should establish
+defaults once; internal code consumes the resolved configuration (REV6).
+
+<details>
+<summary>Reasoning</summary>
+
+An absent chemical annotation or configuration field may indicate a broken
+input contract. Automatically inventing a value can produce plausible but
+incorrect scientific results. `defaultdict` additionally changes the mapping
+on a read; `dict.get` does not, but its fallback can hide the same missing input.
+Explicit absence handling distinguishes required data from a supported empty
+case without forbidding useful grouping dictionaries.
+
+</details>
+
 ## Provisional rules
 
 Provisional rules are proposed but not yet enforced. Pre-commit ignores them;
@@ -896,6 +946,8 @@ code you add or change.
 | REV3 | When renaming a public name, update every in-repo caller, test, doc page, tutorial notebook and agent skill in the same change. |
 | REV4 | In the docstring of a public function or class, give the dtype and shape of each tensor it takes, returns or holds, with named dimensions in square brackets: `coords (Tensor[float32]): shape [n_poses, max_n_atoms, 3]`. Reuse TMol's dimension names (`n_poses`, `max_n_blocks`, `max_n_atoms`), and say what padding entries hold, such as `-1` for a missing block. |
 | REV5 | Name converters `<output>_from_<input>`: `pose_stack_from_file`, `atom_array_from_pose_stack`, `file_from_pose_stack`. |
+| REV6 | Define scientific and workflow defaults in a named configuration or preset at the public boundary. Pass the resolved configuration through internal code; do not independently supply defaults at each layer. Required values have no default. Document intentional API defaults, including API004's PyTorch tensor options. |
+| REV7 | Convert flexible external records into typed task-specific records at a clear boundary. Validate required fields, tensor shapes, units and supported values there with explicit exceptions. Keep parsing, task-specific batch construction and computation separate, and preserve provenance and interoperable source formats. |
 
 <details>
 <summary>Reasoning: REV1</summary>
@@ -950,6 +1002,27 @@ conversion is easy to find (`atom_array_from_pose_stack`,
 `pose_stack_from_atom_array`).
 
 </details>
+
+### Configuration and data boundaries
+
+Prefer a typed dataclass or attrs record when a group of options travels
+together. Make required fields required and optional fields keyword-only
+(API009). A named preset may choose defaults; the resolved record should make
+the effective settings inspectable. Keep a direct scalar parameter when it is
+clearer than introducing a configuration object for one value.
+
+For data pipelines, adapters should translate external formats into the records
+needed by the consuming task. A typed batch must state what exists, including
+the meaning of missing atoms and annotations; annotations alone do not validate
+those invariants. Use `ValueError` or `TypeError` for invalid external input,
+since Python can disable assertions. Reuse dataset/loading machinery where the
+contracts align, without forcing distinct scientific tasks into one generic bag
+of optional fields.
+
+This is a boundary-design convention, not a prescribed dataset storage format.
+CIF/BCIF and their documented annotations remain valid interoperable sources;
+a Parquet index or lazy sample sequence is an architectural choice for a dataset
+consumer, not a requirement for TMol's molecular representation.
 
 ## Inconsistencies with PyTorch
 
@@ -1153,19 +1226,19 @@ To be consistent with PyTorch:
 
 The version at the top of this page and `STYLE_GUIDE_VERSION` in
 `scripts/check_api_style.py` must match, and the checker also stores a
-fingerprint of the [API rules](#api-rules) and [Provisional rules](#provisional-rules)
+fingerprint of the [API rules](#api-rules), [Code rules](#code-rules), and [Provisional rules](#provisional-rules)
 sections. If the two disagree, the checker
 stops with an error instead of checking against rules it doesn't implement.
 
 To change a checked rule:
 
-1. Edit the API rules or Provisional rules section and increase the version
+1. Edit the API rules, Code rules, or Provisional rules section and increase the version
    number above by one.
 2. Update the checker to implement the change.
 3. Set `STYLE_GUIDE_VERSION` to the new number and `STYLE_GUIDE_FINGERPRINT`
    to the output of `python scripts/check_api_style.py --guide-fingerprint`.
 
-Edits outside those two sections, and edits inside the collapsed **Reasoning**
+Edits outside those three sections, and edits inside the collapsed **Reasoning**
 blocks, don't change the fingerprint and need no version bump.
 
 ## Enforcement without exceptions
@@ -1193,8 +1266,6 @@ variant.
 - `res_*` vs `residue_*`, and `tor` vs `torsion`.
 - Whether non-boolean options after the main arguments are keyword-only
   (boolean options are covered by API002).
-- The positive replacement name for `no_optH` (negative flags themselves are
-  covered by API006).
 - Whether `get_` prefixes accessors (`get_sequence` vs `residue_label`).
 - How long a deprecated name keeps working: one release or two (the
   deprecation itself is covered by provisional rule API010).

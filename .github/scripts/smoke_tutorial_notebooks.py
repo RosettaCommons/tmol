@@ -45,7 +45,11 @@ def _validate_tutorial_entrypoints(notebook, path: Path) -> None:
 
 def _is_gpu_smoke(notebook) -> bool:
     """Return whether a notebook opts into the GPU smoke run in its metadata."""
-    return bool(notebook.metadata.get("tmol", {}).get("gpu_smoke"))
+    return bool(
+        (notebook.metadata["tmol"] if "tmol" in notebook.metadata else {}).get(
+            "gpu_smoke"
+        )
+    )
 
 
 def discover_notebooks(*, gpu_smoke_only: bool = False) -> list[Path]:
@@ -62,7 +66,8 @@ def _is_gpu_only_cell(cell) -> bool:
     """Return whether a notebook cell is explicitly marked as GPU-only."""
     if cell.cell_type != "code":
         return False
-    tags = cell.get("metadata", {}).get("tags", [])
+    metadata = cell["metadata"] if "metadata" in cell else {}
+    tags = metadata["tags"] if "tags" in metadata else []
     has_source_tag = any(
         line.strip() == "#| tags: [gpu-only]" for line in cell.source.splitlines()[:3]
     )

@@ -2,8 +2,6 @@ import numpy
 import torch
 import attr
 import logging
-
-from collections import defaultdict
 from typing import Optional, Tuple
 from tmol.types._torch import Tensor
 from tmol.types._array import NDArray
@@ -1082,7 +1080,11 @@ def _note_atoms_present_and_absent_from_variants(co, pbt: PackedBlockTypes):
         # added by termini patches so we can mark them as present
         for variant in bt.name.split(":")[1:]:
             bt_at_names.difference_update(
-                co.termini_patch_added_atoms.get((bt.base_name, variant), ())
+                (
+                    co.termini_patch_added_atoms[(bt.base_name, variant)]
+                    if (bt.base_name, variant) in co.termini_patch_added_atoms
+                    else ()
+                )
             )
 
         for at_name in bt_at_names:
@@ -1175,9 +1177,9 @@ def _annotate_packed_block_types_w_canonical_res_order(
         if len(pbt_io_equiv_class_candidates[bt][i][j]) > 0
     )
 
-    bts_for_equiv_class = defaultdict(list)
+    bts_for_equiv_class = {name: [] for name in co.restype_io_equiv_classes}
     for bt in pbt.active_block_types:
-        bts_for_equiv_class[bt.io_equiv_class].append(bt)
+        bts_for_equiv_class.setdefault(bt.io_equiv_class, list()).append(bt)
 
     # We will consider the entire IO equivalence class to be
     # polymeric if a single block type within that equivalence class
@@ -1435,9 +1437,9 @@ def _apply_metal_connections(
         for pose, metal, site, res, atom in metal_connections
         if block_types[pose][metal] >= 0 and block_types[pose][res] >= 0
     ]
-    donated = defaultdict(list)
+    donated = {}
     for pose, _, _, res, atom in rows:
-        donated[(pose, res)].append(atom_name(pose, res, atom))
+        donated.setdefault((pose, res), list()).append(atom_name(pose, res, atom))
     uncoordinated = set()
     for (pose, res), atoms in donated.items():
         bt_ind = block_types[pose][res]

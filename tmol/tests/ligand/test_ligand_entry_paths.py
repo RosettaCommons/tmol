@@ -653,18 +653,22 @@ def test_public_atom_array_entrypoints_write_reusable_params(tmp_path, entrypoin
     )
     device = torch.device("cpu")
     if entrypoint == "context":
-        context = build_context_from_atom_array(array, device, **options)
-        pose = pose_stack_from_atom_array(array, device, context=context, no_optH=True)
+        context = build_context_from_atom_array(array, device=device, **options)
+        pose = pose_stack_from_atom_array(
+            array, device=device, context=context, optimize_hydrogens=False
+        )
     else:
-        pose = pose_stack_from_atom_array(array, device, no_optH=True, **options)
+        pose = pose_stack_from_atom_array(
+            array, device=device, optimize_hydrogens=False, **options
+        )
     assert output.is_file() and output.stat().st_size > 0
     reloaded = pose_stack_from_atom_array(
         array,
-        device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=42,
         ligand_params_files=[str(output)],
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     torch.testing.assert_close(pose.coords, reloaded.coords, rtol=0, atol=0)
     assert [bt.name for bt in pose.packed_block_types.active_block_types] == [

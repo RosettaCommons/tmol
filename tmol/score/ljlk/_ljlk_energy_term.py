@@ -69,7 +69,7 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         return 2
 
     def set_options(self, options: dict) -> None:
-        self.soft_repulsive = options.get("soft_rep", False)
+        self.soft_repulsive = options["soft_rep"] if "soft_rep" in options else False
 
     def setup_block_type(
         self, block_type: RefinedResidueType

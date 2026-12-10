@@ -1,5 +1,4 @@
 import copy
-from collections import defaultdict
 from enum import IntEnum
 
 from frozendict import frozendict
@@ -40,6 +39,15 @@ BOND_TYPE_FROM_STR = {
     "TRIPLE": BondType.TRIPLE,
     "AROMATIC": BondType.AROMATIC,
 }
+
+
+def _bond_type(value):
+    """Resolve a declared symbolic or numeric bond order without inventing one."""
+    try:
+        return BOND_TYPE_FROM_STR[value] if isinstance(value, str) else BondType(value)
+    except (KeyError, ValueError, TypeError) as error:
+        raise ValueError(f"Unsupported declared bond order: {value!r}") from error
+
 
 # As of cattr 24.1.0, more types must be explicitly registered in order to
 # use cattr.structure. We use that here
@@ -192,7 +200,7 @@ class RefinedResidueType(RawResidueType):
             ai = self.atom_to_idx.get(a0)
             bi = self.atom_to_idx.get(a1)
             if ai is not None and bi is not None:
-                bt_int = int(BOND_TYPE_FROM_STR.get(btype_str, BondType.SINGLE))
+                bt_int = int(_bond_type(btype_str))
                 bt_map[(ai, bi)] = bt_int
                 bt_map[(bi, ai)] = bt_int
         return frozendict(bt_map)
@@ -243,10 +251,7 @@ class RefinedResidueType(RawResidueType):
     @connection_bond_types.default
     def _setup_connection_bond_types(self):
         arr = numpy.array(
-            [
-                int(BOND_TYPE_FROM_STR.get(c.type, BondType.SINGLE))
-                for c in self.connections
-            ],
+            [int(_bond_type(c.type)) for c in self.connections],
             dtype=numpy.int32,
         )
         arr.flags.writeable = False
@@ -448,10 +453,10 @@ class RefinedResidueType(RawResidueType):
         # bonds to follow, built once for every connection; virtual atoms have no
         #    bonded geometry to reach
         virtual = {self.atom_to_idx[name] for name in self.properties.virtual}
-        bondmap = defaultdict(list)
+        bondmap = {i: [] for i in range(-1, self.n_atoms)}
         for bond in self.bond_indices:
             if bond[0] not in virtual and bond[1] not in virtual:
-                bondmap[bond[0]].append(bond[1])
+                bondmap.setdefault(bond[0], list()).append(bond[1])
 
         def get_paths_length_3(connection):
             paths = numpy.full((MAX_PATHS_FROM_CONNECTION, 3), -1, dtype=numpy.int32)

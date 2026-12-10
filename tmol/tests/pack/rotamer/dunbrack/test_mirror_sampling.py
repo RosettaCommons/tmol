@@ -1,7 +1,5 @@
 """Mirrored peptides must receive corresponding library conformers."""
 
-from collections import defaultdict
-
 import numpy
 import pytest
 from scipy.optimize import linear_sum_assignment
@@ -35,7 +33,7 @@ def build_mirror_rotamers(database, device, side, expanded=False):
 
 
 def conformer_groups(pose, rotamers):
-    groups = defaultdict(list)
+    groups = {}
     coords = rotamers.coords.detach().cpu().numpy()
     elements = {a.name: a.element for a in pose.packed_block_types.chem_db.atom_types}
     metadata = []
@@ -52,7 +50,9 @@ def conformer_groups(pose, rotamers):
         )
     ):
         names, atoms = metadata[ti]
-        groups[block, names].append((index, coords[offset + atoms]))
+        groups.setdefault((block, names), list()).append(
+            (index, coords[offset + atoms])
+        )
     return groups
 
 

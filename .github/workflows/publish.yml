@@ -209,6 +209,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify_release_version.outputs.build_sha }}
 
       - uses: actions/setup-python@v5
         with:
@@ -290,6 +292,19 @@ jobs:
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Detected version: $VERSION"
 
+      - name: Select checked-in release notes
+        id: release_notes
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          notes="docs/release_notes/$RELEASE_VERSION.md"
+          if [ -f "$notes" ]; then
+            echo "path=$notes" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create or get GitHub Release
         id: release
         uses: softprops/action-gh-release@v2
@@ -298,7 +313,8 @@ jobs:
           name: "v${{ steps.version.outputs.version }}"
           draft: false
           prerelease: ${{ steps.version.outputs.prerelease }}
-          generate_release_notes: false
+          body_path: ${{ steps.release_notes.outputs.path }}
+          generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           files: |
             dist/*.tar.gz
             wheels/*.whl

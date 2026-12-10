@@ -92,7 +92,11 @@ def _block_type_params(block_type, element_for_atom_type):
     are masked, and what remains of its backbone is scored as usual.
     """
     # a modified nucleotide may borrow a canonical base table
-    base = BASE_FOR_NAME3.get(block_type.na_base_reference or block_type.name3, -1)
+    base = (
+        BASE_FOR_NAME3[block_type.na_base_reference or block_type.name3]
+        if block_type.na_base_reference or block_type.name3 in BASE_FOR_NAME3
+        else -1
+    )
     uaids = numpy.full((N_TORSION, 4, 3), -1, dtype=numpy.int32)
     ring = numpy.full((5,), -1, dtype=numpy.int32)
     if base >= 0:
@@ -111,7 +115,11 @@ def _block_type_params(block_type, element_for_atom_type):
         # themselves are optional and masked at scoring time.
         if (ring < 0).any() or (uaids[REQUIRED_TORSIONS, :, 0] < 0).any():
             base = -1
-    down = block_type.connection_to_cidx.get("down", -1)
+    down = (
+        block_type.connection_to_cidx["down"]
+        if "down" in block_type.connection_to_cidx
+        else -1
+    )
     return dict(base=base, uaids=uaids, ring=ring, down=down)
 
 

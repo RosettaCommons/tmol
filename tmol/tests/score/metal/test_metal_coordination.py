@@ -228,7 +228,11 @@ def test_site_pairing_matches_detection(built, stem, default_database):
                 f"{metal['chain']}/{metal['comp']}/{metal['res']}"
             ]
         }
-        assert found.get((metal["chain"], metal["res"]), set()) == expected
+        assert (
+            found[(metal["chain"], metal["res"])]
+            if (metal["chain"], metal["res"]) in found
+            else set()
+        ) == expected
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
@@ -397,10 +401,19 @@ def test_bridge_is_zero_beyond_its_floor(default_database, torch_device):
 
 def test_known_distortions(built, default_database):
     pose_stack = built("zn_tetrahedral_3ks3")
-    term = MetalCoordinationEnergyTerm(default_database, device=torch.device("cpu"))
+    # The per-site well is a constant offset, tested on its own below; leave it
+    # out so the score is the distortion alone.
+    no_wells = attr.evolve(default_database.scoring.metal_coordination, well_depths=())
+    param_db = attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, metal_coordination=no_wells),
+    )
+    term = MetalCoordinationEnergyTerm(param_db, device=torch.device("cpu"))
     scorer = render(term, pose_stack)
     coords, site_rows = idealized(default_database, pose_stack)
     sd_radial, sd_lateral = default_database.scoring.metal_coordination.widths("Zn2p")
+    # Ideal sites retain their binding well depth; compare distortion costs.
+    baseline = float(scorer(coords).sum())
 
     pose, mblock, matom, _, dblock, datom = site_rows[0]
     metal = coords[pose, global_index(pose_stack, pose, mblock, matom)]
@@ -411,7 +424,7 @@ def test_known_distortions(built, default_database):
 
     radial = coords.clone()
     radial[pose, donor] += 0.05 * u
-    assert float(scorer(radial).sum()) == pytest.approx(
+    assert float(scorer(radial).sum()) - baseline == pytest.approx(
         (0.05 / sd_radial) ** 2, rel=1e-5
     )
 
@@ -421,7 +434,7 @@ def test_known_distortions(built, default_database):
     d0 = float((coords[pose, donor] - metal).norm())
     stretch = (d0**2 + 0.01) ** 0.5 - d0
     expected = (0.1 / sd_lateral) ** 2 + (stretch / sd_radial) ** 2
-    assert float(scorer(lateral).sum()) == pytest.approx(expected, rel=1e-5)
+    assert float(scorer(lateral).sum()) - baseline == pytest.approx(expected, rel=1e-5)
 
 
 def test_well_depth_counts_once_per_site(built, default_database):
@@ -518,7 +531,7 @@ def test_rotamer_scores_match_oracle(
                     torch.tensor(params, dtype=torch.float64),
                 )
                 key = (pose, min(rm, rd), max(rm, rd))
-                expected[key] = expected.get(key, 0.0) + float(e)
+                expected[key] = (expected[key] if key in expected else 0.0) + float(e)
     for (pose, block, a, b), params in zip(fan_rows, fan_params):
         for rm in rots(pose, block):
             e = metal_oracle.fan_energies(
@@ -527,7 +540,7 @@ def test_rotamer_scores_match_oracle(
                 torch.tensor(params, dtype=torch.float64),
             )
             key = (pose, rm, rm)
-            expected[key] = expected.get(key, 0.0) + float(e)
+            expected[key] = (expected[key] if key in expected else 0.0) + float(e)
 
     assert max(donor_rot_counts) > 1, "no metal donor was given rotamers"
     assert got.keys() == expected.keys()

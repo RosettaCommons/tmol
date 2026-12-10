@@ -103,7 +103,11 @@ class RefEnergyTerm(EnergyTerm):
         #    acid falls back to the l form it mirrors rather than to zero
         ref_weight = src.get(block_type.base_name)
         if ref_weight is None:
-            ref_weight = src.get(_l_base_name(block_type), 0.0)
+            ref_weight = (
+                src[_l_base_name(block_type)]
+                if _l_base_name(block_type) in src
+                else 0.0
+            )
 
         setattr(block_type, "ref_weight", ref_weight)
         return _store_annotation(

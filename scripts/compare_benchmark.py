@@ -122,7 +122,7 @@ def environment(directory):
         PYTHONNOUSERSITE="1",
         TMOL_DISABLE_WHEEL_FETCH="1",
         TORCH_EXTENSIONS_DIR=str(directory / "torch-extensions"),
-        PATH=str(python.parent) + os.pathsep + env.get("PATH", ""),
+        PATH=str(python.parent) + os.pathsep + (env["PATH"] if "PATH" in env else ""),
         VIRTUAL_ENV=str(directory),
     )
     return python, env

@@ -31,7 +31,6 @@ import gzip
 import json
 import os
 import urllib.request
-from collections import defaultdict
 
 import numpy
 
@@ -390,14 +389,16 @@ def _circular_mean(values):
 def _sugar_means(obs, bases):  # noqa: C901
     """mean_sugar_torsion[base][pucker][slot]; only chi is base-dependent."""
     # bucket non-terminal observations by pucker
-    by_pucker = defaultdict(lambda: [[] for _ in range(N_SUGAR)])
-    inames = defaultdict(list)
+    by_pucker = {p: [[] for _ in range(N_SUGAR)] for p in range(N_PUCKER)}
+    inames = {p: [] for p in range(N_PUCKER)}
     for o in obs:
         if o["lower"] or o["upper"]:
             continue
         for s, (name, _) in enumerate(SUGAR_TORSIONS):
-            by_pucker[o["pucker"]][s].append(o["tor"][name])
-        inames[o["pucker"]].append(o["base"])
+            by_pucker.setdefault(o["pucker"], [[] for _ in range(N_SUGAR)])[s].append(
+                o["tor"][name]
+            )
+        inames.setdefault(o["pucker"], list()).append(o["base"])
 
     def pool(pucker, slot, base):
         vals = list(by_pucker[pucker][slot])
@@ -682,14 +683,18 @@ def _validate(obs, stats_path):
     """
     rows = _read_rosetta_stats(stats_path)
     names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "chi"]
-    by_fp = defaultdict(list)
+    by_fp = {}
     for o in obs:
-        by_fp[round(o["tor"]["delta"], 1)].append(o)
+        by_fp.setdefault(round(o["tor"]["delta"], 1), list()).append(o)
 
     matched = pucker_agree = 0
     interior = [r for r in rows if not r["lower"] and not r["upper"]]
     for row in interior:
-        for o in by_fp.get(round(row["tor"]["delta"], 1), ()):
+        for o in (
+            by_fp[round(row["tor"]["delta"], 1)]
+            if round(row["tor"]["delta"], 1) in by_fp
+            else ()
+        ):
             if all(
                 o["tor"][n] is not None
                 and abs(_subtract_degree_angles(o["tor"][n], row["tor"][n])) < 0.25

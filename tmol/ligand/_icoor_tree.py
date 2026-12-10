@@ -99,23 +99,30 @@ def _build_atom_tree(
         candidates = [
             n
             for n in adjacency[of]
-            if n not in exclude and position.get(n, len(order)) < before
+            if n not in exclude
+            and (position[n] if n in position else len(order)) < before
         ]
         if heavy_only and any(is_heavy[n] for n in candidates):
             candidates = [n for n in candidates if is_heavy[n]]
-        return min(candidates, key=lambda n: position.get(n, len(order)), default=None)
+        return min(
+            candidates,
+            key=lambda n: (position[n] if n in position else len(order)),
+            default=None,
+        )
 
     grandparents: dict[int, tuple[int, int]] = {}
     for index in order:
         index_heavy = bool(is_heavy[index])
         par = parent[index]
         before = position[index]
-        grandparent = parent.get(par, par)
+        grandparent = parent[par] if par in parent else par
         if grandparent == par and index != root:
             substitute = pick(par, {index, par}, index_heavy, before)
             if substitute is not None:
                 grandparent = substitute
-        great_grandparent = parent.get(grandparent, grandparent)
+        great_grandparent = (
+            parent[grandparent] if grandparent in parent else grandparent
+        )
         if not index_heavy and index != root:
             sibling = pick(par, {index, grandparent}, True, before)
             if sibling is not None:

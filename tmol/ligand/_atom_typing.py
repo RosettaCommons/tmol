@@ -242,7 +242,11 @@ def _hyb_from_atom_and_subtype(atom: Chem.Atom, subtype: str) -> int:
         return subtype_hyb_map[s]
     if atom.GetIsAromatic():
         return HYB_AROMATIC
-    return _HYB_MAP.get(atom.GetHybridization(), HYB_SP3)
+    return (
+        _HYB_MAP[atom.GetHybridization()]
+        if atom.GetHybridization() in _HYB_MAP
+        else HYB_SP3
+    )
 
 
 def _is_ring_planar(
@@ -676,7 +680,11 @@ def _classify_C(  # noqa: C901
     nbonds = atom.GetDegree()
     nC, nH, nO, nN, nS, ntot = _neighbor_counts(atom, state)
 
-    sub = state.source_subtype_by_idx.get(atom.GetIdx(), "")
+    sub = (
+        state.source_subtype_by_idx[atom.GetIdx()]
+        if atom.GetIdx() in state.source_subtype_by_idx
+        else ""
+    )
     # mol2genparams takes the CR-vs-CD decision straight from the mol2
     # atom-type column. Only ``C.ar`` → ``CR``; everything else
     # (``C.2``, ``C.cat``, ``C.3`` even when RDKit aromatized the ring)
@@ -984,7 +992,11 @@ def _classify_O(  # noqa: C901
     state = _state_for_atom(atom, state)
     hyb = _get_hyb(atom, state)
     nC, nH, nO, nN, nS, ntot = _neighbor_counts(atom, state)
-    sub = state.source_subtype_by_idx.get(atom.GetIdx(), "")
+    sub = (
+        state.source_subtype_by_idx[atom.GetIdx()]
+        if atom.GetIdx() in state.source_subtype_by_idx
+        else ""
+    )
 
     if nC == 0:
         return _classify_O_no_carbon(atom, hyb, nH, nN, ntot, state)
@@ -1162,6 +1174,31 @@ def _modify_polar_c(
 # ---------------------------------------------------------------------------
 
 
+def _split_sulfur_oxygens(
+    assignments: list[AtomTypeAssignment],
+    mol: Chem.Mol,
+) -> list[AtomTypeAssignment]:
+    """Retype OG2/OG3 bonded to sulfur as OS2/OS3.
+
+    Those two types otherwise hold both a sulfonyl oxygen and a phosphoryl one,
+    which differ in the only property the split exists for: a sulfonyl oxygen
+    does not coordinate metals, and a phosphoryl one is among the commonest
+    ligand donors. Every other parameter is shared with the type it came from.
+    """
+    split = {"OG2": "OS2", "OG3": "OS3"}
+    out = []
+    for a in assignments:
+        target = split.get(a.atom_type)
+        if target is not None and any(
+            nbr.GetAtomicNum() == 16
+            for nbr in mol.GetAtomWithIdx(a.index).GetNeighbors()
+        ):
+            out.append(a._replace(atom_type=target))
+        else:
+            out.append(a)
+    return out
+
+
 def _correct_ring_nitrogen(
     assignments: list[AtomTypeAssignment],
     mol: Chem.Mol,
@@ -1223,8 +1260,8 @@ def _correct_amide_bond_orders(
             continue
         i = bond.GetBeginAtomIdx()
         j = bond.GetEndAtomIdx()
-        ti = type_by_idx.get(i, "")
-        tj = type_by_idx.get(j, "")
+        ti = type_by_idx[i] if i in type_by_idx else ""
+        tj = type_by_idx[j] if j in type_by_idx else ""
         is_amide = (ti in {"Nad", "Nad3"} and tj == "CDp") or (
             tj in {"Nad", "Nad3"} and ti == "CDp"
         )
@@ -1291,7 +1328,9 @@ def _find_special_biaryl_pivots(
             a2 = nb2.GetIdx()
             if retained_atoms is not None and a2 not in retained_atoms:
                 continue
-            if ring_membership.get(a1, set()) & ring_membership.get(a2, set()):
+            if (ring_membership[a1] if a1 in ring_membership else set()) & (
+                ring_membership[a2] if a2 in ring_membership else set()
+            ):
                 continue
             a2c = atype_by_idx.get(a2)
             special = False
@@ -1344,7 +1383,11 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
         if nH_branch < 1:
             return False
 
-        ring_ids = state.ring_membership_by_idx.get(ring_idx, set())
+        ring_ids = (
+            state.ring_membership_by_idx[ring_idx]
+            if ring_idx in state.ring_membership_by_idx
+            else set()
+        )
         for nbr in ring_atom.GetNeighbors():
             k = nbr.GetIdx()
             if k == branch_idx:
@@ -1353,7 +1396,11 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
                 continue
             if k not in state.atms_aro:
                 continue
-            if ring_ids & state.ring_membership_by_idx.get(k, set()):
+            if ring_ids & (
+                state.ring_membership_by_idx[k]
+                if k in state.ring_membership_by_idx
+                else set()
+            ):
                 return True
         return False
 
@@ -1375,13 +1422,21 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
         if hi == HYB_SP3 or hj == HYB_SP3:
             continue
 
-        ti = type_by_idx.get(i, "")
-        tj = type_by_idx.get(j, "")
+        ti = type_by_idx[i] if i in type_by_idx else ""
+        tj = type_by_idx[j] if j in type_by_idx else ""
         if ti not in _CONJUGATING_ATOM_CLASSES or tj not in _CONJUGATING_ATOM_CLASSES:
             continue
 
-        ring_ids_i = state.ring_membership_by_idx.get(i, set())
-        ring_ids_j = state.ring_membership_by_idx.get(j, set())
+        ring_ids_i = (
+            state.ring_membership_by_idx[i]
+            if i in state.ring_membership_by_idx
+            else set()
+        )
+        ring_ids_j = (
+            state.ring_membership_by_idx[j]
+            if j in state.ring_membership_by_idx
+            else set()
+        )
         shared_ring_ids = ring_ids_i & ring_ids_j
 
         # Rosetta: skip conjugation when the bond belongs to a non-aromatic
@@ -1408,8 +1463,20 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
         # ring-to-ring aromatic junctions or ring-to-group pivots, except the
         # ring(N=C)-N-H exception.
         if not shared_ring_ids and (i in state.atms_aro or j in state.atms_aro):
-            i_in_ring = bool(state.ring_membership_by_idx.get(i, set()))
-            j_in_ring = bool(state.ring_membership_by_idx.get(j, set()))
+            i_in_ring = bool(
+                (
+                    state.ring_membership_by_idx[i]
+                    if i in state.ring_membership_by_idx
+                    else set()
+                )
+            )
+            j_in_ring = bool(
+                (
+                    state.ring_membership_by_idx[j]
+                    if j in state.ring_membership_by_idx
+                    else set()
+                )
+            )
             pivot = (i_in_ring and j_in_ring) or frozenset((i, j)) in pivots
             if pivot and not _is_ring_ncnh(i, j):
                 continue
@@ -1478,7 +1545,7 @@ def _assign_tmol_atom_types(
             h_atoms.append((idx, bonded_heavy_idx, atom_type))
         else:
             elem = _elem_symbol(z)
-            elem_counts[elem] = elem_counts.get(elem, 0) + 1
+            elem_counts[elem] = (elem_counts[elem] if elem in elem_counts else 0) + 1
             atom_name = f"{elem}{elem_counts[elem]}"
             heavy_assignments.append((idx, atom_name, atom_type, z))
 
@@ -1493,9 +1560,13 @@ def _assign_tmol_atom_types(
     h_name_counts: dict[str, int] = {}
     h_assignments: list[tuple[int, str, str]] = []
     for h_idx, heavy_idx, h_type in h_atoms:
-        heavy_elem = heavy_elem_by_idx.get(heavy_idx, "")
+        heavy_elem = (
+            heavy_elem_by_idx[heavy_idx] if heavy_idx in heavy_elem_by_idx else ""
+        )
         h_prefix = f"H{heavy_elem}"
-        h_name_counts[h_prefix] = h_name_counts.get(h_prefix, 0) + 1
+        h_name_counts[h_prefix] = (
+            h_name_counts[h_prefix] if h_prefix in h_name_counts else 0
+        ) + 1
         h_name = f"{h_prefix}{h_name_counts[h_prefix]}"
         h_assignments.append((h_idx, h_name, h_type))
 
@@ -1528,6 +1599,9 @@ def _assign_tmol_atom_types(
 
     # Pass 5: ring nitrogen corrections
     assignments = _correct_ring_nitrogen(assignments, mol, state)
+
+    # Pass 5b: sulfur's oxygens take their own types
+    assignments = _split_sulfur_oxygens(assignments, mol)
 
     # Pass 6: Rosetta conjugation bond-order output correction
     _correct_conjugated_single_bond_orders(assignments, mol, state)

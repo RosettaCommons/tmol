@@ -315,8 +315,10 @@ def _junction_transform(pose_stack, pose, block, bt, local, prev, placed):
 
 
 def _junction_torsion_value(prev_bt, prev_conn):
-    targets = EXTENDED_BACKBONE_TORSIONS.get(
-        prev_bt.properties.polymer.backbone_type, {}
+    targets = (
+        EXTENDED_BACKBONE_TORSIONS[prev_bt.properties.polymer.backbone_type]
+        if prev_bt.properties.polymer.backbone_type in EXTENDED_BACKBONE_TORSIONS
+        else {}
     )
     for tor in prev_bt.torsions:
         uaids = prev_bt.torsion_to_uaids[tor.name]
@@ -327,7 +329,7 @@ def _junction_torsion_value(prev_bt, prev_conn):
             and uaids[3][1] == prev_conn
         )
         if spans:
-            return targets.get(tor.name, 180.0)
+            return targets[tor.name] if tor.name in targets else 180.0
     return 180.0
 
 

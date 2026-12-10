@@ -18,8 +18,6 @@ nucleic acid term reads are the ones it was calibrated on.
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 import biotite.structure.info as info
 import numpy as np
 import pytest
@@ -73,13 +71,13 @@ def _component(code: str, drop=()):
 
 def _heavy_adjacency(atom_array):
     element = {str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)}
-    adjacency: dict = defaultdict(set)
+    adjacency: dict = {}
     for i, j, _order in atom_array.bonds.as_array():
         a, b = str(atom_array.atom_name[i]), str(atom_array.atom_name[j])
         if element[a] == "H" or element[b] == "H":
             continue
-        adjacency[a].add(b)
-        adjacency[b].add(a)
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
     return adjacency, element
 
 
@@ -365,7 +363,9 @@ def test_every_variant_carries_charges_for_all_of_its_atoms(stem: str) -> None:
         base_name, *variants = restype.name.split(":")
         variants.append("")  # unpatched last, as the elec resolver does
         for atom in restype.atoms:
-            by_variant = charges.get(base_name, {}).get(atom.name)
+            by_variant = (charges[base_name] if base_name in charges else {}).get(
+                atom.name
+            )
             if not any(v in (by_variant or {}) for v in variants):
                 missing.append(f"{restype.name}/{atom.name}")
     assert missing == []

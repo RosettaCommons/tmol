@@ -125,7 +125,9 @@ def _mirror_cartbonded(params: dict) -> dict:
             key: (-value if key.startswith("phi") else value)
             for key, value in improper.items()
         }
-        for improper in params.get("improper_parameters", [])
+        for improper in (
+            params["improper_parameters"] if "improper_parameters" in params else []
+        )
     ]
     return out
 
@@ -136,10 +138,12 @@ def _assert_torsions_are_mirror_safe(params: dict, name: str) -> None:
     A phase of 0 or pi is unchanged by negation; any other phase would make the
     torsion chirality-bearing and copying it would silently keep the L geometry.
     """
-    for torsion in params.get("torsion_parameters", []):
+    for torsion in (
+        params["torsion_parameters"] if "torsion_parameters" in params else []
+    ):
         for i in (1, 2, 3):
-            k = torsion.get(f"k{i}", 0.0)
-            phi = torsion.get(f"phi{i}", 0.0)
+            k = torsion[f"k{i}"] if f"k{i}" in torsion else 0.0
+            phi = torsion[f"phi{i}"] if f"phi{i}" in torsion else 0.0
             if k == 0.0:
                 continue
             wrapped = phi % (2 * math.pi)

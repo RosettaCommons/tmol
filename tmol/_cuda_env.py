@@ -70,13 +70,13 @@ def _setup() -> None:
 
     # 2. PATH ----------------------------------------------------------------
     bin_dir = os.path.join(cuda_home, "bin")
-    path = os.environ.get("PATH", "")
+    path = os.environ["PATH"] if "PATH" in os.environ else ""
     if bin_dir not in path.split(os.pathsep):
         os.environ["PATH"] = bin_dir + os.pathsep + path
 
     # 3. LD_LIBRARY_PATH -----------------------------------------------------
     lib_dir = os.path.join(cuda_home, "lib")
-    ld = os.environ.get("LD_LIBRARY_PATH", "")
+    ld = os.environ["LD_LIBRARY_PATH"] if "LD_LIBRARY_PATH" in os.environ else ""
     if lib_dir not in ld.split(os.pathsep):
         os.environ["LD_LIBRARY_PATH"] = lib_dir + (os.pathsep + ld if ld else "")
 

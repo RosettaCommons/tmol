@@ -91,8 +91,10 @@ def test_long_cap_names_are_not_truncated():
             attr.evolve(
                 cap,
                 name=rename[cap.name],
-                bond_to=rename.get(cap.bond_to, cap.bond_to),
-                refs=tuple(rename.get(name, name) for name in cap.refs),
+                bond_to=(rename[cap.bond_to] if cap.bond_to in rename else cap.bond_to),
+                refs=tuple(
+                    (rename[name] if name in rename else name) for name in cap.refs
+                ),
             )
             for cap in profile.caps
         ),

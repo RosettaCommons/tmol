@@ -86,7 +86,9 @@ def _seed_entries(root: Path) -> list[LigandParityEntry]:
             LigandParityEntry(
                 name=name,
                 input_smiles=inputs[name],
-                expected_prot_smiles=protonated.get(name, inputs[name]),
+                expected_prot_smiles=(
+                    protonated[name] if name in protonated else inputs[name]
+                ),
                 params=params,
                 mol2=None,
             )
@@ -131,14 +133,21 @@ def _entry_from_record(record: dict, manifest_dir: Path) -> LigandParityEntry:
                 f"manifest entry '{name}' mol2 file not found: {mol2}"
             )
 
-    unsupported = tuple(record.get("expected_unsupported_fields", ()) or ())
+    unsupported = tuple(
+        (
+            record["expected_unsupported_fields"]
+            if "expected_unsupported_fields" in record
+            else ()
+        )
+        or ()
+    )
     return LigandParityEntry(
         name=name,
         input_smiles=input_smiles,
         expected_prot_smiles=expected_prot,
         params=params,
         mol2=mol2,
-        charge_mode=record.get("charge_mode", "auto"),
+        charge_mode=(record["charge_mode"] if "charge_mode" in record else "auto"),
         expected_unsupported_fields=unsupported,
     )
 

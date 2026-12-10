@@ -137,7 +137,14 @@ def test_a_metal_whole_number_partial_charge_is_its_formal_charge():
     for i in sorted(hydroxyl_h, reverse=True):
         mol.RemoveAtom(i)
     mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()), assignId=True)
-    charges = [{8: -1.0, 26: 3.0}.get(a.GetAtomicNum(), 0.0) for a in mol.GetAtoms()]
+    charges = [
+        (
+            {8: -1.0, 26: 3.0}[a.GetAtomicNum()]
+            if a.GetAtomicNum() in {8: -1.0, 26: 3.0}
+            else 0.0
+        )
+        for a in mol.GetAtoms()
+    ]
     info = _nonstandard_residue_info_from_mol2_block(
         _write_mol2(mol, charges, "USER_CHARGES")
     )
@@ -242,3 +249,17 @@ def test_undefined_bond_order_is_rejected():
 def test_substructure_name_is_kept():
     mol = _mol2_skeleton(_mol2("C"))
     assert mol.GetAtomWithIdx(0).GetProp("_TriposSubstName") == "UNL1"
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    ["c1ccccc1", "c1ccncc1", "c1ccc2ccccc2c1", "c1cc[nH]c1", "c1ccc2[nH]ccc2c1"],
+)
+def test_omitted_aromatic_hydrogens_do_not_create_charges(smiles):
+    mol = Chem.MolFromSmiles(smiles)
+    mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()), assignId=True)
+    block = _write_mol2(mol, [0.0] * mol.GetNumAtoms(), "NO_CHARGES")
+    parsed = _read(block, None)
+    assert Chem.GetFormalCharge(parsed) == 0
+    # Missing H remains detectable by the ligand-preparation pipeline.
+    assert any(a.GetNumRadicalElectrons() for a in parsed.GetAtoms())
