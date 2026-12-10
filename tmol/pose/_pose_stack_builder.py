@@ -110,7 +110,9 @@ class PoseStackBuilder:
 
         n_poses = sum(len(ps) for ps in pose_stacks)
         ps_offset = _exclusive_cumsum1d(
-            torch.tensor([len(ps) for ps in pose_stacks], dtype=torch.int64)
+            torch.tensor(
+                [len(ps) for ps in pose_stacks], dtype=torch.int64, device=device
+            )
         )
 
         inter_residue_connections = cls._inter_residue_connections_from_pose_stacks(

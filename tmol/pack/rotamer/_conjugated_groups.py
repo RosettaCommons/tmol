@@ -466,7 +466,10 @@ def _collapse_group_energies(energies, collapse, group_of_rot, conformer_of_rot)
     n_compact = collapse.compact_to_orig.shape[0]
     new_idx = torch.stack([idx[0][keep], ordered_r1, ordered_r2])
     return torch.sparse_coo_tensor(
-        new_idx, vals[keep], size=(energies.shape[0], n_compact, n_compact)
+        new_idx,
+        vals[keep],
+        size=(energies.shape[0], n_compact, n_compact),
+        device=vals.device,
     ).coalesce()
 
 

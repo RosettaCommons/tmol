@@ -4,6 +4,8 @@
 any, and otherwise PyTorch's default device.
 """
 
+import numpy
+import pytest
 import torch
 
 from tmol import (
@@ -13,7 +15,12 @@ from tmol import (
     beta2016_score_function,
     pose_stack_from_file,
 )
+from tmol.chemical import ResidueTypeSet
 from tmol.pack import SidechainSampler, create_dunbrack_sampler_from_database
+from tmol.pack.rotamer._single_residue_kinforest import (
+    _annotate_block_type_with_residue_kinforest_data,
+    _rotamer_kinforest_from_data,
+)
 from tmol.score import DunbrackEnergyTerm, HBondEnergyTerm
 from tmol.utility import resolve_device
 
@@ -75,3 +82,53 @@ def test_tensor_input_device_wins_over_default_device():
     n_atoms = torch.tensor([2, 3], dtype=torch.int32, device="meta")
     real = PackedBlockTypes.determine_real_atoms(4, n_atoms)
     assert real.device == torch.device("meta")
+
+
+# The two helpers below build CPU tensors only to turn them into numpy arrays.
+# Under a non-CPU default device they used to put those tensors on that device,
+# and .numpy() failed. "meta" stands in for a GPU default on CPU-only machines.
+
+
+def test_single_residue_kinforest_under_other_default_device(default_database):
+    restype = ResidueTypeSet.from_database(default_database.chemical).restype_map[
+        "TYR"
+    ][0]
+    _annotate_block_type_with_residue_kinforest_data(restype)
+    with torch.device("meta"):
+        kintree = _rotamer_kinforest_from_data(
+            restype.residue_kinforest_data,
+            restype.n_atoms,
+            [a.name for a in restype.atoms],
+            restype.properties.polymer.mainchain_atoms,
+            restype.ideal_coords[restype.at_to_icoor_ind],
+        )
+    assert isinstance(kintree.nodes, numpy.ndarray)
+    assert numpy.isfinite(kintree.dofs_ideal).all()
+
+
+def test_conformer_generation_under_other_default_device():
+    pytest.importorskip("openbabel")
+    from tmol.ligand._conformer_generation import _generate_conformer
+
+    with torch.device("meta"):
+        molecule = _generate_conformer("CC(=O)Oc1ccccc1C(=O)O")
+    coords = numpy.array([atom.coords for atom in molecule.atoms])
+    assert numpy.isfinite(coords).all()
+
+
+def test_packing_a_cpu_pose_under_other_default_device(ubq_pdb):
+    # Every tensor in packing must follow the pose. Before, sparse energy
+    # tables (torch.sparse_coo_tensor takes the default device unless told
+    # otherwise) and a few offsets went to the default device instead.
+    from tmol import PackerPalette, PackerTask, pack_rotamers
+
+    cpu = torch.device("cpu")
+    pose = pose_stack_from_file(ubq_pdb, residue_end=6, no_optH=True, device=cpu)
+    sfxn = beta2016_score_function(device=cpu)
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    with torch.device("meta"):
+        packed = pack_rotamers(pose, sfxn, task, seed=1)
+        combined = PoseStackBuilder.from_poses([packed, packed])
+    assert packed.coords.device == cpu
+    assert combined.coords.device == cpu

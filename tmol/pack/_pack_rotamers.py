@@ -433,7 +433,10 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
         n_unique_entries = rotamer_scoring_module.unique_prefix_nnz
         if n_unique_entries is None:
             energies = torch.sparse_coo_tensor(
-                energy_indices, energy_values, rotamer_scoring_module.shape
+                energy_indices,
+                energy_values,
+                rotamer_scoring_module.shape,
+                device=energy_values.device,
             ).coalesce()
             energy_indices = energies.indices().to(torch.int32)
             energy_values = energies.values()
@@ -628,8 +631,8 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
         block_ind_for_rot,
     ) = graph_inputs
     device = entries[0][1].device if entries else torch.device("cpu")
-    empty_indices = torch.empty((3, 0), dtype=torch.int32)
-    empty_values = torch.empty(0, dtype=torch.float32)
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=device)
+    empty_values = torch.empty(0, dtype=torch.float32, device=device)
 
     # The empty build fixes the kept/fixed rotamer numbering on the host.
     base = list(

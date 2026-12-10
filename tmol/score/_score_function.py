@@ -481,6 +481,7 @@ def _try_coalesce_cpu_rotamer_layouts(
         indices[largest][:, order],
         combined_values,
         size=(n_poses, n_rots, n_rots),
+        device=combined_values.device,
         is_coalesced=True,
         check_invariants=False,
     )
@@ -2773,6 +2774,7 @@ class RotamerScoringModule:
                 torch.zeros((3, 0), dtype=torch.int32, device=coords.device),
                 torch.zeros(0, dtype=torch.float32, device=coords.device),
                 size=(0, 0, 0),
+                device=coords.device,
                 is_coalesced=True,
                 check_invariants=False,
             )
@@ -2791,6 +2793,7 @@ class RotamerScoringModule:
             combined_indices,
             combined_values,
             size=(n_poses, n_rots, n_rots),
+            device=combined_values.device,
             is_coalesced=False,
             check_invariants=False,
         )

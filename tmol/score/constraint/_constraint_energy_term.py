@@ -526,6 +526,7 @@ class ConstraintEnergyTerm(EnergyTerm):
                 rotamerized_inds.transpose(0, 1),
                 scores,
                 size=(n_poses, max_n_blocks, max_n_blocks),
+                device=scores.device,
             )
 
             scores = sparse_scores.to_dense()

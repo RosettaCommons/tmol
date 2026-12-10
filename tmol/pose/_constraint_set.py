@@ -120,6 +120,7 @@ class ConstraintSet:
                     for cs in constraint_sets
                 ],
                 dtype=torch.int64,
+                device=device,
             )
         )
 
