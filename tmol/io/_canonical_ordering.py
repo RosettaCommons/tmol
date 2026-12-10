@@ -564,7 +564,11 @@ class CanonicalOrdering:
             )
 
     def create_src_2_tmol_mappings(
-        self, src_aa_name3s, src_atom_names_for_name3s, device
+        self,
+        src_aa_name3s,
+        src_atom_names_for_name3s,
+        *,
+        device=None,
     ):
         src_2_tmol_restype_mapping = torch.full(
             (len(src_aa_name3s),),
@@ -604,6 +608,8 @@ class CanonicalOrdering:
                     raise ValueError(f"error: {i_3lc} atom {at} not in tmol atom set")
                 src_2_tmol_atom_mapping[i, j] = tmol_res_atom_inds[at]
                 src_at_is_real[i, j] = True
+
+        device = resolve_device(device)
 
         def _d(x):
             return x.to(device=device)

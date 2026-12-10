@@ -58,7 +58,11 @@ def test_noncanonical_parameter_replay_and_minimization(
     poses, scores, gradients = [], [], []
     for database in (prepared, restored, pinned):
         pose, context = pose_stack_from_atom_array(
-            array, torch_device, param_db=database, no_optH=True, return_context=True
+            array,
+            device=torch_device,
+            param_db=database,
+            no_optH=True,
+            return_context=True,
         )
         poses.append(pose)
         active = [
@@ -70,7 +74,7 @@ def test_noncanonical_parameter_replay_and_minimization(
         # Use double precision for a single strict cross-device score oracle;
         # float32 full-pose reductions drift by about 1e-3 between CPU and CUDA.
         coords = pose.coords.detach().to(dtype=torch.float64).clone().requires_grad_()
-        sfxn = beta2016_score_function(torch_device, param_db=database)
+        sfxn = beta2016_score_function(device=torch_device, param_db=database)
         module = sfxn.render_whole_pose_scoring_module(pose)
         value = module(coords, sum_terms=False, apply_weights=False)
         gradient = torch.autograd.grad(value.sum(), coords)[0]

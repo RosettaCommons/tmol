@@ -44,7 +44,7 @@ def test_rotamer_forward_avoids_unused_gradient_storage(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=15,
         no_optH=True,
         missing_density_distance_threshold=0.0,

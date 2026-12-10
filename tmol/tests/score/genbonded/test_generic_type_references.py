@@ -60,7 +60,7 @@ def test_global_hierarchy_hop_is_exact_and_kernel_reachable(
     assert database.hierarchy_for(source) == expected
     assert len(expected) <= MAX_HIER_DEPTH
 
-    term = GenBondedEnergyTerm(default_database, torch.device("cpu"))
+    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
     indices = term.atom_hierarchy_indices(source)
     decoded = [term._all_type_names[index] if index >= 0 else None for index in indices]
     assert decoded == expected + [None] * (MAX_HIER_DEPTH - len(expected))
@@ -82,7 +82,7 @@ def _lysine(default_database, references):
 
 
 def test_lookup_reference_preserves_canonical_chi_ownership(default_database):
-    term = GenBondedEnergyTerm(default_database, torch.device("cpu"))
+    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
     bt = _lysine(default_database, {"CD": "CS2", "CE": "CS2", "NZ": "Nam"})
     quad = tuple(bt.atom_to_idx[name] for name in ("CG", "CD", "CE", "NZ"))
     # This axis would acquire a nonzero generic torsion if reference types
@@ -109,7 +109,7 @@ def test_intra_improper_uses_physical_center_ownership(
             Atom("H", "Hpol", "HN"),
         )
     )
-    term = GenBondedEnergyTerm(default_database, torch.device("cpu"))
+    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
     kept, params = term.resolve_improper_params(bt, [(0, 1, 2, 3)])
     assert kept == ([(0, 1, 2, 3)] if physical_center == "Nad" else [])
     if kept:
@@ -118,7 +118,7 @@ def test_intra_improper_uses_physical_center_ownership(
 
 @pytest.mark.parametrize("reference", ["missing_type", "HN", "C*", ""])
 def test_invalid_reference_is_rejected(default_database, reference):
-    term = GenBondedEnergyTerm(default_database, torch.device("cpu"))
+    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
     bt = _lysine(default_database, {"CE": reference})
     for _ in range(2):
         with pytest.raises(ValueError, match="LYS atom CE: invalid genbonded_type"):
@@ -174,7 +174,7 @@ def _attached_amide(default_database, torch_device, generic_center, references):
         ),
     )
     pose = pose_stack_from_atom_array(
-        array, torch_device, param_db=database, no_optH=True
+        array, device=torch_device, param_db=database, no_optH=True
     )
     return pose, database
 
@@ -188,7 +188,7 @@ def test_attached_amide_reference_energy_and_gradient(
     pose, database = _attached_amide(
         default_database, torch_device, generic_center, references
     )
-    term = GenBondedEnergyTerm(database, torch_device)
+    term = GenBondedEnergyTerm(database, device=torch_device)
     pbt = pose.packed_block_types
     for bt in pbt.active_block_types:
         term.setup_block_type(bt)
@@ -274,7 +274,7 @@ def test_rotamer_attachment_improper_reference(
     pose, rotamers = build_rotamers(
         pose, SetPackerTask.from_packer_task(task), database.chemical
     )
-    term = GenBondedEnergyTerm(database, torch_device)
+    term = GenBondedEnergyTerm(database, device=torch_device)
     for bt in pose.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(pose.packed_block_types)

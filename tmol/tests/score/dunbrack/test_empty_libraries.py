@@ -41,7 +41,7 @@ def test_empty_families_preserve_scores_and_gradients(
     reference = attr.evolve(full, dun_lookup=selected.dun_lookup)
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=12,
         no_optH=True,
@@ -53,7 +53,7 @@ def test_empty_families_preserve_scores_and_gradients(
             default_database,
             scoring=attr.evolve(default_database.scoring, dun=library),
         )
-        term = DunbrackEnergyTerm(database, torch_device)
+        term = DunbrackEnergyTerm(database, device=torch_device)
         setup(term, pose)
         results.append(evaluate(render(term, pose, block_pairs), pose))
     for before, after in zip(*results):

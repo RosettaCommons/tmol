@@ -822,7 +822,7 @@ def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:
         chem_db = newest.chem_db.with_variants_applied(extra)
         rts = newest.restype_set.extended(chem_db)
         newest = PackedBlockTypes.from_restype_list(
-            chem_db, rts, rts.residue_types, pbt.device
+            chem_db, rts, rts.residue_types, device=pbt.device
         )
         setattr(newest, "_donor_patch_root", root)
         setattr(root, "_donor_patch_newest", newest)

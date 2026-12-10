@@ -14,7 +14,10 @@ from tmol import PoseStackBuilder
 
 def test_atom_records_from_pose_stack_1(ubq_pdb, torch_device):
     p = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        no_optH=True,
+        missing_density_distance_threshold=0.0,
     )
 
     records = _atom_records_from_pose_stack(p)
@@ -29,19 +32,19 @@ def test_atom_records_from_pose_stack_1(ubq_pdb, torch_device):
 def test_atom_records_from_pose_stack_2(ubq_pdb, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=5,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
 
     records = _atom_records_from_pose_stack(poses)
     pdb_lines = _to_pdb(records)

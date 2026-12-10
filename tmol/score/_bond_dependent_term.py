@@ -9,13 +9,21 @@ from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.score._energy_term import EnergyTerm
 from tmol.score._bonded_atom import IndexedBonds
+from tmol.utility import resolve_device
 
 
 # @attr.s(auto_attribs=True)
 class BondDependentTerm(EnergyTerm):
     device: torch.device
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device, **kwargs):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+        **kwargs,
+    ):
+        device = resolve_device(device)
         super(BondDependentTerm, self).__init__(param_db=param_db, device=device)
         self.device = device
         self._bond_block_key = AnnotationKey.from_sources()

@@ -45,7 +45,7 @@ def test_pose_without_disulfides_uses_zero_term(
 ):
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,

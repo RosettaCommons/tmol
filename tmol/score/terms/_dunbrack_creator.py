@@ -19,7 +19,7 @@ class DunbrackTermCreator(TermCreator):
         import tmol.score.dunbrack._dunbrack_energy_term
 
         return tmol.score.dunbrack._dunbrack_energy_term.DunbrackEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

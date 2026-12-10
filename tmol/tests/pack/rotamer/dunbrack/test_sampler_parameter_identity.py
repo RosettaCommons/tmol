@@ -20,7 +20,7 @@ def fresh_pose(pose):
             if name.startswith(("dun_sampler_", "_dun_sampler_")):
                 delattr(bt, name)
     pbt = PackedBlockTypes.from_restype_list(
-        old.chem_db, old.restype_set, types, pose.device
+        old.chem_db, old.restype_set, types, device=pose.device
     )
     return attr.evolve(pose, packed_block_types=pbt)
 
@@ -55,7 +55,7 @@ def test_shared_annotations_follow_resolver_identity(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=12,
             no_optH=True,
