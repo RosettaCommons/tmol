@@ -519,16 +519,16 @@ def prepare_atom37_pose_builder(
 @_validate_args
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    param_db: ParameterDatabase | None = None,
-    prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
-    strict_atom_types: bool = False,
-    strict_ligands: bool = True,
     ligand_params_files: list[str] | None = None,
     chem_comp_types: dict | None = None,
-    ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
+    ligand_seed: int | None = None,
+    param_db: ParameterDatabase | None = None,
     *,
+    prepare_ligands: bool = False,
+    strict_atom_types: bool = False,
+    strict_ligands: bool = True,
     device: torch.device | None = None,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
@@ -666,24 +666,24 @@ def build_context_from_atom_array(
 @_validate_args
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
+    ligand_ph: float = 7.4,
+    ligand_params_files: list[str] | None = None,
+    chem_comp_types: dict | None = None,
+    ligand_hydrogens: str = "names",
+    ligand_seed: int | None = None,
+    packer_seed: int | None = None,
+    atom37_coords: torch.Tensor | None = None,
+    context: PoseBuildContext | None = None,
+    param_db: ParameterDatabase | None = None,
+    *,
     no_optH: bool = False,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
     prepare_ligands: bool = False,
-    ligand_ph: float = 7.4,
     strict_atom_types: bool = False,
     strict_ligands: bool = True,
-    ligand_params_files: list[str] | None = None,
-    chem_comp_types: dict | None = None,
-    ligand_seed: int | None = None,
-    ligand_hydrogens: str = "names",
-    packer_seed: int | None = None,
     return_context: bool = False,
-    context: PoseBuildContext | None = None,
-    atom37_coords: torch.Tensor | None = None,
-    *,
     device: torch.device | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
@@ -692,9 +692,11 @@ def pose_stack_from_atom_array(  # noqa: C901
     To score many structures that share the same ligand(s) efficiently, build
     the (expensive, structure-independent) context once and reuse it::
 
-        context = build_context_from_atom_array(struct0, dev, prepare_ligands=True)
+        context = build_context_from_atom_array(
+            struct0, prepare_ligands=True, device=dev
+        )
         for struct in structures:
-            pose_stack = pose_stack_from_atom_array(struct, dev, context=context)
+            pose_stack = pose_stack_from_atom_array(struct, context=context, device=dev)
 
     Reusing a context skips rebuilding the parameter database, canonical
     ordering, residue-type set, and packed block types; only the per-structure
@@ -1326,6 +1328,7 @@ def _assert_no_nan_coords(
 def atom_array_from_pose_stack(
     pose_stack: PoseStack,
     canonical_ordering: CanonicalOrdering | None = None,
+    *,
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
@@ -2781,13 +2784,13 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    canonical_ordering: CanonicalOrdering | None = None,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
-    _filter_missing_mainchain: bool = True,
-    _cut_covalent_partners: frozenset[str] = frozenset(),
+    canonical_ordering: CanonicalOrdering | None = None,
     *,
     device: torch.device | None = None,
+    _filter_missing_mainchain: bool = True,
+    _cut_covalent_partners: frozenset[str] = frozenset(),
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
 

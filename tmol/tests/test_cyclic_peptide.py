@@ -165,7 +165,7 @@ def test_relax_maintains_backbone_bonds(default_database, dun_sampler, torch_dev
     relaxed = fast_relax(
         pose_stack,
         sfxn,
-        minimizer=KinematicRelaxMinimizer(move_map),
+        minimizer=KinematicRelaxMinimizer(move_map=move_map),
         task_operations=[task_op],
         num_repeats=1,
     )

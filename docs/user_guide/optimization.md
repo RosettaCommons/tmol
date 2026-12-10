@@ -117,7 +117,7 @@ torsion_relaxed = fast_relax(pose_stack, sfxn, minimizer=KinematicRelaxMinimizer
 move_map = MoveMap.from_pose_stack(pose_stack)  # nothing moves until enabled
 move_map.move_all_named_torsions = True
 torsions_only = fast_relax(
-    pose_stack, sfxn, minimizer=KinematicRelaxMinimizer(move_map)
+    pose_stack, sfxn, minimizer=KinematicRelaxMinimizer(move_map=move_map)
 )
 ```
 

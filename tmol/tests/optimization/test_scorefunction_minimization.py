@@ -210,7 +210,7 @@ def test_kin_minimize_w_pose_and_sfxn_smoke(ubq_pdb, default_database, torch_dev
     assert kin_module.kmd.scan_data_bw.scans.device == torch_device
     assert kin_module.kmd.scan_data_bw.gens.device == torch.device("cpu")
 
-    kin_sfxn_network = KinForestSfxnNetwork(sfxn, pose_stack5, kin_module)
+    kin_sfxn_network = KinForestSfxnNetwork(pose_stack5, sfxn, kin_module)
     assert kin_sfxn_network.full_dofs.device == torch_device
     assert kin_sfxn_network.masked_dofs.device == torch_device
     assert kin_sfxn_network.full_coords.device == torch_device

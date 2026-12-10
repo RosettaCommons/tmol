@@ -99,14 +99,14 @@ def calculate_block_pair_ddg(
     mask: Tensor[torch.bool][:, :] | Tensor[torch.int64][:],
     mask2: Tensor[torch.bool][:, :] | None = None,
     sfxn: ScoreFunction | None = None,
+    max_workspace_bytes: int | None = None,
+    database: ParameterDatabase | None = None,
+    *,
     sum_terms: bool = True,
     minimize: bool = True,
     pack: bool = False,
-    database: ParameterDatabase | None = None,
-    return_pose_stack: bool = False,
-    *,
     memory_efficient: bool = False,
-    max_workspace_bytes: int | None = None,
+    return_pose_stack: bool = False,
 ) -> torch.Tensor | tuple[torch.Tensor, PoseStack]:
     """Score interactions between two block sets in each pose.
 
@@ -252,11 +252,11 @@ def per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Te
 
 
 def block_energies(
-    score_function: ScoreFunction,
     pose_stack: PoseStack,
-    score_type: ScoreType,
     pose: int,
     blocks: list,
+    score_function: ScoreFunction,
+    score_type: ScoreType,
 ) -> list:
     """Weighted energy of one term involving each block.
 
