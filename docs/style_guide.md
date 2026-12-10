@@ -1458,6 +1458,11 @@ variant.
   `residue_id` for residue labels with insertion codes, `atom_name` for atom
   names.
 - `res_*` vs `residue_*`, and `tor` vs `torsion`.
+- Block vs residue cleanup and consistency: when a name says `block` and when
+  it says `residue`. Pose-level names use `block` (`block_type`,
+  `max_n_blocks`, `block_selection`), while chemistry and I/O names use
+  `residue` (`RefinedResidueType`, `residue_type`, `mutate_residue`), and
+  some name the same thing both ways.
 - Whether non-boolean options after the main arguments are keyword-only
   (boolean options are covered by API002).
 - The positive replacement name for `no_optH` (negative flags themselves are
