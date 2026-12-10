@@ -76,10 +76,11 @@ def pose_stack_from_canonical_aa_atom37(
         positions and leaves the missing ones at ideal geometry; finite input
         coordinates are kept either way.
     backprop_compatible_rebuild : bool
-        Optimize hydrogens differentiably, and raise ``ValueError`` if a
-        residue is missing heavy atoms, which only the packer can build,
-        without gradients (default). False packs instead, without gradients
-        for the atoms it places, and builds missing heavy atoms.
+        Optimize hydrogens differentiably, and raise ``ValueError`` if missing
+        atoms require sidechain packing (default). False allows packing to
+        rebuild entire affected sidechains, including observed atoms, without
+        input-coordinate gradients; the input backbone is retained. Terminal-chi
+        oxygens with observed siblings are rebuilt differentiably in either mode.
     **kwargs
         Additional arguments passed to
         ``_pose_stack_from_canonical_form_and_context``, such as
@@ -178,10 +179,11 @@ def pose_stack_from_atom37_and_topology(
         either way. Pass ``optH_minimize=True`` to also
         minimize the optimized proton chis.
     backprop_compatible_rebuild : bool
-        Optimize hydrogens differentiably, and raise ``ValueError`` if a
-        residue is missing heavy atoms, which only the packer can build,
-        without gradients (default). False packs instead, without gradients
-        for the atoms it places, and builds missing heavy atoms.
+        Optimize hydrogens differentiably, and raise ``ValueError`` if missing
+        atoms require sidechain packing (default). False allows packing to
+        rebuild entire affected sidechains, including observed atoms, without
+        input-coordinate gradients; the input backbone is retained. Terminal-chi
+        oxygens with observed siblings are rebuilt differentiably in either mode.
     **kwargs
         Additional arguments forwarded to ``pose_stack_from_atom_array``.
 

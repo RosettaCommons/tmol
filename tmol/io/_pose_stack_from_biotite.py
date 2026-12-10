@@ -247,10 +247,12 @@ class PreparedAtom37PoseBuilder:
             opt_h_minimize: With ``optimize_hydrogens``, also minimize the
                 optimized proton chis after packing them.
             backprop_compatible_rebuild: Optimize hydrogens differentiably,
-                and raise ``ValueError`` if a block is missing heavy atoms,
-                which only the packer can build, without gradients (default).
-                False packs instead, without gradients for the atoms it
-                places, and builds missing heavy atoms.
+                and raise ``ValueError`` if missing atoms require sidechain
+                packing (default). False allows packing to rebuild entire
+                affected sidechains, including observed atoms, without
+                input-coordinate gradients. The input backbone is retained.
+                Terminal-chi oxygens with observed siblings are rebuilt
+                differentiably in either mode.
 
         Returns:
             A pose whose coordinates remain differentiable with respect to
@@ -757,12 +759,13 @@ def pose_stack_from_atom_array(  # noqa: C901
             the sampled values.
         backprop_compatible_rebuild: Set when gradients through construction
             will be used. Hydrogen optimization then rebuilds the atoms it
-            moves differentiably from the input atoms, and a residue missing
-            heavy atoms raises ``ValueError``, since only the packer can build
-            them and its coordinates carry no gradient. When False, hydrogen
-            optimization and any missing heavy atoms are packed together
-            without gradients. Defaults to True with ``atom37_coords`` and
-            False otherwise.
+            moves differentiably, and missing atoms requiring sidechain
+            packing raise ``ValueError``. When False, packing rebuilds entire
+            affected sidechains, including observed atoms, without their
+            input-coordinate gradients; the input backbone is retained.
+            Terminal-chi oxygens with observed siblings can be rebuilt
+            differentiably in either mode. Defaults to True with
+            ``atom37_coords`` and False otherwise.
         prepare_ligands: If True, detect and prepare non-standard residues
             (see ``build_context_from_atom_array`` for details).
         ligand_ph: pH AtomWorks protonates residues lacking hydrogens at

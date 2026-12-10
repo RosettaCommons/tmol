@@ -254,10 +254,11 @@ def pose_stack_from_atom37(
         coordinates either way. Pass ``optH_minimize=True`` to also minimize
         the optimized proton chis.
       backprop_compatible_rebuild: Optimize hydrogens differentiably, and
-        raise ``ValueError`` if a residue is missing heavy atoms, which only
-        the packer can build, without gradients (default). False packs
-        instead, without gradients for the atoms it places, and builds
-        missing heavy atoms.
+        raise ``ValueError`` if missing atoms require sidechain packing
+        (default). False allows packing to rebuild the entire affected
+        sidechain, including observed atoms, without input-coordinate
+        gradients. The input backbone is retained. Terminal-chi oxygens with
+        observed siblings can be rebuilt differentiably in either mode.
 
     Returns:
       A pose whose coordinates carry gradients back to ``atom37_coords``.

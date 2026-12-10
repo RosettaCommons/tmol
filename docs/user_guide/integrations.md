@@ -184,11 +184,18 @@ geometry. For one-off conversion,
 `pose_stack_from_atom37_and_topology(atom37_coords, atom_array, context)` remains
 available.
 
+Missing GLN/GLU OE1 and ASN/ASP OD1 can be rebuilt differentiably when their
+terminal sibling atom is observed. Missing atoms that require sidechain packing
+raise by default. With `backprop_compatible_rebuild=False`, packing rebuilds
+the whole affected sidechain: its observed atoms move with the chosen rotamer
+and lose their input-coordinate gradients, while the input backbone is retained.
+
 A single `AtomArray` may provide topology for a batch of coordinate tensors. An
 `AtomArrayStack` must either have the same number of models as the tensor batch
 or one model that can be broadcast. Finite mapped tensor coordinates replace
-the reference coordinates; unmapped slots (`-1`) and non-finite tensor entries
-retain their reference coordinates. TMol-generated atoms, such
+the reference coordinates; unmapped slots (`-1`) retain their reference
+coordinates. An all-NaN mapped triplet requests reconstruction; partially
+non-finite triplets are rejected. TMol-generated atoms, such
 as hydrogens, are left in their built or optimized positions. Gradients from
 TMol coordinates route back to the mapped Atom37 entries even when hydrogen
 optimization is enabled. Missing, out-of-range, or ambiguous routing annotations

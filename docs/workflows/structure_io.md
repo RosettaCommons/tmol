@@ -64,6 +64,12 @@ been registered. By default, pose construction packs hydrogens with OptH; pass
 {doc}`Terminology and modeling choices </terminology>` for how preparation
 changes atoms.
 
+When missing heavy atoms require sidechain packing, the whole affected
+sidechain follows the selected rotamer, including any supplied sidechain atoms.
+Atom37 constructors reject this nondifferentiable rebuild by default; explicitly
+set `backprop_compatible_rebuild=False` to allow it. Terminal-chi oxygens with
+observed siblings can instead be rebuilt differentiably without packing.
+
 ### Reuse prepared ligand parameters
 
 Pass `ligand_params_output="prepared.tmol"` with `prepare_ligands=True` to
