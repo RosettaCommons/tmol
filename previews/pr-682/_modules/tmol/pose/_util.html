@@ -435,6 +435,9 @@
 <span class="sd">kinematics dependency.</span>
 <span class="sd">"""</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Sequence</span>
+
+
 <span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">List</span>
 
@@ -444,6 +447,8 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical._restypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">_three2one</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.numeric</span><span class="w"> </span><span class="kn">import</span> <span class="n">coord_dihedrals</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+
+<span class="n">_IndexSelection</span> <span class="o">=</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">numpy</span><span class="o">.</span><span class="n">integer</span> <span class="o">|</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span>
 
 
 <div class="viewcode-block" id="get_sequence">
@@ -484,7 +489,9 @@
 
 <div class="viewcode-block" id="get_polymer_type_mask">
 <a class="viewcode-back" href="../../../api/pose.html#tmol.pose.get_polymer_type_mask">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_polymer_type_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">polymer_type</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_polymer_type_mask</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">polymer_type</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Boolean mask shaped ``[n_poses, max_n_blocks]``, true where a block's</span>
 <span class="sd">    ``properties.polymer.polymer_type`` equals ``polymer_type`` (one of</span>
 <span class="sd">    ``"amino_acid"``, ``"nucleic_acid"``, or ``None`` for a non-polymer like a</span>
@@ -657,7 +664,7 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pose.constraint_atoms_for_labels">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">constraint_atoms_for_labels</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">atoms</span><span class="p">,</span>
+    <span class="n">atoms</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]],</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""The atoms of one constraint, addressed entirely in PDB space.</span>
 
@@ -698,12 +705,12 @@
 <a class="viewcode-back" href="../../../api/pose.html#tmol.pose.get_named_torsions">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">get_named_torsions</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">poses</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">names</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">poses</span><span class="p">:</span> <span class="n">_IndexSelection</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">blocks</span><span class="p">:</span> <span class="n">_IndexSelection</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">names</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">degrees</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-<span class="p">):</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">|</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">|</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]]]:</span>
 <span class="w">    </span><span class="sd">"""Measure named torsions.</span>
 
 <span class="sd">    Returns a single float when ``poses``, ``blocks`` and ``names`` are all</span>

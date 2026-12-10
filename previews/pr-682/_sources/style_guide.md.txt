@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 13
+Version: 14
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -39,6 +39,7 @@ API010 deprecation policy has not yet been adopted.
 | Builder `opt_h=True` | `optimize_hydrogens=True` |
 | Structure I/O `format="cif"` | `file_format="cif"` |
 | `ScoreFunction.set_weight(st=..., weight=...)` | `ScoreFunction.set_weight(score_type=..., weight=...)` |
+| `SidechainSampler.from_database(database=db)` | `SidechainSampler.from_database(param_db=db)` |
 | `OptHSampler(False)` | `OptHSampler(flip_NHQ=False)` |
 | `CartBondedDatabase(..., hash=key)` | `CartBondedDatabase(..., database_hash=key)` |
 | `block_energies(sfxn, pose_stack, score_type, pose, blocks)` | `block_energies(pose_stack, pose, blocks, sfxn, score_type)` |
@@ -108,7 +109,7 @@ same reasons as FMT1.
 ### API001: public signatures are annotated
 
 > [!TIP]
-> **Doesn't break existing calls.** Existing code can be brought into compliance later. Annotations don't change how a function is called.
+> **Preserves the calling convention.** Annotations document accepted values; runtime-validated APIs also check those types.
 
 **Checked**. In a public function or method, every
 parameter has a type annotation, and so does the return value.
@@ -147,14 +148,12 @@ signature that tells a caller what to pass without reading the body: whether
 `source` takes a path or an open file, or whether a function returns a pose
 stack or a tuple. Sphinx copies them into the API reference, editors use them
 for completion and for flagging wrong arguments, and agents read them to
-choose calls. In TMol, 281 of the 478 public callables were missing at least
-one when this rule was written, so the rule is checked rather than left to
-review, and the existing gaps are in the baseline.
+choose calls. Every public signature is annotated, including legacy code.
 
-The baseline lets this rule stop new omissions while existing annotations are
-migrated deliberately. Some TMol annotations are inspected at runtime, so adding
-them requires accurate types and behavioral validation, not placeholder types.
-The baseline may shrink but may not grow.
+Some TMol annotations are inspected at runtime, so adding them requires accurate
+types and behavioral validation. Factory methods returning their own class resolve
+forward references on first use; sequence annotations preserve list and tuple
+inputs. The former migration baseline has been removed.
 
 The checker only requires that an annotation is present. It does not check
 that the annotation is right; a type checker such as mypy or pyright would be
@@ -558,11 +557,11 @@ Use these names for these objects in public signatures and fields:
 
 Provisional rules are proposed but not yet enforced. Pre-commit ignores them;
 `python scripts/check_api_style.py --extended` reports them alongside the
-checked rules, without failing and without adding them to the baseline. Follow
+checked rules, without making provisional violations fail. Follow
 them in new code where you can, so existing code is the only thing left to
 change when a rule is adopted.
 
-To adopt a provisional rule, move it into [API rules](#api-rules), fix or baseline
+To adopt a provisional rule, move it into [API rules](#api-rules), fix
 the existing violations, and bump the version.
 
 Rules marked **Provisional; review** can't be checked from the code, so
@@ -1061,24 +1060,16 @@ To change a checked rule:
 Edits outside those two sections, and edits inside the collapsed **Reasoning**
 blocks, don't change the fingerprint and need no version bump.
 
-## The baseline
+## Enforcement without exceptions
 
-`scripts/api_style_baseline.txt` lists violations that existed before the
-checked rules did. The check fails only on violations not in that file, so old
-code doesn't block commits while new code has to follow the rules.
+All checked rules apply to the entire public API. The 413 legacy API001 gaps have
+been annotated and the migration baseline removed. The checker has no suppression
+file or baseline update mode; local pre-commit checks and CI fail on any checked
+violation. `--all` remains an alias for the default behavior.
 
-- To fix a baselined violation, fix the code, then run
-  `python scripts/check_api_style.py --update-baseline`. The check reminds you
-  when the file has entries that are already fixed.
-- The remaining baseline is limited to legacy API001 annotation omissions.
-  API002–API008 have no grandfathered exceptions. `--update-baseline` can
-  remove fixed entries but refuses to add new violations to an existing baseline.
-  CI also compares the baseline with the PR base commit and rejects added
-  entries, including hand edits. Review baseline diffs as part of every API change.
-- Never add an entry by hand to get a new violation past the check. If a rule
-  is wrong for a case, change the rule (and this page) instead.
-- `python scripts/check_api_style.py --all` shows every violation, including
-  baselined ones.
+If a rule is wrong for a case, change the rule and this page instead of hiding the
+violation. Review-only conventions still require human review, and provisional
+rules remain informational until adopted.
 
 ## Open decisions
 
@@ -1103,4 +1094,4 @@ variant.
   and `A` rule sets implement API001, API002 and API007, and `B`, `D` and `UP`
   would add checks for mutable defaults, docstrings and `X | None` syntax.
   TMol's own checker would still be needed for the TMol-specific rules, the
-  baseline and the version check.
+  public export resolution and the version check.

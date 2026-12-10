@@ -456,7 +456,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 13</p>
+<p>Version: 14</p>
 <p>These rules apply to code under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. The API and review rules are enforced on the
 <a class="reference internal" href="#what-counts-as-public"><span class="std std-ref">public API</span></a> only, but should serve as guidelines for the entire codebase. The formatting rules (<code class="docutils literal notranslate"><span class="pre">black</span></code>, etc) cover all code. Rules marked <strong>Checked</strong> are enforced by
 pre-commit, so a violation fails the commit; rules marked <strong>Review</strong> are
@@ -507,13 +507,16 @@ API010 deprecation policy has not yet been adopted.</p>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">ScoreFunction.set_weight(st=...,</span> <span class="pre">weight=...)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">ScoreFunction.set_weight(score_type=...,</span> <span class="pre">weight=...)</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">OptHSampler(False)</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">SidechainSampler.from_database(database=db)</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">SidechainSampler.from_database(param_db=db)</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">OptHSampler(False)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">OptHSampler(flip_NHQ=False)</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">CartBondedDatabase(...,</span> <span class="pre">hash=key)</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">CartBondedDatabase(...,</span> <span class="pre">hash=key)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">CartBondedDatabase(...,</span> <span class="pre">database_hash=key)</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">block_energies(sfxn,</span> <span class="pre">pose_stack,</span> <span class="pre">score_type,</span> <span class="pre">pose,</span> <span class="pre">blocks)</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">block_energies(sfxn,</span> <span class="pre">pose_stack,</span> <span class="pre">score_type,</span> <span class="pre">pose,</span> <span class="pre">blocks)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">block_energies(pose_stack,</span> <span class="pre">pose,</span> <span class="pre">blocks,</span> <span class="pre">sfxn,</span> <span class="pre">score_type)</span></code></p></td>
 </tr>
 </tbody>
@@ -592,7 +595,7 @@ same reasons as FMT1.</p>
 <h3>API001: public signatures are annotated<a class="headerlink" href="#api001-public-signatures-are-annotated" title="Link to this heading">#</a></h3>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
-<p><strong>Doesn’t break existing calls.</strong> Existing code can be brought into compliance later. Annotations don’t change how a function is called.</p>
+<p><strong>Preserves the calling convention.</strong> Annotations document accepted values; runtime-validated APIs also check those types.</p>
 </div>
 <p><strong>Checked</strong>. In a public function or method, every
 parameter has a type annotation, and so does the return value.</p>
@@ -627,13 +630,11 @@ signature that tells a caller what to pass without reading the body: whether
 <code class="docutils literal notranslate"><span class="pre">source</span></code> takes a path or an open file, or whether a function returns a pose
 stack or a tuple. Sphinx copies them into the API reference, editors use them
 for completion and for flagging wrong arguments, and agents read them to
-choose calls. In TMol, 281 of the 478 public callables were missing at least
-one when this rule was written, so the rule is checked rather than left to
-review, and the existing gaps are in the baseline.</p>
-<p>The baseline lets this rule stop new omissions while existing annotations are
-migrated deliberately. Some TMol annotations are inspected at runtime, so adding
-them requires accurate types and behavioral validation, not placeholder types.
-The baseline may shrink but may not grow.</p>
+choose calls. Every public signature is annotated, including legacy code.</p>
+<p>Some TMol annotations are inspected at runtime, so adding them requires accurate
+types and behavioral validation. Factory methods returning their own class resolve
+forward references on first use; sequence annotations preserve list and tuple
+inputs. The former migration baseline has been removed.</p>
 <p>The checker only requires that an annotation is present. It does not check
 that the annotation is right; a type checker such as mypy or pyright would be
 needed for that.</p>
@@ -1114,10 +1115,10 @@ opaque, so the ban covers name parts too.</p>
 <h2>Provisional rules<a class="headerlink" href="#provisional-rules" title="Link to this heading">#</a></h2>
 <p>Provisional rules are proposed but not yet enforced. Pre-commit ignores them;
 <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/check_api_style.py</span> <span class="pre">--extended</span></code> reports them alongside the
-checked rules, without failing and without adding them to the baseline. Follow
+checked rules, without making provisional violations fail. Follow
 them in new code where you can, so existing code is the only thing left to
 change when a rule is adopted.</p>
-<p>To adopt a provisional rule, move it into <a class="reference internal" href="#api-rules"><span class="std std-ref">API rules</span></a>, fix or baseline
+<p>To adopt a provisional rule, move it into <a class="reference internal" href="#api-rules"><span class="std std-ref">API rules</span></a>, fix
 the existing violations, and bump the version.</p>
 <p>Rules marked <strong>Provisional; review</strong> can’t be checked from the code, so
 <code class="docutils literal notranslate"><span class="pre">--extended</span></code> doesn’t report them either. To adopt one, move it into the table
@@ -1620,25 +1621,15 @@ to the output of <code class="docutils literal notranslate"><span class="pre">py
 <p>Edits outside those two sections, and edits inside the collapsed <strong>Reasoning</strong>
 blocks, don’t change the fingerprint and need no version bump.</p>
 </section>
-<section id="the-baseline">
-<h2>The baseline<a class="headerlink" href="#the-baseline" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">scripts/api_style_baseline.txt</span></code> lists violations that existed before the
-checked rules did. The check fails only on violations not in that file, so old
-code doesn’t block commits while new code has to follow the rules.</p>
-<ul class="simple">
-<li><p>To fix a baselined violation, fix the code, then run
-<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/check_api_style.py</span> <span class="pre">--update-baseline</span></code>. The check reminds you
-when the file has entries that are already fixed.</p></li>
-<li><p>The remaining baseline is limited to legacy API001 annotation omissions.
-API002–API008 have no grandfathered exceptions. <code class="docutils literal notranslate"><span class="pre">--update-baseline</span></code> can
-remove fixed entries but refuses to add new violations to an existing baseline.
-CI also compares the baseline with the PR base commit and rejects added
-entries, including hand edits. Review baseline diffs as part of every API change.</p></li>
-<li><p>Never add an entry by hand to get a new violation past the check. If a rule
-is wrong for a case, change the rule (and this page) instead.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/check_api_style.py</span> <span class="pre">--all</span></code> shows every violation, including
-baselined ones.</p></li>
-</ul>
+<section id="enforcement-without-exceptions">
+<h2>Enforcement without exceptions<a class="headerlink" href="#enforcement-without-exceptions" title="Link to this heading">#</a></h2>
+<p>All checked rules apply to the entire public API. The 413 legacy API001 gaps have
+been annotated and the migration baseline removed. The checker has no suppression
+file or baseline update mode; local pre-commit checks and CI fail on any checked
+violation. <code class="docutils literal notranslate"><span class="pre">--all</span></code> remains an alias for the default behavior.</p>
+<p>If a rule is wrong for a case, change the rule and this page instead of hiding the
+violation. Review-only conventions still require human review, and provisional
+rules remain informational until adopted.</p>
 </section>
 <section id="open-decisions">
 <h2>Open decisions<a class="headerlink" href="#open-decisions" title="Link to this heading">#</a></h2>
@@ -1663,7 +1654,7 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 and <code class="docutils literal notranslate"><span class="pre">A</span></code> rule sets implement API001, API002 and API007, and <code class="docutils literal notranslate"><span class="pre">B</span></code>, <code class="docutils literal notranslate"><span class="pre">D</span></code> and <code class="docutils literal notranslate"><span class="pre">UP</span></code>
 would add checks for mutable defaults, docstrings and <code class="docutils literal notranslate"><span class="pre">X</span> <span class="pre">|</span> <span class="pre">None</span></code> syntax.
 TMol’s own checker would still be needed for the TMol-specific rules, the
-baseline and the version check.</p></li>
+public export resolution and the version check.</p></li>
 </ul>
 </section>
 </section>
@@ -1821,7 +1812,7 @@ baseline and the version check.</p></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#versioning">Versioning</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-baseline">The baseline</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#enforcement-without-exceptions">Enforcement without exceptions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#open-decisions">Open decisions</a></li>
 </ul>
   </nav></div>

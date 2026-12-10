@@ -440,7 +440,7 @@
 
 <div class="viewcode-block" id="fetch_cif">
 <a class="viewcode-back" href="../../../api/io.html#tmol.io.fetch_cif">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">fetch_cif</span><span class="p">(</span><span class="n">pdbid</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">fetch_cif</span><span class="p">(</span><span class="n">pdbid</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Download a CIF-format structure from the RCSB Protein Data Bank."""</span>
     <span class="k">return</span> <span class="n">requests</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
         <span class="s2">"https://files.rcsb.org/download/</span><span class="si">%s</span><span class="s2">.cif"</span> <span class="o">%</span> <span class="nb">str</span><span class="o">.</span><span class="n">upper</span><span class="p">(</span><span class="n">pdbid</span><span class="p">)</span>

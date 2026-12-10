@@ -467,7 +467,9 @@
 
 <div class="viewcode-block" id="pucker_weights">
 <a class="viewcode-back" href="../../../../api/score_terms.html#tmol.score.na_torsion.pucker_weights">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">pucker_weights</span><span class="p">(</span><span class="n">ring</span><span class="p">,</span> <span class="n">temperature</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pucker_weights</span><span class="p">(</span>
+    <span class="n">ring</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">temperature</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="nb">float</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Soft distribution over the 10 sugar pucker states.</span>
 
 <span class="sd">    ring: (..., 5, 3) ring coordinates in cyclic order, heteroatom last.</span>

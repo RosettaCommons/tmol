@@ -480,14 +480,14 @@
 
 <div class="viewcode-block" id="PDBInfo.split">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PDBInfo.split">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">split</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">index</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">split</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">index</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Split out a single pose's worth of PDBInfo from a batch."""</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">sliced</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">index</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="PDBInfo.sliced">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PDBInfo.sliced">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">sliced</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">start</span><span class="p">,</span> <span class="n">stop</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sliced</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">start</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">stop</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""A copy of poses ``start:stop``; absent optional fields stay None."""</span>
         <span class="k">return</span> <span class="n">PDBInfo</span><span class="p">(</span>
             <span class="o">**</span><span class="p">{</span>

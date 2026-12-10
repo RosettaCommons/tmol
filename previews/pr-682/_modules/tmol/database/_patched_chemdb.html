@@ -431,7 +431,9 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.database._patched_chemdb</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tuple</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tuple</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">defaultdict</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -1350,7 +1352,7 @@
     <span class="n">name3_aliases</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Name3Alias</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_chem_db</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_chem_db</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">chemdb</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PatchedChemicalDatabase"</span><span class="p">:</span>
         <span class="n">G</span> <span class="o">=</span> <span class="n">RestypeGraphBuilder</span><span class="p">({</span><span class="n">x</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">x</span><span class="o">.</span><span class="n">element</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">chemdb</span><span class="o">.</span><span class="n">atom_types</span><span class="p">})</span>
 
         <span class="k">for</span> <span class="n">variant</span> <span class="ow">in</span> <span class="n">chemdb</span><span class="o">.</span><span class="n">variants</span><span class="p">:</span>
@@ -1376,7 +1378,9 @@
 
 <div class="viewcode-block" id="PatchedChemicalDatabase.with_variants_applied">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PatchedChemicalDatabase.with_variants_applied">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">with_variants_applied</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">variants</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">with_variants_applied</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">variants</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">VariantType</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PatchedChemicalDatabase"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return a copy with new patches applied to the residues already held.</span>
 
 <span class="sd">        ``with_added_residues`` patches only what it adds, which is right for a</span>
@@ -1408,7 +1412,12 @@
 
 <div class="viewcode-block" id="PatchedChemicalDatabase.with_added_residues">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PatchedChemicalDatabase.with_added_residues">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">with_added_residues</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residues</span><span class="p">,</span> <span class="n">atom_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">variants</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">with_added_residues</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">residues</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">RawResidueType</span><span class="p">],</span>
+        <span class="n">atom_types</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">AtomType</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">variants</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">VariantType</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PatchedChemicalDatabase"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return a copy with residues patched and appended.</span>
 
 <span class="sd">        ``variants`` are extra patches the residues bring with them, scoped to</span>

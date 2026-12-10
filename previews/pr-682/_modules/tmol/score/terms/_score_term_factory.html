@@ -431,7 +431,9 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.score.terms._score_term_factory</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tmol.score.terms</span>  <span class="c1"># noqa: F401, F403 -- force factory registration of score types</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span>
@@ -452,7 +454,7 @@
     <span class="n">creator_map</span><span class="p">:</span> <span class="n">Dict</span> <span class="o">=</span> <span class="p">{}</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">factory_register</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">creator</span><span class="p">:</span> <span class="s2">"TermCreator"</span><span class="p">):</span>  <span class="c1"># noqa: F821</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">factory_register</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">creator</span><span class="p">:</span> <span class="s2">"TermCreator"</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>  <span class="c1"># noqa: F821</span>
         <span class="n">sts</span> <span class="o">=</span> <span class="n">creator</span><span class="o">.</span><span class="n">score_types</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">sts</span><span class="p">:</span>
             <span class="k">assert</span> <span class="n">st</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span>
@@ -465,7 +467,7 @@
         <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">):</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EnergyTerm</span><span class="p">:</span>
         <span class="n">creator</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span><span class="p">[</span><span class="n">score_type</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">creator</span><span class="o">.</span><span class="n">create_term</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span></div>
 

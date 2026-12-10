@@ -431,7 +431,10 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.database.scoring._cartbonded</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">cattr</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._yaml</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_yaml</span><span class="p">,</span> <span class="n">_existing_paths</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
@@ -534,7 +537,11 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">database_hash</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_file</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">generated</span><span class="o">=</span><span class="p">()):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_file</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">generated</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="p">(),</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CartBondedDatabase"</span><span class="p">:</span>
         <span class="n">resparam_dict</span> <span class="o">=</span> <span class="n">_load_yaml</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">extra</span> <span class="ow">in</span> <span class="n">_existing_paths</span><span class="p">(</span><span class="n">generated</span><span class="p">):</span>
             <span class="n">extension</span> <span class="o">=</span> <span class="n">_load_yaml</span><span class="p">(</span><span class="n">extra</span><span class="p">)</span>
@@ -551,7 +558,11 @@
         <span class="k">return</span> <span class="n">cattr</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">,</span> <span class="bp">cls</span><span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_cartres_dict</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">cartres_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">],</span> <span class="n">connection_params</span><span class="o">=</span><span class="p">()):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_cartres_dict</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">cartres_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">],</span>
+        <span class="n">connection_params</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">ConnectionCartRes</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CartBondedDatabase"</span><span class="p">:</span>
         <span class="n">resparam_dict</span> <span class="o">=</span> <span class="n">cattr</span><span class="o">.</span><span class="n">unstructure</span><span class="p">(</span><span class="n">cartres_dict</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">connection_params</span><span class="p">:</span>
             <span class="n">resparam_dict</span> <span class="o">=</span> <span class="p">{</span>

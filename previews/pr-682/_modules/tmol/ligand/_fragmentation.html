@@ -436,6 +436,11 @@
 <span class="sd">"""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span>
+
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">deque</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">replace</span>
@@ -529,7 +534,7 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.recombine_fragmented_ligands">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">recombine_fragmented_ligands</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">:</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">,</span>
-    <span class="n">pose_stack</span><span class="p">,</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Restore original residue identities on exported ligand fragments.</span>
 

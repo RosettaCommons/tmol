@@ -436,6 +436,11 @@
 <span class="sd">is left out. Stereochemistry comes from 3D coordinates.</span>
 <span class="sd">"""</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._patched_chemdb</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+
+
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">rdkit</span><span class="w"> </span><span class="kn">import</span> <span class="n">Chem</span>
 
@@ -607,7 +612,11 @@
 <div class="viewcode-block" id="smiles_from_block_type">
 <a class="viewcode-back" href="../../../api/ligand.html#tmol.ligand.smiles_from_block_type">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">smiles_from_block_type</span><span class="p">(</span>
-    <span class="n">block_type</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span> <span class="n">atom_map</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span>
+    <span class="n">chem_db</span><span class="p">:</span> <span class="n">PatchedChemicalDatabase</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">atom_map</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Canonical SMILES of a residue type, with stereochemistry from its ideal</span>
 <span class="sd">    geometry and a [*] for each connection that is not a metal site.</span>
@@ -642,7 +651,7 @@
 <div class="viewcode-block" id="smiles_from_pose_stack">
 <a class="viewcode-back" href="../../../api/ligand.html#tmol.ligand.smiles_from_pose_stack">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">smiles_from_pose_stack</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">,</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">pose_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">block_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
