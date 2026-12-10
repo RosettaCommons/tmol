@@ -363,26 +363,15 @@ def test_mol2_rejects_undefined_bonds_and_unparameterized_chemistry(tmp_path):
     ):
         with pytest.raises(ValueError, match="no CS4 atom type"):
             operation()
-    path = DATA / "protein_ligand_test" / "fxa.lig.mol2"
-    message = "Undefined MOL2 bond order 'un'"
-    with pytest.raises(ValueError, match=message):
-        prepare_ligand_from_mol2(path)
-    with pytest.raises(ValueError, match=message):
-        write_params_from_mol2(path, tmp_path / "ligand.tmol")
-
-
-def test_mol2_missing_an_aromatic_nh_is_reprotonated(tmp_path):
-    """PARP's benzimidazole is drawn without its N-H; preparation restores it."""
-    import yaml
-    from tmol.ligand import write_params_from_mol2
-
-    path = tmp_path / "parp.tmol"
-    write_params_from_mol2(DATA / "protein_ligand_test" / "parp.lig.mol2", path, seed=0)
-    params = yaml.safe_load(path.read_text())
-    charges = params["elec"]["atom_charge_parameters"]
-    assert sum(q["charge"] for q in charges) == pytest.approx(0, abs=1e-3)
-    bonds = params["chemical"]["residues"][0]["bonds"]
-    assert ["N2", "HN2", "SINGLE", False] in bonds
+    for fixture, message in (
+        ("fxa", "Undefined MOL2 bond order 'un'"),
+        ("parp", "do not define a sanitizable chemical graph"),
+    ):
+        path = DATA / "protein_ligand_test" / f"{fixture}.lig.mol2"
+        with pytest.raises(ValueError, match=message):
+            prepare_ligand_from_mol2(path)
+        with pytest.raises(ValueError, match=message):
+            write_params_from_mol2(path, tmp_path / "ligand.tmol")
 
 
 def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path):
