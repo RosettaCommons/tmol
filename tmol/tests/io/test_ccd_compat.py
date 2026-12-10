@@ -112,3 +112,16 @@ def test_supplement_preserves_input_and_authored_template(lcc_components):
     _supplement_mixed_name_templates(array)
     assert not array._custom_ccd_registry["LCC"].is_leaving_atom.any()
     assert (array._custom_ccd_registry["LCC"].coord == 42).all()
+
+
+def test_authored_leaving_flags_do_not_prevent_geometry_completion(lcc_components):
+    _, _, path = lcc_components
+    array, _ = _read_structure(path)
+    template = array._custom_ccd_registry["LCC"].copy()
+    flags = np.isin(template.atom_name, ["OXT", "HXT", "H3T"])
+    template.set_annotation("is_leaving_atom", flags)
+    array._custom_ccd_registry["LCC"] = template
+    _supplement_mixed_name_templates(array)
+    completed = array._custom_ccd_registry["LCC"]
+    np.testing.assert_array_equal(completed.is_leaving_atom, flags)
+    assert np.isfinite(completed.coord[~np.isin(template.element, ["H", "D"])]).all()

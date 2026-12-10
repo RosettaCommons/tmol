@@ -16,6 +16,11 @@ def _heavy_graph(atoms, shared_names):
                 i,
                 identity=(str(element), str(name) if name in shared_names else None),
                 charge=int(atoms.charge[i]),
+                leaving=(
+                    bool(atoms.is_leaving_atom[i])
+                    if "is_leaving_atom" in atoms.get_annotation_categories()
+                    else None
+                ),
                 hydrogens=tuple(
                     sorted(e for e in atoms.element[neighbors] if e in ("H", "D"))
                 ),
@@ -50,6 +55,7 @@ def _unique_component_mapping(template, reference, residues, connections):
         node_match=lambda a, b: all(
             a[k] == b[k] for k in ("identity", "charge", "hydrogens")
         )
+        and (a["leaving"] is None or a["leaving"] == b["leaving"])
         and (a["stereo"] not in ("R", "S") or a["stereo"] == b["stereo"]),
         edge_match=lambda a, b: a == b,
     )
@@ -100,7 +106,8 @@ def _supplement_mixed_name_templates(array, block=None):
     bounds = struc.get_residue_starts(array, add_exclusive_stop=True)
     linked = _connection_atoms_by_residue(array, bounds)
     for code, template in list(array._custom_ccd_registry.items()):
-        if "is_leaving_atom" in template.get_annotation_categories():
+        has_flags = "is_leaving_atom" in template.get_annotation_categories()
+        if has_flags and np.isfinite(template.coord).all():
             continue
         try:
             reference = atom_array_from_bundled_ccd_code(code)
@@ -136,11 +143,16 @@ def _supplement_mixed_name_templates(array, block=None):
         ideal = _aligned_reference_coords(template, reference, mapping)
         if ideal is None:
             continue
-        flags = np.zeros(len(template), dtype=bool)
+        flags = (
+            template.is_leaving_atom.copy()
+            if has_flags
+            else np.zeros(len(template), dtype=bool)
+        )
         for i, j in mapping.items():
             if not np.isfinite(supplemented.coord[i]).all():
                 supplemented.coord[i] = ideal[j]
-            flags[i] = reference.is_leaving_atom[j]
+            if not has_flags:
+                flags[i] = reference.is_leaving_atom[j]
         supplemented.set_annotation("is_leaving_atom", flags)
         array._custom_ccd_registry[code] = supplemented
 
