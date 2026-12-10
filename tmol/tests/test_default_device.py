@@ -4,6 +4,9 @@
 any, and otherwise PyTorch's default device.
 """
 
+import subprocess
+import sys
+
 import torch
 
 from tmol import (
@@ -79,21 +82,35 @@ def test_tensor_input_device_wins_over_default_device():
 
 def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
     # A CUDA default must not move CPU-only parameter/index calculations to CUDA.
-    # Use an uncached score function so this actually exercises construction.
-    from tmol.database import ParameterDatabase
+    # A new process also isolates the term resolvers' caches: bypassing only the
+    # score-function cache can still reuse tables built with a CPU default.
+    result = subprocess.run(
+        [sys.executable, "-c", _DEFAULT_DEVICE_SCORE_SCRIPT, str(torch_device)],
+        input=ubq_pdb,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
-    with torch.device(torch_device):
-        score_function = beta2016_score_function(
-            param_db=ParameterDatabase.get_default()
-        )
-        pose_stack = pose_stack_from_file(
-            ubq_pdb, residue_end=4, optimize_hydrogens=False
-        )
-        assert score_function.device == torch_device
-        assert pose_stack.device == torch_device
-        scorer = score_function.render_whole_pose_scoring_module(pose_stack)
-        coords = pose_stack.coords.detach().clone().requires_grad_(True)
-        scores = scorer(coords)
-        assert torch.isfinite(scores).all()
-        scores.sum().backward()
-        assert torch.isfinite(coords.grad).all()
+
+_DEFAULT_DEVICE_SCORE_SCRIPT = """
+import sys
+import torch
+from tmol import beta2016_score_function, pose_stack_from_file
+
+device = torch.device(sys.argv[1])
+with torch.device(device):
+    score_function = beta2016_score_function()
+    pose_stack = pose_stack_from_file(
+        sys.stdin.read(), residue_end=4, optimize_hydrogens=False
+    )
+    assert score_function.device == device
+    assert pose_stack.device == device
+    scorer = score_function.render_whole_pose_scoring_module(pose_stack)
+    coords = pose_stack.coords.detach().clone().requires_grad_(True)
+    scores = scorer(coords)
+    assert torch.isfinite(scores).all()
+    scores.sum().backward()
+    assert torch.isfinite(coords.grad).all()
+"""
