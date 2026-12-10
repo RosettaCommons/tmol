@@ -624,7 +624,3 @@ API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topolog
 API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
 API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
 API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
-API008 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork field 'ff_copy'
-API008 tmol/optimization/_sfxn_modules.py::KinForestSfxnNetwork field 'mm_copy'
-API008 tmol/pack/rotamer/_conformer_sampler.py::ConformerSampler.annotate_residue_type parameter 'rt'
-API008 tmol/pack/rotamer/_conformer_sampler.py::ConformerSampler.defines_rotamers_for_block_types parameter 'bt_inds'
