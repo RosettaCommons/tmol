@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 10
+Version: 11
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -230,6 +230,24 @@ Methods named `to` are exempt and follow `torch.Tensor.to(device, dtype)`.
 >   the fold forest usually defaults to `reasonable_fold_forest`, so
 >   `KinematicRelaxMinimizer(move_map=mm)` needs a keyword where
 >   `KinematicRelaxMinimizer(mm)` would otherwise do.
+> - Decide whether the environment (`param_db`, and context objects such as
+>   `context`, `canonical_ordering` and `chem_db`) stays before the options
+>   or moves after them, keyword-only, next to the tensor options.
+>   - *Keep it before the options (current).* Every public signature that
+>     takes a non-primary `param_db` and options already does this, so only
+>     the outliers change: `calculate_block_pair_ddg`'s `database` and the
+>     late `context` of `pose_stack_from_atom_array` and
+>     `extended_pose_stack_from_sequences`. The checker can't enforce it,
+>     because options can't be recognised by name.
+>   - *Move it last.* The checker could flag any public parameter after the
+>     environment other than private parameters and tensor options, and the
+>     context arguments would sit together as NumPy's `like=` and PyTorch's
+>     `device=` do. But about 14 signatures would be reordered (the 9 with
+>     `param_db` before options, plus `canonical_ordering` and early
+>     `context`), the environment would become keyword-only, positional
+>     callers would break, a required one such as `smiles_from_block_type`'s
+>     `chem_db` would become a required keyword, and private parameters
+>     would need to move before it to keep it next to `device`.
 
 A parameter belongs to the group of its role in that function, so
 `param_db` is the primary input of `inject_params_file(param_db, path)`.
@@ -340,6 +358,30 @@ positional today, including `pose_stack_from_file(path, device)` in the
 quickstart. TMol has no public users yet, so it changes them now.
 
 </details>
+
+> [!NOTE]
+> **TODO:**
+>
+> - Decide whether CI runs the test suite with CUDA as the default device
+>   (`torch.set_default_device("cuda")`). One run would cover both the GPU
+>   and the `None` default: code that creates a tensor without a device,
+>   then mixes it with CPU data or calls `.numpy()`, only fails when the
+>   default isn't the CPU, and no CI job sets one today.
+>   - Setting the default in the current `gpu` job isn't enough. It runs
+>     only tests whose ID contains `cuda` (`-k "cuda"`), mostly the `cuda`
+>     cases of `torch_device` tests, which already pass `device="cuda"`.
+>     Most bugs of this kind are in tests without that parameter, such as
+>     pose loading, ligand preparation and packing a CPU pose. Catching
+>     them needs the whole suite under a CUDA default: a wider selection in
+>     the `gpu` job, or a separate job.
+>   - The `gpu` job runs only when started by hand (`workflow_dispatch`),
+>     never on pull requests or pushes, so a regression would surface only
+>     when someone starts it.
+>   - Against it: the tests would have to stop assuming a CPU default
+>     first (CPU-only test extensions given device-less data, assertions
+>     that tensors are on the CPU, a CPU random generator; about 378 tests
+>     in a full CUDA-default run), and a GPU default no longer tests the
+>     CPU path for tensors created without a device.
 
 ### API005: names follow types
 
