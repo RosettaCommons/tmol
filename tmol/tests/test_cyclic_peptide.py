@@ -45,11 +45,13 @@ MIN_RELAX_ENERGY_DROP = 1.0
 def cyclic_pose_stack(reader, torch_device):
     if reader == "cif":
         return pose_stack_from_file(
-            data_path("cif", "cyclic_peptide_1jbl.cif"), torch_device, no_optH=True
+            data_path("cif", "cyclic_peptide_1jbl.cif"),
+            device=torch_device,
+            no_optH=True,
         )
     return pose_stack_from_file(
         str(data_path("pdb", "cyclic_peptide_1jbl.pdb")),
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -176,7 +178,7 @@ def test_relax_maintains_backbone_bonds(default_database, dun_sampler, torch_dev
 
 
 def _backbone_torsion_term(default_database, pose_stack):
-    term = BackboneTorsionEnergyTerm(default_database, pose_stack.device)
+    term = BackboneTorsionEnergyTerm(default_database, device=pose_stack.device)
     for bt in pose_stack.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(pose_stack.packed_block_types)

@@ -14,7 +14,7 @@ def test_lk_ball_backward_does_not_materialize_neighbor_gradient(
         pytest.skip("CUDA allocator statistics required")
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
         no_optH=True,
         missing_density_distance_threshold=0.0,

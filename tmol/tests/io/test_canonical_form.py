@@ -180,7 +180,7 @@ def test_create_src_2_tmol_mapping(default_database, torch_device):
     }
 
     try:
-        co.create_src_2_tmol_mappings(aa_subset, bad_atom_names, torch_device)
+        co.create_src_2_tmol_mappings(aa_subset, bad_atom_names, device=torch_device)
         assert False
     except ValueError as e:
         gold_message = "error: ALA atom ZB not in tmol atom set"

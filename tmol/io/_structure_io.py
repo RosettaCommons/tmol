@@ -360,13 +360,13 @@ def file_from_atom_array(
 
 def pose_stack_from_file(
     source: StructureSource,
-    device: torch.device,
     file_format: Optional[StructureFormat] = None,
     *,
     model: int = 1,
     assembly_id: Optional[str] = None,
     residue_start: Optional[int] = None,
     residue_end: Optional[int] = None,
+    device: torch.device | None = None,
     **kwargs,
 ):
     """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
@@ -382,7 +382,7 @@ def pose_stack_from_file(
         boundaries = struc.get_residue_starts(array, add_exclusive_stop=True)
         start, stop, _ = slice(residue_start, residue_end).indices(len(boundaries) - 1)
         array = array[boundaries[start] : boundaries[stop]]
-    return pose_stack_from_atom_array(array, device, **kwargs)
+    return pose_stack_from_atom_array(array, device=device, **kwargs)
 
 
 def file_from_pose_stack(

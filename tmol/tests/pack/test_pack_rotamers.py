@@ -49,7 +49,7 @@ def test_interaction_graph_chunk_size_is_backend_specific(torch_device):
 
 
 def setup_pose_stack_and_task(poses, torch_device, dun_sampler):
-    pose_stack = PoseStackBuilder.from_poses(poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(pose_stack, palette)
     task.restrict_to_repacking()
@@ -239,7 +239,7 @@ def test_pack_rotamers(
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -285,7 +285,7 @@ def test_raw_rotamer_entries_match_coalesced_interaction_graph(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=20,
         no_optH=True,
@@ -338,7 +338,7 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=20,
         no_optH=True,
@@ -381,7 +381,7 @@ def test_seeded_packing_is_reproducible(
     # Seeded packs agree whatever the C rand() state and the global torch state.
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=40,
         no_optH=True,
@@ -398,7 +398,7 @@ def test_seeded_packing_is_reproducible(
 
     state = torch.random.get_rng_state()
     ubq = biotite_1ubq[~biotite_1ubq.hetero]
-    pose_stack_from_atom_array(ubq, torch_device, no_optH=False, packer_seed=0)
+    pose_stack_from_atom_array(ubq, device=torch_device, no_optH=False, packer_seed=0)
     assert torch.equal(torch.random.get_rng_state(), state)
 
 
@@ -433,7 +433,7 @@ def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -494,7 +494,7 @@ def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -563,7 +563,7 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -753,14 +753,14 @@ def test_bonded_packing_topology_without_scores(
 ):
     short = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=4,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
     long = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=7,
         no_optH=True,
         missing_density_distance_threshold=0.0,
@@ -773,7 +773,7 @@ def test_bonded_packing_topology_without_scores(
         SetPackerTask.from_packer_task(task),
         pose_stack.packed_block_types.chem_db,
     )
-    scorer = beta2016_score_function(torch_device).render_rotamer_scoring_module(
+    scorer = beta2016_score_function(device=torch_device).render_rotamer_scoring_module(
         pose_stack, rotamers
     )
     tested = set()
@@ -817,7 +817,7 @@ def test_packing_pages_shared_lk_ball_dispatch(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
         no_optH=True,
@@ -926,13 +926,13 @@ def test_pack_rotamers_optH(default_database, ubq_pdb, torch_device):
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(pose_stack, palette)
     task.restrict_to_repacking()
@@ -1012,7 +1012,7 @@ def test_pack_rotamers_w_cst(
     n_poses = 4
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1109,7 +1109,7 @@ def test_pack_rotamers_w_empty_interaction_graph(
     n_poses = 4
     p = pose_stack_from_file(
         disulfide_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1154,7 +1154,7 @@ def test_pack_rotamers_w_dslf(
     n_poses = 4
     p = pose_stack_from_file(
         disulfide_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
@@ -1199,7 +1199,7 @@ def test_pack_rotamers2(default_database, ubq_pdb, dun_sampler, torch_device):
     n_poses = 10
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=76,
         no_optH=True,
@@ -1222,7 +1222,7 @@ def test_pack_rotamers_irregular_sized_poses(
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
             no_optH=True,
@@ -1249,18 +1249,18 @@ def test_pack_a_capped_structure(stem, torch_device):
     structure = atom_array_from_file(data_path("ncaa_fixtures") / f"{stem}.cif")
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
         no_optH=True,
     )
     prepared = context.parameter_database
-    sfxn = beta2016_score_function(torch_device, param_db=prepared)
+    sfxn = beta2016_score_function(device=torch_device, param_db=prepared)
 
     task = PackerTask(pose_stack, PackerPalette())
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(prepared, torch_device)
+        create_dunbrack_sampler_from_database(prepared, device=torch_device)
     )
     task.add_conformer_sampler(FixedAAChiSampler())
     task.add_conformer_sampler(IncludeCurrentSampler())

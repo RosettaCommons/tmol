@@ -144,7 +144,7 @@ def calculate_block_pair_ddg(
         mask.scatter_(1, single_block_indices[:, None], True)
 
     if sfxn is None:
-        sfxn = beta2016_score_function(torch_device)
+        sfxn = beta2016_score_function(device=torch_device)
 
     if pack:
         # Compute block-level centroids and furthest-atom distances.
@@ -175,7 +175,7 @@ def calculate_block_pair_ddg(
         task = PackerTask(pose_stack, palette)
         task.add_conformer_sampler(
             ConjugatedSCSampler(
-                SidechainSampler.from_database(database, pose_stack.device)
+                SidechainSampler.from_database(database, device=pose_stack.device)
             )
         )
         task.add_conformer_sampler(IncludeCurrentSampler())

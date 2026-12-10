@@ -11,7 +11,7 @@ import torch
 
 from tmol import PoseStackBuilder
 
-batch = PoseStackBuilder.from_poses(poses, device)
+batch = PoseStackBuilder.from_poses(poses, device=device)
 scorer = sfxn.render_whole_pose_scoring_module(batch)
 
 with torch.no_grad():

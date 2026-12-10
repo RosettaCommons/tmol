@@ -36,11 +36,11 @@ and repeated construction. Direct AtomArray inputs follow the same contract.
 
    # Reuse known chemistry; the PDB needs only matching names and coordinates.
    pose = pose_stack_from_file(
-       "complex.pdb", device, ligand_params_files=["ligand.tmol"],
+       "complex.pdb", device=device, ligand_params_files=["ligand.tmol"],
    )
    # Prepare missing chemistry once, then reuse context.parameter_database.
    pose, context = pose_stack_from_file(
-       "complex.cif", device, prepare_ligands=True, return_context=True,
+       "complex.cif", device=device, prepare_ligands=True, return_context=True,
    )
 
 :func:`tmol.pose_stack_from_file` also accepts MOL2 and SDF, file text and

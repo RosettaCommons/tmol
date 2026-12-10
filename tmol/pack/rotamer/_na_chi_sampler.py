@@ -81,9 +81,10 @@ class NaChiRotamerSampler(ChiSampler):
     def from_database(
         cls,
         param_db: ParameterDatabase,
-        device: torch.device,
         chi_sample_level: int = 0,
         sample_syn: bool = True,
+        *,
+        device: torch.device | None = None,
     ) -> "NaChiRotamerSampler":
         """Create a nucleic-acid chi sampler on a concrete device.
 

@@ -13,13 +13,13 @@ def test_cpu_pose_total_matches_precise_sum_of_block_pairs(requires_grad):
     device = torch.device("cpu")
     pose, context = pose_stack_from_file(
         data_path("covalent_fixtures") / "nglycan_tree_1ax2.cif",
-        device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=20250828,
         no_optH=True,
         return_context=True,
     )
-    term = LJLKEnergyTerm(context.parameter_database, device)
+    term = LJLKEnergyTerm(context.parameter_database, device=device)
     for bt in pose.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(pose.packed_block_types)

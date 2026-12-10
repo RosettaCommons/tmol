@@ -53,7 +53,9 @@ def pose_for(pair, device, reverse=False, mirror=False):
             residue.coord *= -1
     if reverse:
         residues.reverse()
-    pose = pose_stack_from_atom_array(struc.concatenate(residues), device, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        struc.concatenate(residues), device=device, no_optH=True
+    )
     return pose, scoring_atoms(pose)
 
 
@@ -120,7 +122,7 @@ def test_heterochiral_fixture_matches_rosetta_goldens(torch_device):
         model=1,
         include_bonds=True,
     )
-    pose = pose_stack_from_atom_array(array, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(array, device=torch_device, no_optH=True)
     block_types = [
         pose.packed_block_types.active_block_types[int(i)]
         for i in pose.block_type_ind[0]
@@ -130,7 +132,7 @@ def test_heterochiral_fixture_matches_rosetta_goldens(torch_device):
         "d",
     ]
 
-    score = ScoreFunction(ParameterDatabase.get_default(), torch_device)
+    score = ScoreFunction(ParameterDatabase.get_default(), device=torch_device)
     score.set_weight(ScoreType.disulfide, 1.0)
     coords = pose.coords.double().detach().requires_grad_(True)
     energy = score.render_whole_pose_scoring_module(pose)(coords).sum()
@@ -154,7 +156,7 @@ def test_heterochiral_fixture_matches_rosetta_goldens(torch_device):
 def test_energy_and_both_native_gradient_paths_match_reference(pair, torch_device):
     pose, atoms = pose_for(pair, torch_device)
     db = ParameterDatabase.get_default()
-    score = ScoreFunction(db, torch_device)
+    score = ScoreFunction(db, device=torch_device)
     score.set_weight(ScoreType.disulfide, 1.0)
     whole = score.render_whole_pose_scoring_module(pose)
     blocks = score.render_block_pair_scoring_module(pose)
@@ -180,7 +182,7 @@ def test_energy_and_both_native_gradient_paths_match_reference(pair, torch_devic
 @pytest.mark.parametrize("pair", ["ll", "ld"])
 def test_energy_and_gradient_are_permutation_and_mirror_invariant(pair, torch_device):
     db = ParameterDatabase.get_default()
-    score = ScoreFunction(db, torch_device)
+    score = ScoreFunction(db, device=torch_device)
     score.set_weight(ScoreType.disulfide, 1.0)
     results = []
     mirror_pair = "".join("d" if c == "l" else "l" for c in pair)

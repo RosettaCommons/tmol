@@ -15,9 +15,9 @@ from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 def _term_and_pose(pdb, torch_device):
     ps = pose_stack_from_file(
-        pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        pdb, device=torch_device, no_optH=True, missing_density_distance_threshold=0.0
     )
-    term = NaTorsionEnergyTerm(ParameterDatabase.get_default(), torch_device)
+    term = NaTorsionEnergyTerm(ParameterDatabase.get_default(), device=torch_device)
     for bt in ps.packed_block_types.active_block_types:
         term.setup_block_type(bt)
     term.setup_packed_block_types(ps.packed_block_types)
@@ -99,7 +99,7 @@ def test_stacked_poses_scale_linearly(n_poses, fixture, request, torch_device):
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
     one = term.render_whole_pose_scoring_module(ps1)(ps1.coords)
 
-    psn = PoseStackBuilder.from_poses([ps1] * n_poses, torch_device)
+    psn = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
     term.setup_packed_block_types(psn.packed_block_types)
     term.setup_poses(psn)
     scores = term.render_whole_pose_scoring_module(psn)(psn.coords)
@@ -189,7 +189,7 @@ def test_native_cuda_pose_scores_match_reference(
     from tmol import PoseStackBuilder
 
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    ps = PoseStackBuilder.from_poses([ps1] * n_poses, torch_device)
+    ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
     term.setup_packed_block_types(ps.packed_block_types)
     term.setup_poses(ps)
 
@@ -209,7 +209,7 @@ def test_native_cuda_pose_gradients_match_reference(
     from tmol import PoseStackBuilder
 
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    ps = PoseStackBuilder.from_poses([ps1] * n_poses, torch_device)
+    ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
     term.setup_packed_block_types(ps.packed_block_types)
     term.setup_poses(ps)
     reference_coords = ps.coords.detach().clone().requires_grad_(True)
@@ -268,12 +268,12 @@ def test_native_cuda_pose_scoring_is_graph_capture_safe(
 
     ps1 = pose_stack_from_file(
         request.getfixturevalue(fixture),
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    ps = PoseStackBuilder.from_poses([ps1] * 3, torch_device)
-    sfxn = ScoreFunction(default_database, torch_device)
+    ps = PoseStackBuilder.from_poses([ps1] * 3, device=torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     for score_type in NaTorsionEnergyTerm.score_types():
         sfxn.set_weight(score_type, 1.0)
 
@@ -324,11 +324,11 @@ def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, torch_device)
 
     ps = pose_stack_from_file(
         protein_dna_pdb,
-        torch_device,
+        device=torch_device,
         no_optH=True,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(ParameterDatabase.get_default(), torch_device)
+    sfxn = ScoreFunction(ParameterDatabase.get_default(), device=torch_device)
     sfxn.set_weight(ScoreType.na_torsion, 1.0)
     sfxn.set_weight(ScoreType.na_torsion_well, 1.0)
 

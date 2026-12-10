@@ -48,7 +48,7 @@ def test_nucleotide_counts_checked_before_cast_and_row_allocation(
 
     pose = _pose_stack(rna_pdb, torch_device)
     sampler = NaChiRotamerSampler.from_database(
-        default_database, torch_device, chi_sample_level=1
+        default_database, device=torch_device, chi_sample_level=1
     )
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()

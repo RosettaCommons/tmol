@@ -95,7 +95,7 @@ def pack_rotamers(
             )
             packed_chunks.append(packed_chunk)
         combined_pose_stack = PoseStackBuilder.from_poses(
-            packed_chunks, pose_stack.device
+            packed_chunks, device=pose_stack.device
         )
         return combined_pose_stack
 
@@ -268,7 +268,7 @@ def _slice_pose_stack_for_packing(
     if pose_stack.split_block_mapping:
         return PoseStackBuilder.from_poses(
             [pose_stack.split(i) for i in range(first_pose, last_pose)],
-            pose_stack.device,
+            device=pose_stack.device,
         )
 
     chunk_constraint_set = None

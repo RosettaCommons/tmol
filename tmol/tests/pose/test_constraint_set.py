@@ -114,7 +114,7 @@ def test_constraint_set_add_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -122,7 +122,7 @@ def test_constraint_set_add_constraints(torch_device, ubq_pdb):
             )
             for i in range(n_poses)
         ],
-        torch_device,
+        device=torch_device,
     )
 
     cs = ConstraintSet.create_empty(n_poses=n_poses, device=torch_device)
@@ -156,7 +156,7 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -164,7 +164,7 @@ def test_constraint_set_concatenate_constraints(torch_device, ubq_pdb):
             )
             for i in range(n_poses)
         ],
-        torch_device,
+        device=torch_device,
     )
 
     cs1 = ConstraintSet.create_empty(n_poses=n_poses, device=torch_device)
@@ -221,7 +221,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -229,13 +229,13 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
             )
             for i in range(n_poses_A)
         ],
-        torch_device,
+        device=torch_device,
     )
     pose_stack_B = PoseStackBuilder.from_poses(
         [
             pose_stack_from_file(
                 ubq_pdb,
-                torch_device,
+                device=torch_device,
                 residue_start=0,
                 residue_end=20 + i,
                 no_optH=True,
@@ -243,7 +243,7 @@ def test_constraint_set_concatenate_constraints_2(torch_device, ubq_pdb):
             )
             for i in range(n_poses_B)
         ],
-        torch_device,
+        device=torch_device,
     )
 
     cs1 = ConstraintSet.create_empty(n_poses=n_poses_A, device=torch_device)
@@ -303,7 +303,7 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
             no_optH=True,
@@ -315,7 +315,7 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
     # let's create a bunch of harmonic constraints between adjacent C-N pairs
     # and set the distances to be slightly off from ideal, so that we generate
     # a non-zero constraint energy
-    cst_energy = ConstraintEnergyTerm(default_database, torch_device)
+    cst_energy = ConstraintEnergyTerm(default_database, device=torch_device)
     individual_constraint_energies = []
     for i in range(n_poses):
         cnstr_atoms1 = torch.full(
@@ -339,8 +339,8 @@ def test_split_constraint_set(default_database, ubq_pdb, torch_device):
         i_whole_pose_energy_value = i_whole_pose_energy(poses[i].coords)
         individual_constraint_energies.append(i_whole_pose_energy_value)
 
-    pose_stack = PoseStackBuilder.from_poses(poses, torch_device)
-    cst_energy = ConstraintEnergyTerm(default_database, torch_device)
+    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
+    cst_energy = ConstraintEnergyTerm(default_database, device=torch_device)
     whole_stack_energy = cst_energy.render_whole_pose_scoring_module(pose_stack)
     whole_stack_energy_value = whole_stack_energy(pose_stack.coords)
     torch.testing.assert_close(

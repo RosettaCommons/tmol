@@ -130,7 +130,7 @@ def _build(structure, params_path, torch_device, *, fragmented):
 
     pose, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(params_path)],
         no_optH=True,
@@ -272,7 +272,7 @@ def test_fragmentation_uses_ligand_already_in_parameter_database(torch_device):
 
     pose = pose_stack_from_atom_array(
         annotated,
-        torch_device,
+        device=torch_device,
         param_db=whole_context.parameter_database,
         prepare_ligands=True,
         no_optH=True,
@@ -456,7 +456,7 @@ def test_fragment_mapping_is_stable_for_atom_array_stack(torch_device):
     stack = struc.stack([annotated, annotated])
     pose = pose_stack_from_atom_array(
         stack,
-        torch_device,
+        device=torch_device,
         context=context,
         no_optH=True,
     )
@@ -489,7 +489,7 @@ def test_pose_stack_builder_preserves_fragment_mapping(torch_device):
 
     # A generic ``cuda`` request must still record the concrete tensor device.
     builder_device = torch.device(torch_device.type)
-    batched = PoseStackBuilder.from_poses([pose, pose], builder_device)
+    batched = PoseStackBuilder.from_poses([pose, pose], device=builder_device)
     assert batched.device == batched.coords.device
     batched_mapping = batched.split_block_mapping
     assert batched_mapping is not None
@@ -507,7 +507,9 @@ def test_pose_stack_builder_preserves_fragment_mapping(torch_device):
 
     fragment_mask = _fragment_block_mask(batched, batched_mapping)
     partner_mask = ~fragment_mask & (batched.block_type_ind >= 0)
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
     interactions = calculate_fragment_interactions(
         batched,
         partner_mask,
@@ -542,7 +544,9 @@ def test_fragmented_ligand_minimize_and_pack_e2e(torch_device):
         annotated, params_path, torch_device, fragmented=True
     )
     fragment_mask = _fragment_block_mask(pose, mapping)
-    sfxn = beta2016_score_function(torch_device, param_db=context.parameter_database)
+    sfxn = beta2016_score_function(
+        device=torch_device, param_db=context.parameter_database
+    )
 
     wpsm = sfxn.render_whole_pose_scoring_module(pose)
     start_score = wpsm(pose.coords)
@@ -649,10 +653,10 @@ def test_fragmented_ligand_ddg_and_total_pose_parity(
     fragment_partner = ~fragment_ligand & (fragmented.block_type_ind >= 0)
 
     whole_sfxn = beta2016_score_function(
-        torch_device, param_db=whole_context.parameter_database
+        device=torch_device, param_db=whole_context.parameter_database
     )
     fragment_sfxn = beta2016_score_function(
-        torch_device, param_db=fragment_context.parameter_database
+        device=torch_device, param_db=fragment_context.parameter_database
     )
     whole_ddg = calculate_block_pair_ddg(
         whole,
@@ -1235,7 +1239,7 @@ def test_unsplit_pose_stack_two_pose_stack(torch_device):
     _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
     stack = struc.stack([annotated, annotated])
     fragmented = pose_stack_from_atom_array(
-        stack, torch_device, context=context, no_optH=True
+        stack, device=torch_device, context=context, no_optH=True
     )
     assert len(fragmented) == 2
     result = _unsplit_pose_stack(fragmented)
