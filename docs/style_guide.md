@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 11
+Version: 12
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -137,6 +137,11 @@ for completion and for flagging wrong arguments, and agents read them to
 choose calls. In TMol, 281 of the 478 public callables were missing at least
 one when this rule was written, so the rule is checked rather than left to
 review, and the existing gaps are in the baseline.
+
+The baseline lets this rule stop new omissions while existing annotations are
+migrated deliberately. Some TMol annotations are inspected at runtime, so adding
+them requires accurate types and behavioral validation, not placeholder types.
+The baseline may shrink but may not grow.
 
 The checker only requires that an annotation is present. It does not check
 that the annotation is right; a type checker such as mypy or pyright would be
@@ -476,7 +481,7 @@ nothing.
 ### API008: no banned abbreviations
 
 > [!CAUTION]
-> **May break existing calls.** Renaming a public name breaks code that uses the old name. Deprecate it first (API010).
+> **May break existing calls.** Renaming a public name breaks code that uses the old name. Downstream callers must migrate; API010 proposes a future deprecation policy.
 
 **Checked**. These and their plurals may not be used as a public name, or as
 an underscore-separated part of one (`rt_name`, `defines_rotamers_for_bts`):
