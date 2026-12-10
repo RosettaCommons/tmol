@@ -80,7 +80,7 @@ EXCLUDED_DIRS = {"tests", "extern"}
 STYLE_GUIDE = Path("docs") / "style_guide.md"
 STYLE_GUIDE_VERSION = 20
 STYLE_GUIDE_FINGERPRINT = (
-    "89136d1bc658ee276b9768f8b096cb6af57fd49819c02338b2e3e746b9f092dc"
+    "833f3634ab1c129b402b45f3453de653155ebf0b65b1d5326bbb869faf7e5021"
 )
 
 # Sections of the guide whose text the fingerprint covers.

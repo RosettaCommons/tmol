@@ -189,7 +189,6 @@ def run_kin_min(
     kin_dtype: torch.dtype = torch.float32,
     movable_blocks: torch.Tensor | None = None,
     cuda_graph: bool = False,
-    verbose: bool = False,
 ) -> PoseStack:
     """Run minimization on a PoseStack in internal DOF space.
 

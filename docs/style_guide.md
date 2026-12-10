@@ -288,6 +288,9 @@ map selects degrees of freedom in that tree; callers specifying only a map use
 > [!NOTE]
 > **TODO:**
 >
+> - Decide whether mixed `bool | str` controls such as `cuda_graph` should
+>   become mode-only options. They are currently non-boolean performance
+>   options for ordering; existing keyword-only boundaries stay in place.
 > - Add `use_context(context)`, a `with` block that sets the current
 >   `PoseBuildContext`, so that `context=None` and `param_db=None` resolve
 >   to it and its database, as `device=None` resolves to PyTorch's default
@@ -500,8 +503,11 @@ annotated `bool`. Words that merely begin with "non", such as `non_ideal` or
 `noncanonical_design`, are not flagged: they name a property, not the absence
 of a behaviour.
 
-Not yet decided: the positive name for `no_optH`. The atom37 builder already
-uses `opt_h`; `optimize_hydrogens` would also satisfy API008.
+The option that optimizes hydrogens is `optimize_hydrogens`, in place of
+`no_optH` and the atom37 builder's `opt_h`, so one option has one spelling.
+
+Use `protonate` in place of `skip_protonation`, with the boolean value inverted.
+It names the behavior as a verb, consistently with `optimize_hydrogens`.
 
 <details>
 <summary>Reasoning</summary>
@@ -513,7 +519,9 @@ behaviour explicit in the signature (`optimize_hydrogens=True`) and keep the
 option's name the same as the feature's name in docs and logs. TMol already
 spells the same option both ways, `no_optH=False` in the atom37 functions and
 `opt_h=True` on the atom37 builder, which shows how easily the two drift
-apart; one rule picks a direction.
+apart; one rule picks a direction. `optimize_hydrogens` says what the flag
+does and matches the feature's name in prose; `opt_h` is abbreviated, and
+`optH` mixes case.
 
 </details>
 
