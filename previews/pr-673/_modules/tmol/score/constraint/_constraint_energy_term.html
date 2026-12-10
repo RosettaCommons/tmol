@@ -961,6 +961,7 @@
                 <span class="n">rotamerized_inds</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
                 <span class="n">scores</span><span class="p">,</span>
                 <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">max_n_blocks</span><span class="p">),</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">scores</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
             <span class="p">)</span>
 
             <span class="n">scores</span> <span class="o">=</span> <span class="n">sparse_scores</span><span class="o">.</span><span class="n">to_dense</span><span class="p">()</span>
