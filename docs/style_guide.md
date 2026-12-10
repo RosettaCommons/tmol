@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 22
+Version: 23
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -486,6 +486,16 @@ keyword like any other.
 >     functions they call, so they are a partial substitute: extending them
 >     to the main entry points (loading, scoring, packing, minimizing) would
 >     catch most of these bugs in CI without a GPU.
+> - Decide whether `torch.nn.Module` subclasses follow PyTorch's `nn`
+>   constructors instead of its factory functions. `nn` constructors take
+>   `device` and `dtype` positionally and in the opposite order
+>   (`nn.Linear(in_features, out_features, bias=True, device=None, dtype=None)`),
+>   while this rule follows the factory functions
+>   (`torch.zeros(*size, *, dtype=None, device=None, requires_grad=False)`).
+>   No TMol module takes either today: `PoseStackKinematicsModule`,
+>   `KinForestSfxnNetwork` and the scoring modules take their device from
+>   their inputs. Following `nn` would make a TMol module read like a torch
+>   module; keeping this rule keeps one convention across TMol.
 
 <details>
 <summary>Reasoning</summary>
