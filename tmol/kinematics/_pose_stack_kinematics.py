@@ -121,8 +121,8 @@ def set_named_torsions(
     names: str | Iterable[str] | None,
     values: ArrayLike,
     *,
-    degrees: bool = True,
     fold_forest: FoldForest | None = None,
+    degrees: bool = True,
 ) -> PoseStack:
     """Set named torsions, returning a new PoseStack.
 

@@ -1851,19 +1851,19 @@ def _state_variants(
 
 def prepare_ligands(  # noqa: C901
     atom_array: struc.AtomArray,
-    param_db: Optional[ParameterDatabase] = None,
-    ph: float = 7.4,
     *,
-    strict_atom_types: bool = False,
+    ph: float = 7.4,
     params_files: list[str] | None = None,
     params_output: str | None = None,
+    chem_comp_types: dict[str, str] | None = None,
+    coordinating_atoms: dict[str, frozenset[str]] | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
     strict_ligands: bool = True,
+    input_hydrogen_names: bool = True,
     return_fragment_definitions: bool = False,
     return_cut_partners: bool = False,
-    chem_comp_types: dict[str, str] | None = None,
-    seed: int | None = None,
-    coordinating_atoms: dict[str, frozenset[str]] | None = None,
-    input_hydrogen_names: bool = True,
 ) -> tuple:
     """Detect, prepare, and register all non-standard residues.
 
@@ -2410,11 +2410,11 @@ def _inject_single(
 def prepare_ligand_from_cif(
     cif_path: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
-    seed: int | None = None,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a CIF file and inject it into a database.
 
@@ -2446,12 +2446,12 @@ def prepare_ligand_from_cif(
 def prepare_ligand_from_smiles(
     smiles: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
-    protonate: bool = True,
     seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
+    protonate: bool = True,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a SMILES string and inject it into a database.
 
@@ -2575,12 +2575,12 @@ def _prepare_mol2(mol2_path, res_name=None, *, ph=7.4, mode="auto", seed=None):
 def prepare_ligand_from_mol2(
     mol2_path: str,
     *,
-    param_db: Optional[ParameterDatabase] = None,
     ph: float = 7.4,
     mode: str = "auto",
-    seed: int | None = None,
-    strict_atom_types: bool = False,
     res_name: str | None = None,
+    seed: int | None = None,
+    param_db: Optional[ParameterDatabase] = None,
+    strict_atom_types: bool = False,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
     """Prepare a single ligand from a Tripos mol2 file and inject it.
 

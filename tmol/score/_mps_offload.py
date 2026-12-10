@@ -295,4 +295,5 @@ class OffloadedRotamerScoringModule:
             size=self.shape,
             is_coalesced=False,
             check_invariants=False,
+            device=values.device,
         )

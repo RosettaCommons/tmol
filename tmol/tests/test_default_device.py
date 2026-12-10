@@ -171,3 +171,33 @@ with torch.device(device):
     scores.sum().backward()
     assert torch.isfinite(coords.grad).all()
 """
+
+
+def test_conformer_generation_under_other_default_device():
+    pytest.importorskip("openbabel")
+    from tmol.ligand._conformer_generation import _generate_conformer
+
+    with torch.device("meta"):
+        molecule = _generate_conformer("CC(=O)Oc1ccccc1C(=O)O")
+    coords = numpy.array([atom.coords for atom in molecule.atoms])
+    assert numpy.isfinite(coords).all()
+
+
+def test_packing_a_cpu_pose_under_other_default_device(ubq_pdb):
+    # Every tensor in packing must follow the pose. Before, sparse energy
+    # tables (torch.sparse_coo_tensor takes the default device unless told
+    # otherwise) and a few offsets went to the default device instead.
+    from tmol import PackerPalette, PackerTask, pack_rotamers
+
+    cpu = torch.device("cpu")
+    pose = pose_stack_from_file(
+        ubq_pdb, residue_end=6, optimize_hydrogens=False, device=cpu
+    )
+    sfxn = beta2016_score_function(device=cpu)
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    with torch.device("meta"):
+        packed = pack_rotamers(pose, sfxn, task, seed=1)
+        combined = PoseStackBuilder.from_poses([packed, packed])
+    assert packed.coords.device == cpu
+    assert combined.coords.device == cpu

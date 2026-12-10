@@ -101,13 +101,13 @@ def calculate_block_pair_ddg(
     mask2: Tensor[torch.bool][:, :] | None = None,
     sfxn: ScoreFunction | None = None,
     *,
-    sum_terms: bool = True,
+    max_workspace_bytes: int | None = None,
+    param_db: ParameterDatabase | None = None,
     minimize: bool = True,
     pack: bool = False,
-    param_db: ParameterDatabase | None = None,
-    return_pose_stack: bool = False,
     memory_efficient: bool = False,
-    max_workspace_bytes: int | None = None,
+    sum_terms: bool = True,
+    return_pose_stack: bool = False,
 ) -> torch.Tensor | tuple[torch.Tensor, PoseStack]:
     """Score interactions between two block sets in each pose.
 

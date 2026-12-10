@@ -132,7 +132,7 @@ def _generate_conformer_impl(smiles: str, minimize_steps: int, seed: Optional[in
     if rd is None:
         raise ValueError(f"could not parse ligand chemistry for SMILES {smiles!r}")
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
-    with _flush_denormals():
+    with _flush_denormals(), torch.device("cpu"):
         _set_coords(obmol, _embed_coordinates(targets, seed=seed))
     _forcefield_minimize(obmol, steps=minimize_steps, frozen=targets["frozen_atoms"])
     return pybel.Molecule(obmol)

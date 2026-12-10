@@ -187,12 +187,12 @@ def view(  # noqa: C901
     style: Literal["cartoon", "stick"] = "cartoon",
     background_color: str = "white",
     cartoon_color: str = "spectrum",
-    show_sidechains: bool = True,
-    show_heteroatoms: bool = True,
-    show_hover: bool = True,
     zoom_to: dict | None = None,
     highlighted: object | None = None,
     highlight_color: str = "#e83e8c",
+    show_sidechains: bool = True,
+    show_heteroatoms: bool = True,
+    show_hover: bool = True,
 ) -> py3Dmol.view:
     """Create a draggable py3Dmol viewer for a molecular structure.
 

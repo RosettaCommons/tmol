@@ -200,8 +200,8 @@ def _sum_fragment_partner_scores(
 def calculate_fragment_interactions(
     pose_stack: PoseStack,
     partner_mask: Tensor[torch.bool][:, :],
-    *,
     sfxn: ScoreFunction,
+    *,
     mapping: SplitBlockMapping | _LegacyFragmentMapping | None = None,
     sum_terms: bool = False,
 ) -> FragmentInteractionScores:

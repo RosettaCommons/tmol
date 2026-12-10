@@ -182,9 +182,9 @@ def run_kin_min(
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
     *,
-    verbose: bool = False,
-    cuda_graph: bool = False,
     kin_dtype: torch.dtype = torch.float32,
+    cuda_graph: bool = False,
+    verbose: bool = False,
 ) -> PoseStack:
     """Run minimization on a PoseStack in internal DOF space.
 

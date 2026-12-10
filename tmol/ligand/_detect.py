@@ -799,8 +799,8 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     res_name: str | None = None,
     *,
     ph: float = 7.4,
-    protonate: bool = True,
     seed: int | None = None,
+    protonate: bool = True,
 ) -> NonStandardResidueInfo:
     """Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.
 

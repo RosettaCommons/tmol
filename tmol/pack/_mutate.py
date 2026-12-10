@@ -63,8 +63,8 @@ def mutate_residue(
     new_identity: str,
     score_function: ScoreFunction | None = None,
     *,
-    param_db: ParameterDatabase | None = None,
     seed: int | None = None,
+    param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
     """Change one block's residue identity via the packer.
 
@@ -103,8 +103,8 @@ def mutate_to_sequence(
     sequence: str,
     score_function: ScoreFunction | None = None,
     *,
-    param_db: ParameterDatabase | None = None,
     seed: int | None = None,
+    param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
     """Mutate every real block of one pose whose identity doesn't match ``sequence``.
 

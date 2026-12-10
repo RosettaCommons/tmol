@@ -486,6 +486,7 @@ def _try_coalesce_cpu_rotamer_layouts(
         size=(n_poses, n_rots, n_rots),
         is_coalesced=True,
         check_invariants=False,
+        device=combined_values.device,
     )
 
 
@@ -2792,6 +2793,7 @@ class RotamerScoringModule:
                 size=(0, 0, 0),
                 is_coalesced=True,
                 check_invariants=False,
+                device=coords.device,
             )
         assert n_rots is not None
 
@@ -2810,4 +2812,5 @@ class RotamerScoringModule:
             size=(n_poses, n_rots, n_rots),
             is_coalesced=False,
             check_invariants=False,
+            device=combined_values.device,
         )

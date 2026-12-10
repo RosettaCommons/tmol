@@ -31,8 +31,8 @@ class RelaxMinimizer(Protocol):
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         """Minimize and return the updated poses."""
 
@@ -183,8 +183,8 @@ class CartesianRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         # Cartesian relax keeps the LBFGS default convergence
         del rtol
@@ -239,8 +239,8 @@ class KinematicRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         move_map = self.move_map
         if move_map is None:
@@ -282,9 +282,9 @@ def fast_relax(  # noqa: C901
     minimizer: RelaxMinimizer | None = None,
     packer_palette: PackerPalette | None = None,
     task_operations: Sequence[PackerTaskOperation] | None = None,
+    schedule: Sequence[RelaxScheduleEntry] | None = None,
     num_repeats: int = 2,
     ramp_constraints: bool | None = None,  # default True
-    schedule: Sequence[RelaxScheduleEntry] | None = None,
     release_between_stages: bool = True,
     verbose: bool = False,
 ) -> PoseStack:

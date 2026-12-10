@@ -144,7 +144,9 @@ def repeat_pose_stack(pose_stack: PoseStack, n_poses: int) -> PoseStack:
         [pose_stack.constraint_set] * n_poses,
         from_multiple_pose_stacks=True,
         n_poses=n_poses,
-        pose_stack_offset=torch.arange(n_poses, dtype=torch.int64),
+        pose_stack_offset=torch.arange(
+            n_poses, dtype=torch.int64, device=pose_stack.device
+        ),
     )
     pdb_info = PDBInfo(
         **{

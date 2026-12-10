@@ -230,6 +230,19 @@ def test_reports_keyword_only_flags(repo):
     ]
 
 
+def test_boolean_value_is_positional(repo):
+    _write(
+        repo,
+        "tmol/_impl.py",
+        "class MoveMap:\n"
+        "    def set_move(self, pose_selection: int, block_selection: int | None = None,"
+        " value: bool = True) -> None:\n"
+        "        pass\n",
+    )
+    found = check_api_style.collect_violations(repo, extended=True)
+    assert not [v for v in found if v.rule in ("API002", "API003")]
+
+
 NEGATIVE = """
 class Thing:
     skip_protonation: bool
@@ -294,7 +307,29 @@ class Thing:
         pass
     def tensor(self, pose_stack, *, device, dtype=None, _cache=None, requires_grad=False):
         pass
-    def good_tensor(self, pose_stack, *, seed=None, _cache=None, dtype=None, device=None, requires_grad=False):
+    def good_tensor(self, pose_stack, *, seed=None, dtype=None, device=None, requires_grad=False, _cache=None):
+        pass
+    def flags(self, pose_stack, *, verbose=False, seed=None, strict: bool = True):
+        pass
+    def good_order(self, pose_stack, sfxn, seed=None, *, param_db=None, verbose=False, device=None, _cache=None):
+        pass
+    def required_flag(self, pose_stack, value: bool, sfxn):
+        pass
+    def restart(self, pose_stack, task, *, score_function=None):
+        pass
+    def optional_address(self, pose_stack, sfxn, *, blocks=None):
+        pass
+    def crossing(self, pose_stack, move_map=None, *, sfxn=None):
+        pass
+    def required_kw(self, pose_stack, *, task=None, sfxn, verbose=False):
+        pass
+    def environment(self, pose_stack, context, chem_db, seed=None, param_db=None, *, canonical_ordering=None, verbose=False):
+        pass
+    def environment_order(self, pose_stack, *, chem_db=None, context=None, ph=None):
+        pass
+    def positional_flag(self, pose_stack, seed=None, verbose=False):
+        pass
+    def set_flag(self, setting=False):
         pass
 """
 
@@ -307,20 +342,34 @@ def test_reports_argument_order(repo):
         ("API003", "Thing", "operator 'fold_forest' after 'move_map'"),
         ("API003", "Thing", "primary input 'pose_stack' after 'score_function'"),
         ("API003", "Thing.build", "parameter 'seed' after tensor option 'device'"),
+        ("API003", "Thing.build", "tensor option 'device' before the '*'"),
         ("API003", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
+        ("API003", "Thing.create", "tensor option 'device' before the '*'"),
+        ("API003", "Thing.crossing", "operator 'sfxn' after 'move_map'"),
         ("API003", "Thing.energies", "operator 'score_function' after 'score_type'"),
         ("API003", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
+        ("API003", "Thing.env", "tensor option 'device' before the '*'"),
+        ("API003", "Thing.environment_order", "environment 'context' after 'chem_db'"),
+        ("API003", "Thing.environment_order", "parameter 'ph' after 'chem_db'"),
+        ("API003", "Thing.flags", "parameter 'seed' after boolean option 'verbose'"),
+        ("API003", "Thing.inject", "tensor option 'device' before the '*'"),
         ("API003", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
         ("API003", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
+        ("API003", "Thing.late", "required parameter 'pose_stack' is keyword-only"),
         ("API003", "Thing.late_type", "score type 'score_type' after 'task'"),
         ("API003", "Thing.load", "parameter 'verbose' after private '_filter'"),
+        ("API003", "Thing.load", "private parameter '_filter' before the '*'"),
+        ("API003", "Thing.mutate", "parameter 'seed' after 'param_db'"),
         ("API003", "Thing.operator_late", "operator 'sfxn' after 'param_db'"),
         (
             "API003",
             "Thing.optional_db",
             "parameter 'param_db' after tensor option 'device'",
         ),
-        ("API003", "Thing.tensor", "parameter '_cache' after tensor option 'device'"),
+        ("API003", "Thing.optional_db", "tensor option 'device' before the '*'"),
+        ("API003", "Thing.positional_flag", "boolean option 'verbose' before the '*'"),
+        ("API003", "Thing.required_kw", "required parameter 'sfxn' is keyword-only"),
+        ("API003", "Thing.tensor", "parameter 'requires_grad' after private '_cache'"),
         ("API003", "Thing.tensor", "tensor option 'dtype' after 'device'"),
     ]
 
@@ -574,16 +623,19 @@ def good(value, verbose=False): pass
     )
 
 
-def test_python_signature_constraints_take_precedence(repo):
+def test_keyword_only_boundary_does_not_restart_the_order(repo):
     _write(
         repo,
         "tmol/_impl.py",
         "def good(task: object, /, *, pose_stack: object) -> None: pass",
     )
-    assert not [
-        v
+    assert sorted(
+        v.detail
         for v in check_api_style.collect_violations(repo)
         if v.owner == "good" and v.rule == "API003"
+    ) == [
+        "primary input 'pose_stack' after 'task'",
+        "required parameter 'pose_stack' is keyword-only",
     ]
 
 
@@ -724,6 +776,9 @@ class Thing:
     )
     found = check_api_style.collect_violations(repo)
     assert {v.rule for v in found if v.owner == "Thing"} >= {"API002", "API004"}
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
+        "boolean option 'verbose' before the '*'"
+    ]
 
 
 def test_generated_constructors_preserve_inherited_fields_and_factories(repo):
@@ -764,18 +819,39 @@ class Thing:
     assert not [v for v in found if v.owner == "Thing"]
 
 
-def test_attrs_constructor_alias_is_checked_instead_of_private_field(repo):
+@pytest.mark.parametrize("decorator", ["attrs.define", "dataclass"])
+def test_generated_required_keyword_only_fields(repo, decorator):
+    field = "dataclasses.field" if decorator == "dataclass" else "attrs.field"
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        f"""
+@{decorator}
+class Thing:
+    pose_stack: object
+    task: object = {field}(kw_only=True)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
+        "required parameter 'task' is keyword-only"
+    ]
+
+
+def test_generated_constructor_parameters_keep_the_field_exemptions(repo):
+    # Fields are exempt from API007, including through a constructor alias.
     _write(
         repo,
         "tmol/sub/_thing.py",
         """
 @attrs.define
 class Thing:
-    _value: int = attrs.field(alias='hash')
+    hash: str
+    _value: int = attrs.field(alias='type')
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.owner == "Thing" and v.rule == "API007" for v in found)
+    assert not [v for v in found if v.owner == "Thing" and v.rule == "API007"]
 
 
 def test_explicit_constructor_takes_precedence_over_field_defaults(repo):
