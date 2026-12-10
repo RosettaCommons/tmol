@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 13
+Version: 14
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -157,6 +157,9 @@ or is unannotated with a `True` or `False` default. Exempt:
   `PackerTask.or_bump_check(setting)`, where the value is the subject of the
   call. Constructors are not exempt: `PackerPalette(True)` doesn't say what
   `True` turns on;
+- a parameter named `value`, the value applied to what was addressed (group
+  2b or 3b of API003), such as `MoveMap.set_move_all_mc_tors_for_blocks(...,
+  value=True)`;
 - parameters whose names start with `_`.
 
 Not yet decided: whether unions such as `cuda_graph: bool | str` count.

@@ -454,17 +454,6 @@ API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter
 API002 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'strict_ligands' is positional
 API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'return_context' is positional
 API002 tmol/io/_pose_stack_from_sequence.py::extended_pose_stack_from_sequences parameter 'termini' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_root_jump parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_named_torsions_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sc_tors_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_atom_dof_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_jumps parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_root_jumps parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks parameter 'value' is positional
-API002 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks parameter 'value' is positional
 API002 tmol/kinematics/_operations.py::inverseKin parameter 'requires_grad' is positional
 API002 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'degrees' is positional
 API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'covalently_linked' is positional
@@ -545,17 +534,6 @@ API003 tmol/io/_visualize.py::view parameter 'highlight_color' after boolean opt
 API003 tmol/io/_visualize.py::view parameter 'highlighted' after boolean option 'show_sidechains'
 API003 tmol/io/_visualize.py::view parameter 'zoom_to' after boolean option 'show_sidechains'
 API003 tmol/kinematics/_move_map.py::MoveMap tensor option 'device' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_jump boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_all_jump_dofs_for_root_jump boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_all_mc_tors_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_all_named_torsions_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_all_sc_tors_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_atom_dof_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_jumps boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_jump_dof_for_root_jumps boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_mc_tor_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_named_torsion_for_blocks boolean option 'value' before the '*'
-API003 tmol/kinematics/_move_map.py::MoveMap.set_move_sc_tor_for_blocks boolean option 'value' before the '*'
 API003 tmol/kinematics/_operations.py::inverseKin tensor option 'requires_grad' before the '*'
 API003 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions boolean option 'degrees' before the '*'
 API003 tmol/kinematics/_pose_stack_kinematics.py::set_named_torsions parameter 'fold_forest' after boolean option 'degrees'
