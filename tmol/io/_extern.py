@@ -8,7 +8,7 @@ def _fetch_pdb(pdbid):
     ).text
 
 
-def fetch_cif(pdbid):
+def fetch_cif(pdbid: str) -> str:
     """Download a CIF-format structure from the RCSB Protein Data Bank."""
     return requests.get(
         "https://files.rcsb.org/download/%s.cif" % str.upper(pdbid)

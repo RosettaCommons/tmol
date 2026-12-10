@@ -1,3 +1,10 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pack import RotamerSet
+
 import numpy
 import torch
 
@@ -60,19 +67,21 @@ class NaTorsionEnergyTerm(EnergyTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "NaTorsion"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._na_torsion_creator
 
         return tmol.score.terms._na_torsion_creator.NaTorsionTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> dict[str, int | numpy.ndarray]:
         super(NaTorsionEnergyTerm, self).setup_block_type(block_type)
         cached = _cached_annotation(
             block_type, "_na_torsion_annotation", self._block_annotation_key
@@ -89,7 +98,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
             fields=("na_torsion_params",),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, ...]:
         super(NaTorsionEnergyTerm, self).setup_packed_block_types(packed_block_types)
         cached = _cached_annotation(
             packed_block_types,
@@ -142,7 +153,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(
+        self, pose_stack: PoseStack
+    ) -> tuple[tuple[torch.Tensor, ...], bool]:
         super(NaTorsionEnergyTerm, self).setup_poses(pose_stack)
         cached = _cached_annotation(
             pose_stack, "_na_torsion_annotation", self._pose_annotation_key
@@ -172,13 +185,17 @@ class NaTorsionEnergyTerm(EnergyTerm):
             fields=("na_torsion_pose_params", "na_torsion_has_na"),
         )
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return _eval_na_torsion_for_pose
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return _eval_na_torsion_for_rotamers
 
-    def _pose_has_na(self, pose_stack):
+    def _pose_has_na(self, pose_stack: PoseStack):
         if hasattr(pose_stack, "na_torsion_has_na"):
             return pose_stack.na_torsion_has_na
         pbt = pose_stack.packed_block_types
@@ -187,15 +204,19 @@ class NaTorsionEnergyTerm(EnergyTerm):
             (pbt.na_torsion_base.to(torch.int64)[bt.clamp_min(0)] >= 0)[bt >= 0].any()
         )
 
-    def pose_score_term_is_invariant_zero(self, pose_stack):
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
         return not self._pose_has_na(pose_stack)
 
-    def block_pair_score_term_is_invariant_zero_off_diagonal(self, pose_stack):
+    def block_pair_score_term_is_invariant_zero_off_diagonal(
+        self, pose_stack: PoseStack
+    ) -> bool:
         # The torsions may read atoms from a bonded neighbour, but their energy
         # is attributed to the nucleotide's diagonal block-pair entry.
         return True
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[torch.Tensor | bool]:
         p = self.params
         has_na = self._pose_has_na(pose_stack)
         return [
@@ -207,7 +228,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             p.weight_sugar,
         ]
 
-    def subterm_attributes(self, pose_stack):
+    def subterm_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         """Arguments of na_torsion_subterms, which the eval functions take
         first and then follow with the harmonic subterm weights."""
         pbt = pose_stack.packed_block_types
@@ -236,7 +257,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
             p.bin_blend_sdev,
         ]
 
-    def get_rotamer_score_term_attributes(self, pose_stack, rotamer_set):
+    def get_rotamer_score_term_attributes(
+        self, pose_stack: PoseStack, rotamer_set: "RotamerSet"
+    ) -> list[torch.Tensor | bool]:
         """Resolve candidate torsion atom indices once when rendering."""
         pbt = pose_stack.packed_block_types
         indices = _rotamer_indices(

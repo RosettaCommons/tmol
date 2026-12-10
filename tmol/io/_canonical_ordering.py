@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import numpy
 import torch
 import attr
@@ -212,7 +213,7 @@ class CanonicalOrdering:
     restypes_virtual_atoms: Mapping[str, FrozenSet[str]] = attr.ib(factory=dict)
 
     @property
-    def n_restype_io_equiv_classes(self):
+    def n_restype_io_equiv_classes(self) -> int:
         return len(self.restype_io_equiv_classes)
 
     def resolve_name3(self, name3: str) -> str:
@@ -224,7 +225,9 @@ class CanonicalOrdering:
     HIS_TAUTOMER_ATOMS = ["NN", "NH", "HN"]
 
     @classmethod
-    def extra_atoms(cls, chemdb: PatchedChemicalDatabase = None):
+    def extra_atoms(
+        cls, chemdb: PatchedChemicalDatabase = None
+    ) -> dict[str, list[str]]:
         if chemdb is None:
             return {"HIS": list(cls.HIS_TAUTOMER_ATOMS)}
         return {
@@ -242,7 +245,9 @@ class CanonicalOrdering:
         ).ordered_vals
 
     @classmethod
-    def from_chemdb(cls, chemdb: PatchedChemicalDatabase):  # noqa: C901
+    def from_chemdb(  # noqa: C901
+        cls, chemdb: PatchedChemicalDatabase
+    ) -> "CanonicalOrdering":
         restypes = ordered_set(rt.io_equiv_class for rt in chemdb.residues)
         ordered_restypes = restypes.ordered_vals
 
@@ -565,11 +570,11 @@ class CanonicalOrdering:
 
     def create_src_2_tmol_mappings(
         self,
-        src_aa_name3s,
-        src_atom_names_for_name3s,
+        src_aa_name3s: Sequence[str],
+        src_atom_names_for_name3s: Mapping[str, Sequence[str]],
         *,
-        device=None,
-    ):
+        device: torch.device | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         src_2_tmol_restype_mapping = torch.full(
             (len(src_aa_name3s),),
             -1,

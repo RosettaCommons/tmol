@@ -37,5 +37,5 @@ repos:
         entry: python scripts/check_api_style.py
         language: python
         pass_filenames: false
-        files: ^(tmol/.*\.py|docs/style_guide\.md|scripts/(check_api_style\.py|api_style_baseline\.txt))$
+        files: ^(tmol/.*\.py|docs/style_guide\.md|scripts/check_api_style\.py)$
         exclude: ^tmol/(extern|tests)/

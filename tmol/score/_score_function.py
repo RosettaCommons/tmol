@@ -1,3 +1,5 @@
+from tmol.score._energy_term import EnergyTerm
+
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
@@ -588,7 +590,7 @@ class ScoreFunction:
         # unordered source lists and construct duplicate term objects.
         return self._term_for_st[score_type.value] is not None
 
-    def retrieve_term_for_score_type(self, score_type: ScoreType):
+    def retrieve_term_for_score_type(self, score_type: ScoreType) -> None:
         term = ScoreTermFactory.create_term_for_score_type(
             score_type, self._param_db, device=self._device
         )
@@ -611,7 +613,9 @@ class ScoreFunction:
             self._multi_body_terms_unordered.append(term)
             self._multi_body_terms_out_of_date = True
 
-    def term_for_score_type_has_no_other_non_zero_weights(self, score_type: ScoreType):
+    def term_for_score_type_has_no_other_non_zero_weights(
+        self, score_type: ScoreType
+    ) -> bool:
         term = self._term_for_st[score_type.value]
         for st2 in term.score_types():
             if st2 == score_type:
@@ -620,7 +624,7 @@ class ScoreFunction:
                 return False
         return True
 
-    def remove_term_for_score_type(self, score_type: ScoreType):
+    def remove_term_for_score_type(self, score_type: ScoreType) -> None:
         """Remove the term containing ``score_type`` once all its weights are zero."""
         term = self._term_for_st[score_type.value]
         if term is None:
@@ -643,7 +647,7 @@ class ScoreFunction:
             self._term_for_st[covered_st.value] = None
         self._terms_version += 1
 
-    def all_terms(self):
+    def all_terms(self) -> list[EnergyTerm]:
         """Grant read access to the list of terms.
 
         Do not modify this list directly
@@ -666,7 +670,7 @@ class ScoreFunction:
 
         return self._all_score_types
 
-    def one_body_terms(self):
+    def one_body_terms(self) -> list[EnergyTerm]:
         """Return the active one-body energy terms in score-type order."""
         if self._one_body_terms_out_of_date:
             self._one_body_terms, _ = self.get_sorted_terms(
@@ -676,7 +680,7 @@ class ScoreFunction:
 
         return self._one_body_terms
 
-    def two_body_terms(self):
+    def two_body_terms(self) -> list[EnergyTerm]:
         """Return the active two-body energy terms in score-type order."""
         if self._two_body_terms_out_of_date:
             self._two_body_terms, _ = self.get_sorted_terms(
@@ -686,7 +690,7 @@ class ScoreFunction:
 
         return self._two_body_terms
 
-    def multi_body_terms(self):
+    def multi_body_terms(self) -> list[EnergyTerm]:
         """Return the active multi-body energy terms in score-type order."""
         if self._multi_body_terms_out_of_date:
             self._multi_body_terms, _ = self.get_sorted_terms(
@@ -923,7 +927,7 @@ class ScoreFunction:
         for energy_term in terms:
             energy_term.setup_poses(pose_stack)
 
-    def set_option(self, key: str, value) -> None:
+    def set_option(self, key: str, value: object) -> None:
         """Set an option for all energy terms.
 
         Options are passed to each energy term's set_options method
@@ -965,11 +969,11 @@ class ScoreFunction:
     @classmethod
     def from_sfxn_file(
         cls,
-        path,
-        param_db,
+        path: str | os.PathLike[str],
+        param_db: ParameterDatabase,
         *,
-        device=None,
-    ):
+        device: torch.device | None = None,
+    ) -> "ScoreFunction":
         """Create a ScoreFunction from a YAML weights file.
 
         Args:
@@ -1021,7 +1025,9 @@ class ScoreFunction:
         return sfxn
 
     @staticmethod
-    def get_sorted_terms(term_list):
+    def get_sorted_terms(
+        term_list: Sequence[EnergyTerm],
+    ) -> tuple[list[EnergyTerm], list[ScoreType]]:
         sorted_term_list = []
         sorted_score_type_list = []
         term_covered = [False] * ScoreType.n_score_types.value

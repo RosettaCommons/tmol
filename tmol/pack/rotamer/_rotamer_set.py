@@ -1,3 +1,9 @@
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from biotite.structure import AtomArray
+    from tmol.pose import PackedBlockTypes
+
 import attr
 import numpy
 import torch
@@ -106,10 +112,10 @@ class RotamerSet(ValidateAttrs):
         return torch.cumsum(pifa, dim=0)
 
     @property
-    def n_rotamers_total(self):
+    def n_rotamers_total(self) -> int:
         return self.block_ind_for_rot.shape[0]
 
-    def to_atom_array(self, pbt):
+    def to_atom_array(self, pbt: "PackedBlockTypes") -> "AtomArray":
         import biotite.structure as struc
         from tmol.chemical._restypes import _get_element_from_atom_name
 

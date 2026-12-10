@@ -36,16 +36,18 @@ class FallbackSampler(ConformerSampler):
     samples_after_other_samplers: ClassVar[bool] = True
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "FallbackSampler"
 
-    def annotate_residue_type(self, residue_type: RefinedResidueType):
+    def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
         pass
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         pass
 
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         return True
 
     def first_sc_atoms_for_residue_type(

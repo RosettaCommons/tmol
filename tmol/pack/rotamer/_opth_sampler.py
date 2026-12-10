@@ -254,7 +254,7 @@ class OptHSampler(ConformerSampler):
     chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "OptHSampler"
 
     @_validate_args
@@ -494,7 +494,9 @@ class OptHSampler(ConformerSampler):
         setattr(packed_block_types, "_opth_sampler_key", key)
 
     @_validate_args
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         self._annotate_residue_type(residue_type)
         cache = residue_type.opth_sampler_cache
         return cache.has_proton_chi or (self.flip_NHQ and cache.nhq_chi_col >= 0)

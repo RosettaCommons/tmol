@@ -30,22 +30,19 @@ Rules (IDs match docs/style_guide.md):
   API007  Public parameters don't hide built-in names.
   API008  Public names are not one of the banned names in BANNED_NAMES.
 
-Provisional rules (reported only with --extended; never fail, never baselined):
+Provisional rules (reported only with --extended; never fail):
 
   API011  Boolean ``return_*`` parameters don't change the return type,
           unless the function declares ``@overload`` signatures.
   API013  Public classes that hold tensors, directly or through another
           tmol class, define or inherit ``to(device)``.
 
-Violations that predate a rule live in scripts/api_style_baseline.txt so the
-check fails only on new ones. Fix a baselined violation, then run with
-``--update-baseline`` to drop it from the file.
+Every checked violation fails, including missing annotations in legacy code.
+There is no baseline or suppression file.
 
 Usage:
   python scripts/check_api_style.py                    # pre-commit mode
-  python scripts/check_api_style.py --all              # ignore the baseline
   python scripts/check_api_style.py --extended         # also report provisional rules
-  python scripts/check_api_style.py --update-baseline  # rewrite the baseline
   python scripts/check_api_style.py --guide-fingerprint  # values for a new guide version
 
 Before checking anything, the script confirms it implements the current
@@ -62,14 +59,12 @@ import ast
 import builtins
 import hashlib
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BASELINE = REPO_ROOT / "scripts" / "api_style_baseline.txt"
 EXCLUDED_DIRS = {"tests", "extern"}
 
 # The docs/style_guide.md version this checker implements, and the fingerprint
@@ -77,9 +72,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 13
+STYLE_GUIDE_VERSION = 14
 STYLE_GUIDE_FINGERPRINT = (
-    "fbabaa53d4e99fb4d9347a95a1c5f946ea8dcdea63469683fdf89a611cb1315a"
+    "5caff9b05a72661e3e8a7b69d5a3a47572014942b09a30be365f94738480d788"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -162,7 +157,7 @@ class Violation:
 
     @property
     def key(self) -> str:
-        """Line-number-free identity used by the baseline file."""
+        """Line-number-free identity for comparing violations."""
         return f"{self.rule} {self.path}::{self.owner} {self.detail}"
 
     def format(self) -> str:
@@ -1190,77 +1185,16 @@ def check_guide(root: Path) -> None:
 
 
 # --------------------------------------------------------------------------
-# Baseline and CLI
+# CLI
 # --------------------------------------------------------------------------
-
-BASELINE_HEADER = """\
-# Known violations of scripts/check_api_style.py that predate the rules.
-# The pre-commit check fails only on violations NOT listed here.
-# Fix an entry, then run: python scripts/check_api_style.py --update-baseline
-# Never add entries by hand to get a new violation past the check.
-"""
-
-
-def read_baseline(path: Path) -> set[str]:
-    if not path.is_file():
-        return set()
-    return _baseline_entries(path.read_text())
-
-
-def _baseline_entries(text: str) -> set[str]:
-    return {
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.startswith("#")
-    }
-
-
-def _baseline_additions(root: Path, path: Path, ref: str) -> set[str]:
-    """Compare a PR's baseline against its base commit, including hand edits."""
-    commit = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            ref + "^{commit}",
-        ],
-        text=True,
-        stderr=subprocess.PIPE,
-    ).strip()
-    relative = path.resolve().relative_to(root).as_posix()
-    existed = subprocess.check_output(
-        ["git", "-C", str(root), "ls-tree", "--name-only", commit, "--", relative],
-        text=True,
-    ).strip()
-    if not existed:
-        return set()  # Initial adoption of the guide has no previous baseline.
-    previous = subprocess.check_output(
-        ["git", "-C", str(root), "show", f"{commit}:{relative}"], text=True
-    )
-    return read_baseline(path) - _baseline_entries(previous)
-
-
-def write_baseline(path: Path, violations: list[Violation]) -> None:
-    body = "\n".join(sorted(v.key for v in violations))
-    path.write_text(BASELINE_HEADER + body + ("\n" if body else ""))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
-    parser.add_argument("--baseline", type=Path, default=None)
-    parser.add_argument(
-        "--baseline-ref", help="reject baseline entries added since this git commit"
-    )
-    parser.add_argument("--all", action="store_true", help="ignore the baseline")
-    parser.add_argument(
-        "--update-baseline",
-        action="store_true",
-        help="rewrite the baseline to the current violations",
-    )
+    # Retain the old spelling as an alias for the now-unconditional behavior.
+    parser.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("filenames", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument(
         "--extended",
         action="store_true",
@@ -1271,9 +1205,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the style guide's version and rule-section fingerprint",
     )
-    args, _ = parser.parse_known_args(argv)  # pre-commit may pass filenames
+    args = parser.parse_args(argv)
     root = args.root.resolve()
-    baseline_path = args.baseline or root / "scripts" / "api_style_baseline.txt"
 
     if args.guide_fingerprint:
         text = (root / STYLE_GUIDE).read_text()
@@ -1286,64 +1219,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: checker out of date with style guide: {error}", file=sys.stderr)
         return 2
 
-    if args.baseline_ref:
-        try:
-            additions = _baseline_additions(root, baseline_path, args.baseline_ref)
-        except (subprocess.CalledProcessError, ValueError) as error:
-            print(
-                f"error: cannot compare the API style baseline: {error}",
-                file=sys.stderr,
-            )
-            return 2
-        if additions:
-            print(
-                "error: new API style baseline exceptions are forbidden:",
-                file=sys.stderr,
-            )
-            for entry in sorted(additions):
-                print(entry, file=sys.stderr)
-            return 1
-
     found = collect_violations(root, extended=args.extended)
     violations = [v for v in found if v.rule not in PROVISIONAL_RULES]
     provisional = [v for v in found if v.rule in PROVISIONAL_RULES]
-    if args.update_baseline:
-        # the baseline only ever holds checked rules
-        if baseline_path.exists():
-            known = read_baseline(baseline_path)
-            new = [v for v in violations if v.key not in known]
-            if new:
-                for violation in new:
-                    print(violation.format())
-                print(
-                    "error: refusing to add new violations to the baseline; "
-                    "fix them before updating it",
-                    file=sys.stderr,
-                )
-                return 1
-        write_baseline(baseline_path, violations)
-        print(f"wrote {len(violations)} entries to {baseline_path}")
-        return 0
-
-    baseline = set() if args.all else read_baseline(baseline_path)
-    new = [v for v in violations if v.key not in baseline]
-    stale = baseline - {v.key for v in violations}
-
-    for v in new:
+    for v in violations:
         print(v.format())
     if provisional:
         print(f"\nProvisional rules ({len(provisional)}; informational, not enforced):")
         for v in provisional:
             print(v.format())
-    if stale:
+    if violations:
         print(
-            f"note: {len(stale)} baseline entr{'y is' if len(stale) == 1 else 'ies are'} "
-            "fixed; run with --update-baseline to remove them",
-            file=sys.stderr,
-        )
-    if new:
-        print(
-            f"\n{len(new)} API style violation(s); see docs/style_guide.md",
+            f"\n{len(violations)} API style violation(s); see docs/style_guide.md",
             file=sys.stderr,
         )
         return 1

@@ -1,6 +1,7 @@
 """Generic type validator functions."""
 
 from functools import singledispatch
+from collections.abc import Sequence
 
 from typing import List, get_args, get_origin
 from typing_inspect import is_tuple_type, is_union_type
@@ -88,6 +89,17 @@ def _validate_list(lst, value):
 
 
 @toolz.curry
+def _validate_sequence(annotation, value):
+    if not isinstance(value, Sequence):
+        raise TypeError(f"expected {annotation}, received {type(value)!r}")
+    args = get_args(annotation)
+    if args:
+        validator = _get_validator(args[0])
+        for element in value:
+            validator(element)
+
+
+@toolz.curry
 def _validate_union(union, value):
     assert union.__args__
 
@@ -115,4 +127,5 @@ def _register_validator(type_predicate, validator):
 
 _register_validator(is_tuple_type, _validate_tuple)
 _register_validator(_is_list_type, _validate_list)
+_register_validator(lambda tp: get_origin(tp) is Sequence, _validate_sequence)
 _register_validator(is_union_type, _validate_union)

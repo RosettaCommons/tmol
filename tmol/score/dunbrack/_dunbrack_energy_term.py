@@ -1,3 +1,7 @@
+from collections.abc import Sequence, Callable
+
+from tmol.score._score_types import ScoreType
+
 import attr
 
 import torch
@@ -96,19 +100,19 @@ class DunbrackEnergyTerm(EnergyTerm):
         }
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "Dunbrack"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._dunbrack_creator
 
         return tmol.score.terms._dunbrack_creator.DunbrackTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 1
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
         super(DunbrackEnergyTerm, self).setup_block_type(block_type)
 
         cached = _cached_annotation(
@@ -199,12 +203,16 @@ class DunbrackEnergyTerm(EnergyTerm):
 
         return dunbrack_attrs
 
-    def get_torsion(self, name, block_type):
+    def get_torsion(
+        self, name: str, block_type: RefinedResidueType
+    ) -> numpy.ndarray | None:
         if name in block_type.torsion_to_uaids:
             return numpy.array(block_type.torsion_to_uaids[name], dtype=numpy.int32)
         return None
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> list[torch.Tensor]:
         super(DunbrackEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
         cached = _cached_annotation(
@@ -236,12 +244,12 @@ class DunbrackEnergyTerm(EnergyTerm):
 
     def pack_data_keyed_on_block_type(
         self,
-        active_block_types,
-        field_getter,
-        default_fill=-1,
+        active_block_types: Sequence[RefinedResidueType],
+        field_getter: Callable[[RefinedResidueType], numpy.ndarray | int | None],
+        default_fill: int = -1,
         *,
-        device=None,
-    ):
+        device: torch.device | None = None,
+    ) -> torch.Tensor:
         if device is None:
             device = self.device
         values = [field_getter(bt) for bt in active_block_types]
@@ -262,22 +270,26 @@ class DunbrackEnergyTerm(EnergyTerm):
             return torch.empty(packed.shape, dtype=torch.int32, device=device)
         return torch.tensor(packed, dtype=torch.int32, device=device)
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         super(DunbrackEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.dunbrack.potentials._compiled import _dunbrack_pose_scores
 
         return _dunbrack_pose_scores
 
     score_only_in_no_grad = True
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.dunbrack.potentials._compiled import _dunbrack_rotamer_scores
 
         return _dunbrack_rotamer_scores
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
         packed_data = self.setup_packed_block_types(pbt)
 

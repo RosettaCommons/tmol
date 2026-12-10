@@ -33,7 +33,7 @@ class RamaDatabase:
     rama_tables: Tuple[RamaTables, ...]
 
     @classmethod
-    def from_file(cls, fname: str):
+    def from_file(cls, fname: str) -> "RamaDatabase":
         _OLD = "tmol.database.scoring.rama"
         with torch.serialization.safe_globals(
             [

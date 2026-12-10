@@ -46,11 +46,11 @@ class PDBInfo:
     # per residue: the input's RESIDUE_ANNOTATIONS as one structured array
     residue_annotations: Optional[numpy.ndarray] = None
 
-    def split(self, index) -> "PDBInfo":
+    def split(self, index: int) -> "PDBInfo":
         """Split out a single pose's worth of PDBInfo from a batch."""
         return self.sliced(index, index + 1)
 
-    def sliced(self, start, stop) -> "PDBInfo":
+    def sliced(self, start: int | None, stop: int | None) -> "PDBInfo":
         """A copy of poses ``start:stop``; absent optional fields stay None."""
         return PDBInfo(
             **{

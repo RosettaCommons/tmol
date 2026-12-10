@@ -132,7 +132,7 @@ class RefinedResidueType(RawResidueType):
     """Residue type augmented with indexed atoms, bonds, and kinematic metadata."""
 
     @property
-    def n_atoms(self):
+    def n_atoms(self) -> int:
         return len(self.atoms)
 
     atom_names_set: Set[str] = attr.ib(kw_only=True)
@@ -213,7 +213,7 @@ class RefinedResidueType(RawResidueType):
         return frozendict(ring_map)
 
     @property
-    def n_conn(self):
+    def n_conn(self) -> int:
         return len(self.connections)
 
     # The index of the atom for a given inter-residue connection point
@@ -342,7 +342,7 @@ class RefinedResidueType(RawResidueType):
         return ordered_torsions
 
     @property
-    def n_torsions(self):
+    def n_torsions(self) -> int:
         return self.ordered_torsions.shape[0]
 
     is_torsion_mc: numpy.ndarray = attr.ib(kw_only=True)
@@ -384,7 +384,7 @@ class RefinedResidueType(RawResidueType):
         return numpy.nonzero(self.is_torsion_mc)[0].astype(numpy.int32)
 
     @property
-    def n_mc_torsions(self):
+    def n_mc_torsions(self) -> int:
         return len(self.mc_torsions)
 
     sc_torsions: numpy.ndarray = attr.ib(kw_only=True)
@@ -396,7 +396,7 @@ class RefinedResidueType(RawResidueType):
         )
 
     @property
-    def n_sc_torsions(self):
+    def n_sc_torsions(self) -> int:
         return len(self.sc_torsions)
 
     which_mcsc_torsion: numpy.ndarray = attr.ib(kw_only=True)
@@ -561,7 +561,7 @@ class RefinedResidueType(RawResidueType):
         return atom_downstream_of_conn
 
     @property
-    def n_icoors(self):
+    def n_icoors(self) -> int:
         return len(self.icoors)
 
     icoors_index: Mapping[str, IcoorIndex] = attr.ib(kw_only=True)
@@ -615,13 +615,13 @@ class RefinedResidueType(RawResidueType):
     ideal_coords: numpy.ndarray = attr.ib(kw_only=True)
 
     @ideal_coords.default
-    def compute_ideal_coords(self):
+    def compute_ideal_coords(self) -> numpy.ndarray:
         return _build_coords_from_icoors(self.icoors_ancestors, self.icoors_geom)
 
     default_jump_connection_atom_index: int = attr.ib(kw_only=True)
 
     @default_jump_connection_atom_index.default
-    def get_default_jump_connection_atom_index(self):
+    def get_default_jump_connection_atom_index(self) -> int:
         return self.atom_to_idx[self.default_jump_connection_atom]
 
 
@@ -658,7 +658,7 @@ class ResidueTypeSet:
         return cls.__refined_cache
 
     @classmethod
-    def from_database(cls, chemical_db: PatchedChemicalDatabase):
+    def from_database(cls, chemical_db: PatchedChemicalDatabase) -> "ResidueTypeSet":
         # Load and copy the default cache
         #   -> copy so later mutations do not modify cache
         cache = cls._default_refined_cache()
@@ -698,7 +698,7 @@ class ResidueTypeSet:
     @classmethod
     def from_restype_list(
         cls, chemical_db: PatchedChemicalDatabase, restypes: List[RefinedResidueType]
-    ):
+    ) -> "ResidueTypeSet":
         restype_map = groupby(lambda restype: restype.name3, restypes)
         return cls(
             residue_types=restypes,

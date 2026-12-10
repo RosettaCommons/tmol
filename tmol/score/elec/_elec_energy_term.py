@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 import math
 
 import numpy
@@ -86,19 +89,19 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         self._max_dis = float(self.elec_database.global_parameters.elec_max_dis)
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "Elec"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._elec_creator
 
         return tmol.score.terms._elec_creator.ElecTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> _BlockParameters:
         super(ElecEnergyTerm, self).setup_block_type(block_type)
         cached = _cached_annotation(
             block_type, "_elec_annotation", self._block_annotation_key
@@ -157,7 +160,9 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> _PackedParameters:
         super(ElecEnergyTerm, self).setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
         cached = _cached_annotation(
@@ -260,31 +265,37 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         super(ElecEnergyTerm, self).setup_poses(pose_stack)
 
     score_only_in_no_grad = True
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.elec.potentials._compiled import _elec_pose_scores
 
         return _elec_pose_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.elec.potentials._compiled import _elec_rotamer_scores_shared
 
         return _elec_rotamer_scores_shared
 
-    def get_block_neighbor_cutoff(self):
+    def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
-    def rotamer_dispatch_key(self):
+    def rotamer_dispatch_key(self) -> str:
         return "sphere_overlap"
 
-    def accepts_shared_rotamer_dispatch(self):
+    def accepts_shared_rotamer_dispatch(self) -> bool:
         return True
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[torch.Tensor | float]:
         if self._scoring_global_params is None:
             D = float(self.elec_database.global_parameters.elec_sigmoidal_die_D)
             D0 = float(self.elec_database.global_parameters.elec_sigmoidal_die_D0)

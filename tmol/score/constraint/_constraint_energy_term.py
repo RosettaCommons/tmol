@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 import math
 
 import attr
@@ -69,26 +72,26 @@ class ConstraintEnergyTerm(EnergyTerm):
         self.device = device
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "Constraint"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._constraint_creator
 
         return tmol.score.terms._constraint_creator.ConstraintTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 1
 
     @classmethod
-    def get_torsion_angle_test(cls, tensor):
+    def get_torsion_angle_test(cls, tensor: torch.Tensor) -> torch.Tensor:
         from tmol.score.constraint.potentials._compiled import _get_torsion_angle
 
         return _get_torsion_angle(tensor)
 
     @classmethod
-    def harmonic(cls, atoms, params):
+    def harmonic(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor:
         # params[:, 0] == mean (target value)
         # params[:, 1] == standard deviation
         atoms1 = atoms[:, 0]
@@ -97,7 +100,9 @@ class ConstraintEnergyTerm(EnergyTerm):
         return ((dist - params[:, 0]) / params[:, 1]) ** 2
 
     @classmethod
-    def harmonic_coordinate(cls, atoms, params):
+    def harmonic_coordinate(
+        cls, atoms: torch.Tensor, params: torch.Tensor
+    ) -> torch.Tensor:
         # params[:, 0]   == distance to target coordinate
         # params[:, 1:4] == target coordinate
         # params[:, 4]   == standard deviation
@@ -107,7 +112,7 @@ class ConstraintEnergyTerm(EnergyTerm):
         return ((dist - params[:, 0]) / params[:, 4]) ** 2
 
     @classmethod
-    def bounded(cls, atoms, params):
+    def bounded(cls, atoms: torch.Tensor, params: torch.Tensor) -> torch.Tensor:
         lb = params[:, 0]
         ub = params[:, 1]
         sd = params[:, 2]
@@ -133,7 +138,9 @@ class ConstraintEnergyTerm(EnergyTerm):
         return torch.where(dist < lb, below, ret)
 
     @classmethod
-    def circularharmonic(cls, atoms, params):
+    def circularharmonic(
+        cls, atoms: torch.Tensor, params: torch.Tensor
+    ) -> torch.Tensor:
         # params[:, 0] == mean (target value)
         # params[:, 1] == standard deviation
         # params[:, 2] == constant that's added to the score regardless
@@ -157,22 +164,26 @@ class ConstraintEnergyTerm(EnergyTerm):
 
         return z * z + offset
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> None:
         super(ConstraintEnergyTerm, self).setup_block_type(block_type)
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         super(ConstraintEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         super(ConstraintEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self._constraint_pose_scores_positional
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self.constraint_rotamer_scores
 
-    def constraint_rotamer_scores(self, *args):
+    def constraint_rotamer_scores(self, *args) -> tuple[torch.Tensor, torch.Tensor]:
         """Score rotamers with the same routine the whole pose uses.
 
         The rotamer arg list carries one extra tensor -- which blocks sample in
@@ -192,7 +203,9 @@ class ConstraintEnergyTerm(EnergyTerm):
             *score_args, output_block_pair_energies=output_block_pair_energies
         )
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[ConstraintSet | _ConstraintScoringPlan | None]:
         constraint_set = pose_stack.get_constraint_set()
         plan = (
             None
@@ -203,24 +216,24 @@ class ConstraintEnergyTerm(EnergyTerm):
 
     def constraint_pose_scores(  # noqa: C901
         self,
-        coords,
-        rot_coord_offset,  # rot coord offset
-        pose_ind_for_atom,  # pose_ind_for_atom?? unused
-        rot_offset_for_block,  # first rot for block
-        first_rot_block_type,  # first rot block type
-        block_ind_for_rot,
-        pose_for_rot,
-        block_type_ind_for_rot,
-        n_rots_for_pose,
-        rot_offset_for_pose,
-        n_rots_for_block,
-        rot_offset_for_block______2,  # three times?!
-        max_n_rots_per_pose,
-        constraint_set,
-        plan,
+        coords: torch.Tensor,
+        rot_coord_offset: torch.Tensor,  # rot coord offset
+        pose_ind_for_atom: torch.Tensor,  # pose_ind_for_atom?? unused
+        rot_offset_for_block: torch.Tensor,  # first rot for block
+        first_rot_block_type: torch.Tensor,  # first rot block type
+        block_ind_for_rot: torch.Tensor,
+        pose_for_rot: torch.Tensor,
+        block_type_ind_for_rot: torch.Tensor,
+        n_rots_for_pose: torch.Tensor,
+        rot_offset_for_pose: torch.Tensor,
+        n_rots_for_block: torch.Tensor,
+        rot_offset_for_block______2: torch.Tensor,  # three times?!
+        max_n_rots_per_pose: int,
+        constraint_set: ConstraintSet | None,
+        plan: _ConstraintScoringPlan | None,
         *,
-        output_block_pair_energies=False,
-    ):
+        output_block_pair_energies: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         device = coords.device
 
         # Early exit if we have no constraints

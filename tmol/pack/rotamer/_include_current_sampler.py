@@ -16,16 +16,18 @@ class IncludeCurrentSampler(ConformerSampler):
     """Add each packable residue's current conformation to its rotamer set."""
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "IncludeCurrentSampler"
 
-    def annotate_residue_type(self, residue_type: RefinedResidueType):
+    def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
         pass
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         pass
 
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         return True
 
     def defines_rotamers_for_block_types(
@@ -87,7 +89,7 @@ class IncludeCurrentSampler(ConformerSampler):
         sampler_gbt_for_rotamer: Tensor[torch.int32][:],
         sample_dict: dict,
         conf_dofs_kto: Tensor[torch.float32][:, 9],
-    ):
+    ) -> None:
         n_rots = sampler_gbt_for_rotamer.shape[0]
         if n_rots == 0:
             return

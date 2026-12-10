@@ -8,10 +8,17 @@ from tmol.database.chemical import DEPROTONATED_STATE
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.utility._device import _check_same_device
-from typing import Collection, TYPE_CHECKING
+from typing import Collection, TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from tmol.pack.rotamer._conformer_sampler import ConformerSampler
+
+
+class _SamplerBundle(Protocol):
+    def expand_into_task(self, task: PackerTask) -> None:
+        """Register the bundle's samplers on the task."""
+        ...
+
 
 # Architecture is borrowed from Rosetta3:
 # PackerTask: a class holding data describing how the
@@ -157,7 +164,7 @@ class PackerPalette:
         rtr_mask_for_orig[is_real_bt] = rtr_mask[orig[is_real_bt]]
         return rtr_mask_for_orig
 
-    def default_conformer_samplers(self):
+    def default_conformer_samplers(self) -> list[ConformerSampler]:
         """All positions must build one rotamer, even if they are not being optimized.
 
         Each block must have coordinates represented in the tensor with the other
@@ -439,7 +446,7 @@ class PackerTask:
         self.chi_sample_limit = DEFAULT_CHI_SAMPLE_LIMIT
         self.chi_sample_budget = None
 
-    def set_chi_sample_budget(self, expanded_limit: int, limit: int):
+    def set_chi_sample_budget(self, expanded_limit: int, limit: int) -> None:
         """Set expansion/fallback budgets without mutating reusable samplers.
 
         Groups count one rotamer per member per conformer, including current.
@@ -466,7 +473,9 @@ class PackerTask:
         self.chi_sample_limit = limit
         self.chi_sample_budget = (expanded_limit, limit)
 
-    def restrict_to_repacking(self, block_mask: Tensor[torch.bool][:, :] | None = None):
+    def restrict_to_repacking(
+        self, block_mask: Tensor[torch.bool][:, :] | None = None
+    ) -> None:
         """Restrict selected blocks to the original residue name.
 
         If ``block_mask`` is omitted, restrict every block for backward
@@ -489,7 +498,7 @@ class PackerTask:
         self,
         name3s: Collection[str],
         block_mask: Tensor[torch.bool][:, :] | None = None,
-    ):
+    ) -> None:
         """Restrict selected blocks to block types with the given name3s.
 
         If ``block_mask`` is omitted, restrict every block for backward compatibility.
@@ -531,7 +540,7 @@ class PackerTask:
                 )
         self.per_block_is_block_type_allowed = allowed
 
-    def add_conformer_sampler(self, sampler) -> None:
+    def add_conformer_sampler(self, sampler: ConformerSampler | _SamplerBundle) -> None:
         """Enable this sampler everywhere, registering its identity once.
 
         A sampler bundle -- anything exposing ``expand_into_task`` -- registers
@@ -587,8 +596,8 @@ class PackerTask:
         )
 
     def disable_sampler_by_block_mask(
-        self, sampler, block_mask: Tensor[torch.bool][:, :]
-    ):
+        self, sampler: ConformerSampler, block_mask: Tensor[torch.bool][:, :]
+    ) -> None:
         """Stop one sampler building rotamers for the masked blocks."""
         _check_same_device(("task", self.device), ("block_mask", block_mask))
         index = self.conformer_sampler_index[id(sampler)]
@@ -612,7 +621,7 @@ class PackerTask:
         self._bump_check |= setting
 
     @property
-    def bump_check(self):
+    def bump_check(self) -> bool:
         """bump_check eliminates rotamers from consideration if
         they have a high interaction energy with "the background,"
         which is computed by taking the best energy a rotamer has
@@ -644,7 +653,7 @@ class SetPackerTask:
     """
 
     @classmethod
-    def from_packer_task(cls, task: PackerTask):
+    def from_packer_task(cls, task: PackerTask) -> "SetPackerTask":
         set_task = cls()
         set_task.pbt = task.pbt
         set_task.device = task.device

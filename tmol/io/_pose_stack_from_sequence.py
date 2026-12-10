@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from typing import Dict, List, Optional
 
 import attr
@@ -128,14 +130,14 @@ EXTENDED_BACKBONE_TORSIONS = {
 
 
 def extended_pose_stack_from_sequences(
-    seqs,  # str | Sequence[str]
-    param_db=None,
+    seqs: str | Sequence[str],  # str | Sequence[str]
+    param_db: ParameterDatabase | None = None,
     *,
     termini: bool = True,
-    context=None,
+    context: PoseBuildContext | None = None,
     return_context: bool = False,
     device: Optional[torch.device] = None,
-):
+) -> PoseStack | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.
 

@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 import copy
 
 import itertools
@@ -213,9 +215,9 @@ class PoseStackBuilder:
     def from_block_type_names(
         cls,
         packed_block_types: PackedBlockTypes,
-        sequences,  # List[List[str]]
-        chain_lengths,  # List[List[int]]
-    ):
+        sequences: Sequence[Sequence[str]],  # List[List[str]]
+        chain_lengths: Sequence[Sequence[int]],  # List[List[int]]
+    ) -> PoseStack:
         """Construct a zero-coordinate PoseStack from per-pose block type names.
 
         A name may carry a non-polymeric connection as "NAME--conn-label", where

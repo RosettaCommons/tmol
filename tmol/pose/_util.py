@@ -5,6 +5,9 @@ Setting torsions (which requires inverse kinematics) lives in
 kinematics dependency.
 """
 
+from collections.abc import Iterable, Sequence
+
+
 import re
 from typing import List
 
@@ -14,6 +17,8 @@ import torch
 from tmol.chemical._restypes import _three2one
 from tmol.numeric import coord_dihedrals
 from tmol.pose._pose_stack import PoseStack
+
+_IndexSelection = int | numpy.integer | Iterable[int] | None
 
 
 def get_sequence(pose_stack: PoseStack, pose: int = 0) -> str:
@@ -46,7 +51,9 @@ def get_ligand_mask(pose_stack: PoseStack) -> torch.Tensor:
     return real & ~is_polymer_by_type[safe_ind]
 
 
-def get_polymer_type_mask(pose_stack: PoseStack, polymer_type) -> torch.Tensor:
+def get_polymer_type_mask(
+    pose_stack: PoseStack, polymer_type: str | None
+) -> torch.Tensor:
     """Boolean mask shaped ``[n_poses, max_n_blocks]``, true where a block's
     ``properties.polymer.polymer_type`` equals ``polymer_type`` (one of
     ``"amino_acid"``, ``"nucleic_acid"``, or ``None`` for a non-polymer like a
@@ -198,7 +205,7 @@ def atom_for_residue_label(
 
 def constraint_atoms_for_labels(
     pose_stack: PoseStack,
-    atoms,
+    atoms: Sequence[tuple[int, str, str, str]],
 ) -> torch.Tensor:
     """The atoms of one constraint, addressed entirely in PDB space.
 
@@ -233,12 +240,12 @@ def get_torsion_names(pose_stack: PoseStack, pose: int, block: int) -> List[str]
 
 def get_named_torsions(
     pose_stack: PoseStack,
-    poses=None,
-    blocks=None,
-    names=None,
+    poses: _IndexSelection = None,
+    blocks: _IndexSelection = None,
+    names: str | Iterable[str] | None = None,
     *,
     degrees: bool = True,
-):
+) -> float | dict[str, float] | list[list[dict[str, float]]]:
     """Measure named torsions.
 
     Returns a single float when ``poses``, ``blocks`` and ``names`` are all

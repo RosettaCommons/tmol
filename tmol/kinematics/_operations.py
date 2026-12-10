@@ -12,7 +12,7 @@ def inverseKin(
     kinforest: KinForest,
     coords: CoordArray,
     *,
-    requires_grad=False,
+    requires_grad: bool = False,
 ) -> KinDOF:
     """xyzs -> HTs, dofs
     - "backward" kinematics

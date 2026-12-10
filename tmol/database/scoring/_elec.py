@@ -1,3 +1,6 @@
+import os
+from collections.abc import Iterable
+
 import attr
 import cattr
 from tmol.database._yaml import _load_yaml, _existing_paths
@@ -35,7 +38,11 @@ class ElecDatabase:
     atom_charge_parameters: Tuple[PartialCharges, ...]
 
     @classmethod
-    def from_file(cls, path, generated=()):
+    def from_file(
+        cls,
+        path: str | os.PathLike[str],
+        generated: Iterable[str | os.PathLike[str]] = (),
+    ) -> "ElecDatabase":
         raw = _load_yaml(path)
         for extra in _existing_paths(generated):
             more = _load_yaml(extra)

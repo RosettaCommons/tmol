@@ -7,6 +7,10 @@ tmol.pose itself carries no kinematics dependency.
 """
 
 from __future__ import annotations
+from collections.abc import Iterable
+from numpy.typing import ArrayLike
+from tmol.pose._util import _IndexSelection
+
 
 import attr
 import numpy as np
@@ -39,7 +43,9 @@ def _controlling_kfo_node(pose_stack, kmd, kfo_for_atom, pose, block, tor_ind):
     return int(kfo_for_atom[flat_atom])
 
 
-def torsion_labels(pose_stack, kin_module, pose):
+def torsion_labels(
+    pose_stack: PoseStack, kin_module: PoseStackKinematicsModule, pose: int
+) -> tuple[list[str], torch.Tensor]:
     """Labels and kinforest nodes for the named torsions of one pose driven by a bond phi_c."""
     kmd = kin_module.kmd
     ids = kmd.forest.id[1:].to(torch.int64)
@@ -110,13 +116,13 @@ def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
 
 def set_named_torsions(
     pose_stack: PoseStack,
-    poses,
-    blocks,
-    names,
-    values,
+    poses: _IndexSelection,
+    blocks: _IndexSelection,
+    names: str | Iterable[str] | None,
+    values: ArrayLike,
     *,
     degrees: bool = True,
-    fold_forest=None,
+    fold_forest: FoldForest | None = None,
 ) -> PoseStack:
     """Set named torsions, returning a new PoseStack.
 

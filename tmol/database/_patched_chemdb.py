@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from typing import Tuple
 from collections import defaultdict
 
@@ -915,7 +917,7 @@ class PatchedChemicalDatabase:
     name3_aliases: Tuple[Name3Alias, ...] = ()
 
     @classmethod
-    def from_chem_db(cls, chemdb: ChemicalDatabase):
+    def from_chem_db(cls, chemdb: ChemicalDatabase) -> "PatchedChemicalDatabase":
         G = RestypeGraphBuilder({x.name: x.element for x in chemdb.atom_types})
 
         for variant in chemdb.variants:
@@ -939,7 +941,9 @@ class PatchedChemicalDatabase:
             name3_aliases=chemdb.name3_aliases,
         )
 
-    def with_variants_applied(self, variants):
+    def with_variants_applied(
+        self, variants: Iterable[VariantType]
+    ) -> "PatchedChemicalDatabase":
         """Return a copy with new patches applied to the residues already held.
 
         ``with_added_residues`` patches only what it adds, which is right for a
@@ -968,7 +972,12 @@ class PatchedChemicalDatabase:
             self, residues=(*self.residues, *added), variants=all_variants
         )
 
-    def with_added_residues(self, residues, atom_types=None, variants=None):
+    def with_added_residues(
+        self,
+        residues: Iterable[RawResidueType],
+        atom_types: Iterable[AtomType] | None = None,
+        variants: Iterable[VariantType] | None = None,
+    ) -> "PatchedChemicalDatabase":
         """Return a copy with residues patched and appended.
 
         ``variants`` are extra patches the residues bring with them, scoped to

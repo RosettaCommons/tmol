@@ -6,6 +6,11 @@ the functions in this module only partition that prepared chemistry.
 """
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pose._pose_stack import PoseStack
+
 
 from collections import deque
 from dataclasses import dataclass, replace
@@ -94,7 +99,7 @@ class FragmentedLigandPoseMapping:
 
 def recombine_fragmented_ligands(
     structure: struc.AtomArray | struc.AtomArrayStack,
-    pose_stack,
+    pose_stack: PoseStack,
 ) -> struc.AtomArray | struc.AtomArrayStack:
     """Restore original residue identities on exported ligand fragments.
 

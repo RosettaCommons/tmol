@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence, Iterator
+from tmol.score._score_types import ScoreType
+
 import numpy
 import torch
 
@@ -103,21 +106,23 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "BackboneTorsion"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._backbone_torsion_creator
 
         return (
             tmol.score.terms._backbone_torsion_creator.BackboneTorsionTermCreator.score_types()
         )
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> BackboneTorsionBlockTypeParams:
         def uaids_to_np(tor_uaids):
             uaids = numpy.full((4,), -1, dtype=uaid_t)
             for i in range(4):
@@ -204,7 +209,9 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             fields=("backbone_torsion_params",),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> BackboneTorsionPackedBlockTypesParams:
         super(BackboneTorsionEnergyTerm, self).setup_packed_block_types(
             packed_block_types
         )
@@ -261,31 +268,37 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         super(BackboneTorsionEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.backbone_torsion.potentials._compiled import (
             _backbone_torsion_pose_score,
         )
 
         return _backbone_torsion_pose_score
 
-    def get_packing_rotamer_score_term_function(self):
+    def get_packing_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]:
         from tmol.score.backbone_torsion.potentials._compiled import (
             _iter_packing_rotamer_scores,
         )
 
         return _iter_packing_rotamer_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.backbone_torsion.potentials._compiled import (
             _backbone_torsion_rotamer_score,
         )
 
         return _backbone_torsion_rotamer_score
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
         return [
             pose_stack.block_type_ind,

@@ -125,16 +125,18 @@ class DunbrackChiSampler(ChiSampler):
         return self._sampler_key
 
     @property
-    def device(self):
+    def device(self) -> torch.device:
         return self.dun_param_resolver.device
 
     @classmethod
     @_validate_args
-    def from_database(cls, param_resolver: DunbrackParamResolver):
+    def from_database(
+        cls, param_resolver: DunbrackParamResolver
+    ) -> "DunbrackChiSampler":
         return cls(dun_param_resolver=param_resolver)
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "DunbrackChiSampler"
 
     def _library_index(self, lib_name: str):
@@ -142,7 +144,9 @@ class DunbrackChiSampler(ChiSampler):
         self._annotation_key()
         return int(self._library_indices.get(lib_name, -1))
 
-    def annotate_residue_type(self, restype: RefinedResidueType):  # noqa: C901
+    def annotate_residue_type(  # noqa: C901
+        self, restype: RefinedResidueType
+    ) -> DunSamplerRTCache:
         """TEMP TEMP TEMP: assume the dihedrals we care about are phi and psi"""
         key = self._annotation_key()
         cached = _cached_annotation(restype, "_dun_sampler_annotation", key)
@@ -328,7 +332,9 @@ class DunbrackChiSampler(ChiSampler):
             fields=("dun_sampler_cache",),
         )
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> DunSamplerPBTCache:
         key = self._annotation_key()
         cached = _cached_annotation(packed_block_types, "_dun_sampler_annotation", key)
         if cached is not None:
@@ -440,7 +446,9 @@ class DunbrackChiSampler(ChiSampler):
             index = self._library_index(rt.dunbrack_reference)
         return int(index)
 
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         """Whether a rotamer library reaches this residue type.
 
         A library resolving answers it for most residues: glycine and alanine
@@ -739,7 +747,7 @@ class DunbrackChiSampler(ChiSampler):
 
     def atom_indices_for_backbone_dihedral(
         self, pose_stack: PoseStack, bb_dihedral_ind: int
-    ):
+    ) -> torch.Tensor:
         self.annotate_packed_block_types(pose_stack.packed_block_types)
         # coords: (n_poses, max_n_atoms_per_pose, 3)
         # flat atom index = pose * max_n_atoms_per_pose + block_coord_offset[pose,block] + local
@@ -813,18 +821,18 @@ class DunbrackChiSampler(ChiSampler):
 
     def launch_rotamer_building(
         self,
-        coords,
-        ndihe_for_res,
-        dihedral_offset_for_res,
-        dihedral_atom_inds,
-        bubl_and_rottable_set_for_buildable_restype,
-        chi_expansion_for_buildable_restype,
-        non_dunbrack_expansion_for_buildable_restype,
-        non_dunbrack_expansion_counts_for_buildable_restype,
-        prob_cumsum_limit_for_buildable_restype,
-        nchi_for_buildable_restype,
-        max_samples_per_restype=0,
-    ):
+        coords: torch.Tensor,
+        ndihe_for_res: torch.Tensor,
+        dihedral_offset_for_res: torch.Tensor,
+        dihedral_atom_inds: torch.Tensor,
+        bubl_and_rottable_set_for_buildable_restype: torch.Tensor,
+        chi_expansion_for_buildable_restype: torch.Tensor,
+        non_dunbrack_expansion_for_buildable_restype: torch.Tensor,
+        non_dunbrack_expansion_counts_for_buildable_restype: torch.Tensor,
+        prob_cumsum_limit_for_buildable_restype: torch.Tensor,
+        nchi_for_buildable_restype: torch.Tensor,
+        max_samples_per_restype: int = 0,
+    ) -> list[torch.Tensor]:
         from ._compiled import _dun_sample_chi
 
         return _dun_sample_chi(
@@ -877,8 +885,8 @@ class DunbrackChiSampler(ChiSampler):
         bbt_to_gbt: Tensor[torch.int64][:],
         block_type_ind_for_brt: Tensor[torch.int64][:],
         max_n_chi: int,
-        sampled_chi,
-    ):
+        sampled_chi: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         n_bbt = bbt_to_gbt.shape[0]
         assert sampled_chi[0].shape[0] == n_bbt
         assert sampled_chi[1].shape[0] == n_bbt

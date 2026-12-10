@@ -1,4 +1,9 @@
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pack._packer_task import SetPackerTask
+
 
 import numpy
 import torch
@@ -30,10 +35,12 @@ class FixedAAChiSampler(ChiSampler):
     """Generate one ideal side-chain conformer for fixed amino acids."""
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "FixedAAChiSampler"
 
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         return _is_fixed_aa(residue_type)
 
     def defines_rotamers_for_block_types(
@@ -66,12 +73,12 @@ class FixedAAChiSampler(ChiSampler):
         branches = [j for j in substituents if n_bonds[j] > 1]
         return tuple(residue_type.atoms[j].name for j in (branches or substituents))
 
-    def annotate_residue_type(self, block_type):
+    def annotate_residue_type(self, block_type: RefinedResidueType) -> None:
         if hasattr(block_type, "fixed_aa_chi_sampler_builds_bt"):
             return
         setattr(block_type, "fixed_aa_chi_sampler_builds_bt", _is_fixed_aa(block_type))
 
-    def annotate_packed_block_types(self, packed_block_types):
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         if hasattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt"):
             return
         builds_bt = torch.tensor(
@@ -85,7 +92,7 @@ class FixedAAChiSampler(ChiSampler):
         setattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt", builds_bt)
 
     def sample_chi_for_poses(
-        self, pose_stack: PoseStack, task
+        self, pose_stack: PoseStack, task: SetPackerTask
     ) -> Tuple[
         Tensor[torch.int32][:],  # n_rots_for_rt
         Tensor[torch.int32][:],  # rt_for_rotamer

@@ -4,6 +4,9 @@ Every file path goes through an AtomArray: a file is read into one and a pose
 is built from it, and a pose is written by way of one.
 """
 
+from tmol.io._build_context import PoseBuildContext
+
+
 import io
 import tempfile
 from pathlib import Path
@@ -368,7 +371,7 @@ def pose_stack_from_file(
     residue_end: Optional[int] = None,
     device: torch.device | None = None,
     **kwargs,
-):
+) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
 
     Reads with atom_array_from_file and builds with pose_stack_from_atom_array,

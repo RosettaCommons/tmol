@@ -1,3 +1,5 @@
+import os
+
 import attr
 import cattr
 from tmol.database._yaml import _load_yaml
@@ -104,7 +106,7 @@ class HBondDatabase:
     polynomial_parameters: Tuple[PolynomialParameters, ...]
 
     @classmethod
-    def from_raw_hbond_db(cls, hbr):
+    def from_raw_hbond_db(cls, hbr: HBondDatabaseRaw) -> "HBondDatabase":
         acc_ind = pandas.Index([x.a for x in hbr.acceptor_atom_types])
         don_ind = pandas.Index([x.d for x in hbr.donor_atom_types])
 
@@ -128,6 +130,6 @@ class HBondDatabase:
         )
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | os.PathLike[str]) -> "HBondDatabase":
         hbr = HBondDatabaseRaw.from_file(path)
         return cls.from_raw_hbond_db(hbr)

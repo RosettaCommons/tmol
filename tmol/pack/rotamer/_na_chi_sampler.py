@@ -121,7 +121,7 @@ class NaChiRotamerSampler(ChiSampler):
         )
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "NaChiRotamerSampler"
 
     def _annotation_key(self):
@@ -134,7 +134,9 @@ class NaChiRotamerSampler(ChiSampler):
             tuple(sorted(self.element_for_atom_type.items())),
         )
 
-    def annotate_residue_type(self, residue_type: RefinedResidueType):
+    def annotate_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> dict[str, int | numpy.ndarray | list[tuple[int, int, tuple[float, ...]]]]:
         key = self._annotation_key()
         if getattr(residue_type, "_na_chi_sampler_key", None) == key and hasattr(
             residue_type, "na_chi_sampler_params"
@@ -178,7 +180,9 @@ class NaChiRotamerSampler(ChiSampler):
         setattr(residue_type, "_na_chi_sampler_key", key)
         return p
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> dict[str, torch.Tensor | int]:
         key = self._annotation_key()
         if getattr(packed_block_types, "_na_chi_sampler_key", None) == key:
             return packed_block_types.na_chi_sampler_cache
@@ -217,7 +221,9 @@ class NaChiRotamerSampler(ChiSampler):
         setattr(packed_block_types, "_na_chi_sampler_key", key)
         return cache
 
-    def defines_rotamers_for_residue_type(self, residue_type: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         return self.annotate_residue_type(residue_type)["base"] >= 0
 
     def defines_rotamers_for_block_types(

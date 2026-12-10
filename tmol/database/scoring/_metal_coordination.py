@@ -1,3 +1,5 @@
+import os
+
 from typing import Optional, Tuple
 
 import attr
@@ -44,7 +46,7 @@ class MetalCoordinationDatabase:
     bridge_floors: Tuple[MetalBridgeFloor, ...] = ()
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | os.PathLike[str]) -> "MetalCoordinationDatabase":
         return cattr.structure(_load_yaml(path), cls)
 
     def widths(self, atom_type: str) -> Tuple[float, float]:

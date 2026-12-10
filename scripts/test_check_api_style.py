@@ -136,35 +136,6 @@ def test_container_annotations_are_not_typed_names(repo):
     assert found == []
 
 
-def test_baseline_suppresses_known_and_fails_on_new(repo, capsys):
-    baseline = repo / "baseline.txt"
-    args = ["--root", str(repo), "--baseline", str(baseline)]
-    assert check_api_style.main(args) == 1
-    assert check_api_style.main(args + ["--update-baseline"]) == 0
-    assert check_api_style.main(args) == 0
-
-    _write(repo, "tmol/_impl.py", "def good(fn):\n    pass\n")
-    capsys.readouterr()
-    assert check_api_style.main(args) == 1
-    out = capsys.readouterr().out
-    assert (
-        "tmol/_impl.py:1: API008 good: parameter 'fn'; use 'constraint_function'" in out
-    )
-
-
-def test_fixed_baseline_entries_are_reported_but_pass(repo, capsys):
-    baseline = repo / "baseline.txt"
-    args = ["--root", str(repo), "--baseline", str(baseline)]
-    check_api_style.main(args + ["--update-baseline"])
-    _write(
-        repo,
-        "tmol/sub/_thing.py",
-        "class Thing:\n    def __init__(self, param_db, *, device=None):\n        pass\n",
-    )
-    assert check_api_style.main(args) == 0
-    assert "fixed; run with --update-baseline" in capsys.readouterr().err
-
-
 def _edit_guide(repo, old, new):
     path = repo / check_api_style.STYLE_GUIDE
     text = path.read_text()
@@ -257,23 +228,6 @@ def test_reports_keyword_only_flags(repo):
         ("API002", "Thing.build", "parameter 'verbose' is positional"),
         ("API002", "Thing.ramp", "parameter 'ramp' is positional"),
     ]
-
-
-def test_extended_never_fails_or_extends_baseline(repo, capsys):
-    _flag_repo(repo)
-    _write(  # API011, a provisional rule
-        repo,
-        "tmol/_impl.py",
-        "def good(param_db, *, return_context=False):\n    pass\n",
-    )
-    baseline = repo / "baseline.txt"
-    args = ["--root", str(repo), "--baseline", str(baseline)]
-    check_api_style.main(args + ["--update-baseline"])  # accept the API001 gaps
-    capsys.readouterr()
-    assert check_api_style.main(args + ["--extended"]) == 0
-    assert "Provisional rules (1; informational" in capsys.readouterr().out
-    check_api_style.main(args + ["--extended", "--update-baseline"])
-    assert "API011" not in baseline.read_text()
 
 
 NEGATIVE = """
@@ -633,22 +587,6 @@ def test_python_signature_constraints_take_precedence(repo):
     ]
 
 
-def test_baseline_update_cannot_hide_new_violations(repo, capsys):
-    baseline = repo / "baseline.txt"
-    args = ["--root", str(repo), "--baseline", str(baseline)]
-    assert check_api_style.main(args + ["--update-baseline"]) == 0
-    before = baseline.read_text()
-    _write(repo, "tmol/_impl.py", "def good(value, no_cache=False): pass")
-    assert check_api_style.main(args + ["--update-baseline"]) == 1
-    assert baseline.read_text() == before
-    assert "refusing to add new violations" in capsys.readouterr().err
-
-
-def test_repository_baseline_only_contains_legacy_annotations():
-    baseline = check_api_style.read_baseline(check_api_style.DEFAULT_BASELINE)
-    assert all(entry.startswith("API001 ") for entry in baseline)
-
-
 @pytest.mark.parametrize(
     "annotation", ["typing.Optional['bool']", "typing.Union['bool', None]"]
 )
@@ -675,35 +613,6 @@ def test_type_names_handle_forward_references_and_all_containers(repo):
     ]
     assert len(found) == 1
     assert "'other'" in found[0].detail
-
-
-def test_baseline_ref_rejects_hand_added_exceptions(repo, capsys):
-    import subprocess
-
-    def git(*args):
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
-        )
-
-    git("init", "-q")
-    baseline = repo / "scripts/api_style_baseline.txt"
-    baseline.parent.mkdir()
-    baseline.write_text("API001 old annotation\n")
-    git("add", ".")
-    git(
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "baseline",
-    )
-    baseline.write_text("API001 old annotation\nAPI001 new exception\n")
-    assert check_api_style.main(["--root", str(repo), "--baseline-ref", "HEAD"]) == 1
-    assert "new exception" in capsys.readouterr().err
-    baseline.write_text("")
-    assert check_api_style._baseline_additions(repo, baseline, "HEAD") == set()
 
 
 def test_diamond_inheritance_checks_the_method_python_selects(repo):
@@ -933,3 +842,33 @@ class Thing(Base): pass
     )
     found = check_api_style.collect_violations(repo)
     assert any(v.owner == "Thing" and v.rule == "API002" for v in found)
+
+
+def test_legacy_baseline_cannot_suppress_violations(repo, capsys):
+    found = check_api_style.collect_violations(repo)
+    _write(repo, "scripts/api_style_baseline.txt", "\n".join(v.key for v in found))
+    assert check_api_style.main(["--root", str(repo)]) == 1
+    assert "API001" in capsys.readouterr().out
+    assert check_api_style.main(["--root", str(repo), "--all"]) == 1
+
+
+def test_checked_annotations_have_no_legacy_exceptions():
+    root = check_api_style.REPO_ROOT
+    assert not (root / "scripts/api_style_baseline.txt").exists()
+    assert check_api_style.collect_violations(root) == []
+
+
+@pytest.mark.parametrize("flag", ["--baseline", "--update-baseline", "--baseline-ref"])
+def test_removed_suppression_options_are_rejected(repo, flag):
+    with pytest.raises(SystemExit) as error:
+        check_api_style.main(["--root", str(repo), flag])
+    assert error.value.code == 2
+
+
+def test_extended_rules_remain_informational(repo, capsys):
+    _write(repo, "tmol/sub/_thing.py", "class Thing: pass")
+    _write(
+        repo, "tmol/_impl.py", "def good(*, return_context: bool = False) -> None: pass"
+    )
+    assert check_api_style.main(["--root", str(repo), "--extended"]) == 0
+    assert "Provisional rules (1; informational" in capsys.readouterr().out

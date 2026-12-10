@@ -77,7 +77,9 @@ class DunbrackRotamerLibrary:
     semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...]
 
     @classmethod
-    def from_file(cls, fname: str, lookup: Optional[str] = None):
+    def from_file(
+        cls, fname: str, lookup: Optional[str] = None
+    ) -> "DunbrackRotamerLibrary":
         """Load the libraries; a lookup yaml, if given, replaces the stored lookup."""
         _OLD = "tmol.database.scoring.dunbrack_libraries"
         with torch.serialization.safe_globals(

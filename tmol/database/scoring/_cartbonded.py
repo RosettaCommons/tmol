@@ -1,3 +1,6 @@
+import os
+from collections.abc import Iterable
+
 import attr
 import cattr
 from tmol.database._yaml import _load_yaml, _existing_paths
@@ -99,7 +102,11 @@ class CartBondedDatabase:
         return self.database_hash
 
     @classmethod
-    def from_file(cls, path, generated=()):
+    def from_file(
+        cls,
+        path: str | os.PathLike[str],
+        generated: Iterable[str | os.PathLike[str]] = (),
+    ) -> "CartBondedDatabase":
         resparam_dict = _load_yaml(path)
         for extra in _existing_paths(generated):
             extension = _load_yaml(extra)
@@ -116,7 +123,11 @@ class CartBondedDatabase:
         return cattr.structure(resparam_dict, cls)
 
     @classmethod
-    def from_cartres_dict(cls, cartres_dict: dict[str, CartRes], connection_params=()):
+    def from_cartres_dict(
+        cls,
+        cartres_dict: dict[str, CartRes],
+        connection_params: Iterable[ConnectionCartRes] = (),
+    ) -> "CartBondedDatabase":
         resparam_dict = cattr.unstructure(cartres_dict)
         if connection_params:
             resparam_dict = {
