@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -455,7 +455,7 @@
 <span class="sd">    accumulate an extra current-conformation rotamer.</span>
 
 <span class="sd">    The trigger is measured rather than declared. A sampler may report through</span>
-<span class="sd">    defines_rotamers_for_bts that it handles a block type and still build no</span>
+<span class="sd">    defines_rotamers_for_block_types that it handles a block type and still build no</span>
 <span class="sd">    rotamers for a given block; trusting the declaration would leave that</span>
 <span class="sd">    position with nothing to pack. Sampling last and counting what was built</span>
 <span class="sd">    also means a new sampler needs no special registration here.</span>
@@ -476,7 +476,7 @@
 
 <div class="viewcode-block" id="FallbackSampler.annotate_residue_type">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.annotate_residue_type">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
         <span class="k">pass</span></div>
 
 
@@ -486,16 +486,18 @@
         <span class="k">pass</span></div>
 
 
-<div class="viewcode-block" id="FallbackSampler.defines_rotamers_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.defines_rotamers_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
+<div class="viewcode-block" id="FallbackSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.defines_rotamers_for_residue_type">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
         <span class="k">return</span> <span class="kc">True</span></div>
 
 
-<div class="viewcode-block" id="FallbackSampler.first_sc_atoms_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.first_sc_atoms_for_rt">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
+<div class="viewcode-block" id="FallbackSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.FallbackSampler.first_sc_atoms_for_residue_type">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
 
 
 <div class="viewcode-block" id="FallbackSampler.create_samples_for_poses">
@@ -689,8 +691,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -723,7 +725,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
