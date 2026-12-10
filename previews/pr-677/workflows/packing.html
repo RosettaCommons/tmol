@@ -497,7 +497,7 @@ Create a <code class="docutils literal notranslate"><span class="pre">PackerTask
 <span class="n">task</span> <span class="o">=</span> <span class="n">PackerTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">PackerPalette</span><span class="p">())</span>
 <span class="n">task</span><span class="o">.</span><span class="n">restrict_to_repacking</span><span class="p">()</span>
 <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span>
-    <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 <span class="p">)</span>
 <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">FixedAAChiSampler</span><span class="p">())</span>
 <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">())</span>

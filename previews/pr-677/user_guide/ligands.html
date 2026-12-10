@@ -545,7 +545,7 @@ your own mmCIF containing a nonstandard polymer:</p>
 
 <span class="n">array</span> <span class="o">=</span> <span class="n">atom_array_from_file</span><span class="p">(</span><span class="s2">"modified_polymer.cif"</span><span class="p">)</span>
 <span class="n">pose</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
-    <span class="n">array</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span>
+    <span class="n">array</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">),</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span>
 <span class="p">)</span>
 </pre></div>
 </div>
@@ -604,7 +604,7 @@ neutralized phosphate inputs with explicit hydrogens and valid partial charges.<
 
 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">param_db</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -620,7 +620,7 @@ prepare a ligand from MOL2 once, then load coordinate-only PDB or CIF complexes:
     <span class="s2">"ligand.mol2"</span><span class="p">,</span> <span class="s2">"ligand.tmol"</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="s2">"L_1"</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"auto"</span>
 <span class="p">)</span>
 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span>
-    <span class="s2">"complex.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span>
+    <span class="s2">"complex.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">ligand_params_files</span><span class="o">=</span><span class="p">[</span><span class="s2">"ligand.tmol"</span><span class="p">],</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>
@@ -646,9 +646,9 @@ the structure-independent context once:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_context_from_atom_array</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_atom_array</span>
 
-<span class="n">context</span> <span class="o">=</span> <span class="n">build_context_from_atom_array</span><span class="p">(</span><span class="n">struct0</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">context</span> <span class="o">=</span> <span class="n">build_context_from_atom_array</span><span class="p">(</span><span class="n">struct0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">for</span> <span class="n">structure</span> <span class="ow">in</span> <span class="n">structures</span><span class="p">:</span>
-    <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span><span class="n">structure</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">)</span>
+    <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span><span class="n">structure</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>This skips rebuilding the parameter database, canonical ordering, residue type
@@ -677,7 +677,7 @@ set, and packed block types for every structure.</p>
 <p>The same prepared files can be passed through IO:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">ligand_params_files</span><span class="o">=</span><span class="p">[</span><span class="s2">"my_ligands.tmol"</span><span class="p">],</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -728,7 +728,7 @@ the active <code class="docutils literal notranslate"><span class="pre">Canonica
 or was skipped under lenient preparation.</p>
 <p>If a ligand appears to score as zero, make sure the score function was built
 from the ligand-extended database:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="p">)</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span><span class="p">)</span>
 </pre></div>
 </div>
 </section>

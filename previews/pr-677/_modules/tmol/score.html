@@ -469,7 +469,7 @@
         <span class="s2">"score_functions"</span><span class="p">,</span>
         <span class="s2">"beta2016.sfxn"</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="k">return</span> <span class="n">ScoreFunction</span><span class="o">.</span><span class="n">from_sfxn_file</span><span class="p">(</span><span class="n">_weights_path</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">ScoreFunction</span><span class="o">.</span><span class="n">from_sfxn_file</span><span class="p">(</span><span class="n">_weights_path</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 
 <span class="nd">@toolz</span><span class="o">.</span><span class="n">functoolz</span><span class="o">.</span><span class="n">memoize</span>
@@ -481,7 +481,9 @@
 <div class="viewcode-block" id="beta2016_score_function">
 <a class="viewcode-back" href="../../api/top_level.html#tmol.beta2016_score_function">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">beta2016_score_function</span><span class="p">(</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ParameterDatabase</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ParameterDatabase</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ScoreFunction"</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return a ScoreFunction implementing the beta_nov2016_cart score function</span>
 <span class="sd">    of Rosetta3.</span>
@@ -492,7 +494,7 @@
 <span class="sd">    of the ProClose energy term (which is not implemented in tmol).</span>
 
 <span class="sd">    Args:</span>
-<span class="sd">        device: Target torch device.</span>
+<span class="sd">        device: Target torch device. ``None`` uses PyTorch's default device.</span>
 <span class="sd">        param_db: Optional parameter database. If omitted, uses the process</span>
 <span class="sd">            default parameter database and a memoized score function.</span>
 

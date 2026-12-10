@@ -621,7 +621,7 @@
 
     <span class="k">return</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
         <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">,</span>
         <span class="n">missing_density_distance_threshold</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
@@ -806,7 +806,7 @@
 <span class="sd">    by the atomworks UNIFIED_ATOM37_ENCODING."""</span>
     <span class="n">restype_set</span> <span class="o">=</span> <span class="n">_restype_set_for_atomworks</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-        <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">restype_set</span><span class="p">,</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span>
+        <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">restype_set</span><span class="p">,</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
 
 

@@ -529,7 +529,7 @@ paths described in the <a class="reference internal" href="../model_inputs.html"
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_file</span>
 
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"input.cif"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+<span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"input.cif"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_file()</span></code> reads with <code class="docutils literal notranslate"><span class="pre">atom_array_from_file()</span></code> and builds with
@@ -543,7 +543,7 @@ passes any other keyword arguments to <code class="docutils literal notranslate"
 
 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">param_db</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>

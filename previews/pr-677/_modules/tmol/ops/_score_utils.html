@@ -576,7 +576,7 @@
         <span class="n">mask</span><span class="o">.</span><span class="n">scatter_</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">single_block_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="kc">True</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">sfxn</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">torch_device</span><span class="p">)</span>
+        <span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">torch_device</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">pack</span><span class="p">:</span>
         <span class="c1"># Compute block-level centroids and furthest-atom distances.</span>
@@ -607,7 +607,7 @@
         <span class="n">task</span> <span class="o">=</span> <span class="n">PackerTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">palette</span><span class="p">)</span>
         <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span>
             <span class="n">ConjugatedSCSampler</span><span class="p">(</span>
-                <span class="n">SidechainSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+                <span class="n">SidechainSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
             <span class="p">)</span>
         <span class="p">)</span>
         <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">())</span>

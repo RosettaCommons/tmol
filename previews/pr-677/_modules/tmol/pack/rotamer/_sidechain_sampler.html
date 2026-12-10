@@ -450,7 +450,7 @@
 
 <span class="sd">    Examples:</span>
 <span class="sd">      &gt;&gt;&gt; task.add_conformer_sampler(</span>
-<span class="sd">      ...     SidechainSampler.from_database(database, pose_stack.device)</span>
+<span class="sd">      ...     SidechainSampler.from_database(database, device=pose_stack.device)</span>
 <span class="sd">      ... )</span>
 <span class="sd">    """</span>
 
@@ -459,7 +459,12 @@
 <div class="viewcode-block" id="SidechainSampler.from_database">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.SidechainSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"SidechainSampler"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">database</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"SidechainSampler"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Bundle the rotamer-library and fixed-chi samplers for ``database``."""</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
             <span class="n">create_dunbrack_sampler_from_database</span><span class="p">,</span>
@@ -467,7 +472,7 @@
 
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="p">(</span>
-                <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
+                <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
                 <span class="n">FixedAAChiSampler</span><span class="p">(),</span>
             <span class="p">)</span>
         <span class="p">)</span></div>
@@ -497,7 +502,7 @@
 <span class="sd">    Examples:</span>
 <span class="sd">      &gt;&gt;&gt; task.add_conformer_sampler(</span>
 <span class="sd">      ...     ConjugatedSCSampler(</span>
-<span class="sd">      ...         SidechainSampler.from_database(database, pose_stack.device)</span>
+<span class="sd">      ...         SidechainSampler.from_database(database, device=pose_stack.device)</span>
 <span class="sd">      ...     )</span>
 <span class="sd">      ... )</span>
 <span class="sd">    """</span>

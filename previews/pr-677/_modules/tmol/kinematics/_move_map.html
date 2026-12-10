@@ -439,6 +439,7 @@
     <span class="n">n_movable_bond_dof_types</span><span class="p">,</span>
     <span class="n">n_movable_jump_dof_types</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 
 <span class="n">TensorSelection</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="nb">int</span>
 
@@ -523,7 +524,7 @@
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">max_n_torsions</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span></div>
 
 
@@ -774,10 +775,10 @@
         <span class="n">max_n_blocks</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">max_n_named_torsions</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">max_n_atoms_per_block</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_all_root_jumps</span> <span class="o">=</span> <span class="kc">False</span>

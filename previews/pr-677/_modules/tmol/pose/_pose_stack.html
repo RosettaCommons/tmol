@@ -470,8 +470,9 @@
 <span class="sd">        chain_id64: 64-bit chain-index copy.</span>
 <span class="sd">        pdb_info: Source labels, occupancy, and B-factor metadata.</span>
 <span class="sd">        constraint_set: Optional geometric constraints.</span>
-<span class="sd">        device: Device holding all pose tensors.</span>
 <span class="sd">        split_block_mapping: Optional mapping back to pre-split residue blocks.</span>
+<span class="sd">        device: Device holding all pose tensors; ``None`` uses the device of</span>
+<span class="sd">            ``coords``.</span>
 <span class="sd">    """</span>
 
     <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
@@ -498,12 +499,14 @@
     <span class="n">pdb_info</span><span class="p">:</span> <span class="n">PDBInfo</span>
     <span class="n">constraint_set</span><span class="p">:</span> <span class="n">ConstraintSet</span> <span class="o">|</span> <span class="kc">None</span>
 
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
     <span class="n">split_block_mapping</span><span class="p">:</span> <span class="s2">"SplitBlockMapping | None"</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="c1">#################### INIT #####################</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__attrs_post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span>
         <span class="n">n_poses</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
         <span class="n">n_blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 

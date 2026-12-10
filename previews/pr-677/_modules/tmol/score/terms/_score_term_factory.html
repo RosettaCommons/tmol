@@ -460,7 +460,11 @@
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_term_for_score_type</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">,</span>
+        <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">creator</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">creator_map</span><span class="p">[</span><span class="n">score_type</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">creator</span><span class="o">.</span><span class="n">create_term</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span></div>

@@ -437,6 +437,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.dunbrack._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DunbrackParamResolver</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">AnnotationKey</span><span class="p">,</span>
@@ -1380,19 +1381,24 @@
 <div class="viewcode-block" id="create_dunbrack_sampler_from_database">
 <a class="viewcode-back" href="../../../../../api/pack.html#tmol.pack.create_dunbrack_sampler_from_database">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">create_dunbrack_sampler_from_database</span><span class="p">(</span>
-    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DunbrackChiSampler</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Create a DunbrackChiSampler from the default database.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        param_db: The parameter database containing Dunbrack parameters</span>
-<span class="sd">        device: The device to use for the sampler. An unindexed CUDA device</span>
-<span class="sd">            resolves to the current CUDA device.</span>
+<span class="sd">        device: The device to use for the sampler. Defaults to PyTorch's</span>
+<span class="sd">            default device. An unindexed CUDA device resolves to the current</span>
+<span class="sd">            CUDA device.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">        DunbrackChiSampler: Configured sampler for rotamer building</span>
 <span class="sd">    """</span>
-    <span class="n">param_resolver</span> <span class="o">=</span> <span class="n">DunbrackParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">dun</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">param_resolver</span> <span class="o">=</span> <span class="n">DunbrackParamResolver</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
+        <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">dun</span><span class="p">,</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">DunbrackChiSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_resolver</span><span class="p">)</span></div>
 
 </pre></div>
