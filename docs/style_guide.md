@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 18
+Version: 19
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -478,13 +478,12 @@ annotated `bool`. Words that merely begin with "non", such as `non_ideal` or
 `noncanonical_design`, are not flagged: they name a property, not the absence
 of a behaviour.
 
+The option that optimizes hydrogens is `optimize_hydrogens`, in place of
+`no_optH` and the atom37 builder's `opt_h`, so one option has one spelling.
+
 > [!NOTE]
 > **TODO:**
 >
-> - Confirm `optimize_hydrogens` as the positive name for `no_optH`, and for
->   the atom37 builder's `opt_h`, so one option has one spelling. It says what
->   the flag does and matches the feature's name in prose. `opt_h` is shorter
->   but abbreviated, and `optH` mixes case.
 > - Confirm `protonate` as the positive name for `skip_protonation`. It names
 >   the behaviour as a verb, as `optimize_hydrogens` does. Alternatives such
 >   as `do_protonation` or `run_protonation` add a word without adding
@@ -500,7 +499,9 @@ behaviour explicit in the signature (`optimize_hydrogens=True`) and keep the
 option's name the same as the feature's name in docs and logs. TMol already
 spells the same option both ways, `no_optH=False` in the atom37 functions and
 `opt_h=True` on the atom37 builder, which shows how easily the two drift
-apart; one rule picks a direction.
+apart; one rule picks a direction. `optimize_hydrogens` says what the flag
+does and matches the feature's name in prose; `opt_h` is abbreviated, and
+`optH` mixes case.
 
 </details>
 
