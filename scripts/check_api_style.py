@@ -13,7 +13,7 @@ Rules (IDs match docs/style_guide.md):
           ``**kwargs``, and return values, except ``__init__``'s, are
           annotated.
   API002  Boolean parameters with a default are keyword-only, except a
-          method's sole parameter and ``_``-prefixed parameters.
+          method's sole parameter, a ``value`` and ``_``-prefixed parameters.
   API003  Arguments follow the standard order: required arguments, which
           are positional, then optional ones, each in the group order of
           ORDER_GROUPS and ending with the environment (ENVIRONMENT_RANK);
@@ -78,9 +78,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 13
+STYLE_GUIDE_VERSION = 14
 STYLE_GUIDE_FINGERPRINT = (
-    "ca37e16f007da371e8f8fdfe162f59b851c77ed49cb0f1d1c2fd95ccbc0de172"
+    "2f819218927fee3bb6622f30189fc876ade1f542406828a0aeb1fe645540df0d"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -517,8 +517,15 @@ def _is_configuration(p) -> bool:
     return p.arg not in TENSOR_OPTION_RANK and not p.arg.startswith("_")
 
 
+VALUE_NAMES = {"value"}  # boolean values (groups 2b and 3b), not options
+
+
 def _is_boolean_option(p, default) -> bool:
-    return default is not None and _is_bool_parameter(p, default)
+    return (
+        default is not None
+        and p.arg not in VALUE_NAMES
+        and _is_bool_parameter(p, default)
+    )
 
 
 def _check_boolean_options_late(pairs, owner: str):
@@ -748,7 +755,7 @@ def _check_keyword_only_flags(func, owner: str):
     if is_method and func.name != "__init__" and len(pairs) == 1 and not a.kwonlyargs:
         return  # the boolean is the method's only parameter, e.g. or_bump_check(setting)
     for p, default in pairs:
-        if default is None or p.arg.startswith("_"):
+        if default is None or p.arg.startswith("_") or p.arg in VALUE_NAMES:
             continue
         if _is_bool_parameter(p, default):
             yield p.lineno, owner, "API002", f"parameter {p.arg!r} is positional", (
