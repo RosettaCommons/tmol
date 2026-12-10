@@ -83,7 +83,7 @@ def test_shared_types_preserve_each_rendered_scorer(
                     ubq_pdb,
                     device=torch_device,
                     residue_end=end,
-                    no_optH=True,
+                    optimize_hydrogens=False,
                     missing_density_distance_threshold=0.0,
                 )
                 for end in (8, 5)
@@ -128,7 +128,7 @@ def test_packed_setup_refreshes_shared_block_annotations(
             ubq_pdb,
             device=torch_device,
             residue_end=8,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
@@ -151,7 +151,7 @@ def test_scoring_setup_does_not_read_per_residue_device_scalars(
             ubq_pdb,
             device=torch_device,
             residue_end=8,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
@@ -176,7 +176,7 @@ def test_rendered_scorer_survives_parameter_owner_expiry(
             ubq_pdb,
             device=torch_device,
             residue_end=8,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )

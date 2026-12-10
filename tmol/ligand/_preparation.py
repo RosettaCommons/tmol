@@ -433,7 +433,7 @@ def prepare_single_ligand(
     :func:`_inject_ligand_preparations` consumes.
 
     Args:
-        ligand_info: A SMILES-derived ligand (``skip_protonation=True`` with
+        ligand_info: A SMILES-derived ligand (``protonate=False`` with
             authoritative ``partial_charges``). Raw CIF/atom-array ligands must
             be routed through :func:`prepare_ligands` / :func:`prepare_ligand_from_cif`.
         name_source: Optional ligand whose atom names the prepared residue should
@@ -447,11 +447,11 @@ def prepare_single_ligand(
         ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
             charges (there is no charge-generation fallback).
     """
-    if not ligand_info.skip_protonation or not ligand_info.partial_charges:
+    if ligand_info.protonate or not ligand_info.partial_charges:
         raise ValueError(
             f"{ligand_info.res_name}: prepare_single_ligand requires a ligand that "
             "already carries explicit hydrogens and authoritative partial charges "
-            "(skip_protonation=True). Route raw CIF/atom-array ligands through the "
+            "(protonate=False). Route raw CIF/atom-array ligands through the "
             "unified SMILES path (prepare_ligands / prepare_ligand_from_cif), which "
             "derives a SMILES and generates OpenBabel MMFF94 charges. No RDKit/"
             "Gasteiger charge fallback is used."
@@ -2565,7 +2565,7 @@ def _prepare_mol2(mol2_path, res_name=None, *, ph=7.4, mode="auto", seed=None):
     try:
         return (
             prepare_single_ligand(lig, name_source=lig)
-            if mode == "keep" or (mode == "auto" and lig.skip_protonation)
+            if mode == "keep" or (mode == "auto" and not lig.protonate)
             else _prepare_ligand_via_smiles(lig, ph=ph, seed=seed)
         )
     except ValueError as error:

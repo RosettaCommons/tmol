@@ -32,7 +32,7 @@ def main():
     pose_stack = tmol.pose_stack_from_file(
         pdb_string,
         device=torch.device("cpu"),
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     print(f"  PoseStack: {pose_stack.n_poses} poses, {pose_stack.max_n_blocks} blocks")

@@ -109,7 +109,7 @@ def test_build_rotamers_smoke(default_database, ubq_pdb, torch_device, dun_sampl
         device=torch_device,
         residue_start=0,
         residue_end=11,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
@@ -117,7 +117,7 @@ def test_build_rotamers_smoke(default_database, ubq_pdb, torch_device, dun_sampl
         device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -328,7 +328,7 @@ def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler)
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -390,7 +390,7 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
         device=torch_device,
         residue_start=0,
         residue_end=4,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     restype_set = p.packed_block_types.restype_set
@@ -778,7 +778,7 @@ def test_measure_original_dofs(default_database, ubq_pdb, torch_device, dun_samp
         device=torch_device,
         residue_start=0,
         residue_end=25,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -861,7 +861,7 @@ def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sam
         device=torch_device,
         residue_start=0,
         residue_end=11,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
@@ -869,7 +869,7 @@ def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sam
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -1103,7 +1103,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
         device=torch_device,
         residue_start=0,
         residue_end=6,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * 3, device=torch_device)
@@ -1183,7 +1183,7 @@ def test_write_rotamers_pdb(default_database, ubq_pdb, torch_device, dun_sampler
         device=torch_device,
         residue_start=0,
         residue_end=75,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -1218,7 +1218,7 @@ def test_build_some_rotamers(default_database, ubq_pdb, torch_device, dun_sample
         device=torch_device,
         residue_start=0,
         residue_end=75,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     # restype_set = poses.packed_block_types.restype_set
@@ -1269,7 +1269,7 @@ def test_build_lots_of_rotamers(default_database, ubq_pdb, torch_device, dun_sam
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -1418,7 +1418,7 @@ def test_create_dofs_for_many_rotamers(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
@@ -1569,7 +1569,7 @@ def test_new_rotamer_building_logic1(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
@@ -1710,7 +1710,7 @@ def test_new_rotamer_building_logic2(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
@@ -1738,7 +1738,7 @@ def test_new_rotamer_building_logic3(
         device=torch_device,
         residue_start=0,
         residue_end=76,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)

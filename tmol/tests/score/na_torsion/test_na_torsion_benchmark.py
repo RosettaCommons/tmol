@@ -51,7 +51,7 @@ def test_na_torsion_benchmark(
     pose_stack1 = pose_stack_from_file(
         dna_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose_stack_n = PoseStackBuilder.from_poses(

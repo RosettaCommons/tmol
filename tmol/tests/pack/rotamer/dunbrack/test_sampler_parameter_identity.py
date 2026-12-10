@@ -58,7 +58,7 @@ def test_shared_annotations_follow_resolver_identity(
             device=torch_device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )

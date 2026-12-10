@@ -218,7 +218,7 @@ def test_biotin_variant_params_survive_bundle_reload(tmp_path, torch_device):
     path = tmp_path / "biotin.tmol"
     prepared, _ = prepare_ligands(aa, seed=20250828, params_output=str(path))
     pose = pose_stack_from_atom_array(
-        aa, device=torch_device, param_db=prepared, no_optH=True
+        aa, device=torch_device, param_db=prepared, optimize_hydrogens=False
     )
     pbt = pose.packed_block_types
     bi, bt = next(

@@ -449,11 +449,6 @@ API005 tmol/score/hbond/_hbond_energy_term.py::HBondEnergyTerm.setup_poses param
 API005 tmol/score/ljlk/_ljlk_energy_term.py::LJLKEnergyTerm.setup_poses parameter 'poses' (PoseStack)
 API005 tmol/score/na_torsion/_na_torsion_energy_term.py::NaTorsionEnergyTerm.setup_poses parameter 'poses' (PoseStack)
 API005 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses parameter 'poses' (PoseStack)
-API006 tmol/io/_pose_stack_from_atom37.py::pose_stack_from_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_atom37_and_topology parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_atomworks.py::pose_stack_from_canonical_aa_atom37 parameter 'no_optH'
-API006 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'no_optH'
-API006 tmol/ligand/_detect.py::NonStandardResidueInfo field 'skip_protonation'
 API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'aliases_map' is positional
 API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'all_bonds' is positional
 API009 tmol/chemical/_restypes.py::RefinedResidueType optional field 'at_to_icoor_ind' is positional

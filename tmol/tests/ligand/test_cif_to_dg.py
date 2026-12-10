@@ -212,7 +212,7 @@ def test_cif_ligand_pose_scores_finite(variant: str, torch_device) -> None:
         arr,
         device=torch_device,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
         param_db=ParameterDatabase.get_default(),
     )

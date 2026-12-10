@@ -42,7 +42,7 @@ def test_reasonable_fold_forest_smoke(default_database, erbb2_and_pertuzumab_pdb
     p = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -60,13 +60,13 @@ def test_jagged_reasonable_fold_forest(
     p1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         erbb2_and_pertuzumab_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 

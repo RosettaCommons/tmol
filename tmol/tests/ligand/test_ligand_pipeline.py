@@ -44,7 +44,7 @@ def test_nitric_oxide_is_not_converted_to_nitroxyl(torch_device):
             device=torch_device,
             prepare_ligands=True,
             strict_ligands=True,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
 
 
@@ -190,7 +190,7 @@ def test_prepare_ligands_missing_ligand_atom_fails(
             device=torch_device,
             prepare_ligands=True,
             param_db=ParameterDatabase.get_default(),
-            no_optH=True,
+            optimize_hydrogens=False,
         )
 
 
@@ -216,7 +216,7 @@ def test_ddg_from_cif_complex_with_onthefly_ligand_prep(
         cif_1a25_with_pse,
         device=torch_device,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
 

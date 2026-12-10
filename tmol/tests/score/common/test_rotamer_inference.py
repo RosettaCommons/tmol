@@ -46,7 +46,7 @@ def test_rotamer_forward_avoids_unused_gradient_storage(
         ubq_pdb,
         device=torch_device,
         residue_end=15,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(pose, PackerPalette())

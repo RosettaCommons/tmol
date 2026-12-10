@@ -371,7 +371,7 @@ def test_a_polymer_port_links_only_to_the_complementary_port(
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     blocks = pose.block_type_ind64[0].tolist()
@@ -405,5 +405,5 @@ def test_a_ligand_holding_mercury_is_refused_as_a_metal_ligand():
             ligand[ligand.element != "H"],
             device=torch.device("cpu"),
             prepare_ligands=True,
-            no_optH=True,
+            optimize_hydrogens=False,
         )

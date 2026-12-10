@@ -36,7 +36,7 @@ def test_custom_scorer_can_enable_grad_in_no_grad(ubq_pdb, torch_device):
         ubq_pdb,
         device=torch_device,
         residue_end=2,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 

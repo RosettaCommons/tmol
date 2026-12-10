@@ -18,7 +18,7 @@ from tmol.pack import NaChiRotamerSampler, OptHSampler
         ),
         (
             NonStandardResidueInfo,
-            ("covalently_linked", "skip_protonation", "in_polymer_entity"),
+            ("covalently_linked", "protonate", "in_polymer_entity"),
         ),
         (NaChiRotamerSampler, ("sample_syn",)),
         (OptHSampler, ("flip_NHQ",)),

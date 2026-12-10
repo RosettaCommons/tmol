@@ -29,7 +29,7 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
         array, device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     types = pose.packed_block_types.active_block_types
     charges = ElecParamResolver.from_database(
@@ -83,14 +83,14 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
     free = solutes[~np.isin(residues, linked)]
     assert len(free) > 0
     reused = pose_stack_from_atom_array(
-        free, device=torch_device, context=context, no_optH=True
+        free, device=torch_device, context=context, optimize_hydrogens=False
     )
     fresh, fresh_context = pose_stack_from_atom_array(
         free,
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=20260909,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     torch.testing.assert_close(reused.coords, fresh.coords)
@@ -112,7 +112,7 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
         array, device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     types = pose.packed_block_types.active_block_types
     block = next(
@@ -167,7 +167,7 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
                 device=torch_device,
                 prepare_ligands=True,
                 ligand_seed=20260909,
-                no_optH=True,
+                optimize_hydrogens=False,
             )
         )
     torch.testing.assert_close(fresh[1].coords, fresh[0].coords, rtol=0, atol=0)
@@ -258,7 +258,7 @@ def test_plp_aldimine_keeps_its_double_bond_through_packing(torch_device):
     # Missing sidechain atoms trigger packing.
     assert np.isnan(array.coord).any()
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     # The author chain A also names the separate ligand entities. The protein
     # still ends at histidine and needs its terminal oxygen through both readers.
@@ -370,7 +370,7 @@ def test_chromophore_with_one_terminal_patch_constructs_and_minimizes(torch_devi
         "cterm",
     )
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     types = pose.packed_block_types.active_block_types
     chromophores = [
@@ -421,7 +421,7 @@ def test_internal_representative_keeps_terminal_oxygen_names(torch_device):
             ligand_seed=20260909,
         )
         pose = pose_stack_from_atom_array(
-            source, device=torch_device, context=context, no_optH=True
+            source, device=torch_device, context=context, optimize_hydrogens=False
         )
         terminal = next(
             r for r in context.restype_set.residue_types if r.name == "QUK:cterm"
@@ -487,7 +487,7 @@ def test_modified_nucleotide_aliases_construct_score_and_minimize(torch_device):
         array, device=torch_device, prepare_ligands=True, ligand_seed=20260909
     )
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     copies = []
     for bi, ti in enumerate(pose.block_type_ind[0].tolist()):
@@ -586,7 +586,7 @@ def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
         if residue.name.split(":")[0] == "LLP":
             assert np.isfinite(resolver.get_partial_charges_for_block(residue)).all()
     pose = pose_stack_from_atom_array(
-        array, device=torch_device, context=context, no_optH=True
+        array, device=torch_device, context=context, optimize_hydrogens=False
     )
     _score_and_minimize(pose, context)
 

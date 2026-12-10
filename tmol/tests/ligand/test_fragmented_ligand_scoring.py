@@ -133,7 +133,7 @@ def _build(structure, params_path, torch_device, *, fragmented):
         device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(params_path)],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
     )
@@ -275,7 +275,7 @@ def test_fragmentation_uses_ligand_already_in_parameter_database(torch_device):
         device=torch_device,
         param_db=whole_context.parameter_database,
         prepare_ligands=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
 
     pbt = pose.packed_block_types
@@ -316,7 +316,7 @@ def test_fragmented_ligand_preserves_atom37_routing(torch_device):
 
     prepared_coords = atom37.detach().clone().requires_grad_(True)
     builder = prepare_atom37_pose_builder(annotated, context)
-    prepared_pose = builder(prepared_coords, opt_h=False)
+    prepared_pose = builder(prepared_coords, optimize_hydrogens=False)
     assert len(prepared_pose.split_block_mapping.entries) == 2
     prepared_pose.coords[prepared_pose.real_atoms].sum().backward()
     assert torch.count_nonzero(prepared_coords.grad) > 0
@@ -324,9 +324,9 @@ def test_fragmented_ligand_preserves_atom37_routing(torch_device):
     shifted_coords = atom37.detach().clone()
     shifted_coords[:, :, 1, 0] += 0.25
     expected_shifted = pose_stack_from_atom37_and_topology(
-        shifted_coords, annotated, context, no_optH=True
+        shifted_coords, annotated, context, optimize_hydrogens=False
     )
-    actual_shifted = builder(shifted_coords, opt_h=False)
+    actual_shifted = builder(shifted_coords, optimize_hydrogens=False)
     torch.testing.assert_close(actual_shifted.coords, expected_shifted.coords)
 
 
@@ -458,7 +458,7 @@ def test_fragment_mapping_is_stable_for_atom_array_stack(torch_device):
         stack,
         device=torch_device,
         context=context,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     mapping = pose.split_block_mapping
     assert pose.n_poses == 2
@@ -1239,7 +1239,7 @@ def test_unsplit_pose_stack_two_pose_stack(torch_device):
     _, context, _ = _build(annotated, params_path, torch_device, fragmented=True)
     stack = struc.stack([annotated, annotated])
     fragmented = pose_stack_from_atom_array(
-        stack, device=torch_device, context=context, no_optH=True
+        stack, device=torch_device, context=context, optimize_hydrogens=False
     )
     assert len(fragmented) == 2
     result = _unsplit_pose_stack(fragmented)

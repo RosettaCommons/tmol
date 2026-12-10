@@ -65,7 +65,7 @@ def test_dunbrack_block_type_data_without_device_follows_term(
 
 
 def test_pose_stack_from_file_without_device_uses_default_device(ubq_pdb):
-    pose_stack = pose_stack_from_file(ubq_pdb, residue_end=4, no_optH=True)
+    pose_stack = pose_stack_from_file(ubq_pdb, residue_end=4, optimize_hydrogens=False)
     assert pose_stack.device == resolve_device(None)
     assert pose_stack.coords.device == resolve_device(None)
 
@@ -77,7 +77,7 @@ def test_move_map_without_device_uses_default_device():
 
 def test_from_poses_without_device_follows_input(ubq_pdb, torch_device):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, no_optH=True, device=torch_device
+        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
     )
     combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
     assert combined.device == pose_stack.device
@@ -101,7 +101,7 @@ def test_generated_constructors_take_device_by_keyword_and_infer_it(
     ubq_pdb, default_database, torch_device
 ):
     pose_stack = pose_stack_from_file(
-        ubq_pdb, residue_end=4, no_optH=True, device=torch_device
+        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
     )
     objects = (
         pose_stack,
@@ -158,7 +158,9 @@ def test_packing_a_cpu_pose_under_other_default_device(ubq_pdb):
     from tmol import PackerPalette, PackerTask, pack_rotamers
 
     cpu = torch.device("cpu")
-    pose = pose_stack_from_file(ubq_pdb, residue_end=6, no_optH=True, device=cpu)
+    pose = pose_stack_from_file(
+        ubq_pdb, residue_end=6, optimize_hydrogens=False, device=cpu
+    )
     sfxn = beta2016_score_function(device=cpu)
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()

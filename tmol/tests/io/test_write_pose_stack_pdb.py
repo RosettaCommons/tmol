@@ -16,7 +16,7 @@ def test_atom_records_from_pose_stack_1(ubq_pdb, torch_device):
     p = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 
@@ -34,14 +34,14 @@ def test_atom_records_from_pose_stack_2(ubq_pdb, torch_device):
         ubq_pdb,
         device=torch_device,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)

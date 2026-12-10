@@ -228,7 +228,7 @@ for struct in structures:
 ```
 
 Coordinate ingestion optimizes hydrogens with OptH by default; pass
-`no_optH=True` to preserve finite input hydrogens. Hydrogens of generated
+`optimize_hydrogens=False` to preserve finite input hydrogens. Hydrogens of generated
 residue types follow `ligand_hydrogens` instead. The default, `"names"`, keeps
 their input names but rebuilds their coordinates. Pass `ligand_hydrogens="input"` to also
 keep the coordinates of hydrogens that sit at bond length from the parent their

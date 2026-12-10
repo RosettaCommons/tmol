@@ -467,7 +467,7 @@ def test_a_ring_atom_named_otherwise_scores_the_same(torch_device) -> None:
             _hyp_structure(renames),
             device=torch_device,
             param_db=injected,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
         sfxn = beta2016_score_function(device=torch_device, param_db=injected)
         module = sfxn.render_whole_pose_scoring_module(pose_stack)
@@ -995,7 +995,7 @@ def test_a_nonstandard_backbone_scores(stem: str, torch_device) -> None:
         structure, param_db=ParameterDatabase.get_default()
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, device=torch_device, param_db=prepared, no_optH=True
+        structure, device=torch_device, param_db=prepared, optimize_hydrogens=False
     )
     sfxn = beta2016_score_function(device=torch_device, param_db=prepared)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)

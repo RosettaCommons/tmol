@@ -53,7 +53,7 @@ def _pose(stem, device):
         device=device,
         prepare_ligands=True,
         ligand_seed=17,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
 
@@ -286,7 +286,7 @@ def test_default_relax_samples_general_chemistry(
         pose = pose_stack_from_file(
             dna_pdb,
             device=torch_device,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         database = default_database

@@ -971,7 +971,7 @@ def test_kin_module_for_lone_ion_chain(torch_device):
     pose_stack = pose_stack_from_file(
         "\n".join(lines + ["END"]) + "\n",
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     kmd = PoseStackKinematicsModule(

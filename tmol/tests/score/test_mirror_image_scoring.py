@@ -36,7 +36,7 @@ def _pose(stem, param_db, torch_device, hydrogen_policy="preserve"):
         array,
         device=torch_device,
         param_db=param_db,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_hydrogens="input" if hydrogen_policy == "preserve" else "names",
     )
 

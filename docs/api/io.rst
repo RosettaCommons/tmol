@@ -46,7 +46,7 @@ and repeated construction. Direct AtomArray inputs follow the same contract.
 :func:`tmol.pose_stack_from_file` also accepts MOL2 and SDF, file text and
 streams. File and AtomArray inputs preserve matching supplied heavy-atom
 coordinates for ordinary protein residues and build missing hydrogens. By
-default, hydrogens are packed with OptH; pass ``no_optH=True`` to preserve finite
+default, hydrogens are packed with OptH; pass ``optimize_hydrogens=False`` to preserve finite
 authored protein hydrogen coordinates instead. ``ligand_hydrogens`` controls the
 hydrogens of generated ligand types: ``"input"`` keeps the input names and the
 coordinates of hydrogens that sit at bond length from the parent their name

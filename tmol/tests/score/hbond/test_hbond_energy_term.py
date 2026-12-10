@@ -44,7 +44,7 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         ubq_pdb,
         device=torch_device,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(pose, PackerPalette())
@@ -145,7 +145,7 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     p1 = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     for bt in p1.packed_block_types.active_block_types:
@@ -236,14 +236,14 @@ def test_compact_specialization_preserves_subsets(
     full = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     short = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     pose = PoseStackBuilder.from_poses([full, short] * 32, device=torch_device)
@@ -295,7 +295,7 @@ def test_an_acceptor_without_a_base_has_finite_gradients(torch_device):
         prepare_ligands=True,
         ligand_seed=0,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     assert any(
         bt.name.startswith("OXY")

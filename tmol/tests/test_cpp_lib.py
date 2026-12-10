@@ -66,7 +66,7 @@ def test_native_boundary_saved_input_version(ubq_pdb, torch_device):
         ubq_pdb,
         device=torch_device,
         residue_end=4,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     scorer = beta2016_score_function(

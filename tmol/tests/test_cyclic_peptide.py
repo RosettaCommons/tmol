@@ -47,12 +47,12 @@ def cyclic_pose_stack(reader, torch_device):
         return pose_stack_from_file(
             data_path("cif", "cyclic_peptide_1jbl.cif"),
             device=torch_device,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
     return pose_stack_from_file(
         str(data_path("pdb", "cyclic_peptide_1jbl.pdb")),
         device=torch_device,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
 

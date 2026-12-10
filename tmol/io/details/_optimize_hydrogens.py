@@ -48,7 +48,7 @@ def _optimize_hydrogens(
             sfxn,
             None,
             torch.zeros_like(pose_stack.block_type_ind64, dtype=torch.bool),
-            no_optH=False,
+            optimize_hydrogens=True,
             has_missing_atoms=False,
             seed=seed,
             flip_NHQ=flip_NHQ,

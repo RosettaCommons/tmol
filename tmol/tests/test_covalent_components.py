@@ -288,7 +288,7 @@ def test_attachment_matrix_h_geometry_score_and_gradient(fixture, torch_device):
         device=torch_device,
         prepare_ligands=True,
         ligand_seed=_CONFORMER_SEED,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_context=True,
     )
     residue, site = next(iter(CANONICAL_SITES[stem].items()))

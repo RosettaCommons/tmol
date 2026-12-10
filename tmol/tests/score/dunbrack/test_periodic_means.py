@@ -22,7 +22,7 @@ def test_mean_full_turns_preserve_energies_and_gradients(
         device=torch_device,
         residue_start=0,
         residue_end=12,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     original = DunbrackEnergyTerm(default_database, device=torch_device)

@@ -96,7 +96,7 @@ def test_pdb_charge_column_states_an_ion_charge():
         data_path("pdbbind_regressions", "chloride_charge_column_6tw5.pdb.zst")
     )
     pose = pose_stack_from_atom_array(
-        ion, device=torch.device("cpu"), prepare_ligands=True, no_optH=True
+        ion, device=torch.device("cpu"), prepare_ligands=True, optimize_hydrogens=False
     )
     assert int((pose.block_type_ind >= 0).sum()) == 1
 
@@ -111,7 +111,10 @@ def test_heavy_atom_sdf_ligands_are_prepared(tmp_path):
     ):
         ligand = atom_array_from_file(_unpacked(tmp_path, name))
         pose = pose_stack_from_atom_array(
-            ligand, device=torch.device("cpu"), prepare_ligands=True, no_optH=True
+            ligand,
+            device=torch.device("cpu"),
+            prepare_ligands=True,
+            optimize_hydrogens=False,
         )
         assert int((pose.block_type_ind >= 0).sum()) == 1
 
@@ -122,7 +125,9 @@ def test_a_capped_chain_break_is_a_terminus():
     protein = atom_array_from_file(
         data_path("pdbbind_regressions", "capped_break_1err.pdb.zst")
     )
-    pose = pose_stack_from_atom_array(protein, device=torch.device("cpu"), no_optH=True)
+    pose = pose_stack_from_atom_array(
+        protein, device=torch.device("cpu"), optimize_hydrogens=False
+    )
     bts = pose.packed_block_types.active_block_types
     labels = pose.pdb_info.residue_labels[0].tolist()
     block = pose.block_type_ind[0, labels.index(382)]
@@ -145,7 +150,9 @@ def test_pocket_is_one_chain_broken_at_its_gaps():
         data_path("pdbbind_regressions", "pocket_1gpk.pdb.zst")
     )
     assert set(pocket.chain_id) == {"A"}
-    pose = pose_stack_from_atom_array(pocket, device=torch.device("cpu"), no_optH=True)
+    pose = pose_stack_from_atom_array(
+        pocket, device=torch.device("cpu"), optimize_hydrogens=False
+    )
     assert _bonded(pose, 118, 119) and not _bonded(pose, 119, 121)
 
 
@@ -159,7 +166,7 @@ def test_numbered_bond_across_a_gap_is_not_kept():
             structure,
             device=torch.device("cpu"),
             missing_density_distance_threshold=threshold,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
         assert _bonded(pose, 37, 38) == bonded
 
