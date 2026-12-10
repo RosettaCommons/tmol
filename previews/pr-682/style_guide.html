@@ -456,7 +456,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 14</p>
+<p>Version: 16</p>
 <p>These rules apply to code under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code>. The API and review rules are enforced on the
 <a class="reference internal" href="#what-counts-as-public"><span class="std std-ref">public API</span></a> only, but should serve as guidelines for the entire codebase. The formatting rules (<code class="docutils literal notranslate"><span class="pre">black</span></code>, etc) cover all code. Rules marked <strong>Checked</strong> are enforced by
 pre-commit, so a violation fails the commit; rules marked <strong>Review</strong> are
@@ -510,6 +510,18 @@ API010 deprecation policy has not yet been adopted.</p>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">SidechainSampler.from_database(database=db)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">SidechainSampler.from_database(param_db=db)</span></code></p></td>
 </tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array(atoms,</span> <span class="pre">db)</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array(atoms,</span> <span class="pre">param_db=db)</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">canonical_form_from_biotite(atoms,</span> <span class="pre">ordering)</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">canonical_form_from_biotite(atoms,</span> <span class="pre">canonical_ordering=ordering)</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">extended_pose_stack_from_sequences(seqs,</span> <span class="pre">db)</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">extended_pose_stack_from_sequences(seqs,</span> <span class="pre">param_db=db)</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">prepare_ligands(atoms,</span> <span class="pre">db,</span> <span class="pre">ph)</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">prepare_ligands(atoms,</span> <span class="pre">param_db=db,</span> <span class="pre">ph=ph)</span></code></p></td>
+</tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">OptHSampler(False)</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">OptHSampler(flip_NHQ=False)</span></code></p></td>
 </tr>
@@ -534,10 +546,10 @@ file loader accepts serialized data containing the old hash field.</p>
 <section id="what-counts-as-public">
 <h2>What counts as public<a class="headerlink" href="#what-counts-as-public" title="Link to this heading">#</a></h2>
 <p>A name is public when it is listed in an <code class="docutils literal notranslate"><span class="pre">__all__</span></code> of a <code class="docutils literal notranslate"><span class="pre">tmol</span></code> package, along
-with the public methods and fields of public classes, including inherited TMol
-methods, callable instances (<code class="docutils literal notranslate"><span class="pre">__call__</span></code>), and fields assigned on <code class="docutils literal notranslate"><span class="pre">self</span></code>. Re-exported
-aliases are checked under their public names; overloads and their implementation
-are checked as well. Implementation modules
+with the public methods and fields of public classes. That includes methods
+inherited from TMol base classes, <code class="docutils literal notranslate"><span class="pre">__call__</span></code>, and fields assigned on <code class="docutils literal notranslate"><span class="pre">self</span></code>.
+A name re-exported under an alias is checked under its public name, and every
+<code class="docutils literal notranslate"><span class="pre">&#64;overload</span></code> is checked as well as the implementation. Implementation modules
 are underscore-prefixed (<code class="docutils literal notranslate"><span class="pre">tmol/pose/_pose_stack.py</span></code>) and their objects are
 re-exported through a package <code class="docutils literal notranslate"><span class="pre">__init__.py</span></code>. Helpers that are not exported
 start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p>
@@ -599,10 +611,6 @@ same reasons as FMT1.</p>
 </div>
 <p><strong>Checked</strong>. In a public function or method, every
 parameter has a type annotation, and so does the return value.</p>
-<p>This includes <code class="docutils literal notranslate"><span class="pre">__init__</span></code> signatures generated by <code class="docutils literal notranslate"><span class="pre">attrs</span></code> and dataclasses. The
-checker reads their field declarations, inherited fields, defaults and
-keyword-only settings; generated constructors follow the same API rules as
-explicit constructors.</p>
 <ul class="simple">
 <li><p>Write <code class="docutils literal notranslate"><span class="pre">-&gt;</span> <span class="pre">None</span></code> when nothing is returned.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">self</span></code>, <code class="docutils literal notranslate"><span class="pre">cls</span></code>, <code class="docutils literal notranslate"><span class="pre">*args</span></code>, <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code> and the return value of <code class="docutils literal notranslate"><span class="pre">__init__</span></code>
@@ -610,6 +618,10 @@ need no annotation. <code class="docutils literal notranslate"><span class="pre"
 another function, whose own signature documents them.</p></li>
 <li><p>Parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code> are not exempt.</p></li>
 </ul>
+<p>A constructor generated by <code class="docutils literal notranslate"><span class="pre">attrs</span></code> or a dataclass is a public signature too,
+and follows the signature rules: API001, API002, API004 and the keyword-only
+column of API003. Its parameters are fields, so they keep the field
+exemptions of the naming rules (API007), and their order follows the class.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span> <span class="o">...</span>
 
@@ -647,25 +659,29 @@ needed for that.</p>
 <p><strong>May break existing calls.</strong> Calls that pass the flag positionally raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code>.</p>
 </div>
 <p>A boolean parameter with a default value in a public signature is
-keyword-only: put <code class="docutils literal notranslate"><span class="pre">*</span></code> before the first one. Every parameter after the <code class="docutils literal notranslate"><span class="pre">*</span></code> is
-then keyword-only as well.</p>
+keyword-only. Boolean options are group 4 of the standard argument order, so
+API003 sets where the <code class="docutils literal notranslate"><span class="pre">*</span></code> goes: anywhere among the optional arguments before
+them.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># True what?</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># True what?</span>
 
 <span class="c1"># Do</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
 <span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>A parameter counts as boolean when it is annotated <code class="docutils literal notranslate"><span class="pre">bool</span></code>, <code class="docutils literal notranslate"><span class="pre">Optional[bool]</span></code> or
-<code class="docutils literal notranslate"><span class="pre">bool</span> <span class="pre">|</span> <span class="pre">None</span></code> (including qualified <code class="docutils literal notranslate"><span class="pre">typing.Optional</span></code> and <code class="docutils literal notranslate"><span class="pre">typing.Union</span></code>
-spellings), or is unannotated with a <code class="docutils literal notranslate"><span class="pre">True</span></code> or <code class="docutils literal notranslate"><span class="pre">False</span></code> default. Exempt:</p>
+<code class="docutils literal notranslate"><span class="pre">bool</span> <span class="pre">|</span> <span class="pre">None</span></code> (including the <code class="docutils literal notranslate"><span class="pre">typing.Optional</span></code> and <code class="docutils literal notranslate"><span class="pre">typing.Union</span></code> spellings),
+or is unannotated with a <code class="docutils literal notranslate"><span class="pre">True</span></code> or <code class="docutils literal notranslate"><span class="pre">False</span></code> default. Exempt:</p>
 <ul class="simple">
 <li><p>a method whose only parameter is the boolean, such as
 <code class="docutils literal notranslate"><span class="pre">PackerTask.or_bump_check(setting)</span></code>, where the value is the subject of the
 call. Constructors are not exempt: <code class="docutils literal notranslate"><span class="pre">PackerPalette(True)</span></code> doesn’t say what
 <code class="docutils literal notranslate"><span class="pre">True</span></code> turns on;</p></li>
+<li><p>a parameter named <code class="docutils literal notranslate"><span class="pre">value</span></code>, the value applied to what was addressed (group
+2b or 3b of API003), such as <code class="docutils literal notranslate"><span class="pre">MoveMap.set_move_all_mc_tors_for_blocks(...,</span> <span class="pre">value=True)</span></code>;</p></li>
 <li><p>parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p></li>
 </ul>
 <p>Not yet decided: whether unions such as <code class="docutils literal notranslate"><span class="pre">cuda_graph:</span> <span class="pre">bool</span> <span class="pre">|</span> <span class="pre">str</span></code> count.</p>
@@ -687,60 +703,79 @@ subject of the call.</p>
 <p class="admonition-title">Caution</p>
 <p><strong>May break existing calls.</strong> Reordering parameters breaks positional calls, silently when the swapped arguments accept the same values.</p>
 </div>
-<p>Public parameters come in this order of
-groups. A signature can skip any group.</p>
+<p>Public parameters come in this order. A signature can skip any group. The
+order restarts once, where the required arguments end: every required argument
+comes before every optional one, as Python requires for positional
+parameters and as PyTorch orders its signatures
+(<code class="docutils literal notranslate"><span class="pre">torch.std(input,</span> <span class="pre">dim=None,</span> <span class="pre">*,</span> <span class="pre">correction=1,</span> <span class="pre">keepdim=False)</span></code>).</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>#</p></th>
-<th class="head"><p>Group</p></th>
-<th class="head"><p>Typical names</p></th>
+<th class="head"><p>What</p></th>
+<th class="head"><p>Keyword-only</p></th>
+<th class="head"><p>Examples</p></th>
 <th class="head"><p>Checked</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p>1</p></td>
-<td><p>Primary input: what the function operates on or converts</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">atom_array</span></code>, <code class="docutils literal notranslate"><span class="pre">source</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>, <code class="docutils literal notranslate"><span class="pre">seqs</span></code>, <code class="docutils literal notranslate"><span class="pre">smiles</span></code></p></td>
+<td><p>The primary input: what the function operates on</p></td>
+<td><p>No</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">atom_array</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>, <code class="docutils literal notranslate"><span class="pre">smiles</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">atom_array</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p>2</p></td>
+<td><p>The required arguments, in this order:</p></td>
+<td><p>No</p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>2a</p></td>
 <td><p>Addressing of the primary input, from coarse to fine</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">pose_index</span></code> → <code class="docutils literal notranslate"><span class="pre">block</span></code> → atom or torsion; <code class="docutils literal notranslate"><span class="pre">pose_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">block_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">dof_selection</span></code></p></td>
+<td><p>No</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_index</span></code> → <code class="docutils literal notranslate"><span class="pre">block</span></code>; <code class="docutils literal notranslate"><span class="pre">pose_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">block_selection</span></code> → <code class="docutils literal notranslate"><span class="pre">dof_selection</span></code></p></td>
 <td><p>review</p></td>
 </tr>
-<tr class="row-even"><td><p>3</p></td>
+<tr class="row-odd"><td><p>2b</p></td>
 <td><p>The value applied to what was addressed</p></td>
+<td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">value</span></code>, <code class="docutils literal notranslate"><span class="pre">new_identity</span></code>, <code class="docutils literal notranslate"><span class="pre">sequence</span></code></p></td>
 <td><p>review</p></td>
 </tr>
+<tr class="row-even"><td><p>2c</p></td>
+<td><p>Configuration objects in pipeline order, then non-boolean options (behaviour → randomness → performance)</p></td>
+<td><p>No</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">score_function</span></code> → <code class="docutils literal notranslate"><span class="pre">task</span></code> → <code class="docutils literal notranslate"><span class="pre">fold_forest</span></code> → <code class="docutils literal notranslate"><span class="pre">move_map</span></code>; <code class="docutils literal notranslate"><span class="pre">ph</span></code>, <code class="docutils literal notranslate"><span class="pre">res_name</span></code> → <code class="docutils literal notranslate"><span class="pre">seed</span></code> → <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code></p></td>
+<td><p>objects: yes; options: review</p></td>
+</tr>
+<tr class="row-odd"><td><p>2d</p></td>
+<td><p>The environment: what the data is built from, broadest first</p></td>
+<td><p>No</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">context</span></code> → <code class="docutils literal notranslate"><span class="pre">param_db</span></code> → <code class="docutils literal notranslate"><span class="pre">chem_db</span></code> → <code class="docutils literal notranslate"><span class="pre">canonical_ordering</span></code></p></td>
+<td><p>yes</p></td>
+</tr>
+<tr class="row-even"><td><p>3</p></td>
+<td><p>The optional arguments, in the same order as 2 (3a addressing, 3b values, 3c configuration objects and non-boolean options, 3d environment)</p></td>
+<td><p>Potentially: the <code class="docutils literal notranslate"><span class="pre">*</span></code> may come anywhere in this group, but doesn’t restart the order</p></td>
+<td><p>as for 2</p></td>
+<td><p>objects: yes; others: review</p></td>
+</tr>
 <tr class="row-odd"><td><p>4</p></td>
-<td><p>Configuration: how the function acts on the input, in sub-groups 4a–4c</p></td>
-<td><p></p></td>
-<td><p></p></td>
-</tr>
-<tr class="row-even"><td><p>4a</p></td>
-<td><p>Operators: objects that configure the work, in pipeline order</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">score_function</span></code> → <code class="docutils literal notranslate"><span class="pre">task</span></code> → <code class="docutils literal notranslate"><span class="pre">fold_forest</span></code> → <code class="docutils literal notranslate"><span class="pre">move_map</span></code></p></td>
+<td><p>Boolean options: behaviour → randomness → performance → output</p></td>
+<td><p>Yes (API002)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">strict_*</span></code> → <code class="docutils literal notranslate"><span class="pre">verbose</span></code>, <code class="docutils literal notranslate"><span class="pre">return_*</span></code></p></td>
 <td><p>yes</p></td>
 </tr>
-<tr class="row-odd"><td><p>4b</p></td>
-<td><p>Environment</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code></p></td>
+<tr class="row-even"><td><p>5</p></td>
+<td><p>Tensor options: <code class="docutils literal notranslate"><span class="pre">dtype</span></code> → <code class="docutils literal notranslate"><span class="pre">device</span></code> → <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code></p></td>
+<td><p>Yes (API004)</p></td>
+<td><p></p></td>
 <td><p>yes</p></td>
 </tr>
-<tr class="row-even"><td><p>4c</p></td>
-<td><p>Options, in this order: behaviour, randomness, performance, output</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">ph</span></code>, <code class="docutils literal notranslate"><span class="pre">strict_*</span></code>, <code class="docutils literal notranslate"><span class="pre">res_name</span></code> → <code class="docutils literal notranslate"><span class="pre">seed</span></code> → <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> → <code class="docutils literal notranslate"><span class="pre">verbose</span></code>, <code class="docutils literal notranslate"><span class="pre">return_*</span></code></p></td>
-<td><p>review</p></td>
-</tr>
-<tr class="row-odd"><td><p>5</p></td>
+<tr class="row-odd"><td><p>6</p></td>
 <td><p>Private parameters</p></td>
+<td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">_filter_missing_mainchain</span></code></p></td>
-<td><p>yes</p></td>
-</tr>
-<tr class="row-even"><td><p>6</p></td>
-<td><p>Tensor options (API004), in PyTorch’s order</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">dtype</span></code> → <code class="docutils literal notranslate"><span class="pre">device</span></code> → <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code></p></td>
 <td><p>yes</p></td>
 </tr>
 </tbody>
@@ -748,60 +783,58 @@ groups. A signature can skip any group.</p>
 </div>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">block_energies</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">score_type</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">blocks</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">block_energies</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">score_function</span><span class="p">,</span> <span class="n">score_type</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">blocks</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">score_function</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>  <span class="c1"># score_function after seed in group 3</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">task</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">score_function</span><span class="p">):</span> <span class="o">...</span>  <span class="c1"># required and keyword-only</span>
 
 <span class="c1"># Do</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">block_energies</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">score_function</span><span class="p">,</span> <span class="n">score_type</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">mutate_residue</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">new_identity</span><span class="p">,</span> <span class="n">score_function</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">set_move_all_named_torsions_for_blocks</span><span class="p">(</span><span class="n">pose_selection</span><span class="p">,</span> <span class="n">block_selection</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">build_coords</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mutate_residue</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">new_identity</span><span class="p">,</span> <span class="n">score_function</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">_filter_missing_mainchain</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">total_score</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">score_function</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>  <span class="c1"># optional addressing after a required object</span>
 </pre></div>
 </div>
-<p>Operators, the environment and options are all configuration: they say how
-the function acts on what was addressed, not what it acts on. Operators are
-the structured objects among them, often required and positional; options
-are mostly keyword-only settings with defaults (API002).</p>
-<p>Addressing follows the object it addresses. Groups 2 and 3 address the
-primary input; an index into an operator comes right after that operator.
-<code class="docutils literal notranslate"><span class="pre">score_type</span></code> indexes the score function’s terms, not the input, so it follows
-<code class="docutils literal notranslate"><span class="pre">score_function</span></code>: <code class="docutils literal notranslate"><span class="pre">block_energies(pose_stack,</span> <span class="pre">pose,</span> <span class="pre">blocks,</span> <span class="pre">score_function,</span> <span class="pre">score_type)</span></code>.</p>
-<p>Tensor options always come last, after private parameters, in the order
-PyTorch uses: <code class="docutils literal notranslate"><span class="pre">dtype</span></code>, then <code class="docutils literal notranslate"><span class="pre">device</span></code>, then <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code>
+<p>The <code class="docutils literal notranslate"><span class="pre">*</span></code> can come anywhere from the start of group 3 to the first boolean
+option (API002). Everything after it is keyword-only, in the same order.</p>
+<ul class="simple">
+<li><p>A parameter’s group is its role in that function: <code class="docutils literal notranslate"><span class="pre">param_db</span></code> is the
+primary input of <code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>.</p></li>
+<li><p>An index into a configuration object follows that object: <code class="docutils literal notranslate"><span class="pre">score_type</span></code>
+follows <code class="docutils literal notranslate"><span class="pre">score_function</span></code>.</p></li>
+<li><p>Tensor options follow PyTorch’s order
 (<code class="docutils literal notranslate"><span class="pre">torch.zeros(*size,</span> <span class="pre">dtype=None,</span> <span class="pre">device=None,</span> <span class="pre">requires_grad=False)</span></code>).
-They are keyword-only (API004), so Python never forces another order.
-Methods named <code class="docutils literal notranslate"><span class="pre">to</span></code> are exempt and follow <code class="docutils literal notranslate"><span class="pre">torch.Tensor.to(device,</span> <span class="pre">dtype)</span></code>.</p>
+Methods named <code class="docutils literal notranslate"><span class="pre">to</span></code> are exempt and follow <code class="docutils literal notranslate"><span class="pre">torch.Tensor.to(device,</span> <span class="pre">dtype)</span></code>.
+A precision option such as <code class="docutils literal notranslate"><span class="pre">kin_dtype</span></code> is a non-boolean option, not a
+tensor option.</p></li>
+</ul>
+<p>The checker checks the rows marked “yes”, <code class="docutils literal notranslate"><span class="pre">score_type</span></code> right after
+<code class="docutils literal notranslate"><span class="pre">score_function</span></code>, and the “Keyword-only” column: required arguments aren’t
+keyword-only, and boolean options, tensor options and private parameters are,
+with the exemptions of API002 and API004. <code class="docutils literal notranslate"><span class="pre">torch_device</span></code> counts as <code class="docutils literal notranslate"><span class="pre">device</span></code>,
+<code class="docutils literal notranslate"><span class="pre">co</span></code> as <code class="docutils literal notranslate"><span class="pre">canonical_ordering</span></code> and <code class="docutils literal notranslate"><span class="pre">database</span></code> as <code class="docutils literal notranslate"><span class="pre">param_db</span></code> until they are
+renamed (API005, API008), and <code class="docutils literal notranslate"><span class="pre">chemical_db</span></code> and <code class="docutils literal notranslate"><span class="pre">chemdb</span></code> count as <code class="docutils literal notranslate"><span class="pre">chem_db</span></code>.</p>
+<p>The score-function moves above follow the data flow: <code class="docutils literal notranslate"><span class="pre">block_energies</span></code> addresses
+poses and blocks before choosing the scoring operator and its score type;
+<code class="docutils literal notranslate"><span class="pre">KinForestSfxnNetwork</span></code> takes the pose before its score function and kinematic
+operator. <code class="docutils literal notranslate"><span class="pre">calculate_fragment_interactions</span></code> accepts its required score function
+positionally or by keyword. The fold forest precedes the move map because the
+map selects degrees of freedom in that tree; callers specifying only a map use
+<code class="docutils literal notranslate"><span class="pre">move_map=...</span></code>. Repository callers and regression tests follow these orders.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p><strong>TODO:</strong></p>
 <ul class="simple">
-<li><p>Decide where a precision option such as <code class="docutils literal notranslate"><span class="pre">KinForestSfxnNetwork</span></code>’s
-<code class="docutils literal notranslate"><span class="pre">kin_dtype</span></code> belongs. It sets the precision of a computation rather than
-the dtype of a created tensor, so it is currently ordered as an option
-(4c). If it counts as a tensor option, it moves last, after <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code>,
-and becomes keyword-only.</p></li>
-<li><p>Confirm <code class="docutils literal notranslate"><span class="pre">fold_forest</span></code> → <code class="docutils literal notranslate"><span class="pre">move_map</span></code>. The fold forest defines the kinematic
-tree and the move map selects which of its degrees of freedom move, so
-the move map follows it, as <code class="docutils literal notranslate"><span class="pre">run_kin_min</span></code> and <code class="docutils literal notranslate"><span class="pre">KinForestSfxnNetwork</span></code>
-already order them. Against it: the move map is passed more often, since
-the fold forest usually defaults to <code class="docutils literal notranslate"><span class="pre">reasonable_fold_forest</span></code>, so
-<code class="docutils literal notranslate"><span class="pre">KinematicRelaxMinimizer(move_map=mm)</span></code> needs a keyword where
-<code class="docutils literal notranslate"><span class="pre">KinematicRelaxMinimizer(mm)</span></code> would otherwise do.</p></li>
+<li><p>Add <code class="docutils literal notranslate"><span class="pre">use_context(context)</span></code>, a <code class="docutils literal notranslate"><span class="pre">with</span></code> block that sets the current
+<code class="docutils literal notranslate"><span class="pre">PoseBuildContext</span></code>, so that <code class="docutils literal notranslate"><span class="pre">context=None</span></code> and <code class="docutils literal notranslate"><span class="pre">param_db=None</span></code> resolve
+to it and its database, as <code class="docutils literal notranslate"><span class="pre">device=None</span></code> resolves to PyTorch’s default
+device. It must hold the whole context, not just the database: the
+fragment definitions, cut covalent partners and ligand names come from
+ligand preparation and can’t be rebuilt from the database. It needs
+every fallback that calls <code class="docutils literal notranslate"><span class="pre">ParameterDatabase.get_default()</span></code> or
+<code class="docutils literal notranslate"><span class="pre">ResidueTypeSet.get_default()</span></code> directly to resolve through it instead,
+and caches such as <code class="docutils literal notranslate"><span class="pre">_memoized_beta2016</span></code> to key on the resolved database.</p></li>
 </ul>
 </div>
-<p>A parameter belongs to the group of its role in that function, so
-<code class="docutils literal notranslate"><span class="pre">param_db</span></code> is the primary input of <code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>.
-Python requires parameters without defaults to come before those with
-defaults, and keyword-only parameters (API002, API004) to come after the
-<code class="docutils literal notranslate"><span class="pre">*</span></code>; where either conflicts with the group order, Python wins.</p>
-<p>The order of keyword-only options (API002) affects readability but not
-callers, so sub-group 4c is the weakest part of the rule.</p>
-<p>The checker checks only the names it can place with certainty: those listed
-for groups 1 and 4a, <code class="docutils literal notranslate"><span class="pre">score_type</span></code> right after <code class="docutils literal notranslate"><span class="pre">score_function</span></code>, <code class="docutils literal notranslate"><span class="pre">param_db</span></code>
-after required parameters and operators,
-private parameters and tensor options. <code class="docutils literal notranslate"><span class="pre">torch_device</span></code> counts as <code class="docutils literal notranslate"><span class="pre">device</span></code>
-until it is renamed (API008).</p>
 <details>
 <summary>Reasoning</summary>
 <p>With one order across the API,
@@ -819,7 +852,26 @@ when the rule was written, not invented:</p>
 <li><p>All 11 <code class="docutils literal notranslate"><span class="pre">MoveMap</span></code> setters take <code class="docutils literal notranslate"><span class="pre">pose_selection</span></code>, then <code class="docutils literal notranslate"><span class="pre">block_selection</span></code>, then
 <code class="docutils literal notranslate"><span class="pre">dof_selection</span></code>, then <code class="docutils literal notranslate"><span class="pre">value</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code> comes before <code class="docutils literal notranslate"><span class="pre">device</span></code> in 17 of 19 signatures, and <code class="docutils literal notranslate"><span class="pre">device</span></code> comes
-after the other required parameters in all 15 <code class="docutils literal notranslate"><span class="pre">PackedBlockTypes</span></code> helpers.</p></li>
+after the other required parameters in all 15 <code class="docutils literal notranslate"><span class="pre">PackedBlockTypes</span></code> helpers.
+The environment comes last among the arguments, so it sits next to the
+tensor options when there are no boolean options, as NumPy’s <code class="docutils literal notranslate"><span class="pre">like=</span></code> and
+PyTorch’s <code class="docutils literal notranslate"><span class="pre">device=</span></code> sit at the end of their signatures. As an argument
+rather than a group of its own, a required <code class="docutils literal notranslate"><span class="pre">param_db</span></code>, as in
+<code class="docutils literal notranslate"><span class="pre">from_sfxn_file(path,</span> <span class="pre">param_db,</span> <span class="pre">*,</span> <span class="pre">device=None)</span></code>, stays positional. Its
+objects go broadest first because each holds or derives the next: a
+<code class="docutils literal notranslate"><span class="pre">PoseBuildContext</span></code> holds the parameter database, whose chemical database
+defines the canonical ordering.</p></li>
+<li><p>Boolean options are keyword-only (API002), so putting them after the other
+options keeps the options a caller may pass by position together, before
+the <code class="docutils literal notranslate"><span class="pre">*</span></code>. Private parameters come last and keyword-only, so a public
+signature reads the same with or without them, and they can be added,
+removed or renamed without moving a public argument. The order of options
+is left to review: beyond the <code class="docutils literal notranslate"><span class="pre">*</span></code> it affects readability but not callers.</p></li>
+<li><p>Required arguments come first because Python requires it of positional
+parameters. Restarting the order for the optional ones lets an optional
+argument, such as the <code class="docutils literal notranslate"><span class="pre">blocks</span></code> of <code class="docutils literal notranslate"><span class="pre">total_score</span></code>, follow a required one
+without taking it out of its group, and the <code class="docutils literal notranslate"><span class="pre">*</span></code> then only marks where
+keyword-only starts.</p></li>
 <li><p>Among options, <code class="docutils literal notranslate"><span class="pre">ph</span></code> comes before <code class="docutils literal notranslate"><span class="pre">seed</span></code> in all 6 ligand helpers, and
 <code class="docutils literal notranslate"><span class="pre">verbose</span></code> and <code class="docutils literal notranslate"><span class="pre">return_*</span></code> come last.</p></li>
 </ul>
@@ -869,6 +921,43 @@ function without such inputs uses PyTorch’s default
 <p>Functions that build something for a device are not exempt:
 <code class="docutils literal notranslate"><span class="pre">beta2016_score_function(*,</span> <span class="pre">param_db=None,</span> <span class="pre">device=None)</span></code> takes <code class="docutils literal notranslate"><span class="pre">device</span></code> by
 keyword like any other.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p><strong>TODO:</strong></p>
+<ul class="simple">
+<li><p>Decide whether CI runs the test suite with CUDA as the default device
+(<code class="docutils literal notranslate"><span class="pre">torch.set_default_device(&quot;cuda&quot;)</span></code>). One run would cover both the GPU
+and the <code class="docutils literal notranslate"><span class="pre">None</span></code> default: code that creates a tensor without a device,
+then mixes it with CPU data or calls <code class="docutils literal notranslate"><span class="pre">.numpy()</span></code>, only fails when the
+default isn’t the CPU, and no CI job sets one today.</p>
+<ul>
+<li><p>Setting the default in the current <code class="docutils literal notranslate"><span class="pre">gpu</span></code> job isn’t enough. It runs
+only tests whose ID contains <code class="docutils literal notranslate"><span class="pre">cuda</span></code> (<code class="docutils literal notranslate"><span class="pre">-k</span> <span class="pre">&quot;cuda&quot;</span></code>), mostly the <code class="docutils literal notranslate"><span class="pre">cuda</span></code>
+cases of <code class="docutils literal notranslate"><span class="pre">torch_device</span></code> tests, which already pass <code class="docutils literal notranslate"><span class="pre">device=&quot;cuda&quot;</span></code>.
+Most bugs of this kind are in tests without that parameter, such as
+pose loading, ligand preparation and packing a CPU pose. Catching
+them needs the whole suite under a CUDA default: a wider selection in
+the <code class="docutils literal notranslate"><span class="pre">gpu</span></code> job, or a separate job.</p></li>
+<li><p>The <code class="docutils literal notranslate"><span class="pre">gpu</span></code> job runs only when started by hand (<code class="docutils literal notranslate"><span class="pre">workflow_dispatch</span></code>),
+never on pull requests or pushes, so a regression would surface only
+when someone starts it.</p></li>
+<li><p>Against it: the tests would have to stop assuming a CPU default
+first (CPU-only test extensions given device-less data, assertions
+that tensors are on the CPU, a CPU random generator; about 378 tests
+in a full CUDA-default run), and a GPU default no longer tests the
+CPU path for tensors created without a device.</p></li>
+<li><p>Until then, the only check that runs without a GPU is tests that set
+<code class="docutils literal notranslate"><span class="pre">torch.device(&quot;meta&quot;)</span></code> as the default device, such as
+<code class="docutils literal notranslate"><span class="pre">tmol/tests/test_default_device.py</span></code>. A meta tensor has no data, so
+mixing it with CPU data or calling <code class="docutils literal notranslate"><span class="pre">.numpy()</span></code> fails as a CUDA tensor
+would, and these tests run in every CPU job. They cover only the
+functions they call, so they are a partial substitute: extending them
+to the main entry points (loading, scoring, packing, minimizing) would
+catch most of these bugs in CI without a GPU.</p></li>
+</ul>
+</li>
+</ul>
+</div>
 <details>
 <summary>Reasoning</summary>
 <p>PyTorch makes these keyword-only in every tensor-creation function, so TMol
@@ -884,7 +973,7 @@ passing <code class="docutils literal notranslate"><span class="pre">device</spa
 works on CUDA without being told.</p>
 <p>The cost is that every positional call changes: 46 public parameters are
 positional today, including <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file(path,</span> <span class="pre">device)</span></code> in the
-quickstart. Downstream callers must migrate these calls when adopting the compliance changes.</p>
+quickstart. TMol has no public users yet, so it changes them now.</p>
 </details>
 </section>
 <section id="api005-names-follow-types">
@@ -955,8 +1044,8 @@ Flip the meaning and the default instead.</p>
 annotated <code class="docutils literal notranslate"><span class="pre">bool</span></code>. Words that merely begin with “non”, such as <code class="docutils literal notranslate"><span class="pre">non_ideal</span></code> or
 <code class="docutils literal notranslate"><span class="pre">noncanonical_design</span></code>, are not flagged: they name a property, not the absence
 of a behaviour.</p>
-<p>The hydrogen-optimization option is <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=True</span></code> throughout the
-public builders. Use <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=False</span></code> to preserve input hydrogens.</p>
+<p>Not yet decided: the positive name for <code class="docutils literal notranslate"><span class="pre">no_optH</span></code>. The atom37 builder already
+uses <code class="docutils literal notranslate"><span class="pre">opt_h</span></code>; <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens</span></code> would also satisfy API008.</p>
 <details>
 <summary>Reasoning</summary>
 <p>A negative flag makes callers and readers
@@ -986,7 +1075,8 @@ as <code class="docutils literal notranslate"><span class="pre">format</span></c
 </div>
 <p>Fields and methods are exempt: <code class="docutils literal notranslate"><span class="pre">pose.type</span></code> is reached through its object, so
 it doesn’t hide <code class="docutils literal notranslate"><span class="pre">type()</span></code>.</p>
-<p>The four structure I/O functions use <code class="docutils literal notranslate"><span class="pre">file_format</span></code>.</p>
+<p>Not yet decided: the replacement for <code class="docutils literal notranslate"><span class="pre">format</span></code> in the four structure I/O
+functions (<code class="docutils literal notranslate"><span class="pre">file_format</span></code> or <code class="docutils literal notranslate"><span class="pre">structure_format</span></code>).</p>
 <details>
 <summary>Reasoning</summary>
 <p>Inside the function, a parameter named after a built-in hides it: a call to
@@ -1002,7 +1092,7 @@ nothing.</p>
 <h3>API008: no banned abbreviations<a class="headerlink" href="#api008-no-banned-abbreviations" title="Link to this heading">#</a></h3>
 <div class="admonition caution">
 <p class="admonition-title">Caution</p>
-<p><strong>May break existing calls.</strong> Renaming a public name breaks code that uses the old name. Downstream callers must migrate; API010 proposes a future deprecation policy.</p>
+<p><strong>May break existing calls.</strong> Renaming a public name breaks code that uses the old name. Deprecate it first (API010).</p>
 </div>
 <p><strong>Checked</strong>. These and their plurals may not be used as a public name, or as
 an underscore-separated part of one (<code class="docutils literal notranslate"><span class="pre">rt_name</span></code>, <code class="docutils literal notranslate"><span class="pre">defines_rotamers_for_bts</span></code>):</p>
@@ -1115,7 +1205,7 @@ opaque, so the ban covers name parts too.</p>
 <h2>Provisional rules<a class="headerlink" href="#provisional-rules" title="Link to this heading">#</a></h2>
 <p>Provisional rules are proposed but not yet enforced. Pre-commit ignores them;
 <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/check_api_style.py</span> <span class="pre">--extended</span></code> reports them alongside the
-checked rules, without making provisional violations fail. Follow
+checked rules, without failing. Follow
 them in new code where you can, so existing code is the only thing left to
 change when a rule is adopted.</p>
 <p>To adopt a provisional rule, move it into <a class="reference internal" href="#api-rules"><span class="std std-ref">API rules</span></a>, fix
@@ -1645,6 +1735,8 @@ names.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">res_*</span></code> vs <code class="docutils literal notranslate"><span class="pre">residue_*</span></code>, and <code class="docutils literal notranslate"><span class="pre">tor</span></code> vs <code class="docutils literal notranslate"><span class="pre">torsion</span></code>.</p></li>
 <li><p>Whether non-boolean options after the main arguments are keyword-only
 (boolean options are covered by API002).</p></li>
+<li><p>The positive replacement name for <code class="docutils literal notranslate"><span class="pre">no_optH</span></code> (negative flags themselves are
+covered by API006).</p></li>
 <li><p>Whether <code class="docutils literal notranslate"><span class="pre">get_</span></code> prefixes accessors (<code class="docutils literal notranslate"><span class="pre">get_sequence</span></code> vs <code class="docutils literal notranslate"><span class="pre">residue_label</span></code>).</p></li>
 <li><p>How long a deprecated name keeps working: one release or two (the
 deprecation itself is covered by provisional rule API010).</p></li>
