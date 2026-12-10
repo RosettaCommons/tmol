@@ -33,6 +33,36 @@ def test_patched_residue_construction_smoke(default_database):
     assert "down" not in ala_rrt.connection_to_cidx
 
 
+def test_neutral_terminal_retyping_composes_with_metal_connections(default_database):
+    from tmol.io.details._metal_detection import _metal_donor_patch
+
+    database = default_database.chemical
+    neutral = next(v for v in database.variants if v.display_name == "nterm_neutral")
+    neutral = evolve(
+        neutral,
+        name="NeutralGlyTest",
+        applies_to=evolve(neutral.applies_to, base_names=("GLY",)),
+    )
+    patches = (neutral, _metal_donor_patch("GLY", "N"), _metal_donor_patch("GLY", "O"))
+    patched = database.with_variants_applied(patches)
+    matching = [
+        r
+        for r in patched.residues
+        if r.base_name == "GLY"
+        and set(r.name.split(":")[1:]) == {"nterm_neutral", "metal_N", "metal_O"}
+    ]
+    assert len(matching) == 1
+    residue = matching[0]
+    assert next(a.atom_type for a in residue.atoms if a.name == "N") == "NlysDepro"
+    assert {c.name: c.atom for c in residue.connections} == {
+        "up": "C",
+        "metal_N": "N",
+        "metal_O": "O",
+    }
+    assert len(residue.connections) == 3
+    assert patched.with_variants_applied(patches) is patched
+
+
 def test_patched_residue_icoor_mapping(default_database):
     chem_db = default_database.chemical
     r = next(r for r in chem_db.residues if r.name == "LEU:nterm")
