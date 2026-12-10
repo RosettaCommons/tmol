@@ -398,9 +398,15 @@ keyword-only options and tensor options at the end
 (`torch.zeros(*size, *, out=None, dtype=None, layout=torch.strided, device=None, requires_grad=False)`).
 Differences:
 
-- PyTorch has no counterpart to the environment group (2d): its functions
-  don't take databases. TMol puts it last among the arguments, next to the
-  tensor options, as PyTorch puts `device`.
+- The environment group (2d) plays the role `device` plays in PyTorch. Both
+  say what the work is set in rather than what it operates on: `device`
+  where tensors live, `context` and `param_db` what chemistry the data is
+  built from. Both are potential environment contexts: PyTorch's `device`
+  defaults to one set for a whole block of code (`with torch.device("cuda"):`
+  or `torch.set_default_device`), and TMol's environment could default the
+  same way (the `use_context` TODO above). So TMol puts the environment last
+  among the arguments, next to `device`, as PyTorch puts `device` at the end
+  of its signatures. Unlike `device`, a required `param_db` stays positional.
 - PyTorch's `nn` module constructors take `device` and `dtype` positionally,
   in that order (`nn.Linear(in_features, out_features, bias=True, device=None, dtype=None)`).
   TMol follows the factory functions instead (API004).
