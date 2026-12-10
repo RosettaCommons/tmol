@@ -436,7 +436,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span><span class="p">,</span> <span class="n">_normalized_movable_blocks</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._move_map</span><span class="w"> </span><span class="kn">import</span> <span class="n">MoveMap</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -446,6 +446,33 @@
     <span class="n">PoseStackKinematicsModule</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_FrozenCoordinates</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Snapshot the atoms whose cached score must remain constant on reuse."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">movable_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">blocks</span> <span class="o">=</span> <span class="n">_normalized_movable_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
+            <span class="n">local</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+            <span class="n">frozen</span> <span class="o">=</span> <span class="p">(</span><span class="n">blocks</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&amp;</span> <span class="p">(</span>
+                <span class="n">local</span> <span class="o">&lt;</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_ats_per_block</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span>
+            <span class="p">)</span>
+            <span class="n">pose</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+            <span class="n">flat</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">pose</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span>
+                <span class="o">+</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span>
+                <span class="o">+</span> <span class="n">local</span>
+            <span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">indices</span> <span class="o">=</span> <span class="n">flat</span><span class="p">[</span><span class="n">frozen</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">indices</span><span class="p">]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">matches</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">indices</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">indices</span><span class="p">]</span>
+        <span class="p">)</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">CartesianSfxnNetwork</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
@@ -466,6 +493,7 @@
             <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">coord_mask</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span> <span class="o">=</span> <span class="n">wpsm</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_coordinates</span> <span class="o">=</span> <span class="n">_FrozenCoordinates</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span> <span class="o">=</span> <span class="n">score_function</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_score_function_versions</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">score_function</span><span class="o">.</span><span class="n">_terms_version</span><span class="p">,</span>
@@ -516,8 +544,8 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return whether this network can score another pose without rendering."""</span>
         <span class="c1"># Check cheap Python identity and shape predicates before any tensor</span>
-        <span class="c1"># comparison. The normal repeated-topology path shares these tensors,</span>
-        <span class="c1"># so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.</span>
+        <span class="c1"># comparison. Repeated-topology calls share these tensors, avoiding</span>
+        <span class="c1"># redundant topology comparisons and rebuilding ``real_atoms``.</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
             <span class="n">score_function</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_function_versions</span>
@@ -543,12 +571,18 @@
             <span class="k">return</span> <span class="kc">False</span>
 
         <span class="k">return</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
-        <span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_coordinates</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+                <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                    <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+                <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                    <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+                <span class="p">)</span>
             <span class="p">)</span>
         <span class="p">)</span>
 
@@ -704,6 +738,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">mm_copy</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">deepcopy</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">kin_module</span> <span class="o">=</span> <span class="n">kin_module</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span> <span class="o">=</span> <span class="n">wpsm</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_coordinates</span> <span class="o">=</span> <span class="n">_FrozenCoordinates</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">kin_dtype</span> <span class="o">=</span> <span class="n">kin_dtype</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span> <span class="o">=</span> <span class="n">score_function</span>
@@ -856,8 +891,8 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return whether this network can score another pose without rendering."""</span>
         <span class="c1"># Check cheap Python identity and shape predicates before any tensor</span>
-        <span class="c1"># comparison. The normal repeated-topology path shares these tensors,</span>
-        <span class="c1"># so it avoids both rebuilding ``real_atoms`` and synchronizing CUDA.</span>
+        <span class="c1"># comparison. Repeated-topology calls share these tensors, avoiding</span>
+        <span class="c1"># redundant topology comparisons and rebuilding ``real_atoms``.</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
             <span class="n">score_function</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_function</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_function_versions</span>
@@ -883,12 +918,18 @@
             <span class="k">return</span> <span class="kc">False</span>
 
         <span class="k">return</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
-        <span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_coordinates</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+                <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                    <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+                <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+                    <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span>
+                <span class="p">)</span>
             <span class="p">)</span>
         <span class="p">)</span>
 

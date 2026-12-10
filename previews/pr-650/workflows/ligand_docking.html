@@ -508,7 +508,8 @@ search box; the population starts from random placements inside it.</p>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">result.best_pose_stack</span></code> is the top-ranked complex and <code class="docutils literal notranslate"><span class="pre">result.best_energies</span></code> its
-score; <code class="docutils literal notranslate"><span class="pre">result.ranked_energies</span></code> scores every candidate, best first. Build the pose
+score; <code class="docutils literal notranslate"><span class="pre">result.ranked_energies</span></code> holds scores in candidate rank order (see
+<a class="reference internal" href="#refinement-and-ranking"><span class="std std-ref">Refinement and ranking</span></a> for finalized results). Build the pose
 on the device the search should run on; the genetic algorithm runs there.</p>
 <section id="scoring-backends">
 <h2>Scoring backends<a class="headerlink" href="#scoring-backends" title="Link to this heading">#</a></h2>
@@ -548,7 +549,7 @@ of freedom, and the refinement stage repacks and minimizes them.</p>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">select_pocket_residues()</span></code> fits an ellipsoid to the ligand’s heavy atoms and
 returns the polymer residues that face it: those whose chi1 axis points inward
-and whose CB lies within a cutoff (default 5.0 A) of the ellipsoid surface. It
+and whose CB lies within a cutoff (default 4.0 A) of the ellipsoid surface. It
 leaves out residues whose sidechain cannot move independently: those with no
 chis, those whose sidechain closes a ring onto the backbone, and those carrying
 a non-polymer covalent connection. Any sequence of block indices works in its
@@ -582,11 +583,18 @@ candidates are rebuilt as full complexes, refined against the exact score
 function, and ranked by exact complex energy.</p>
 <p>The refinement protocol follows the backend’s mode, <code class="docutils literal notranslate"><span class="pre">FLEX_REFINE</span></code> when it
 declares flexible sidechains and <code class="docutils literal notranslate"><span class="pre">RIGID_REFINE</span></code> otherwise. Pass a
-<code class="docutils literal notranslate"><span class="pre">RefineProtocol</span></code> to override it.</p>
+<code class="docutils literal notranslate"><span class="pre">RefineProtocol</span></code> to override it. <code class="docutils literal notranslate"><span class="pre">sidechains=()</span></code> holds the receptor fixed;
+an explicit tuple selects the sidechains for both packing and minimization.
+<code class="docutils literal notranslate"><span class="pre">space</span></code> selects Cartesian or torsion minimization. Torsion refinement currently
+requires <code class="docutils literal notranslate"><span class="pre">repack=False</span></code>; <code class="docutils literal notranslate"><span class="pre">opt_h=True</span></code> and nonzero <code class="docutils literal notranslate"><span class="pre">backbone_neighbors</span></code> are not
+implemented and raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">result.finalization</span></code> carries every refined candidate: <code class="docutils literal notranslate"><span class="pre">pose_stack</span></code> holds them
 all, ranked, alongside the interaction energy <code class="docutils literal notranslate"><span class="pre">dH</span></code>, the entropy estimate <code class="docutils literal notranslate"><span class="pre">TdS</span></code>,
-and the <code class="docutils literal notranslate"><span class="pre">dG</span></code> estimate they are ranked by. Those fields read as <code class="docutils literal notranslate"><span class="pre">None</span></code> when
-finalization did not run.</p>
+and the <code class="docutils literal notranslate"><span class="pre">dG</span></code> estimate. The default ordering uses exact complex energy;
+<code class="docutils literal notranslate"><span class="pre">finalize_ga_docking(top_pose_metric=&quot;dG&quot;)</span></code> instead orders by dG. After
+<code class="docutils literal notranslate"><span class="pre">run_docking(...,</span> <span class="pre">finalize=True)</span></code>, <code class="docutils literal notranslate"><span class="pre">best_energies</span></code> and <code class="docutils literal notranslate"><span class="pre">ranked_energies</span></code> contain
+dG values in complex-energy order, so they need not increase with rank.
+<code class="docutils literal notranslate"><span class="pre">result.finalization</span></code> is <code class="docutils literal notranslate"><span class="pre">None</span></code> when finalization did not run.</p>
 </section>
 <section id="reading-the-result">
 <h2>Reading the result<a class="headerlink" href="#reading-the-result" title="Link to this heading">#</a></h2>

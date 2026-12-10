@@ -1328,8 +1328,9 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandDockingDOFs</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""DOFs of ``pose``'s ligand block type for ``n_poses`` poses.</span>
 
-<span class="sd">    Resolved once per block type on the single ``pose`` and tiled; the result</span>
-<span class="sd">    depends on neither its coordinates nor the batch size beyond the tiling.</span>
+<span class="sd">    Resolved once per block type on the reference conformation and tiled.</span>
+<span class="sd">    The cached torsion offsets belong to that reference frame; callers must</span>
+<span class="sd">    preserve it when rebinding a population to new ligand variants.</span>
 <span class="sd">    """</span>
     <span class="n">index</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">])</span>
     <span class="n">key</span> <span class="o">=</span> <span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">sidechain_blocks</span><span class="p">),</span> <span class="n">ligand_block</span><span class="p">)</span>
@@ -1347,9 +1348,9 @@
 <span class="w">    </span><span class="sd">"""Union DOFs resolved against the line search's own, wider stack.</span>
 
 <span class="sd">    Torsion offsets, the fold forest and the move map are all per pose, so the</span>
-<span class="sd">    pool's table cannot be reused at a different batch size. A variant's DOFs depend only on the batch size and the flexible sidechains,</span>
-<span class="sd">    not on any coordinate nor on which pose holds it, so each is resolved once</span>
-<span class="sd">    on a single pose, tiled, and cached; only the merge is redone.</span>
+<span class="sd">    pool's table cannot be reused at a different batch size. Reuse each</span>
+<span class="sd">    variant's cached reference-frame DOFs, tile them to the line-search batch,</span>
+<span class="sd">    and merge their columns without changing the gene convention.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">backend</span><span class="o">.</span><span class="n">ligand_variant_dofs</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="kc">None</span>

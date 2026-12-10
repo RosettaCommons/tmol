@@ -1761,45 +1761,18 @@
         <span class="k">return</span> <span class="n">gradient</span><span class="p">,</span> <span class="n">upstream</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
 
 
-<span class="c1"># Terms dispatched over the (pose, block) grid cannot have that grid compacted,</span>
-<span class="c1"># so they take the movable mask as an argument and skip work whose blocks are</span>
-<span class="c1"># all frozen. Only cartbonded reads it so far; the rest still take the empty</span>
-<span class="c1"># view, which every kernel treats as "everything moves".</span>
-<span class="n">_MOVABLE_BLOCK_TERMS</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span>
-    <span class="p">{</span><span class="s2">"CartBonded"</span><span class="p">,</span> <span class="s2">"BackboneTorsion"</span><span class="p">,</span> <span class="s2">"Dunbrack"</span><span class="p">,</span> <span class="s2">"GenBonded"</span><span class="p">,</span> <span class="s2">"MetalCoordination"</span><span class="p">}</span>
-<span class="p">)</span>
-<span class="c1"># Terms whose guard is trusted. The rest still take the argument -- the op</span>
-<span class="c1"># arity is fixed -- but receive the empty view, so they skip nothing.</span>
-<span class="n">_MOVABLE_GUARD_ACTIVE</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span>
-    <span class="p">{</span><span class="s2">"CartBonded"</span><span class="p">,</span> <span class="s2">"BackboneTorsion"</span><span class="p">,</span> <span class="s2">"Dunbrack"</span><span class="p">,</span> <span class="s2">"GenBonded"</span><span class="p">,</span> <span class="s2">"MetalCoordination"</span><span class="p">}</span>
-<span class="p">)</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_declare_movable_blocks</span><span class="p">(</span><span class="n">term_modules</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Hand the movable mask to each per-block term that accepts one.</span>
-
-<span class="sd">    Idempotent: the argument occupies one fixed slot, so a later call replaces</span>
-<span class="sd">    it rather than growing the term's argument list.</span>
-<span class="sd">    """</span>
-
-    <span class="n">empty</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">value</span> <span class="o">=</span> <span class="n">empty</span> <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="w">    </span><span class="sd">"""Replace the mask slot declared by each term's takes_movable_blocks()."""</span>
+    <span class="n">value</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="k">else</span> <span class="n">mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">for</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">term_modules</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">str</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"classname"</span><span class="p">,</span> <span class="s2">""</span><span class="p">))</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_MOVABLE_BLOCK_TERMS</span><span class="p">:</span>
-            <span class="k">continue</span>
-        <span class="c1"># A term with nothing to score renders as a zero module, which has no</span>
-        <span class="c1"># argument list and no kernel to guard.</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"term_parameters"</span><span class="p">):</span>
-            <span class="k">continue</span>
-        <span class="n">active</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"classname"</span><span class="p">,</span> <span class="s2">""</span><span class="p">))</span> <span class="ow">in</span> <span class="n">_MOVABLE_GUARD_ACTIVE</span>
-        <span class="n">parameter</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">(</span><span class="n">value</span> <span class="k">if</span> <span class="n">active</span> <span class="k">else</span> <span class="n">empty</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
         <span class="n">slot</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"_movable_blocks_slot"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">slot</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">_movable_blocks_slot</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">module</span><span class="o">.</span><span class="n">term_parameters</span><span class="p">)</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">term_parameters</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">term_parameters</span><span class="p">[</span><span class="n">slot</span><span class="p">]</span> <span class="o">=</span> <span class="n">parameter</span>
-        <span class="c1"># Rebuilding must preserve the module's own block-pair output flag.</span>
+            <span class="k">continue</span>
+        <span class="n">module</span><span class="o">.</span><span class="n">term_parameters</span><span class="p">[</span><span class="n">slot</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
         <span class="n">module</span><span class="o">.</span><span class="n">_build_static_tails</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">module</span><span class="o">.</span><span class="n">_static_tail_f32</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>
 
 
@@ -1818,11 +1791,11 @@
     <span class="n">unmasked</span> <span class="o">=</span> <span class="n">WholePoseScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">term_modules</span><span class="p">)</span>
     <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
         <span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
-        <span class="n">reference</span> <span class="o">=</span> <span class="n">unmasked</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="n">reference</span> <span class="o">=</span> <span class="n">unmasked</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
     <span class="n">_declare_movable_blocks</span><span class="p">(</span><span class="n">term_modules</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">mask</span><span class="p">)</span>
     <span class="n">masked</span> <span class="o">=</span> <span class="n">WholePoseScoringModule</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">term_modules</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">mask</span><span class="p">)</span>
     <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-        <span class="n">offset</span> <span class="o">=</span> <span class="n">reference</span> <span class="o">-</span> <span class="n">masked</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="n">offset</span> <span class="o">=</span> <span class="n">reference</span> <span class="o">-</span> <span class="n">masked</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">FrozenContextScoringModule</span><span class="p">(</span><span class="n">masked</span><span class="p">,</span> <span class="n">offset</span><span class="p">)</span>
 
 
@@ -1886,11 +1859,9 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">FrozenContextScoringModule</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""A masked whole-pose scorer that restores the frozen-pair constant.</span>
 
-<span class="sd">    Pairs of two frozen blocks are skipped by the neighbor builder, so the</span>
-<span class="sd">    masked scorer omits an energy that cannot change while those blocks are</span>
-<span class="sd">    fixed. Adding it back keeps every reported energy equal to a whole-pose</span>
-<span class="sd">    score. Valid only while the frozen blocks hold the coordinates the offset</span>
-<span class="sd">    was measured at.</span>
+<span class="sd">    Offsets are unweighted per-term energies, so weight changes and decomposed</span>
+<span class="sd">    scoring preserve whole-pose scores. Re-render if frozen coordinates change;</span>
+<span class="sd">    minimizer reuse checks this before retaining the scorer.</span>
 <span class="sd">    """</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">masked</span><span class="p">,</span> <span class="n">offset</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
@@ -1900,13 +1871,17 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__getattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">scores</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">scores</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">scores</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span>
-        <span class="c1"># Per-term lanes: the omitted energy belongs to the pair terms, which</span>
-        <span class="c1"># the unsummed layout cannot attribute, so it is not restored here.</span>
-        <span class="k">return</span> <span class="n">scores</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="n">scores</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="n">sum_terms</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">)</span>
+        <span class="n">offset</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="k">if</span> <span class="n">apply_weights</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span>
+        <span class="k">return</span> <span class="n">scores</span> <span class="o">+</span> <span class="p">(</span><span class="n">offset</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="k">if</span> <span class="n">sum_terms</span> <span class="k">else</span> <span class="n">offset</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_graph_capturable_module</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">module</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_graph_capturable_module</span><span class="p">()</span>
+        <span class="n">module</span><span class="o">.</span><span class="n">frozen_offset</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span>
+        <span class="k">return</span> <span class="n">module</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">WholePoseScoringModule</span><span class="p">:</span>
@@ -2524,6 +2499,7 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_execution_modules</span><span class="p">,</span>
             <span class="n">force_weighted_fusion_for_cuda_graph</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span><span class="p">,</span>
         <span class="p">)</span>
 
 
@@ -2531,9 +2507,16 @@
 <span class="w">    </span><span class="sd">"""Graph-capturable default reduction for a whole-pose scorer."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">term_modules</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">force_weighted_fusion_for_cuda_graph</span><span class="o">=</span><span class="kc">False</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">weights</span><span class="p">,</span>
+        <span class="n">term_modules</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">force_weighted_fusion_for_cuda_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span> <span class="o">=</span> <span class="n">movable_blocks</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">frozen_offset</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">=</span> <span class="n">weights</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">term_modules</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span><span class="n">term_modules</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_force_weighted_fusion_for_cuda_graph</span> <span class="o">=</span> <span class="p">(</span>
@@ -2570,10 +2553,12 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
         <span class="n">shared_block_neighbors</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_terms</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_terms</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_terms</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">):</span>
             <span class="n">builder</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_terms</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
             <span class="n">shared_block_neighbors</span> <span class="o">=</span> <span class="n">builder</span><span class="o">.</span><span class="n">build_compact_block_neighbors</span><span class="p">(</span>
-                <span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_cutoff</span>
+                <span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shared_neighbor_cutoff</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span>
             <span class="p">)</span>
         <span class="n">use_weighted_fusion</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_fused_weight_range</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
@@ -2602,8 +2587,13 @@
             <span class="p">],</span>
             <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">offset</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="mi">0</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">frozen_offset</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">frozen_offset</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">use_weighted_fusion</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">*</span> <span class="n">score_lanes</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">weights</span> <span class="o">*</span> <span class="n">score_lanes</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="n">offset</span>
 
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_weighted_fused_score_sum</span>
 
@@ -2614,7 +2604,7 @@
         <span class="p">(</span><span class="n">scores</span><span class="p">,)</span> <span class="o">=</span> <span class="n">_weighted_fused_score_sum</span><span class="p">(</span>
             <span class="n">score_lanes</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">weight_begin</span><span class="p">,</span> <span class="n">weight_end</span> <span class="o">-</span> <span class="n">weight_begin</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">scores</span>
+        <span class="k">return</span> <span class="n">scores</span> <span class="o">+</span> <span class="n">offset</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_InferenceCUDAGraph</span><span class="p">:</span>
