@@ -150,7 +150,7 @@ def _embed_ligand(rd: Chem.Mol, smiles: str, *, seed: Optional[int] = None):
         (coords, frozen_atoms): an (n, 3) array and a tuple of atom indices.
     """
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
-    with _flush_denormals():
+    with _flush_denormals(), torch.device("cpu"):
         coords = _embed_coordinates(targets, seed=seed)
     return coords, targets["frozen_atoms"]
 

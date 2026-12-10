@@ -657,6 +657,54 @@ def _charges_without_chelates(
     return charge
 
 
+def _phosphorane_hydrogen_positions(state: struc.AtomArray):
+    """Place one assigned P-H from four observed single bonds, without changing chemistry.
+
+    AtomWorks 3.1.2 assigns this state but cannot place its fifth neighbor. An
+    ideal trigonal-bipyramidal shell sums to zero, so the four observed unit
+    vectors determine the missing one. Require every pair angle to be within
+    15 degrees of that shell; tetrahedral or ambiguous geometry is rejected.
+    Other hydrogen counts, elements and bond orders stay with AtomWorks.
+    """
+    parents, coords = [], []
+    for parent in numpy.flatnonzero(
+        (state.element == "P") & (state.nhyd == 1) & ~state.skip_hydrogen_placement
+    ):
+        neighbors, bond_types = state.bonds.get_bonds(int(parent))
+        if len(neighbors) != 4 or not numpy.all(bond_types == struc.BondType.SINGLE):
+            continue
+        if numpy.isin(state.element[neighbors], (*_HYDROGEN, *METAL_ELEMENTS)).any():
+            continue
+        vectors = state.coord[neighbors].astype(numpy.float64) - state.coord[parent]
+        lengths = numpy.linalg.norm(vectors, axis=1)
+        if not numpy.isfinite(vectors).all() or numpy.any(lengths < 1e-8):
+            raise ValueError(
+                f"Phosphorus {parent} needs four distinct observed bond directions"
+            )
+        observed = vectors / lengths[:, None]
+        direction = -observed.sum(axis=0)
+        length = numpy.linalg.norm(direction)
+        if length < 1e-8:
+            raise ValueError(
+                f"Phosphorus {parent} does not fit trigonal-bipyramidal geometry"
+            )
+        direction /= length
+        shell = numpy.vstack([observed, direction])
+        angles = numpy.degrees(numpy.arccos(numpy.clip(shell @ shell.T, -1, 1)))
+        angles = numpy.sort(angles[numpy.triu_indices(5, 1)])
+        if not numpy.all(
+            numpy.abs(angles - numpy.array([90] * 6 + [120] * 3 + [180])) < 15
+        ):
+            raise ValueError(
+                f"Phosphorus {parent} does not fit trigonal-bipyramidal geometry"
+            )
+        parents.append(parent)
+        coords.append(state.coord[parent] + 1.42 * direction)
+    return numpy.asarray(parents, dtype=numpy.int64), numpy.asarray(coords).reshape(
+        -1, 3
+    )
+
+
 def _placed_hydrogens(
     model: struc.AtomArray,
     heavy_mask: numpy.ndarray,
@@ -672,7 +720,12 @@ def _placed_hydrogens(
         atom_array = assign_hydrogens(
             sub, ph=ph, hydrogens=None if declared is None else declared[source]
         )
-        protonated = place_hydrogens(atom_array)
+        phosphorus, p_h_coords = _phosphorane_hydrogen_positions(atom_array)
+        placement_state = atom_array
+        if len(phosphorus):
+            placement_state = atom_array.copy()
+            placement_state.skip_hydrogen_placement[phosphorus] = True
+        protonated = place_hydrogens(placement_state)
     # each placed hydrogen has one bond, to its parent
     bonds = protonated.bonds.as_array()[:, :2]
     is_new = protonated.atom_id[bonds] >= len(atom_array)
@@ -680,12 +733,25 @@ def _placed_hydrogens(
     parent = protonated.atom_id[bonds[is_new[:, ::-1]]]
     order = numpy.lexsort((protonated.atom_id[hydrogen], parent))
     hydrogen, parent = hydrogen[order], parent[order]
+    names = protonated.atom_name[hydrogen].astype(str)
+    coords = protonated.coord[hydrogen]
+    parent = numpy.concatenate([parent, phosphorus])
+    if len(phosphorus):
+        # The outer preparation pipeline assigns the final parent-based names.
+        p_names = _hydrogen_names_by_parent(
+            [(str(atom_array.atom_name[p]), "P", 1) for p in phosphorus],
+            set(atom_array.atom_name.tolist()),
+        )
+        names = numpy.concatenate([names, numpy.asarray(p_names).ravel()])
+        coords = numpy.concatenate([coords, p_h_coords])
+    order = numpy.argsort(parent, kind="stable")
+    parent, names, coords = parent[order], names[order], coords[order]
     hydrogens = numpy.bincount(parent, minlength=len(atom_array))
     return (
         source[parent],
-        protonated.atom_name[hydrogen].astype(str),
+        names,
         (source, _charges_without_chelates(atom_array, hydrogens, chelates)),
-        protonated.coord[hydrogen],
+        coords,
         source[atom_array.tautomer_free.astype(bool)],
     )
 
