@@ -29,6 +29,7 @@ def pack_rotamers(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
     task: PackerTask,
+    *,
     verbose: bool = False,
     seed: int | None = None,
     anneal_device: torch.device | str | None = None,

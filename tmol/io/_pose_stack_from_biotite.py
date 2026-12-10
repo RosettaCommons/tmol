@@ -521,6 +521,7 @@ def prepare_atom37_pose_builder(
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     param_db: ParameterDatabase | None = None,
+    *,
     prepare_ligands: bool = False,
     ligand_ph: float = 7.4,
     strict_atom_types: bool = False,
@@ -529,7 +530,6 @@ def build_context_from_atom_array(
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
-    *,
     device: torch.device | None = None,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
@@ -669,6 +669,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     param_db: ParameterDatabase | None = None,
     missing_density_distance_threshold: float = 2.4,
+    *,
     optimize_hydrogens: bool = True,
     optH_minimize: bool = False,
     backprop_compatible_rebuild: bool | None = None,
@@ -684,7 +685,6 @@ def pose_stack_from_atom_array(  # noqa: C901
     return_context: bool = False,
     context: PoseBuildContext | None = None,
     atom37_coords: torch.Tensor | None = None,
-    *,
     device: torch.device | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
@@ -1328,6 +1328,7 @@ def _assert_no_nan_coords(
 def atom_array_from_pose_stack(
     pose_stack: PoseStack,
     canonical_ordering: CanonicalOrdering | None = None,
+    *,
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:

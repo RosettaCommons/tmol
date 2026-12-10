@@ -82,6 +82,7 @@ class NaChiRotamerSampler(ChiSampler):
         cls,
         param_db: ParameterDatabase,
         chi_sample_level: int = 0,
+        *,
         sample_syn: bool = True,
         *,
         device: torch.device | None = None,

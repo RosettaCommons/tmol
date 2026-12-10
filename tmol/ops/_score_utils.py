@@ -99,12 +99,12 @@ def calculate_block_pair_ddg(
     mask: Tensor[torch.bool][:, :] | Tensor[torch.int64][:],
     mask2: Tensor[torch.bool][:, :] | None = None,
     sfxn: ScoreFunction | None = None,
+    *,
     sum_terms: bool = True,
     minimize: bool = True,
     pack: bool = False,
     param_db: ParameterDatabase | None = None,
     return_pose_stack: bool = False,
-    *,
     memory_efficient: bool = False,
     max_workspace_bytes: int | None = None,
 ) -> torch.Tensor | tuple[torch.Tensor, PoseStack]:

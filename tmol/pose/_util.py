@@ -236,6 +236,7 @@ def get_named_torsions(
     poses=None,
     blocks=None,
     names=None,
+    *,
     degrees: bool = True,
 ):
     """Measure named torsions.
