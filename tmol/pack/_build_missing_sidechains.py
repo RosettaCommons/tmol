@@ -1,3 +1,4 @@
+import numpy
 import torch
 
 from tmol.types._torch import Tensor
@@ -8,6 +9,32 @@ from tmol.pack._pack_rotamers import pack_rotamers
 from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import DunbrackChiSampler
 from tmol.pack.rotamer._fixed_aa_chi_sampler import FixedAAChiSampler
 from tmol.pack.rotamer._na_chi_sampler import NaChiRotamerSampler
+from tmol.chemical import RefinedResidueType
+
+
+def _atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
+    """Boolean mask over ``rt``'s atoms that the samplers rebuild.
+
+    A sampler that defines rotamers for ``rt`` places every atom downstream of
+    its ``first_sc_atoms_for_rt`` in the residue's kinematic tree; all other
+    atoms (the backbone) are copied from the input block. This is the packer's
+    own definition of what it keeps and what it rebuilds, and it is
+    all-or-nothing per sampler: an observed sidechain atom is rebuilt too.
+    """
+    from tmol.pack.rotamer._bfs_sidechain import _bfs_sidechain_atoms
+    from tmol.pack.rotamer._single_residue_kinforest import (
+        _construct_single_residue_kinforest,
+    )
+
+    placed = numpy.zeros(rt.n_atoms, dtype=bool)
+    for sampler in samplers:
+        if sampler is not None and sampler.defines_rotamers_for_residue_type(rt):
+            _construct_single_residue_kinforest(rt)
+            roots = [
+                rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_residue_type(rt)
+            ]
+            placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
+    return placed
 
 
 def _build_missing_sidechains(
