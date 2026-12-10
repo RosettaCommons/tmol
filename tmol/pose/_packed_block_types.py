@@ -105,6 +105,9 @@ class PackedBlockTypes:
 
     device: torch.device
 
+    def __attrs_post_init__(self) -> None:
+        _check_same_device(("device", self.device), ("n_atoms", self.n_atoms))
+
     @property
     def n_types(self):
         return len(self.active_block_types)

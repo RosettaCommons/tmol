@@ -38,6 +38,7 @@ from tmol.score.na_torsion._params import (
 )
 from tmol.score.na_torsion import pucker_weights
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
 # expansion of its fitted chi gaussians
@@ -76,6 +77,11 @@ class NaChiRotamerSampler(ChiSampler):
 
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
     chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+
+    def __attrs_post_init__(self) -> None:
+        _check_same_device(
+            ("device", self.device), ("params", self.params.backbone_means)
+        )
 
     @classmethod
     def from_database(

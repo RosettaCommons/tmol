@@ -132,6 +132,30 @@ def test_constraint_set_rejects_indices_on_other_device():
         constraint_set.add_constraints(lambda *args: None, atom_indices)
 
 
+def test_generated_constructors_reject_device_other_than_their_tensors(cpu_pose):
+    import attr
+
+    from tmol.pack import NaChiRotamerSampler
+
+    sampler = NaChiRotamerSampler.from_database(
+        ParameterDatabase.get_default(), torch.device("cpu")
+    )
+    objects = (
+        cpu_pose,
+        cpu_pose.packed_block_types,
+        tmol.ConstraintSet.create_empty(torch.device("cpu"), n_poses=1),
+        sampler,
+    )
+    for original in objects:
+        values = {
+            field.name: getattr(original, field.name)
+            for field in attr.fields(type(original))
+            if field.init and field.name != "device"
+        }
+        with pytest.raises(ValueError, match="on device 'cpu' but device is on"):
+            type(original)(**values, device=META)
+
+
 def test_score_function_and_move_map_report_their_device(cpu_pose, meta_sfxn):
     assert meta_sfxn.device == META
     assert tmol.MoveMap.from_pose_stack(cpu_pose).device == torch.device("cpu")

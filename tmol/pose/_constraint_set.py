@@ -29,6 +29,11 @@ class ConstraintSet:
     constraint_unique_blocks: Tensor[torch.int32][:, 3]
     constraint_functions: tuple[ConstraintFunction, ...]
 
+    def __attrs_post_init__(self) -> None:
+        _check_same_device(
+            ("device", self.device), ("constraint_atoms", self.constraint_atoms)
+        )
+
     @classmethod
     def create_empty(cls, device: torch.device, n_poses: int) -> "ConstraintSet":
         """Create an empty constraint set on a concrete device."""
