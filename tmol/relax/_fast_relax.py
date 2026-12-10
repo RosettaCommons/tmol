@@ -31,8 +31,8 @@ class RelaxMinimizer(Protocol):
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         """Minimize and return the updated poses."""
 
@@ -183,8 +183,8 @@ class CartesianRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         # Cartesian relax keeps the LBFGS default convergence
         del rtol
@@ -214,8 +214,8 @@ class KinematicRelaxMinimizer:
 
     def __init__(
         self,
-        move_map: MoveMap | None = None,
         fold_forest: FoldForest | None = None,
+        move_map: MoveMap | None = None,
         *,
         cuda_graph: bool | None = None,
     ):
@@ -239,8 +239,8 @@ class KinematicRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         move_map = self.move_map
         if move_map is None:
@@ -273,8 +273,8 @@ def fast_relax(  # noqa: C901
     packer_palette: PackerPalette | None = None,
     task_operations: Sequence[PackerTaskOperation] | None = None,
     num_repeats: int = 2,
-    ramp_constraints: bool | None = None,  # default True
     schedule: Sequence[RelaxScheduleEntry] | None = None,
+    ramp_constraints: bool | None = None,  # default True
     release_between_stages: bool = True,
     verbose: bool = False,
 ) -> PoseStack:
@@ -454,7 +454,7 @@ def _relax_pack_min_step(
     if verbose:
         _synchronize_device(pose_stack.device)
     end_time1 = time.perf_counter()
-    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose)
+    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose=verbose)
 
     sfxn.set_weight(ScoreType.fa_ljrep, fa_rep_min_weight)
     if verbose:

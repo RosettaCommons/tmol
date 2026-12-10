@@ -245,7 +245,7 @@ class OptHSampler(ConformerSampler):
     oversamples). Assigning them to different blocks in the same task is fine.
     """
 
-    flip_NHQ: bool = True
+    flip_NHQ: bool = attr.ib(default=True, kw_only=True)
     # optH samples one residue at a time, so its budget is per residue: no
     #    grouping, but the same limits the full packer applies
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT

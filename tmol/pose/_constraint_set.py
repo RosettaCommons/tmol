@@ -65,9 +65,10 @@ class ConstraintSet:
     def concatenate(  # noqa: C901
         cls,
         constraint_sets: Sequence["ConstraintSet | None"],
-        from_multiple_pose_stacks: bool = True,
         n_poses: int | None = None,
         pose_stack_offset: Tensor[torch.int64][:] | None = None,
+        *,
+        from_multiple_pose_stacks: bool = True,
     ) -> "ConstraintSet | None":
         """Combine constraint sets while deduplicating their scoring functions.
 
