@@ -71,7 +71,7 @@ class NaChiRotamerSampler(ChiSampler):
     params: NaTorsionParams
     element_for_atom_type: dict
     chi_sample_level: int = 0
-    sample_syn: bool = True
+    sample_syn: bool = attr.ib(default=True, kw_only=True)
     device: torch.device = torch.device("cpu")
 
     chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT

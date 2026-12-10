@@ -433,14 +433,6 @@ API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_packed_block_type
 API001 tmol/score/ref/_ref_energy_term.py::RefEnergyTerm.setup_poses no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.create_term_for_score_type no return annotation
 API001 tmol/score/terms/_score_term_factory.py::ScoreTermFactory.factory_register no return annotation
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'hydrogens_regenerated' is positional
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'is_ligand_fragment' is positional
-API002 tmol/chemical/_restypes.py::RefinedResidueType parameter 'reference_mirrored' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'covalently_linked' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'in_polymer_entity' is positional
-API002 tmol/ligand/_detect.py::NonStandardResidueInfo parameter 'skip_protonation' is positional
-API002 tmol/pack/rotamer/_na_chi_sampler.py::NaChiRotamerSampler parameter 'sample_syn' is positional
-API002 tmol/pack/rotamer/_opth_sampler.py::OptHSampler parameter 'flip_NHQ' is positional
 API003 tmol/io/_pose_stack_from_biotite.py::build_context_from_atom_array parameter 'param_db' after tensor option 'device'
 API003 tmol/io/_pose_stack_from_biotite.py::canonical_form_from_biotite parameter 'canonical_ordering' after tensor option 'device'
 API003 tmol/io/_pose_stack_from_biotite.py::pose_stack_from_atom_array parameter 'param_db' after tensor option 'device'
