@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 14
+Version: 15
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -247,6 +247,17 @@ renamed (API005, API008), and `chemical_db` and `chemdb` count as `chem_db`.
 >   the fold forest usually defaults to `reasonable_fold_forest`, so
 >   `KinematicRelaxMinimizer(move_map=mm)` needs a keyword where
 >   `KinematicRelaxMinimizer(mm)` would otherwise do.
+> - Review where the score function moved to follow the order:
+>   - `block_energies(score_function, pose_stack, score_type, pose, blocks)`
+>     became `block_energies(pose_stack, pose, blocks, score_function, score_type)`:
+>     the primary input comes first, and addressing before configuration
+>     objects;
+>   - `KinForestSfxnNetwork(score_function, pose_stack, kin_module, ...)`
+>     became `KinForestSfxnNetwork(pose_stack, score_function, kin_module, ...)`:
+>     the primary input comes first;
+>   - `calculate_fragment_interactions(pose_stack, partner_mask, *, sfxn, ...)`
+>     became `calculate_fragment_interactions(pose_stack, partner_mask, sfxn, *, ...)`:
+>     a required argument is positional.
 > - Add `use_context(context)`, a `with` block that sets the current
 >   `PoseBuildContext`, so that `context=None` and `param_db=None` resolve
 >   to it and its database, as `device=None` resolves to PyTorch's default
