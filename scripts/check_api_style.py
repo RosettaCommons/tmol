@@ -31,6 +31,8 @@ Rules (IDs match docs/style_guide.md):
           with a prefix in NEGATIVE_PREFIXES.
   API007  Public parameters don't hide built-in names.
   API008  Public names are not one of the banned names in BANNED_NAMES.
+  API009  Fields with a default in an attrs/dataclass-generated constructor
+          are keyword-only.
 
 Provisional rules (reported only with --extended; never fail):
 
@@ -74,9 +76,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 16
+STYLE_GUIDE_VERSION = 17
 STYLE_GUIDE_FINGERPRINT = (
-    "b09f4c04ecd8040359766f124de551d9d644c26de434a09dc1324abd59392396"
+    "457d08bbaeaf6a97bd2e7ef9b459a79588acfafc18e0e44fc8ad3421c2bd0b6b"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -1161,6 +1163,15 @@ def _check_instance_fields(node, owner):
                 yield item.lineno, owner, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
 
 
+def _check_optional_fields_keyword_only(constructor, owner: str):
+    """API009: generated constructors take optional fields by keyword."""
+    a = constructor.args
+    for p in a.args[len(a.args) - len(a.defaults) :]:
+        yield p.lineno, owner, "API009", f"optional field {p.arg!r} is positional", (
+            f"add kw_only=True to {p.arg!r}"
+        )
+
+
 # Rules that apply to attrs/dataclass-generated constructors.
 GENERATED_CONSTRUCTOR_RULES = {"API001", "API002", "API004"}
 
@@ -1210,6 +1221,7 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
         pairs = _public_pairs(constructor)
         add(path, _check_required_positional(constructor, pairs, node.name))
         add(path, _check_keyword_only_boundary(constructor, pairs, node.name))
+        add(path, _check_optional_fields_keyword_only(constructor, node.name))
     for name, (source, class_name, items) in _class_members(path, node, root).items():
         if name == "__init__" and constructor is not None:
             continue

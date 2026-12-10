@@ -94,7 +94,7 @@ class CartBondedDatabase:
 
     residue_params: dict[str, CartRes]
     database_hash: str
-    connection_params: Tuple[ConnectionCartRes, ...] = ()
+    connection_params: Tuple[ConnectionCartRes, ...] = attr.ib(default=(), kw_only=True)
 
     @property
     def hash(self) -> str:

@@ -33,7 +33,7 @@ class CartesianMoveMap:
             ``CartesianSfxnNetwork``).
     """
 
-    coord_mask: torch.Tensor | None = None
+    coord_mask: torch.Tensor | None = attrs.field(default=None, kw_only=True)
 
 
 @attrs.define(slots=True, auto_attribs=True)

@@ -925,7 +925,7 @@ class PatchedChemicalDatabase:
     atom_types: Tuple[AtomType, ...]
     residues: Tuple[RawResidueType, ...]
     variants: Tuple[VariantType, ...]
-    name3_aliases: Tuple[Name3Alias, ...] = ()
+    name3_aliases: Tuple[Name3Alias, ...] = attr.ib(default=(), kw_only=True)
 
     @classmethod
     def from_chem_db(cls, chemdb: ChemicalDatabase) -> "PatchedChemicalDatabase":

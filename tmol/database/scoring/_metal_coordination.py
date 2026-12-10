@@ -41,9 +41,9 @@ class MetalBridgeFloor:
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class MetalCoordinationDatabase:
     global_parameters: MetalCoordinationGlobalParameters
-    ions: Tuple[MetalIonWidths, ...] = ()
-    well_depths: Tuple[MetalWellDepth, ...] = ()
-    bridge_floors: Tuple[MetalBridgeFloor, ...] = ()
+    ions: Tuple[MetalIonWidths, ...] = attr.ib(default=(), kw_only=True)
+    well_depths: Tuple[MetalWellDepth, ...] = attr.ib(default=(), kw_only=True)
+    bridge_floors: Tuple[MetalBridgeFloor, ...] = attr.ib(default=(), kw_only=True)
 
     @classmethod
     def from_file(cls, path: str | os.PathLike[str]) -> "MetalCoordinationDatabase":

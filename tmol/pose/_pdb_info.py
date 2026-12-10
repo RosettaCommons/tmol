@@ -42,9 +42,9 @@ class PDBInfo:
     atom_occupancy: NDArray[numpy.float32][:, :]
     atom_b_factor: NDArray[numpy.float32][:, :]
     # per residue: where a metal split out of a component sat, else None
-    metal_origins: Optional[NDArray[object][:, :]] = None
+    metal_origins: Optional[NDArray[object][:, :]] = attr.ib(default=None, kw_only=True)
     # per residue: the input's RESIDUE_ANNOTATIONS as one structured array
-    residue_annotations: Optional[numpy.ndarray] = None
+    residue_annotations: Optional[numpy.ndarray] = attr.ib(default=None, kw_only=True)
 
     def split(self, index: int) -> "PDBInfo":
         """Split out a single pose's worth of PDBInfo from a batch."""

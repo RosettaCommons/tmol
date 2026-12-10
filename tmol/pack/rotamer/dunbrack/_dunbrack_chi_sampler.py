@@ -76,8 +76,10 @@ class DunbrackChiSampler(ChiSampler):
     dun_param_resolver: DunbrackParamResolver
     # Existing canonical proton grids exceed the generic expansion threshold.
     # Retain them while bounding supplemental products; explicit tasks override both.
-    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
-    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True
+    )
+    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
 
     def __eq__(self, other):
         if not isinstance(other, DunbrackChiSampler):

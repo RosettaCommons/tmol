@@ -71,7 +71,7 @@ class NaChiRotamerSampler(ChiSampler):
 
     params: NaTorsionParams
     element_for_atom_type: dict
-    chi_sample_level: int = 0
+    chi_sample_level: int = attr.ib(default=0, kw_only=True)
     sample_syn: bool = attr.ib(default=True, kw_only=True)
 
     chi_sample_expanded_limit: int = attr.ib(

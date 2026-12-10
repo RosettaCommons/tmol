@@ -208,9 +208,11 @@ class CanonicalOrdering:
     polymer_conn_inds: PolymerConnectionIndices
 
     # input residue names read as another residue's, from the chemical database
-    name3_aliases: Mapping[str, str] = attr.ib(factory=dict)
+    name3_aliases: Mapping[str, str] = attr.ib(factory=dict, kw_only=True)
     # atoms that are scoring scaffolding rather than structure, per class
-    restypes_virtual_atoms: Mapping[str, FrozenSet[str]] = attr.ib(factory=dict)
+    restypes_virtual_atoms: Mapping[str, FrozenSet[str]] = attr.ib(
+        factory=dict, kw_only=True
+    )
 
     @property
     def n_restype_io_equiv_classes(self) -> int:

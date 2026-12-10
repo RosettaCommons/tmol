@@ -948,3 +948,44 @@ def test_extended_rules_remain_informational(repo, capsys):
     )
     assert check_api_style.main(["--root", str(repo), "--extended"]) == 0
     assert "Provisional rules (1; informational" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "decorator", ["attr.s(auto_attribs=True)", "attrs.define", "dataclass"]
+)
+def test_generated_optional_fields_are_keyword_only(repo, decorator):
+    field = "dataclasses.field" if decorator == "dataclass" else "attr.ib"
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        f"""
+@{decorator}
+class Thing:
+    name: str
+    limit: int = 4
+    cache: dict = {field}(default=None, init=False)
+    scale: float = {field}(default=1.0, kw_only=True)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API009"] == [
+        "optional field 'limit' is positional"
+    ]
+
+
+def test_generated_optional_fields_include_decorator_defaults(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+@attr.s(auto_attribs=True)
+class Thing:
+    names: set = attr.ib()
+    @names.default
+    def _names(self): return set()
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API009"] == [
+        "optional field 'names' is positional"
+    ]
