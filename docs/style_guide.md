@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 23
+Version: 24
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -335,6 +335,17 @@ renamed (API005, API008), and `chemical_db` and `chemdb` count as `chem_db`.
 >   every fallback that calls `ParameterDatabase.get_default()` or
 >   `ResidueTypeSet.get_default()` directly to resolve through it instead,
 >   and caches such as `_memoized_beta2016` to key on the resolved database.
+> - Decide whether `torch.nn.Module` subclasses follow PyTorch's `nn`
+>   constructors instead of its factory functions. `nn` constructors take
+>   `device` and `dtype` positionally and in the opposite order
+>   (`nn.Linear(in_features, out_features, bias=True, device=None, dtype=None)`),
+>   while group 5 (tensor options, keyword-only by API004) follows the factory
+>   functions
+>   (`torch.zeros(*size, *, dtype=None, device=None, requires_grad=False)`).
+>   No TMol module takes either today: `PoseStackKinematicsModule`,
+>   `KinForestSfxnNetwork` and the scoring modules take their device from
+>   their inputs. Following `nn` would make a TMol module read like a torch
+>   module; keeping group 5 keeps one convention across TMol.
 
 <details>
 <summary>Reasoning</summary>
@@ -486,16 +497,6 @@ keyword like any other.
 >     functions they call, so they are a partial substitute: extending them
 >     to the main entry points (loading, scoring, packing, minimizing) would
 >     catch most of these bugs in CI without a GPU.
-> - Decide whether `torch.nn.Module` subclasses follow PyTorch's `nn`
->   constructors instead of its factory functions. `nn` constructors take
->   `device` and `dtype` positionally and in the opposite order
->   (`nn.Linear(in_features, out_features, bias=True, device=None, dtype=None)`),
->   while this rule follows the factory functions
->   (`torch.zeros(*size, *, dtype=None, device=None, requires_grad=False)`).
->   No TMol module takes either today: `PoseStackKinematicsModule`,
->   `KinForestSfxnNetwork` and the scoring modules take their device from
->   their inputs. Following `nn` would make a TMol module read like a torch
->   module; keeping this rule keeps one convention across TMol.
 
 <details>
 <summary>Reasoning</summary>
