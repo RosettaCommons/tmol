@@ -602,7 +602,7 @@
         <span class="nb">super</span><span class="p">(</span><span class="n">ConstraintEnergyTerm</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="n">setup_poses</span><span class="p">(</span><span class="n">poses</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_pose_scores</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_constraint_pose_scores_positional</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_rotamer_scores</span>
@@ -613,7 +613,19 @@
 <span class="sd">        The rotamer arg list carries one extra tensor -- which blocks sample in</span>
 <span class="sd">        lockstep -- that only the pair terms' rotamer-pair enumerator reads.</span>
 <span class="sd">        """</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_pose_scores</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:])</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_constraint_pose_scores_positional</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:])</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_constraint_pose_scores_positional</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Adapt the scoring modules' all-positional call to constraint_pose_scores.</span>
+
+<span class="sd">        The scoring modules pass the block-pair flag as the last positional</span>
+<span class="sd">        argument, as they do for every term; constraint_pose_scores takes it by</span>
+<span class="sd">        keyword.</span>
+<span class="sd">        """</span>
+        <span class="o">*</span><span class="n">score_args</span><span class="p">,</span> <span class="n">output_block_pair_energies</span> <span class="o">=</span> <span class="n">args</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_pose_scores</span><span class="p">(</span>
+            <span class="o">*</span><span class="n">score_args</span><span class="p">,</span> <span class="n">output_block_pair_energies</span><span class="o">=</span><span class="n">output_block_pair_energies</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
         <span class="n">constraint_set</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">get_constraint_set</span><span class="p">()</span>
@@ -641,6 +653,7 @@
         <span class="n">max_n_rots_per_pose</span><span class="p">,</span>
         <span class="n">constraint_set</span><span class="p">,</span>
         <span class="n">plan</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
         <span class="n">output_block_pair_energies</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span>

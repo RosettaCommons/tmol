@@ -526,7 +526,7 @@ four-atom torsions.</p>
 <h2>Missing side chains and hydrogens<a class="headerlink" href="#missing-side-chains-and-hydrogens" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array()</span></code> automatically rebuilds the missing heavy atoms
 of incomplete side chains by packing them. By default it also optimizes
-supported hydrogen positions and NHQ flips. Pass <code class="docutils literal notranslate"><span class="pre">no_optH=True</span></code> to preserve
+supported hydrogen positions and NHQ flips. Pass <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=False</span></code> to preserve
 finite supplied protein hydrogens and build only missing atoms.</p>
 <p>For standard residues and the default parameter database, TMol automatically
 reuses the structure-independent construction and packing setup. If many
@@ -585,7 +585,7 @@ every mainchain and sidechain torsion and every jump; pass one to restrict it:</
 <span class="n">move_map</span> <span class="o">=</span> <span class="n">MoveMap</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>  <span class="c1"># nothing moves until enabled</span>
 <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_named_torsions</span> <span class="o">=</span> <span class="kc">True</span>
 <span class="n">torsions_only</span> <span class="o">=</span> <span class="n">fast_relax</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">minimizer</span><span class="o">=</span><span class="n">KinematicRelaxMinimizer</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">minimizer</span><span class="o">=</span><span class="n">KinematicRelaxMinimizer</span><span class="p">(</span><span class="n">move_map</span><span class="o">=</span><span class="n">move_map</span><span class="p">)</span>
 <span class="p">)</span>
 </pre></div>
 </div>

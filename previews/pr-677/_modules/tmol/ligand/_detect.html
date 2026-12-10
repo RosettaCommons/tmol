@@ -495,9 +495,10 @@
 <span class="sd">            where ``prepare_single_ligand`` consumes them directly. ``None`` for</span>
 <span class="sd">            raw CIF/atom-array detections (the unified path re-derives charges</span>
 <span class="sd">            from the SMILES).</span>
-<span class="sd">        skip_protonation: If True, Dimorphite-DL protonation is skipped and</span>
-<span class="sd">            explicit hydrogens from the input (mol2) are preserved. Paired with</span>
-<span class="sd">            ``partial_charges`` on the mol2 / SMILES-via-mol2 path.</span>
+<span class="sd">        protonate: If True (default), the ligand is protonated anew</span>
+<span class="sd">            (Dimorphite-DL). False preserves the explicit hydrogens from the</span>
+<span class="sd">            input (mol2); paired with ``partial_charges`` on the mol2 /</span>
+<span class="sd">            SMILES-via-mol2 path.</span>
 <span class="sd">        original_single_bonds: Optional set of ``frozenset({name_a, name_b})``</span>
 <span class="sd">            pairs that the source mol2 records as literal single (order ``'1'``)</span>
 <span class="sd">            bonds, keyed by disambiguated atom name. ``_build_chi_topology`` uses</span>
@@ -512,9 +513,9 @@
     <span class="n">elements</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
     <span class="n">coords</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">eq</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">hash</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
     <span class="n">atom_array</span><span class="p">:</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">eq</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">hash</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-    <span class="n">covalently_linked</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">covalently_linked</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">partial_charges</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">skip_protonation</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">protonate</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">original_single_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">str</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="c1"># source atom-array index per mol2 heavy atom (SMILES-via-mol2 path only)</span>
     <span class="n">source_atom_order</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
@@ -522,7 +523,7 @@
     <span class="c1">#    alone, None when the source cannot say (a bare SMILES)</span>
     <span class="n">connection_atom_names</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="c1"># whether the input file places this residue in a polymer entity</span>
-    <span class="n">in_polymer_entity</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">in_polymer_entity</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="c1"># why this residue's chemistry cannot be trusted, or None</span>
     <span class="n">chemistry_problem</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="c1"># {own connection atom: {(partner residue name, partner atom name)}}</span>
@@ -1177,7 +1178,7 @@
         <span class="n">atom_array</span><span class="o">=</span><span class="n">atom_array</span><span class="p">,</span>
         <span class="n">covalently_linked</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="n">partial_charges</span><span class="o">=</span><span class="n">authoritative_q</span><span class="p">,</span>
-        <span class="n">skip_protonation</span><span class="o">=</span><span class="n">authoritative_q</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">protonate</span><span class="o">=</span><span class="n">authoritative_q</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">original_single_bonds</span><span class="o">=</span><span class="n">original_single_bonds</span> <span class="ow">or</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">source_atom_order</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span>
             <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">element</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">elements</span><span class="p">)</span> <span class="k">if</span> <span class="n">element</span> <span class="o">!=</span> <span class="s2">"H"</span>
@@ -1230,8 +1231,8 @@
     <span class="n">res_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">ph</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">7.4</span><span class="p">,</span>
-    <span class="n">protonate</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">protonate</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NonStandardResidueInfo</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.</span>
 
@@ -1246,7 +1247,7 @@
 
 <span class="sd">    This never builds a biotite atom-array from an RDKit embedding and never</span>
 <span class="sd">    recomputes MMFF on a reconstructed graph — the OpenBabel MMFF94 charges</span>
-<span class="sd">    flow through untouched (``skip_protonation`` / authoritative charges are</span>
+<span class="sd">    flow through untouched (``protonate=False`` / authoritative charges are</span>
 <span class="sd">    set by the mol2 reader), so fused-ring aromatics keep correct charges.</span>
 
 <span class="sd">    Args:</span>

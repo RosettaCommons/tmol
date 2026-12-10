@@ -470,7 +470,8 @@
     <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">residue_type</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">chain_iid</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">optimize_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
@@ -499,10 +500,11 @@
 <span class="sd">        padding.</span>
 <span class="sd">    chain_iid : Tensor[int64], shape [batch, n_res]</span>
 <span class="sd">        Chain identifiers (integer IDs, not string labels).</span>
-<span class="sd">    no_optH : bool</span>
-<span class="sd">        True keeps input hydrogens at their input positions and builds missing</span>
-<span class="sd">        ones from ideal geometry. By default (False) the missing ones are then</span>
-<span class="sd">        optimized, differentiably and without ASN/GLN/HIS flips; finite input</span>
+<span class="sd">    optimize_hydrogens : bool</span>
+<span class="sd">        By default (True) hydrogens missing from the input are built from</span>
+<span class="sd">        ideal geometry and then optimized, differentiably and without</span>
+<span class="sd">        ASN/GLN/HIS flips. False keeps input hydrogens at their input</span>
+<span class="sd">        positions and leaves the missing ones at ideal geometry; finite input</span>
 <span class="sd">        coordinates are kept either way.</span>
 <span class="sd">    backprop_compatible_rebuild : bool</span>
 <span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if a</span>
@@ -535,7 +537,7 @@
     <span class="k">return</span> <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">(</span>
         <span class="n">cf</span><span class="p">,</span>
         <span class="n">_build_context_for_atomworks</span><span class="p">(</span><span class="n">cf</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-        <span class="n">no_optH</span><span class="o">=</span><span class="n">no_optH</span><span class="p">,</span>
+        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">backprop_compatible_rebuild</span><span class="o">=</span><span class="n">backprop_compatible_rebuild</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">coords</span><span class="p">,</span>
         <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
@@ -550,7 +552,8 @@
     <span class="n">atom37_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">biotite_structure</span><span class="p">:</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">,</span>
     <span class="n">context</span><span class="p">:</span> <span class="n">PoseBuildContext</span><span class="p">,</span>
-    <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">optimize_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
@@ -598,11 +601,12 @@
 <span class="sd">        Reference topology carrying ``token_id`` and ``atom37_slot`` annotations.</span>
 <span class="sd">    context : PoseBuildContext</span>
 <span class="sd">        Structure-independent context from :func:`build_context_from_atom_array`.</span>
-<span class="sd">    no_optH : bool</span>
-<span class="sd">        True keeps input hydrogens at their input positions and builds missing</span>
-<span class="sd">        ones from ideal geometry. By default (False) the missing ones are then</span>
-<span class="sd">        optimized, without ASN/GLN/HIS flips; finite input hydrogens keep</span>
-<span class="sd">        their coordinates either way. Pass ``optH_minimize=True`` to also</span>
+<span class="sd">    optimize_hydrogens : bool</span>
+<span class="sd">        By default (True) hydrogens missing from the input are built from</span>
+<span class="sd">        ideal geometry and then optimized, without ASN/GLN/HIS flips. False</span>
+<span class="sd">        keeps input hydrogens at their input positions and leaves the missing</span>
+<span class="sd">        ones at ideal geometry; finite input hydrogens keep their coordinates</span>
+<span class="sd">        either way. Pass ``optH_minimize=True`` to also</span>
 <span class="sd">        minimize the optimized proton chis.</span>
 <span class="sd">    backprop_compatible_rebuild : bool</span>
 <span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if a</span>
@@ -625,7 +629,7 @@
         <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">,</span>
         <span class="n">missing_density_distance_threshold</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
-        <span class="n">no_optH</span><span class="o">=</span><span class="n">no_optH</span><span class="p">,</span>
+        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">backprop_compatible_rebuild</span><span class="o">=</span><span class="n">backprop_compatible_rebuild</span><span class="p">,</span>
         <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
     <span class="p">)</span></div>
