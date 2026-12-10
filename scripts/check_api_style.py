@@ -77,9 +77,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 12
+STYLE_GUIDE_VERSION = 13
 STYLE_GUIDE_FINGERPRINT = (
-    "9e9201c9643622054384c7b59d176b49d2ada851c97fea19253a0f0bfd7d737b"
+    "fbabaa53d4e99fb4d9347a95a1c5f946ea8dcdea63469683fdf89a611cb1315a"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -771,21 +771,252 @@ def _class_members(path: Path, node: ast.ClassDef, root: Path):
     """Resolve inherited TMol members, respecting overrides and diamond inheritance."""
     members = {}
     for source, parent in reversed(_class_mro(path, node, root)):
+        local = {}
         for item in parent.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                members[item.name] = (source, parent.name, item)
-            elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                members[item.target.id] = (source, parent.name, item)
+                previous = local.get(item.name, [])
+                accessor = any(
+                    isinstance(decorator, ast.Attribute)
+                    and decorator.attr in {"setter", "getter", "deleter"}
+                    for decorator in item.decorator_list
+                )
+                # Overloads and property accessors are separate public signatures.
+                # An ordinary redefinition replaces the previous implementation.
+                if (
+                    previous
+                    and not accessor
+                    and not all(
+                        isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and _is_overload(part)
+                        for part in previous
+                    )
+                ):
+                    previous = []
+                local[item.name] = previous + [item]
+            elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    item.targets if isinstance(item, ast.Assign) else [item.target]
+                )
+                for target in targets:
+                    for leaf in _assignment_leaves(target):
+                        if isinstance(leaf, ast.Name):
+                            local[leaf.id] = [item]
+        members.update(
+            (name, (source, parent.name, items)) for name, items in local.items()
+        )
     return members
 
 
-def _check_instance_fields(node):
+def _imported_name(path, expression):
+    """Resolve a qualified name through the module's explicit import aliases."""
+    name = ast.unparse(expression)
+    first, dot, rest = name.partition(".")
+    for item in _parse_source(path).body:
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                if first == (alias.asname or alias.name.split(".")[0]):
+                    target = alias.name if alias.asname else first
+                    return target + (dot + rest if dot else "")
+        elif isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+            for alias in item.names:
+                if first == (alias.asname or alias.name):
+                    return item.module + "." + alias.name + (dot + rest if dot else "")
+    return name
+
+
+def _record_options(path, node):
+    """Options for the attrs/dataclass decorators used to generate constructors."""
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        name = _imported_name(path, call.func if call else decorator)
+        if name in {
+            "attr.s",
+            "attr.attrs",
+            "attr.define",
+            "attr.frozen",
+            "attrs.define",
+            "attrs.frozen",
+            "attrs.mutable",
+            "attr.mutable",
+            "dataclass",
+            "dataclasses.dataclass",
+        }:
+            options = {kw.arg: kw.value for kw in call.keywords} if call else {}
+            dataclass = name in {"dataclass", "dataclasses.dataclass"}
+            auto = dataclass or name.endswith((".define", ".frozen", ".mutable"))
+            return dataclass, auto, options
+    return None
+
+
+def _literal_option(options, name, default):
+    value = options.get(name)
+    return value.value if isinstance(value, ast.Constant) else default
+
+
+def _record_fields(source, parent, config):
+    """Constructor fields declared by one record, before inheritance is applied."""
+    fields = {}
+    dataclass, auto, options = config
+    auto = _literal_option(options, "auto_attribs", auto)
+    class_kw_only = _literal_option(options, "kw_only", False)
+    factories = {
+        decorator.value.id
+        for item in parent.body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in item.decorator_list
+        if isinstance(decorator, ast.Attribute)
+        and decorator.attr == "default"
+        and isinstance(decorator.value, ast.Name)
+    }
+    for item in parent.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            name, annotation, value = item.target.id, item.annotation, item.value
+            type_text = ast.unparse(annotation).strip("'\"")
+            if isinstance(annotation, ast.Subscript):
+                type_text = _imported_name(source, annotation.value)
+            if re.match(r"(?:typing\.)?ClassVar\b", type_text):
+                continue
+            if dataclass and _imported_name(source, annotation) in {
+                "KW_ONLY",
+                "dataclasses.KW_ONLY",
+            }:
+                class_kw_only = True
+                continue
+        elif (
+            isinstance(item, ast.Assign)
+            and len(item.targets) == 1
+            and isinstance(item.targets[0], ast.Name)
+        ):
+            name, annotation, value = item.targets[0].id, None, item.value
+        else:
+            continue
+        field_call = isinstance(value, ast.Call) and _imported_name(
+            source, value.func
+        ) in {
+            "attr.ib",
+            "attr.attrib",
+            "attr.field",
+            "attrs.field",
+            "field",
+            "dataclasses.field",
+        }
+        if not field_call and not (auto and annotation is not None):
+            continue
+        field_options = (
+            {kw.arg: kw.value for kw in value.keywords} if field_call else {}
+        )
+        if not _literal_option(field_options, "init", True):
+            fields[name] = None
+            continue
+        annotation = annotation or field_options.get("type")
+        default = field_options.get("default") if field_call else value
+        if field_call and value.args:
+            default = value.args[0]
+        if (
+            name in factories
+            or "factory" in field_options
+            or "default_factory" in field_options
+        ):
+            default = ast.Name(id="_factory_default", ctx=ast.Load())
+        alias = _literal_option(
+            field_options, "alias", name if dataclass else name.lstrip("_")
+        )
+        kw_only = _literal_option(field_options, "kw_only", class_kw_only)
+        fields[name] = (alias, annotation, default, kw_only)
+    return fields
+
+
+def _generated_constructor(path, node, root):
+    """Build a source-only signature for an attrs/dataclass-generated __init__."""
+    config = _record_options(path, node)
+    if any(
+        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and item.name == "__init__"
+        for item in node.body
+    ):
+        return None
+    if config is None or not _literal_option(config[2], "init", True):
+        # An undecorated subclass can inherit a generated constructor too.
+        for source, parent in _class_mro(path, node, root)[1:]:
+            if any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name == "__init__"
+                for item in parent.body
+            ):
+                return None
+            parent_config = _record_options(source, parent)
+            if parent_config and _literal_option(parent_config[2], "init", True):
+                inherited = _generated_constructor(source, parent, root)
+                inherited.lineno = node.lineno
+                for parameter in _parameters(inherited):
+                    parameter.lineno = node.lineno
+                return inherited
+        return None
+
+    fields = {}
+    for source, parent in reversed(_class_mro(path, node, root)):
+        parent_config = _record_options(source, parent)
+        if parent_config is not None:
+            fields.update(_record_fields(source, parent, parent_config))
+
+    arguments = ast.arguments(
+        posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]
+    )
+    for name, annotation, default, kw_only in (
+        f for f in fields.values() if f is not None
+    ):
+        if not config[0] and _literal_option(config[2], "kw_only", False):
+            kw_only = True  # attrs also makes inherited fields keyword-only.
+        parameter = ast.arg(
+            arg=name, annotation=annotation, lineno=node.lineno, col_offset=0
+        )
+        if kw_only:
+            arguments.kwonlyargs.append(parameter)
+            arguments.kw_defaults.append(default)
+        else:
+            arguments.args.append(parameter)
+            if default is not None:
+                arguments.defaults.append(default)
+    return ast.FunctionDef(
+        name="__init__",
+        args=arguments,
+        body=[],
+        decorator_list=[],
+        returns=None,
+        lineno=node.lineno,
+        col_offset=0,
+    )
+
+
+def _assignment_leaves(target):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _assignment_leaves(item)
+    elif isinstance(target, ast.Starred):
+        yield from _assignment_leaves(target.value)
+    else:
+        yield target
+
+
+def _scope_nodes(node):
+    """Walk a method's own scope without visiting nested definitions' self fields."""
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(
+            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            yield from _scope_nodes(child)
+
+
+def _check_instance_fields(node, owner):
     """Apply field naming rules to attributes assigned on self."""
-    for item in ast.walk(node):
+    for item in _scope_nodes(node):
         if not isinstance(item, (ast.Assign, ast.AnnAssign)):
             continue
         targets = item.targets if isinstance(item, ast.Assign) else [item.target]
-        for target in targets:
+        for target in (
+            leaf for target in targets for leaf in _assignment_leaves(target)
+        ):
             if not (
                 isinstance(target, ast.Attribute)
                 and isinstance(target.value, ast.Name)
@@ -793,13 +1024,13 @@ def _check_instance_fields(node):
             ):
                 continue
             for rule, detail, hint in _name_rules(target.attr, "field"):
-                yield item.lineno, node.name, rule, detail, hint
+                yield item.lineno, owner, rule, detail, hint
             if (
                 isinstance(item, ast.AnnAssign)
                 and _is_negative_name(target.attr)
                 and _is_bool_annotation(item.annotation)
             ):
-                yield item.lineno, node.name, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
+                yield item.lineno, owner, "API006", f"field {target.attr!r}", _NEGATIVE_HINT
 
 
 def check_definition(path: Path, node, root: Path, extended=False) -> list[Violation]:
@@ -831,39 +1062,39 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
         add(path, _check_tensor_class_moves(node, root))
     for rule, detail, hint in _name_rules(node.name, "name"):
         add(path, [(node.lineno, node.name, rule, detail, hint)])
-    overloaded = {
-        node.name if name == "__init__" else f"{node.name}.{name}"
-        for name in _overloaded_names(node.body)
-    }
-    for source, class_name, item in _class_members(path, node, root).values():
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if item.name == "__init__":
-                add(source, _check_function(item, class_name), overloaded)
-            elif not item.name.startswith("_") or item.name == "__call__":
-                add(
-                    source,
-                    _check_function(item, f"{class_name}.{item.name}"),
-                    overloaded,
-                )
-        elif isinstance(item, ast.AnnAssign):
-            for rule, detail, hint in _name_rules(item.target.id, "field"):
-                add(source, [(item.lineno, class_name, rule, detail, hint)])
-            if _is_negative_name(item.target.id) and _is_bool_annotation(
-                item.annotation
-            ):
-                add(
-                    source,
-                    [
-                        (
-                            item.lineno,
-                            class_name,
-                            "API006",
-                            f"field {item.target.id!r}",
-                            _NEGATIVE_HINT,
-                        )
-                    ],
-                )
-    add(path, _check_instance_fields(node))
+    constructor = _generated_constructor(path, node, root)
+    if constructor is not None:
+        add(path, _check_function(constructor, node.name))
+    for name, (source, class_name, items) in _class_members(path, node, root).items():
+        if name == "__init__" and constructor is not None:
+            continue
+        owner = class_name if name == "__init__" else f"{class_name}.{name}"
+        overloaded = {owner} if _overloaded_names(items) else set()
+        for item in items:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not name.startswith("_") or name in {"__init__", "__call__"}:
+                    add(source, _check_function(item, owner), overloaded)
+                add(source, _check_instance_fields(item, class_name))
+            else:
+                for rule, detail, hint in _name_rules(name, "field"):
+                    add(source, [(item.lineno, class_name, rule, detail, hint)])
+                if (
+                    isinstance(item, ast.AnnAssign)
+                    and _is_negative_name(name)
+                    and _is_bool_annotation(item.annotation)
+                ):
+                    add(
+                        source,
+                        [
+                            (
+                                item.lineno,
+                                class_name,
+                                "API006",
+                                f"field {name!r}",
+                                _NEGATIVE_HINT,
+                            )
+                        ],
+                    )
 
     return result
 

@@ -59,10 +59,13 @@ def atom37_slot_map_for_ordering(
       37
     """
     n_slots = max((len(names) for names in atom_names_by_slot.values()), default=0)
+    # Fill this small lookup table on the host before transferring it once to
+    # the requested device, independently of PyTorch's current default device.
     slot_map = torch.full(
         (canonical_ordering.n_restype_io_equiv_classes, n_slots),
         -1,
         dtype=torch.int64,
+        device="cpu",
     )
     for restype_index, name3 in enumerate(canonical_ordering.restype_io_equiv_classes):
         names = atom_names_by_slot.get(name3)

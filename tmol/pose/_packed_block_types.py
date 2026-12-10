@@ -103,7 +103,12 @@ class PackedBlockTypes:
 
     default_jump_connection_atom_inds: Tensor[torch.int32][:]
 
-    device: torch.device
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        self.device = _check_same_device(
+            ("device", self.device), ("n_atoms", self.n_atoms)
+        )
 
     @property
     def n_types(self):

@@ -7,6 +7,9 @@ any, and otherwise PyTorch's default device.
 import subprocess
 import sys
 
+import attr
+import numpy
+import pytest
 import torch
 
 from tmol import (
@@ -17,6 +20,7 @@ from tmol import (
     pose_stack_from_file,
 )
 from tmol.pack import SidechainSampler, create_dunbrack_sampler_from_database
+from tmol.pack import NaChiRotamerSampler
 from tmol.score import DunbrackEnergyTerm, HBondEnergyTerm
 from tmol.utility import resolve_device
 
@@ -72,12 +76,61 @@ def test_from_poses_without_device_follows_input(ubq_pdb, torch_device):
     assert combined.coords.device == pose_stack.coords.device
 
 
+def test_from_poses_follows_input_under_different_default(ubq_pdb, torch_device):
+    pose_stack = pose_stack_from_file(
+        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
+    )
+    expected = PoseStackBuilder.from_poses([pose_stack, pose_stack])
+    # Host-side offsets must not follow an unrelated default device either.
+    with torch.device("meta"):
+        combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
+    assert combined.device == pose_stack.device
+    for name in (
+        "coords",
+        "block_coord_offset",
+        "block_type_ind",
+        "chain_id",
+        "inter_residue_connections",
+    ):
+        torch.testing.assert_close(getattr(combined, name), getattr(expected, name))
+    numpy.testing.assert_array_equal(
+        combined.pdb_info.residue_labels, expected.pdb_info.residue_labels
+    )
+
+
 def test_tensor_input_device_wins_over_default_device():
     # A "meta" tensor input is distinguishable from the default device even on
     # CPU-only machines: device=None must follow the input, not the default.
     n_atoms = torch.tensor([2, 3], dtype=torch.int32, device="meta")
     real = PackedBlockTypes.determine_real_atoms(4, n_atoms)
     assert real.device == torch.device("meta")
+
+
+def test_generated_constructors_infer_and_validate_device(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol import ConstraintSet
+
+    pose_stack = pose_stack_from_file(
+        ubq_pdb, residue_end=4, optimize_hydrogens=False, device=torch_device
+    )
+    objects = (
+        pose_stack,
+        pose_stack.packed_block_types,
+        ConstraintSet.create_empty(1, device=torch_device),
+        NaChiRotamerSampler.from_database(default_database, device=torch_device),
+    )
+    for original in objects:
+        values = {
+            field.name: getattr(original, field.name)
+            for field in attr.fields(type(original))
+            if field.init and field.name != "device"
+        }
+        with torch.device("meta"):
+            reconstructed = type(original)(**values)
+        assert reconstructed.device == original.device == torch_device
+        with pytest.raises(ValueError, match="device"):
+            type(original)(**values, device=torch.device("meta"))
 
 
 def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
@@ -97,7 +150,7 @@ def test_default_device_build_score_and_gradient(ubq_pdb, torch_device):
 _DEFAULT_DEVICE_SCORE_SCRIPT = """
 import sys
 import torch
-from tmol import beta2016_score_function, pose_stack_from_file
+from tmol import PoseStackBuilder, beta2016_score_function, pose_stack_from_file
 
 device = torch.device(sys.argv[1])
 with torch.device(device):
@@ -107,6 +160,10 @@ with torch.device(device):
     )
     assert score_function.device == device
     assert pose_stack.device == device
+    combined = PoseStackBuilder.from_poses([pose_stack, pose_stack])
+    assert combined.device == device
+    torch.testing.assert_close(combined.coords[0], pose_stack.coords[0])
+    torch.testing.assert_close(combined.coords[1], pose_stack.coords[0])
     scorer = score_function.render_whole_pose_scoring_module(pose_stack)
     coords = pose_stack.coords.detach().clone().requires_grad_(True)
     scores = scorer(coords)

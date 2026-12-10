@@ -721,3 +721,215 @@ class Thing(Left, Right): pass
     )
     found = check_api_style.collect_violations(repo)
     assert any(v.owner == "Right.run" and v.rule == "API002" for v in found)
+
+
+def test_class_overloads_are_checked_even_when_implementation_complies(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Base:
+    @overload
+    def run(self, value: int, verbose: bool = False) -> None: ...
+    def run(self, value: int, *, verbose: bool = False) -> None: pass
+class Thing(Base): pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.owner == "Base.run" and v.rule == "API002" for v in found)
+
+
+def test_property_accessors_are_all_checked(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Thing:
+    @property
+    def value(self): return 1
+    @value.setter
+    def value(self, value: int) -> None: pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(
+        v.owner == "Thing.value"
+        and v.rule == "API001"
+        and v.detail == "no return annotation"
+        for v in found
+    )
+
+
+def test_inherited_fields_and_destructured_assignments_are_checked(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Base:
+    rt = None
+    def __init__(self):
+        self.ff, self.mm = None, None
+        self.skip_cache: bool = False
+class Thing(Base): pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert {v.detail for v in found if v.rule == "API008"} >= {
+        "field 'rt'",
+        "field 'ff'",
+        "field 'mm'",
+    }
+    assert any(v.rule == "API006" and v.detail == "field 'skip_cache'" for v in found)
+
+
+def test_unexported_nested_classes_do_not_define_public_fields(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+class Thing:
+    def run(self) -> None:
+        class Helper:
+            def __init__(self):
+                self.ff = None
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not [v for v in found if v.rule == "API008" and v.detail == "field 'ff'"]
+
+
+@pytest.mark.parametrize(
+    "decorator", ["attr.s(auto_attribs=True)", "attrs.define", "dataclass"]
+)
+def test_generated_constructors_follow_signature_rules(repo, decorator):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        f"""
+@{decorator}
+class Thing:
+    value: int
+    verbose: bool = False
+    device: torch.device = torch.device('cpu')
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert {v.rule for v in found if v.owner == "Thing"} >= {"API002", "API004"}
+
+
+def test_generated_constructors_preserve_inherited_fields_and_factories(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+@attr.s(auto_attribs=True)
+class Base:
+    verbose: bool = attr.ib()
+    @verbose.default
+    def _verbose(self): return False
+@attr.s(auto_attribs=True)
+class Thing(Base):
+    values: list[int] = attr.ib(factory=list)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.owner == "Thing" and v.rule == "API002" for v in found)
+
+
+@pytest.mark.parametrize("field", ["attr.ib", "attrs.field", "dataclasses.field"])
+def test_generated_keyword_only_fields_and_non_init_fields(repo, field):
+    decorator = "dataclass" if field == "dataclasses.field" else "attrs.define"
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        f"""
+@{decorator}
+class Thing:
+    class_option: ClassVar[bool] = False
+    cache: bool = {field}(default=False, init=False)
+    verbose: bool = {field}(default=False, kw_only=True)
+    device: torch.device | None = {field}(default=None, kw_only=True)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not [v for v in found if v.owner == "Thing"]
+
+
+def test_attrs_constructor_alias_is_checked_instead_of_private_field(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+@attrs.define
+class Thing:
+    _value: int = attrs.field(alias='hash')
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.owner == "Thing" and v.rule == "API007" for v in found)
+
+
+def test_explicit_constructor_takes_precedence_over_field_defaults(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+@attrs.define
+class Thing:
+    verbose: bool = False
+    def __init__(self, *, verbose: bool = False) -> None:
+        self.verbose = verbose
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not [v for v in found if v.owner == "Thing"]
+
+
+def test_generated_constructor_import_aliases_and_inherited_kw_only(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+from attrs import define as record, field as option
+@record
+class Base:
+    verbose: bool = False
+@record(kw_only=True)
+class Thing(Base):
+    device: torch.device | None = option(default=None)
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not [v for v in found if v.owner == "Thing"]
+
+
+def test_dataclass_keyword_only_marker_is_not_a_parameter(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+from dataclasses import dataclass as record, KW_ONLY as keyword_only
+@record
+class Thing:
+    value: int
+    _: keyword_only
+    verbose: bool = False
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert not [v for v in found if v.owner == "Thing"]
+
+
+def test_undecorated_class_inherits_a_generated_constructor(repo):
+    _write(
+        repo,
+        "tmol/sub/_thing.py",
+        """
+@attrs.define
+class Base:
+    verbose: bool = False
+class Thing(Base): pass
+""",
+    )
+    found = check_api_style.collect_violations(repo)
+    assert any(v.owner == "Thing" and v.rule == "API002" for v in found)

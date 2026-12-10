@@ -90,8 +90,13 @@ class CartBondedDatabase:
     """
 
     residue_params: dict[str, CartRes]
-    hash: str
+    database_hash: str
     connection_params: Tuple[ConnectionCartRes, ...] = ()
+
+    @property
+    def hash(self) -> str:
+        """Content hash, retained as a read alias for existing scoring code."""
+        return self.database_hash
 
     @classmethod
     def from_file(cls, path, generated=()):
@@ -105,7 +110,8 @@ class CartBondedDatabase:
                 )
         # A serialized cache key is derived data, not part of its own input.
         resparam_dict.pop("hash", None)
-        resparam_dict["hash"] = cls._generate_hash(resparam_dict)
+        resparam_dict.pop("database_hash", None)
+        resparam_dict["database_hash"] = cls._generate_hash(resparam_dict)
 
         return cattr.structure(resparam_dict, cls)
 
@@ -117,10 +123,10 @@ class CartBondedDatabase:
                 "residue_params": resparam_dict,
                 "connection_params": cattr.unstructure(connection_params),
             }
-        hash = cls._generate_hash(resparam_dict)
+        database_hash = cls._generate_hash(resparam_dict)
         return cls(
             residue_params=cartres_dict,
-            hash=hash,
+            database_hash=database_hash,
             connection_params=tuple(connection_params),
         )
 

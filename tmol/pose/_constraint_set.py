@@ -20,7 +20,7 @@ class ConstraintSet:
 
     MAX_N_ATOMS = 4
 
-    device: torch.device
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
     n_poses: int
     constraint_function_inds: Tensor[torch.int32][:]
     constraint_atoms: Tensor[torch.int32][:, 4, 3]
@@ -28,6 +28,15 @@ class ConstraintSet:
     constraint_num_unique_blocks: Tensor[torch.int32][:]
     constraint_unique_blocks: Tensor[torch.int32][:, 3]
     constraint_functions: tuple[ConstraintFunction, ...]
+
+    def __attrs_post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "device",
+            _check_same_device(
+                ("device", self.device), ("constraint_atoms", self.constraint_atoms)
+            ),
+        )
 
     @classmethod
     def create_empty(

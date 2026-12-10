@@ -206,7 +206,7 @@ def run_kin_min(
         A new pose stack containing the minimized coordinates.
 
     Raises:
-        ValueError: ``pose_stack``, ``sfxn`` and ``mm`` are not all on one
+        ValueError: ``pose_stack``, ``sfxn`` and ``move_map`` are not all on one
             device.
     """
     return KinematicMinimizer(cuda_graph=cuda_graph, kin_dtype=kin_dtype)(

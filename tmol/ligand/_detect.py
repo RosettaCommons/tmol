@@ -81,21 +81,27 @@ class NonStandardResidueInfo:
     elements: tuple[str, ...]
     coords: np.ndarray = attr.ib(eq=False, hash=False)
     atom_array: struc.AtomArray = attr.ib(eq=False, hash=False)
-    covalently_linked: bool = False
-    partial_charges: Optional[dict[str, float]] = None
-    protonate: bool = True
-    original_single_bonds: Optional[frozenset[frozenset[str]]] = None
+    covalently_linked: bool = attr.ib(default=False, kw_only=True)
+    partial_charges: Optional[dict[str, float]] = attr.ib(default=None, kw_only=True)
+    protonate: bool = attr.ib(default=True, kw_only=True)
+    original_single_bonds: Optional[frozenset[frozenset[str]]] = attr.ib(
+        default=None, kw_only=True
+    )
     # source atom-array index per mol2 heavy atom (SMILES-via-mol2 path only)
-    source_atom_order: Optional[tuple[int, ...]] = None
+    source_atom_order: Optional[tuple[int, ...]] = attr.ib(default=None, kw_only=True)
     # atoms bonded to a neighbouring residue; empty when the residue stands
     #    alone, None when the source cannot say (a bare SMILES)
-    connection_atom_names: Optional[frozenset[str]] = None
+    connection_atom_names: Optional[frozenset[str]] = attr.ib(
+        default=None, kw_only=True
+    )
     # whether the input file places this residue in a polymer entity
-    in_polymer_entity: Optional[bool] = None
+    in_polymer_entity: Optional[bool] = attr.ib(default=None, kw_only=True)
     # why this residue's chemistry cannot be trusted, or None
-    chemistry_problem: Optional[str] = None
+    chemistry_problem: Optional[str] = attr.ib(default=None, kw_only=True)
     # {own connection atom: {(partner residue name, partner atom name)}}
-    connection_partners: Optional[dict] = attr.ib(default=None, eq=False, hash=False)
+    connection_partners: Optional[dict] = attr.ib(
+        default=None, eq=False, hash=False, kw_only=True
+    )
 
 
 def _missing_declared_atoms(residue):

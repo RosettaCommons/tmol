@@ -109,8 +109,12 @@ class PoseStackBuilder:
         )
 
         n_poses = sum(len(ps) for ps in pose_stacks)
+        # These offsets drive Python slices and NumPy metadata, so keep them
+        # on the host even when PyTorch's default device is an accelerator.
         ps_offset = _exclusive_cumsum1d(
-            torch.tensor([len(ps) for ps in pose_stacks], dtype=torch.int64)
+            torch.tensor(
+                [len(ps) for ps in pose_stacks], dtype=torch.int64, device="cpu"
+            )
         )
 
         inter_residue_connections = cls._inter_residue_connections_from_pose_stacks(
