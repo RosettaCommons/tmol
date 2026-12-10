@@ -45,8 +45,8 @@ _LIGANDS: dict[str, tuple[str, str]] = {
 _VARIANTS = ("bonds_present", "bonds_absent")
 
 # Golden start-to-end CIF -> params output, captured from the unified pipeline.
-# The full CIF -> ddG score is *not* pinned to a golden value: OpenBabel's 3D
-# conformer generation is stochastic, so pipeline-added hydrogen positions (and
+# The full CIF -> ddG score is *not* pinned to a golden value: 3D conformer
+# generation is stochastic, so pipeline-added hydrogen positions (and
 # thus the score) vary by ~1 kcal between runs (the CIF pins only heavy-atom
 # coords). What *is* deterministic -- and what these goldens guard -- is the
 # generated chemistry: atom count, bond count, and the atom-type multiset. Both
@@ -99,10 +99,8 @@ _GOLDEN_PARAMS: dict[str, dict] = {
     },
 }
 
-# Both ligands prepare cleanly: charges come straight from the SMILES ->
-# OpenBabel MMFF94 step (by atom index), so SAH's fused adenine purine -- which
-# trips RDKit's MMFF kekulization -- no longer matters: there is no RDKit charge
-# fallback. The OpenBabel charges flow through untouched.
+# Both ligands prepare cleanly: charges come straight from the SMILES -> mol2
+# step and are applied by atom index, never recomputed on the prepared molecule.
 _PREPARABLE = ("vww", "sah")
 
 
@@ -140,7 +138,7 @@ def test_cif_smiles_matches_reference(stem: str, variant: str) -> None:
 def test_mapped_smiles_preserves_heavy_atom_source_order(stem: str) -> None:
     """Explicit input hydrogens do not suppress heavy-atom map numbers."""
     from tmol.ligand import ligand_smiles_from_atom_array
-    from tmol.ligand._openbabel_compat import _source_atom_order_from_mapped_smiles
+    from tmol.ligand._rdkit_backend import _source_atom_order_from_mapped_smiles
 
     code, _ = _LIGANDS[stem]
     arr = _load_ligand_array(stem, "bonds_present")
@@ -226,14 +224,11 @@ def test_cif_ligand_pose_scores_finite(variant: str, torch_device) -> None:
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
-def test_fused_purine_ligand_uses_openbabel_charges(variant: str) -> None:
-    """SAH's fused adenine purine prepares via OpenBabel MMFF94 charges.
+def test_fused_purine_ligand_uses_generated_charges(variant: str) -> None:
+    """SAH's fused adenine purine prepares with the charges generated from its SMILES.
 
-    RDKit cannot MMFF-kekulize the adenine purine, but the unified path never
-    asks it to: charges come from the SMILES -> OpenBabel MMFF94 step and are
-    mapped onto atoms by index. This guards against a regression to a RDKit
-    charge fallback (which would re-introduce the kekulization failure) and
-    confirms the OpenBabel charges are carried through to the prepared residue.
+    Charges come from the SMILES -> mol2 step and are mapped onto atoms by
+    index; the prepared molecule's purine is never re-kekulized for charges.
     """
     from tmol import ParameterDatabase
     from tmol.ligand import prepare_ligand_from_cif

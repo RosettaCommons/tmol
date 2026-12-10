@@ -3,7 +3,7 @@
 The SMILES->mol2 path regenerates coordinates, atom names, and the ICOOR tree,
 so equivalence is asserted via heavy-atom graph isomorphism (name-agnostic) plus
 charge tolerance and CHI-axis sets, not by exact name matching. The generated
-side uses the canonical SMILES->mol2->params entry point (OpenBabel builds a 3D
+side uses the canonical SMILES->mol2->params entry point (a generated 3D
 MMFF94 mol2, read without an atom-array round-trip) via ``prepare_seed_entry``,
 so this regression validates the real pipeline. Because MMFF94 charges are
 topological (graph-determined), the charges match the reference even for
@@ -51,16 +51,14 @@ def test_mol2_roundtrip_preserves_delocalized_chemistry_and_scores(
     from tmol import ParameterDatabase
     from tmol import pose_stack_from_atom_array
     from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
-    from tmol.ligand._openbabel_compat import _build_charged_3d_mol2_mol
+    from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
     from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
     from tmol.ligand import prepare_single_ligand
     from tmol.ligand._registry import _inject_ligand_preparations
     from tmol import beta2016_score_function
 
-    generated = _build_charged_3d_mol2_mol(smiles, seed=20250828)
-    info = _nonstandard_residue_info_from_mol2_block(
-        generated.write("mol2"), res_name="LGX"
-    )
+    generated = smiles_to_charged_mol2(smiles, seed=20250828)
+    info = _nonstandard_residue_info_from_mol2_block(generated.mol2, res_name="LGX")
     mol = _ligand_atom_array_to_rdkit_mol(info, keep_hydrogens=True)
     assert all(atom.IsInRing() for atom in mol.GetAtoms() if atom.GetIsAromatic())
     assert all(bond.IsInRing() for bond in mol.GetBonds() if bond.GetIsAromatic())
@@ -128,7 +126,7 @@ def test_smiles_prep_structural_equivalence(entry_prep) -> None:
 @pytest.mark.parametrize("entry", _SEED, ids=lambda e: e.name)
 def test_smiles_prep_charge_equivalence(entry) -> None:
     """SMILES-prepared MMFF94 charges match the reference for every seed."""
-    # The SMILES->mol2 path carries OpenBabel's topological MMFF94 charges
+    # The SMILES->mol2 path carries topological MMFF94 charges
     # straight through, so charges match the reference for every seed
     # (including fused-ring ref2, which the old atom-array path mis-charged).
     prep = prepare_seed_entry(entry)

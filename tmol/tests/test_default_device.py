@@ -174,12 +174,12 @@ with torch.device(device):
 
 
 def test_conformer_generation_under_other_default_device():
-    pytest.importorskip("openbabel")
-    from tmol.ligand._conformer_generation import _generate_conformer
+    pytest.importorskip("rdkit")
+    from tmol.ligand._rdkit_backend import _conformer
 
     with torch.device("meta"):
-        molecule = _generate_conformer("CC(=O)Oc1ccccc1C(=O)O")
-    coords = numpy.array([atom.coords for atom in molecule.atoms])
+        molecule = _conformer("CC(=O)Oc1ccccc1C(=O)O", seed=None)
+    coords = molecule.GetConformer().GetPositions()
     assert numpy.isfinite(coords).all()
 
 

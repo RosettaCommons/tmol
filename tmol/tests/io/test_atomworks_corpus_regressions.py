@@ -1022,19 +1022,19 @@ def test_a_retinal_conformer_keeps_its_trans_double_bonds(monkeypatch):
     """4XXJ LYR: the generated conformer keeps the four declared trans double bonds."""
     from rdkit import Chem
 
-    import tmol.ligand._conformer_generation as conformers
+    import tmol.ligand._rdkit_backend as conformers
     from tmol.io import build_context_from_atom_array
 
     generated = []
-    generate = conformers._generate_conformer_impl
+    generate = conformers._generate_coordinates
 
-    def recording(smiles, minimize_steps, seed):
-        molecule = generate(smiles, minimize_steps, seed)
-        generated.append((smiles, np.array([atom.coords for atom in molecule.atoms])))
-        return molecule
+    def recording(smiles, seed):
+        coordinates = generate(smiles, seed)
+        generated.append((smiles, np.array(coordinates)))
+        return coordinates
 
-    monkeypatch.setattr(conformers, "_generate_conformer_impl", recording)
-    conformers._seeded_conformer.cache_clear()
+    monkeypatch.setattr(conformers, "_generate_coordinates", recording)
+    conformers._seeded_coordinates.cache_clear()
     array = atom_array_from_file(DATA / "retinyl_lysine_4xxj.cif")
     build_context_from_atom_array(
         array,

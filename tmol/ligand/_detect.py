@@ -22,8 +22,23 @@ from rdkit import Chem
 from rdkit.Chem import RWMol
 
 from tmol.io._canonical_ordering import CanonicalOrdering
-from tmol.ligand._input_repair import _infer_oxyacid_bonds, _normalize_radical_oxygens
+from tmol.ligand._input_repair import (
+    _infer_oxyacid_bonds,
+    _misplaced_hydrogens,
+    _normalize_radical_oxygens,
+)
 from tmol.ligand._mol2_names import _apply_disambiguated_mol2_names
+from tmol.ligand._mol2_reader import (
+    _drop_mol2_atoms,
+    _kekulize_with_charges,
+    _mol2_atom_rows,
+    _mol2_formal_charges,
+    _mol2_skeleton,
+)
+from tmol.ligand._rdkit_backend import (
+    _source_atom_order_from_mapped_smiles,
+    smiles_to_charged_mol2,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +73,8 @@ class NonStandardResidueInfo:
         connection_atom_names: Names of the atoms bonded to a neighbouring
             residue, which is where this residue's polymer connections attach.
             ``None`` where the source cannot say, as a bare SMILES cannot.
-        partial_charges: Authoritative ``{atom_name: charge}`` map (OpenBabel
-            MMFF94 charges). Set only on the mol2 / SMILES-via-mol2 reader path,
+        partial_charges: Authoritative ``{atom_name: charge}`` map (the
+            generator's MMFF94 charges). Set only on the mol2 / SMILES-via-mol2 reader path,
             where ``prepare_single_ligand`` consumes them directly. ``None`` for
             raw CIF/atom-array detections (the unified path re-derives charges
             from the SMILES).
@@ -251,8 +266,7 @@ def _chem_comp_types_from_cif(cif_path) -> dict:
 def _strip_metals(mol: Chem.Mol) -> Chem.Mol:
     """Remove metal atoms from an RDKit Mol.
 
-    OpenBabel downstream cannot parse coordination-bond SMILES, and metals
-    are dropped during ligand preparation anyway (CCD EMC's Hg too).
+    Metals are dropped during ligand preparation (CCD EMC's Hg too).
     """
     metals = [
         a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol().upper() in METAL_ELEMENTS
@@ -432,7 +446,6 @@ def _apply_mol2_metadata(mol, text):
     synthesized_charges: dict = {}
     _infer_oxyacid_bonds(mol, declared_charges, delocalized_bonds, synthesized_charges)
     # O.co2 also states an oxyanion when its bonds are already localized.
-    # OpenBabel otherwise leaves singly bonded phosphate oxygens as radicals.
     for atom in mol.GetAtoms():
         index = atom.GetIdx()
         if (
@@ -455,8 +468,7 @@ def nonstandard_residue_info_from_mol2(
     """Construct ``NonStandardResidueInfo`` from a ligand Mol2 file.
 
     Low-level reader retained for the DUD-80 SMILES->params parity harness
-    (it reads both the OpenBabel-generated and Rosetta ground-truth mol2
-    files). Preserves Tripos aromatic flags, atom-type subtypes, and per-atom
+    (it reads both the generated and Rosetta ground-truth mol2 files). Preserves Tripos aromatic flags, atom-type subtypes, and per-atom
     partial charges, avoiding lossy rdkit<->biotite round-trips.
     """
     try:
@@ -514,9 +526,60 @@ def _nonstandard_residue_info_from_sdf(
     )
 
 
+def _oxyacid_aromatic_bonds(mol: Chem.Mol, types: list[str]) -> dict[int, list[int]]:
+    """{center atom: indices of its AROMATIC bonds to O.co2 oxygens}."""
+    groups: dict[int, list[int]] = {}
+    for bond in mol.GetBonds():
+        if bond.GetBondType() != Chem.BondType.AROMATIC:
+            continue
+        for oxygen, center in (
+            (bond.GetBeginAtom(), bond.GetEndAtom()),
+            (bond.GetEndAtom(), bond.GetBeginAtom()),
+        ):
+            if types[oxygen.GetIdx()] == "O.co2":
+                groups.setdefault(center.GetIdx(), []).append(bond.GetIdx())
+    return groups
+
+
+def _without_misplaced_mol2_hydrogens(mol2_block: str) -> str:
+    """The block without hydrogens that leave an atom at a valence it cannot take.
+
+    Bonds are read as written. An O.co2 bond counts 1.5, as one double bond
+    shared by the group. Atoms with a declared formal charge, atoms one bond
+    past their lowest valence (the onium cations), and atoms with other
+    aromatic bonds are left alone (PDBbind 3OPR's sulfinate S-H is removed).
+    """
+    mol = _mol2_skeleton(mol2_block)
+    rows = _mol2_atom_rows(mol2_block)
+    declared = _mol2_formal_charges(mol2_block)
+    for atom, row in zip(mol.GetAtoms(), rows):
+        atom.SetFormalCharge(declared.get(int(row[0]), 0))
+    types = [row[5] for row in rows]
+    table = Chem.GetPeriodicTable()
+    oxyacid = {
+        b for bonds in _oxyacid_aromatic_bonds(mol, types).values() for b in bonds
+    }
+    drop = set()
+    for atom in mol.GetAtoms():
+        bonds = atom.GetBonds()
+        if atom.GetAtomicNum() == 1 or any(
+            b.GetBondType() == Chem.BondType.AROMATIC and b.GetIdx() not in oxyacid
+            for b in bonds
+        ):
+            continue
+        valence = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
+        allowed = [v for v in table.GetValenceList(atom.GetAtomicNum()) if v >= 0]
+        if allowed and valence == min(allowed) + 1:
+            continue
+        drop.update(int(rows[i][0]) for i in _misplaced_hydrogens(atom, valence))
+    return _drop_mol2_atoms(mol2_block, drop) if drop else mol2_block
+
+
 def _nonstandard_residue_info_from_mol2_block(
     mol2_block: str,
     res_name: str | None = None,
+    *,
+    repair_hydrogens: bool = True,
 ) -> NonStandardResidueInfo:
     """Construct ``NonStandardResidueInfo`` from an in-memory mol2 *string*.
 
@@ -524,35 +587,26 @@ def _nonstandard_residue_info_from_mol2_block(
     TRIPOS mol2 block directly, with no temp-file write/read. Preferred for
     high-throughput SMILES batches (see
     :func:`nonstandard_residue_info_from_smiles_via_mol2`).
-    """
-    from tmol.ligand._openbabel_compat import (
-        OpenBabelUnavailableError,
-        _obabel_read_mol2_block,
-    )
 
+    Args:
+        repair_hydrogens: Drop hydrogens drawn past an atom's valence; off for
+            generated mol2s, whose atoms must stay one-to-one with the generator's.
+    """
     if mol2_block.count("@<TRIPOS>MOLECULE") != 1:
         raise ValueError("Expected exactly one MOL2 molecule record")
-    mol = Chem.MolFromMol2Block(
-        mol2_block,
-        sanitize=False,
-        removeHs=False,
-        cleanupSubstructures=False,
-    )
-    if mol is None:
-        try:
-            mol = _obabel_read_mol2_block(mol2_block)
-        except OpenBabelUnavailableError:
-            mol = None
-        if mol is None:
-            raise ValueError(
-                "Could not parse in-memory Mol2 block (RDKit MolFromMol2Block "
-                "failed; OpenBabel fallback also failed or is not installed)"
-            )
-        logger.info("Used OpenBabel fallback to parse in-memory mol2 block")
+    if repair_hydrogens:
+        mol2_block = _without_misplaced_mol2_hydrogens(mol2_block)
+    mol = _mol2_skeleton(mol2_block)
     declared_charges, synthesized_charges = _apply_mol2_metadata(mol, mol2_block)
-    probe = Chem.Mol(mol)
-    invalid = bool(Chem.SanitizeMol(probe, catchErrors=True))
+    types = [row[5] for row in _mol2_atom_rows(mol2_block)]
+    oxyacids = _oxyacid_aromatic_bonds(mol, types)
+    for atom in mol.GetAtoms():
+        # N.4 denotes the cation; its charge stands unless a trusted total overrules it
+        if types[atom.GetIdx()] == "N.4" and atom.GetIdx() not in declared_charges:
+            atom.SetFormalCharge(1)
     charge_model = _mol2_charge_model_from_text(mol2_block)
+    # Prepared partial charges fix the total; without them the fewest charges
+    # the bonds require are placed.
     prepared_net = None
     if _charge_model_is_authoritative(charge_model) and all(
         atom.HasProp("_TriposPartialCharge") for atom in mol.GetAtoms()
@@ -562,59 +616,38 @@ def _nonstandard_residue_info_from_mol2_block(
         )
         if np.isfinite(total) and abs(total - round(total)) <= 1e-3:
             prepared_net = round(total)
-    # Aromatic bond types may omit the charge needed for a valid Kekule form.
-    # Prepared partial charges constrain the total; explicit formal charges
-    # constrain individual atoms. Without a prepared total, retain the source's
-    # declared charges plus those implied by oxyacid bond localization.
-    declared_net = sum(declared_charges.values())
-    expected_net = (
-        prepared_net
-        if prepared_net is not None
-        else declared_net + sum(synthesized_charges.values())
-    )
-    rewritten = not invalid and Chem.GetFormalCharge(probe) != expected_net
-    if invalid or rewritten:
-        try:
-            alternate = _obabel_read_mol2_block(
-                mol2_block,
-                net_charge=prepared_net,
-                atom_charges={**declared_charges, **synthesized_charges},
-            )
-        except OpenBabelUnavailableError:
-            alternate = None
-        if alternate is not None and [
-            a.GetAtomicNum() for a in alternate.GetAtoms()
-        ] == [a.GetAtomicNum() for a in mol.GetAtoms()]:
-            _, alternate_synthesized = _apply_mol2_metadata(alternate, mol2_block)
-            from atomworks.io.tools.rdkit import fix_charge_based_on_valence
-
-            fix_charge_based_on_valence(alternate)
-            preserves_charges = all(
-                alternate.GetAtomWithIdx(i).GetFormalCharge() == charge
-                for i, charge in declared_charges.items()
-            )
-            expected_alternate_net = prepared_net
-            if expected_alternate_net is None and not invalid:
-                expected_alternate_net = declared_net + sum(
-                    alternate_synthesized.values()
-                )
-            if (
-                preserves_charges
-                and not Chem.SanitizeMol(alternate, catchErrors=True)
-                and not any(
-                    atom.GetNumRadicalElectrons() for atom in alternate.GetAtoms()
-                )
-                and (
-                    expected_alternate_net is None
-                    or Chem.GetFormalCharge(alternate) == expected_alternate_net
-                )
-            ):
-                mol = alternate
-                invalid = False
-    if invalid:
+            # A metal's whole-number partial charge is its formal charge.
+            for atom in mol.GetAtoms():
+                q = atom.GetDoubleProp("_TriposPartialCharge")
+                if (
+                    atom.GetIdx() not in declared_charges
+                    and atom.GetSymbol().upper() in METAL_ELEMENTS
+                    and np.isfinite(q)
+                    and round(q) != 0
+                    and abs(q - round(q)) <= 1e-3
+                ):
+                    atom.SetFormalCharge(round(q))
+                    declared_charges[atom.GetIdx()] = round(q)
+    invalid = "MOL2 atom and bond types do not define a sanitizable chemical graph"
+    try:
+        _kekulize_with_charges(mol, declared_charges, prepared_net)
+    except ValueError as error:
         raise ValueError(
-            "MOL2 atom and bond types do not define a sanitizable chemical graph; "
-            "supply corrected aromatic bond orders and protonation"
+            f"{invalid} ({error}); supply corrected aromatic bond orders and "
+            "protonation"
+        ) from error
+    for center, bonds in oxyacids.items():
+        # as in RDKit, each O.co2 group keeps one double bond to an oxygen
+        if all(
+            mol.GetBondWithIdx(b).GetBondType() != Chem.BondType.DOUBLE for b in bonds
+        ):
+            raise ValueError(
+                f"{invalid} (atom {center + 1}'s O.co2 oxygens leave it no double "
+                "bond to oxygen); supply corrected bond orders"
+            )
+    if Chem.SanitizeMol(Chem.Mol(mol), catchErrors=True):
+        raise ValueError(
+            f"{invalid}; supply corrected aromatic bond orders and protonation"
         )
     return _nonstandard_residue_info_from_mol2_mol(
         mol,
@@ -763,8 +796,7 @@ def _normalize_radical_oxygens_in_smiles(smiles: str) -> str:
     phosphate) as a bare ``[O]`` — a neutral, singly-bonded oxygen with no
     hydrogen, which RDKit reads as a radical. Dimorphite cannot act on it
     (its acid rules need an explicit ``-O-H``), and downstream 3D tools fill
-    the open valence inconsistently (OpenBabel via a PDB hop adds an H ->
-    neutral acid; the direct SMILES read keeps a symmetric carboxylate). Convert
+    the open valence inconsistently. Convert
     each such oxygen to the proper anion ``[O-]`` so the protonation state is
     well-defined end to end. Returns the input unchanged if nothing matches or
     the SMILES cannot be parsed.
@@ -809,12 +841,12 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     0. normalize bare radical oxygens (``[O]`` -> ``[O-]``) so source
        carboxylate/sulfonate notation has a well-defined charge,
     1. optionally pKa-protonate the SMILES with Dimorphite-DL (``protonate``),
-    2. generate a 3D mol2 with MMFF94 partial charges via OpenBabel (kept
-       in memory as a string — no temp file), then
+    2. generate a 3D mol2 with MMFF94 partial charges (EEM where MMFF94
+       cannot type the molecule), kept in memory as a string, then
     3. read that mol2 with :func:`_nonstandard_residue_info_from_mol2_block`.
 
     This never builds a biotite atom-array from an RDKit embedding and never
-    recomputes MMFF on a reconstructed graph — the OpenBabel MMFF94 charges
+    recomputes MMFF on a reconstructed graph — the generated charges
     flow through untouched (``protonate=False`` / authoritative charges are
     set by the mol2 reader), so fused-ring aromatics keep correct charges.
 
@@ -827,35 +859,27 @@ def nonstandard_residue_info_from_smiles_via_mol2(
         seed: Fixed RNG seed for reproducible 3D coordinates; ``None`` is random.
 
     Raises:
-        OpenBabelUnavailableError: If the ``openbabel`` package is missing
-            (this path requires it for the SMILES -> mol2 conversion).
-        ValueError: If OpenBabel cannot build a charged mol2 for ``smiles``.
+        ValueError: If no charged mol2 can be built for ``smiles``.
     """
-    from tmol.ligand._openbabel_compat import (
-        _build_charged_3d_mol2_mol,
-        _source_atom_order_from_mapped_smiles,
-    )
-
     smiles = _normalize_radical_oxygens_in_smiles(smiles)
     prep_smiles = _dimorphite_protonate_smiles(smiles, ph) if protonate else smiles
     source_order = _source_atom_order_from_mapped_smiles(prep_smiles)
-    molecule = _build_charged_3d_mol2_mol(prep_smiles, seed=seed)
+    generated = smiles_to_charged_mol2(prep_smiles, seed=seed)
+    # The generated atoms must stay one-to-one with generated.formal_charges.
     info = _nonstandard_residue_info_from_mol2_block(
-        molecule.write("mol2"), res_name=res_name
+        generated.mol2, res_name=res_name, repair_hydrogens=False
     )
     # Mol2 preserves partial charges, but its atom types can lose formal charge
     # on fully deprotonated species. Keep the already protonated atom state.
     info.atom_array.set_annotation(
-        "charge", np.array([a.formalcharge for a in molecule.atoms], dtype=np.int8)
+        "charge", np.array(generated.formal_charges, dtype=np.int8)
     )
     return attr.evolve(
         info,
         source_atom_order=source_order,
         # The mol2 text rounds charges to four decimals. Keep the computed
         # values so rounding error cannot accumulate over larger ligands.
-        partial_charges=dict(
-            zip(info.atom_array.atom_name, (a.partialcharge for a in molecule.atoms))
-        ),
+        partial_charges=dict(zip(info.atom_array.atom_name, generated.partial_charges)),
     )
 
 
@@ -974,7 +998,7 @@ def _detect_nonstandard_residues(
 
         # Chemistry (bond orders) and charges are intentionally *not* trusted
         # from the input here: the unified path re-derives a SMILES from the
-        # atoms and generates OpenBabel MMFF94 charges. Detection only needs
+        # atoms and generates MMFF94 charges. Detection only needs
         # connectivity, atom names, and coordinates.
         results.append(
             NonStandardResidueInfo(

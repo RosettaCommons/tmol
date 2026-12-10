@@ -44,7 +44,7 @@ def test_noncanonical_parameter_replay_and_minimization(
     restored, _ = prepare_ligands(array, params_files=[str(path)])
     # The goldens below are absolute energies, so they need geometry that does
     # not depend on where the conformer was embedded. prepare_ligands generates
-    # a 3D conformer, and a fixed seed does not make RDKit/OpenBabel embedding
+    # a 3D conformer, and a fixed seed does not make the embedding
     # bit-identical across architectures -- the two CI arches disagree by far
     # more than SCORE_GOLDEN_ATOL. Score the params committed beside this test,
     # which carry the conformer as icoors; the generated pair above still has

@@ -1,14 +1,13 @@
-"""Distance-geometry 3D coordinate generation for ligands from a SMILES.
+"""Distance-geometry 3D coordinate generation for ligands.
 
-Replaces OpenBabel's ``make3D`` + rotor search. Pipeline: MMFF ideal geometry
-(RDKit, read-only) -> distance-bounds matrix -> metric-matrix embedding -> a
-torch stress refine (4D chiral annealing with random restarts, then a full-weight
-3D pass) -> OpenBabel force-field cleanup. MMFF-untypeable but modelable ligands
+Pipeline: MMFF ideal geometry (RDKit, read-only) -> distance-bounds matrix ->
+metric-matrix embedding -> a torch stress refine (4D chiral annealing with random
+restarts, then a full-weight 3D pass). MMFF-untypeable but modelable ligands
 (e.g. pentavalent phosphoranes) fall back to covalent-radius / hybridization
 ideals with explicit trigonal-bipyramidal constraints.
 
-The entry point :func:`_generate_conformer` returns a coordinate-carrying pybel
-``Molecule``; partial charges and atom names are assigned by the caller.
+The entry point :func:`_embed_ligand` returns coordinates only; the ligand backend
+parses the SMILES, runs the force-field cleanup, and assigns charges.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-from functools import lru_cache
 from typing import Optional
 
 import numpy as np
@@ -28,7 +26,6 @@ from rdkit import (
 from rdkit.Chem import AllChem
 
 from tmol.ligand._atom_typing import _assign_tmol_atom_types
-from tmol.ligand._openbabel_compat import _OPENBABEL_FORCEFIELD_LOCK
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -94,111 +91,68 @@ _HYB_ANGLE = {
     Chem.HybridizationType.SP3: 109.5,
 }
 
+# OpenSMILES TB1..TB20: each neighbor's site in (axial, eq0, eq1, eq2, axial).
+# Equatorial sites run counterclockwise looking down from the first axial site.
+_TB_SITES = (
+    (0, 1, 2, 3, 4),
+    (0, 1, 3, 2, 4),
+    (0, 1, 2, 4, 3),
+    (0, 1, 3, 4, 2),
+    (0, 1, 4, 2, 3),
+    (0, 1, 4, 3, 2),
+    (0, 4, 1, 2, 3),
+    (0, 4, 1, 3, 2),
+    (1, 0, 2, 3, 4),
+    (1, 0, 2, 4, 3),
+    (1, 0, 3, 2, 4),
+    (1, 0, 3, 4, 2),
+    (1, 0, 4, 2, 3),
+    (1, 0, 4, 3, 2),
+    (1, 2, 0, 3, 4),
+    (1, 2, 0, 4, 3),
+    (1, 2, 3, 0, 4),
+    (1, 2, 3, 4, 0),
+    (1, 2, 4, 0, 3),
+    (1, 2, 4, 3, 0),
+)
 
-def _generate_conformer(
-    smiles: str, *, minimize_steps: int = 50, seed: Optional[int] = None
-):
-    """Conformer generation script SMILES -> pybel.
 
-    Uses a custom generation scheme similar to RDKit's ETKDG, where an embedding
-    + minimization in the embedding space is used to generate a very good guess
-    at the initial conformer.  Uses pytorch minimization machinery, followed
-    by a very short MMFF minimization.
+def _tb_neighbors(atom: Chem.Atom) -> tuple[int, ...] | None:
+    """Five declared TB neighbors in axial/equatorial/equatorial/equatorial/axial order."""
+    if (
+        atom.GetDegree() != 5
+        or atom.GetChiralTag() != Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL
+    ):
+        return None
+    permutation = (
+        atom.GetIntProp("_chiralPermutation")
+        if atom.HasProp("_chiralPermutation")
+        else 0
+    )
+    if permutation == 0:
+        return None
+    if not 1 <= permutation <= len(_TB_SITES):
+        raise ValueError(
+            f"Invalid trigonal-bipyramidal stereo permutation {permutation}"
+        )
+    neighbors = [n.GetIdx() for n in atom.GetNeighbors()]
+    sites = _TB_SITES[permutation - 1]
+    return tuple(neighbors[sites.index(site)] for site in range(5))
 
-    Args:
-        smiles: Ligand SMILES to embed and minimize.
-        minimize_steps: OpenBabel conjugate-gradient steps for the final min.
-        seed: Optional fixed RNG seed for reproducible coordinates.
 
-    Raises:
-        ValueError: Failures in parsing or final min.
+def _embed_ligand(rd: Chem.Mol, smiles: str, *, seed: Optional[int] = None):
+    """Distance-geometry coordinates for rd and the atoms a force-field cleanup must hold.
+
+    rd carries hydrogens and stereo tags in the final atom order; smiles shares
+    that order and supplies the double-bond stereo rd may have lost.
+
+    Returns:
+        (coords, frozen_atoms): an (n, 3) array and a tuple of atom indices.
     """
-    if seed is None:
-        return _generate_conformer_impl(smiles, minimize_steps, seed)
-    ob, pybel = _import_openbabel()
-    # Seeded results are reusable, but callers own their coordinates and charges.
-    return pybel.Molecule(ob.OBMol(_seeded_conformer(smiles, minimize_steps, seed)))
-
-
-@lru_cache(maxsize=128)
-def _seeded_conformer(smiles: str, minimize_steps: int, seed: int):
-    return _generate_conformer_impl(smiles, minimize_steps, seed).OBMol
-
-
-def _generate_conformer_impl(smiles: str, minimize_steps: int, seed: Optional[int]):
-    _, pybel = _import_openbabel()
-    obmol = _smiles_to_obmol(smiles)
-    rd = _obmol_to_rdkit(obmol)
-    if rd is None:
-        raise ValueError(f"could not parse ligand chemistry for SMILES {smiles!r}")
     targets = _geometry_targets(rd, _double_bond_stereo(smiles, rd))
     with _flush_denormals(), torch.device("cpu"):
-        _set_coords(obmol, _embed_coordinates(targets, seed=seed))
-    _forcefield_minimize(obmol, steps=minimize_steps, frozen=targets["frozen_atoms"])
-    return pybel.Molecule(obmol)
-
-
-# OpenBabel / RDKit interop
-def _import_openbabel():
-    from tmol.ligand._openbabel_compat import _import_openbabel as _imp
-
-    return _imp()
-
-
-def _smiles_to_obmol(smiles: str):
-    _, pybel = _import_openbabel()
-    pymol = pybel.readstring("smi", smiles)
-    pymol.addh()
-    return pymol.OBMol
-
-
-def _obmol_to_rdkit(obmol) -> Optional[Chem.Mol]:
-    """OBMol -> sanitized RDKit mol carrying stereo (via OB atom parity)."""
-    from tmol.ligand._openbabel_compat import _obmol_to_rdkit_mol
-
-    mol = _obmol_to_rdkit_mol(obmol, sanitize=True)
-    if mol is not None:
-        Chem.AssignAtomChiralTagsFromMolParity(mol)
-    return mol
-
-
-def _set_coords(obmol, coords: np.ndarray) -> None:
-    for i in range(len(coords)):
-        obmol.GetAtom(i + 1).SetVector(
-            float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])
-        )
-
-
-def _forcefield_minimize(obmol, *, steps: int, frozen=()) -> None:
-    """In-place OpenBabel minimize:
-    mmff94 by default
-    uff fallback (for chemistries mmff94 cannot type)
-    'frozen' atoms are held fixed"""
-    openbabel, _ = _import_openbabel()
-    # OpenBabel shares one mutable force-field instance per model across threads.
-    with _OPENBABEL_FORCEFIELD_LOCK:
-        for name in ("mmff94", "uff"):
-            ff = openbabel.OBForceField.FindForceField(name)
-            if ff is None:
-                continue
-            constraints = openbabel.OBFFConstraints()
-            for i in frozen:
-                constraints.AddAtomConstraint(int(i) + 1)  # OB is 1-indexed
-            # ff is an obabel global
-            # if called consecutively on _isomers_, connectivity of 1st is used
-            #    for both in minimization
-            # setting up an empty molecule invalidates and forces recomputation
-            ff.Setup(openbabel.OBMol())
-            if not ff.IsSetupNeeded(obmol):
-                raise ValueError(
-                    f"{name} setup cache was not invalidated; the ligand would be "
-                    "minimized against another molecule's connectivity"
-                )
-            if ff.Setup(obmol, constraints):
-                ff.ConjugateGradients(steps)
-                ff.GetCoordinates(obmol)
-                return
-        raise ValueError("no force field could minimize the ligand")
+        coords = _embed_coordinates(targets, seed=seed)
+    return coords, targets["frozen_atoms"]
 
 
 # Geometry targets (ideal distances / angles / chirality)
@@ -220,6 +174,18 @@ def _chiral_volume_targets(rd: Chem.Mol):
     }
     out = []
     for a in rd.GetAtoms():
+        tb = _tb_neighbors(a)
+        if tb is not None:
+            # All five tetrahedra constrain the handedness of the full coordination shell.
+            for indices, sign in (
+                ((0, 1, 2, 3), -1.0),
+                ((0, 1, 2, 4), -1.0),
+                ((0, 1, 3, 4), 1.0),
+                ((0, 2, 3, 4), -1.0),
+                ((1, 2, 3, 4), -1.0),
+            ):
+                out.append(tuple(tb[i] for i in indices) + (sign,))
+            continue
         tag = a.GetChiralTag()
         if tag not in tag4:
             continue
@@ -252,8 +218,8 @@ def _mmff_bonds_angles(rd: Chem.Mol, props):
 
 def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
     """MMFF-free ideals: covalent-radius bonds, hybridization angles. Degree-5
-    centers get explicit trigonal-bipyramidal constraints (most electronegative
-    substituents axial, by apicophilicity) and are frozen during the cleanup min.
+    centers retain declared trigonal-bipyramidal stereo, otherwise choosing the
+    most electronegative substituents axial. They are frozen during cleanup.
     Returns (bonds, angles, frozen_atoms)."""
     pt = Chem.GetPeriodicTable()
     bonds = []
@@ -271,10 +237,14 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
         v = a.GetIdx()
         nb = [x.GetIdx() for x in a.GetNeighbors()]
         if len(nb) == 5:  # trigonal bipyramidal
-            ordered = sorted(
-                nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
-            )
-            axial, equatorial = ordered[:2], ordered[2:]
+            tb = _tb_neighbors(a)
+            if tb is not None:
+                axial, equatorial = (tb[0], tb[4]), tb[1:4]
+            else:
+                ordered = sorted(
+                    nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
+                )
+                axial, equatorial = ordered[:2], ordered[2:]
             angles.append((axial[0], v, axial[1], 180.0))
             for x in axial:
                 for y in equatorial:
