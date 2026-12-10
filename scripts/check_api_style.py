@@ -78,9 +78,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 25
+STYLE_GUIDE_VERSION = 26
 STYLE_GUIDE_FINGERPRINT = (
-    "510be1d3291e78dd0392b06785427037d72034f23cfb22fd5208b5532693a8a9"
+    "a3ab42133d24a95574511f59bad4cce9ba9ccd485c28374c9b2fbe640beb33c4"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -1365,12 +1365,24 @@ def _check_dictionary_defaults(root: Path):
     for path, source in _project_sources(root):
         tree = _dictionary_tree(path, source)
         get_aliases = _get_method_aliases(tree)
+        parents = {
+            child: parent
+            for parent in ast.walk(tree)
+            for child in ast.iter_child_nodes(parent)
+        }
         for node in ast.walk(tree):
             default_dict = (
                 isinstance(node, ast.ImportFrom)
-                and node.module == "collections"
-                and any(name.name == "defaultdict" for name in node.names)
-            ) or (isinstance(node, ast.Attribute) and node.attr == "defaultdict")
+                and (
+                    node.module == "collections"
+                    and any(name.name == "defaultdict" for name in node.names)
+                    or node.module == "typing"
+                    and any(name.name == "DefaultDict" for name in node.names)
+                )
+            ) or (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"defaultdict", "DefaultDict"}
+            )
             default_dict |= (
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name == "__missing__"
@@ -1383,6 +1395,24 @@ def _check_dictionary_defaults(root: Path):
                     "dictionary",
                     "default dictionaries and custom __missing__ are forbidden",
                     "use an ordinary dict and explicit insertion or missing-key handling",
+                )
+            if (
+                isinstance(node, ast.BoolOp)
+                and isinstance(node.op, ast.Or)
+                and not _is_truth_test(node, parents)
+                and any(
+                    isinstance(value, ast.Call)
+                    and _lookup_arity(value.func, get_aliases) is not None
+                    for value in node.values[:-1]
+                )
+            ):
+                yield Violation(
+                    "CODE002",
+                    path,
+                    node.lineno,
+                    "dictionary",
+                    "get() uses a truthiness fallback",
+                    "handle None explicitly; preserve supplied false or empty values",
                 )
             if not isinstance(node, ast.Call):
                 continue
@@ -1400,6 +1430,26 @@ def _check_dictionary_defaults(root: Path):
                     "get() supplies a silent default",
                     "index required keys; handle optional absence explicitly",
                 )
+
+
+def _is_truth_test(node, parents):
+    """Distinguish boolean predicates from expressions that select a value."""
+    parent = parents.get(node)
+    while isinstance(parent, ast.BoolOp):
+        node, parent = parent, parents.get(parent)
+    if isinstance(parent, (ast.If, ast.IfExp, ast.While, ast.Assert)):
+        return node is parent.test
+    if isinstance(parent, ast.comprehension):
+        return node in parent.ifs
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+        return True
+    return (
+        isinstance(parent, ast.Call)
+        and isinstance(parent.func, ast.Name)
+        and parent.func.id == "bool"
+        and parent.args == [node]
+        and not parent.keywords
+    )
 
 
 def collect_violations(root: Path, extended: bool = False) -> list[Violation]:

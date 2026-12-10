@@ -122,9 +122,9 @@ def test_metal_geometry_selects_the_block_type(built, stem):
             bt = pose_stack.packed_block_types.active_block_types[bt_index]
             names[residue_key(pose_stack, 0, res)] = bt.name
     for metal in spec["metals"]:
-        expected = metal.get("block_type") or (
-            f"{metal['comp']}_{metal['geometry'] or 'irregular'}"
-        )
+        expected = metal.get("block_type")
+        if expected is None:
+            expected = f"{metal['comp']}_{metal['geometry'] or 'irregular'}"
         assert names[(metal["chain"], metal["res"])] == expected
 
 

@@ -102,7 +102,8 @@ def _mirror_residue(residue: dict) -> dict:
 
     # the backbone potentials are the L tables read at negated phi/psi,
     #    following the l residue's own borrow
-    out["rama_reference"] = residue.get("rama_reference") or l_name
+    rama_reference = residue.get("rama_reference")
+    out["rama_reference"] = l_name if rama_reference in (None, "") else rama_reference
     # the l base name, or the mirror of the library the l form borrows: only l names
     #    with a lookup row of their own are mirrored
     borrowed = residue.get("dunbrack_reference")

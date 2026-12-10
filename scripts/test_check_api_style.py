@@ -999,6 +999,8 @@ class Thing:
             "CODE001",
         ),
         ("import collections as c\nx = c.defaultdict(list)", "CODE001"),
+        ("from typing import DefaultDict as Buckets\nx = Buckets(list)", "CODE001"),
+        ("import typing as t\nx = t.DefaultDict(list)", "CODE001"),
         ("value = settings.get('charge', 0)", "CODE002"),
         ("lookup = settings.get\nvalue = lookup('charge', 0)", "CODE002"),
         (
@@ -1009,6 +1011,11 @@ class Thing:
         ("lookup = dict.get\nvalue = lookup(settings, 'charge', 0)", "CODE002"),
         ("value = settings.get(*args)", "CODE002"),
         ("value = settings.get('charge', **options)", "CODE002"),
+        ("value = settings.get('charge') or 1", "CODE002"),
+        ("value = dict.get(settings, 'charge') or 1", "CODE002"),
+        ("lookup = settings.get\nvalue = lookup('charge') or 1", "CODE002"),
+        ("if (settings.get('charge') or 1) == 1: pass", "CODE002"),
+        ("value = (settings.get('charge') or 1) and enabled", "CODE002"),
         ("class Implicit(dict):\n def __missing__(self, key): return 0", "CODE001"),
     ],
 )
@@ -1062,6 +1069,14 @@ optional = record['labels'] if 'labels' in record else ()
 maybe = record.get('optional')
 other = dict.get(record, 'optional')
 groups.setdefault(name, []).append(atom)
+if record.get('flag') or ready: pass
+while record.get('flag') or ready: break
+assert record.get('flag') or ready
+enabled = True if record.get('flag') or ready else False
+enabled = not (record.get('flag') or ready)
+enabled = bool(record.get('flag') or ready)
+enabled = [x for x in values if record.get('flag') or ready]
+if (record.get('flag') or ready) and available: pass
 """,
     )
     found = check_api_style.collect_violations(repo)

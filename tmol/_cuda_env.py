@@ -51,10 +51,14 @@ def _setup() -> None:
     _setup_done = True
 
     # Respect explicit user / container settings.
-    if os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH"):
+    explicit_home = os.environ.get("CUDA_HOME")
+    # Empty environment strings intentionally mean no configured toolkit.
+    if not explicit_home:
+        explicit_home = os.environ.get("CUDA_PATH")
+    if explicit_home:
         log.debug(
             "CUDA_HOME already set (%s); skipping pip CUDA auto-setup.",
-            os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH"),
+            explicit_home,
         )
         return
 

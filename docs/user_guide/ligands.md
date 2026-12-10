@@ -212,7 +212,11 @@ python scripts/ligand_prep/smiles_to_params.py "<SMILES>" <out_prefix> \
 Useful flags include `--no-protonate`, `--heavy-chi-samples`, and
 `--seed` for a reproducible conformer.
 
-`.tmol` is TMol's parameter format.
+`.tmol` is TMol's YAML parameter format. Its optional `chemical`, `elec`, and
+`cartbonded` sections must be mappings or `null`; omitted and `null` sections
+mean no entries. Record sections such as `chemical.residues` and
+`elec.atom_charge_parameters` must be lists of mappings or `null`. Malformed
+values such as `elec: false` raise an error rather than discarding that section.
 
 ## Interaction scores
 

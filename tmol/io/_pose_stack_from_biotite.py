@@ -2484,7 +2484,9 @@ def _required_mainchain_entries(
     residue_names = biotite.structure.get_residues(biotite_structure)[1]
     entries = []
     for residue, (start, residue_name) in enumerate(zip(starts, residue_names)):
-        required = co.restypes_required_mainchain_atoms.get(residue_name) or ()
+        required = co.restypes_required_mainchain_atoms.get(residue_name)
+        if required is None:
+            required = ()
         mapping = co.restypes_atom_index_mapping[residue_name]
         label = (
             f"{residue_name} {biotite_structure.chain_id[start]}:"

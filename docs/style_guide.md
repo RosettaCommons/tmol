@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 25
+Version: 26
 
 The code rules apply to all project-owned Python code and notebook cells,
 including tools, tests and private implementations; vendored dependencies are
@@ -866,8 +866,9 @@ constructor.
 
 ### CODE001: no default dictionaries
 
-**Checked**. Do not import or use `collections.defaultdict`, including through
-an alias. Use an ordinary dictionary. Insert entries explicitly while building
+**Checked**. Do not import or use `collections.defaultdict` or
+`typing.DefaultDict`, including through an alias. Use an ordinary dictionary.
+Insert entries explicitly while building
 an index or accumulating groups; a lookup must not create a key. Do not recreate
 automatic insertion with a custom `__missing__` implementation.
 
@@ -893,7 +894,11 @@ labels = record["labels"] if "labels" in record else ()
 ```
 
 Do not replace these lookups with `value or fallback`: zero, `False` and an empty
-collection may be valid supplied values. Do not add a generic fallback helper
+collection may be valid supplied values. The checker also rejects direct
+`mapping.get(key) or fallback` expressions (including lookup aliases) when
+they select a value. Boolean predicates in conditions or `bool(...)` remain
+valid. Review indirect fallbacks through intermediate variables as well.
+Do not add a generic fallback helper
 that merely conceals the same decision. Configuration presets should establish
 defaults once; internal code consumes the resolved configuration (REV6).
 

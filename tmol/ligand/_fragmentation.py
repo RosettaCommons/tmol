@@ -516,19 +516,19 @@ def _build_ligand_fragment_definition(  # noqa: C901
                 f"{restype.name}.{fragment_id}: fragment must be one connected component"
             )
 
-        element_by_name = {
-            atom.name: (
-                source_elements.get(atom.name)
-                or (
-                    (preparation.atom_type_elements or {})[atom.atom_type]
-                    if atom.atom_type in (preparation.atom_type_elements or {})
-                    else ""
-                )
-                or ("H" if atom.atom_type.upper().startswith("H") else "")
-            ).upper()
-            for atom in restype.atoms
-            if atom.name in name_set
-        }
+        element_by_name = {}
+        for atom in restype.atoms:
+            if atom.name not in name_set:
+                continue
+            element = source_elements.get(atom.name)
+            # Sources may omit element labels. Prefer the declared atom-type
+            # metadata, then recognize hydrogen from the type name. Unknown
+            # elements count as heavy atoms for the minimum fragment size.
+            if element in (None, "") and preparation.atom_type_elements is not None:
+                element = preparation.atom_type_elements.get(atom.atom_type)
+            if element in (None, ""):
+                element = "H" if atom.atom_type.upper().startswith("H") else ""
+            element_by_name[atom.name] = element.upper()
         n_heavy = sum(element != "H" for element in element_by_name.values())
         if n_heavy < MIN_FRAGMENT_HEAVY_ATOMS:
             raise ValueError(
