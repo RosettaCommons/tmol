@@ -11,6 +11,7 @@ from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility._device import _check_same_device
 
 # Use AtomWorks' protein token order and atom slots as the source of truth.
 # This module therefore has a runtime AtomWorks dependency. Copy the public
@@ -94,6 +95,9 @@ def pose_stack_from_canonical_aa_atom37(
         If any ``residue_type`` value is outside 1..20 (protein-only) and not
         0 (padding).
     """
+    _check_same_device(
+        ("coords", coords), ("residue_type", residue_type), ("chain_iid", chain_iid)
+    )
     from tmol.io._pose_stack_from_biotite import (
         _pose_stack_from_canonical_form_and_context,
     )
@@ -186,6 +190,10 @@ def pose_stack_from_atom37_and_topology(
     PoseStack
         Whose ``coords`` carry gradients back to ``atom37_coords``.
     """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("context", context.packed_block_types.device),
+    )
     from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 
     return pose_stack_from_atom_array(

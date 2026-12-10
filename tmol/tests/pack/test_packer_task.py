@@ -164,7 +164,7 @@ def test_residue_level_task_his_restrict_to_repacking_backward_compat(
         pbt, torch.tensor([[i]], dtype=torch.int64, device=torch_device)
     )
     restrict_to_repacking_masks = palette.create_restrict_to_repacking_mask(
-        pbt, torch.tensor([[i]], dtype=torch.int64)
+        pbt, torch.tensor([[i]], dtype=torch.int64, device=torch_device)
     )
     assert n_allowed[0, 0] == 21
     assert sum(restrict_to_repacking_masks[0, 0].to(torch.int64)) == 2

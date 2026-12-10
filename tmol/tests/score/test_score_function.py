@@ -726,7 +726,7 @@ def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
 
     sfxn = ScoreFunction(default_database, device=torch.device("cuda"))
 
-    assert sfxn._device == torch_device
+    assert sfxn.device == torch_device
     assert sfxn._weights.device == torch_device
 
 

@@ -12,6 +12,7 @@ from tmol.chemical._constants import MAX_PATHS_FROM_CONNECTION
 from tmol.chemical import RefinedResidueType, ResidueTypeSet
 from tmol.database._patched_chemdb import PatchedChemicalDatabase
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 # The per-block connection capacity of the ljlk, elec, hbond and lk_ball
 # kernels' shared-memory tiles (MAX_N_CONN in their .hh files).
@@ -247,7 +248,7 @@ class PackedBlockTypes:
         *,
         device: torch.device | None = None,
     ):
-        device = n_atoms.device if device is None else device
+        device = _check_same_device(("device", device), ("n_atoms", n_atoms))
         n_types = n_atoms.shape[0]
         return torch.arange(max_n_atoms, dtype=torch.int32, device=device).unsqueeze(
             0

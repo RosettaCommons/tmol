@@ -6,6 +6,7 @@ from typing import Any
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.types._functional import _validate_args
+from tmol.utility._device import _check_same_device
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
 from tmol.database.chemical import ChemicalDatabase
 from tmol.kinematics._datatypes import KinForest
@@ -802,7 +803,11 @@ def build_rotamers(
     Returns:
         The input poses and a device-resident rotamer set grouped by pose and
         block.
+
+    Raises:
+        ValueError: ``poses`` and ``task`` are on different devices.
     """
+    _check_same_device(("poses", poses), ("task", task))
     # step 1: replace the existing PBT in the Pose w/ a new one in case
     #     there will possibly be new block types in the repacked Pose;
     #     but since PoseStack should not be altered after construction,

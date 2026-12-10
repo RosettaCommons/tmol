@@ -5,6 +5,7 @@ import torch
 
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
 
 ConstraintFunction = Callable[
@@ -80,15 +81,13 @@ class ConstraintSet:
             ``None``.
         """
 
-        device = None
-        for cs in constraint_sets:
-            if cs is not None:
-                if device is None:
-                    device = cs.device
-                else:
-                    assert (
-                        device == cs.device
-                    ), "All ConstraintSets must be on the same device"
+        _check_same_device(
+            *(
+                (f"constraint_sets[{index}]", None if cs is None else cs.device)
+                for index, cs in enumerate(constraint_sets)
+            )
+        )
+        device = next((cs.device for cs in constraint_sets if cs is not None), None)
 
         if device is None:
             return None
@@ -329,14 +328,19 @@ class ConstraintSet:
         if atom_indices.dtype not in (torch.int32, torch.int64):
             raise TypeError("atom_indices must contain 32- or 64-bit integers")
 
-        atom_indices = atom_indices.to(device=self.device, dtype=torch.int32)
+        _check_same_device(
+            ("constraint set", self.device),
+            ("atom_indices", atom_indices),
+            ("params", params),
+        )
+        atom_indices = atom_indices.to(dtype=torch.int32)
         if params is not None:
             if params.ndim != 2 or params.size(0) != atom_indices.size(0):
                 raise ValueError(
                     "params must have shape [constraint, parameter] with one row "
                     "per constraint"
                 )
-            params = params.to(device=self.device, dtype=torch.float32)
+            params = params.to(dtype=torch.float32)
 
         empty_at_start = len(self.constraint_functions) == 0
 

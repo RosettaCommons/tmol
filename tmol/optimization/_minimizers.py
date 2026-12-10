@@ -13,7 +13,7 @@ from tmol.kinematics._move_map import MoveMap, MinimizerMap
 from tmol.score._score_function import ScoreFunction
 
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 
 if TYPE_CHECKING:
     from tmol.optimization._sfxn_modules import (
@@ -204,6 +204,10 @@ def run_kin_min(
 
     Returns:
         A new pose stack containing the minimized coordinates.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``mm`` are not all on one
+            device.
     """
     return KinematicMinimizer(cuda_graph=cuda_graph, kin_dtype=kin_dtype)(
         pose_stack,
@@ -271,6 +275,11 @@ class KinematicMinimizer:
         verbose: bool = False,
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
+            ("move_map", move_map),
+        )
 
         if self.network is None or not self.network._reset(
             sfxn, pose_stack, fold_forest, move_map
@@ -398,6 +407,11 @@ class CartesianMinimizer:
         verbose: bool = False,
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
+            ("coord_mask", coord_mask),
+        )
         from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
 
         if self.network is None or not self.network._reset(
@@ -448,6 +462,10 @@ def run_cart_min(
 
     Returns:
         A new pose stack containing the minimized coordinates.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``coord_mask`` are not all on
+            one device.
     """
     return CartesianMinimizer(cuda_graph=cuda_graph)(
         pose_stack,

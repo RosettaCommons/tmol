@@ -20,6 +20,7 @@ from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
 from tmol.pose._pose_stack import PoseStack
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 
 def atom37_slot_map_for_ordering(
@@ -132,7 +133,6 @@ def _canonical_form_from_atom37(
     device = atom37_coords.device
     if slot_map is None:
         slot_map = _default_slot_map(canonical_ordering, device)
-    slot_map = slot_map.to(device=device)
 
     n_poses, n_tokens, n_slots = atom37_coords.shape[:3]
     if slot_map.shape[1] < n_slots:
@@ -255,12 +255,26 @@ def pose_stack_from_atom37(
     Returns:
       A pose whose coordinates carry gradients back to ``atom37_coords``.
 
+    Raises:
+      ValueError: The tensors and ``context`` are not all on one device.
+
     Examples:
       >>> context = build_context_from_atom_array(array, device=device)
       >>> pose = pose_stack_from_atom37(coords, res_types, chain_id, context)
       >>> pose.coords.requires_grad
       True
     """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("res_types", res_types),
+        ("chain_id", chain_id),
+        ("context", context.packed_block_types.device),
+        ("slot_map", slot_map),
+        ("disulfides", disulfides),
+        ("cyclic_bonds", cyclic_bonds),
+        ("covalent_bonds", covalent_bonds),
+        ("res_not_connected", res_not_connected),
+    )
     # Imported here because the module defining the shared constructor is
     # loaded after this one.
     from tmol.io._pose_stack_from_biotite import (
