@@ -232,6 +232,7 @@ class LiveLigandIntraData:
         )
 
 
+@torch.inference_mode(False)
 def build_live_ligand_intra_data(
     reference_pose_stack: PoseStack,
     ligand_block: int,
@@ -472,6 +473,9 @@ def score_ligand_intra(
     """Return weighted ligand-intramolecular energy for every ligand pose."""
 
     _validate_ligand_coords(data, ligand_coords)
+    if not data.score_function.all_score_types():
+        # Preserve a coordinate dependency so an empty score has zero gradients.
+        return ligand_coords.sum(dim=(1, 2)) * 0
     if data.ligand_pose_stack.max_n_blocks > 1:
         scorer = _whole_movable_scorer_for(data, ligand_coords.shape[0])
     else:

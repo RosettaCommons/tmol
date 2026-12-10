@@ -1252,6 +1252,7 @@ class GridBackend(ScoringBackend):
         )
 
     @classmethod
+    @torch.inference_mode(False)
     def from_pose_stack(
         cls,
         reference_pose_stack: PoseStack,
