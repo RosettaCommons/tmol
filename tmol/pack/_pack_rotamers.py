@@ -648,8 +648,9 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
         block_ind_for_rot,
     ) = graph_inputs
     device = entries[0][1].device if entries else torch.device("cpu")
-    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=device)
-    empty_values = torch.empty(0, dtype=torch.float32, device=device)
+    # Topology setup stays on the host even when entry accumulation uses Metal.
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device="cpu")
+    empty_values = torch.empty(0, dtype=torch.float32, device="cpu")
 
     # The empty build fixes the kept/fixed rotamer numbering on the host.
     base = list(
