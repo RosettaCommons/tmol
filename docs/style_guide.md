@@ -1,6 +1,6 @@
 # Style guide
 
-Version: 19
+Version: 20
 
 These rules apply to code under `tmol/`. The API and review rules are enforced on the
 [public API](#what-counts-as-public) only, but should serve as guidelines for the entire codebase. The formatting rules (`black`, etc) cover all code. Rules marked **Checked** are enforced by
@@ -484,6 +484,10 @@ The option that optimizes hydrogens is `optimize_hydrogens`, in place of
 > [!NOTE]
 > **TODO:**
 >
+> - Confirm `optimize_hydrogens` as the positive name for `no_optH`, and for
+>   the atom37 builder's `opt_h`, so one option has one spelling. It says what
+>   the flag does and matches the feature's name in prose. `opt_h` is shorter
+>   but abbreviated, and `optH` mixes case.
 > - Confirm `protonate` as the positive name for `skip_protonation`. It names
 >   the behaviour as a verb, as `optimize_hydrogens` does. Alternatives such
 >   as `do_protonation` or `run_protonation` add a word without adding
