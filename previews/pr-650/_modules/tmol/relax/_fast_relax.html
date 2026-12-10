@@ -763,7 +763,8 @@
 <span class="w">    </span><span class="sd">"""Relax poses through repeated side-chain packing and minimization.</span>
 
 <span class="sd">    Each repeat applies the MonomerRelax2019 fa_rep ramp and retains the</span>
-<span class="sd">    lowest-scoring conformation independently for every pose in the batch.</span>
+<span class="sd">    lowest-scoring conformation independently for every pose in the batch,</span>
+<span class="sd">    evaluated with the input score weights.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        pose_stack: Input poses to relax.</span>
@@ -803,7 +804,7 @@
     <span class="k">if</span> <span class="n">schedule</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">schedule</span> <span class="o">=</span> <span class="n">DEFAULT_RELAX_SCHEDULE</span>
 
-    <span class="n">constraint_weight_start</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">constraint</span><span class="p">)</span>
+    <span class="n">constraint_weight_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">constraint</span><span class="p">))</span>
     <span class="n">use_constraints</span> <span class="o">=</span> <span class="n">constraint_weight_start</span> <span class="o">!=</span> <span class="mi">0</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">use_constraints</span> <span class="ow">and</span> <span class="n">ramp_constraints</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span>
@@ -843,26 +844,30 @@
 
     <span class="n">ps</span> <span class="o">=</span> <span class="n">pose_stack</span>
     <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
-        <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
-            <span class="n">ps</span> <span class="o">=</span> <span class="n">_relax_pack_min_step</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
-                <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
-                <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
-                <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
-                <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
-                <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
-                <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
-                <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
-                <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
-            <span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
+                <span class="n">ps</span> <span class="o">=</span> <span class="n">_relax_pack_min_step</span><span class="p">(</span>
+                    <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
+                    <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
+                    <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
+                    <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                    <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                    <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
+                    <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
+                    <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
+                    <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
+                    <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
+                    <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
+                <span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="c1"># Best scores use the input objective. Also leave the caller's</span>
+            <span class="c1"># score function usable if packing or minimization raises.</span>
+            <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_start</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">use_constraints</span><span class="p">:</span>
+                <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span><span class="p">)</span>
 
         <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">_accept_best</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
         <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
-    <span class="k">if</span> <span class="n">use_constraints</span><span class="p">:</span>
-        <span class="c1"># Restore original constraint weight to the score function</span>
-        <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">ps</span></div>
 
 
@@ -978,28 +983,27 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">select_better</span><span class="p">(</span><span class="n">tensor_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="n">tensor</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">tensor_name</span><span class="p">)</span>
         <span class="n">candidate</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">tensor_name</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">tensor_name</span> <span class="o">==</span> <span class="s2">"coords"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">tensor_name</span> <span class="o">==</span> <span class="s2">"coords"</span> <span class="ow">and</span> <span class="n">tensor</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]:</span>
             <span class="c1"># A packed block type can change a pose's atom count.</span>
             <span class="n">width</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">tensor</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">candidate</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
             <span class="n">tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">tensor</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">width</span> <span class="o">-</span> <span class="n">tensor</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]))</span>
             <span class="n">candidate</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span>
                 <span class="n">candidate</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">width</span> <span class="o">-</span> <span class="n">candidate</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
             <span class="p">)</span>
-        <span class="n">new_tensor</span> <span class="o">=</span> <span class="n">tensor</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="n">new_tensor</span><span class="p">[</span><span class="n">better_mask</span><span class="p">]</span> <span class="o">=</span> <span class="n">candidate</span><span class="p">[</span><span class="n">better_mask</span><span class="p">]</span>
-        <span class="k">return</span> <span class="n">new_tensor</span>
+        <span class="n">take_candidate</span> <span class="o">=</span> <span class="n">better_mask</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">*</span><span class="p">([</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">tensor</span><span class="o">.</span><span class="n">ndim</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)))</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">take_candidate</span><span class="p">,</span> <span class="n">candidate</span><span class="p">,</span> <span class="n">tensor</span><span class="o">.</span><span class="n">detach</span><span class="p">())</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">select_better_atom_info</span><span class="p">(</span><span class="n">field_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">width</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""A per-atom pdb_info field, padded with zeros to the merged atom count."""</span>
         <span class="n">best</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">,</span> <span class="n">field_name</span><span class="p">)</span>
         <span class="n">candidate</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">,</span> <span class="n">field_name</span><span class="p">)</span>
-        <span class="n">better</span> <span class="o">=</span> <span class="n">better_mask</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
         <span class="n">merged</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">best</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">width</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">best</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="n">merged</span><span class="p">[</span><span class="o">~</span><span class="n">better</span><span class="p">,</span> <span class="p">:</span> <span class="n">best</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]]</span> <span class="o">=</span> <span class="n">best</span><span class="p">[</span><span class="o">~</span><span class="n">better</span><span class="p">]</span>
         <span class="n">merged</span><span class="p">[</span><span class="n">better</span><span class="p">,</span> <span class="p">:</span> <span class="n">candidate</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]]</span> <span class="o">=</span> <span class="n">candidate</span><span class="p">[</span><span class="n">better</span><span class="p">]</span>
         <span class="k">return</span> <span class="n">merged</span>
 
-    <span class="k">if</span> <span class="n">better_mask</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+    <span class="n">better</span> <span class="o">=</span> <span class="n">better_mask</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">better</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
             <span class="nb">print</span><span class="p">(</span><span class="s2">"accepting new best scores"</span><span class="p">)</span>
             <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">" old best score: </span><span class="si">{</span><span class="n">best_pose_score</span><span class="p">[</span><span class="n">better_mask</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -1026,8 +1030,9 @@
             <span class="n">block_type_ind</span><span class="o">=</span><span class="n">new_block_type_ind</span><span class="p">,</span>
             <span class="n">block_type_ind64</span><span class="o">=</span><span class="n">new_block_type_ind64</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">new_best_pose_score</span> <span class="o">=</span> <span class="n">best_pose_score</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="n">new_best_pose_score</span><span class="p">[</span><span class="n">better_mask</span><span class="p">]</span> <span class="o">=</span> <span class="n">candidate_score</span><span class="p">[</span><span class="n">better_mask</span><span class="p">]</span>
+        <span class="n">new_best_pose_score</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">better_mask</span><span class="p">,</span> <span class="n">candidate_score</span><span class="p">,</span> <span class="n">best_pose_score</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="n">new_best_pose_stack</span><span class="p">,</span> <span class="n">new_best_pose_score</span>
     <span class="k">return</span> <span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">best_pose_score</span>
 </pre></div>

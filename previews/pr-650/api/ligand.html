@@ -721,7 +721,7 @@ partial charges, avoiding lossy rdkit&lt;-&gt;biotite round-trips.</p>
 <li><p>normalize bare radical oxygens (<code class="docutils literal notranslate"><span class="pre">[O]</span></code> -&gt; <code class="docutils literal notranslate"><span class="pre">[O-]</span></code>) so source
 carboxylate/sulfonate notation has a well-defined charge,</p></li>
 <li><p>optionally pKa-protonate the SMILES with Dimorphite-DL (<code class="docutils literal notranslate"><span class="pre">protonate</span></code>),</p></li>
-<li><p>generate a 3D mol2 with MMFF94 partial charges (Gasteiger where MMFF94
+<li><p>generate a 3D mol2 with MMFF94 partial charges (EEM where MMFF94
 cannot type the molecule), kept in memory as a string, then</p></li>
 <li><p>read that mol2 with <code class="xref py py-func docutils literal notranslate"><span class="pre">_nonstandard_residue_info_from_mol2_block()</span></code>.</p></li>
 </ol>

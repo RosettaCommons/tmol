@@ -964,6 +964,7 @@
     <span class="n">chem_comp_types</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_hydrogens</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"names"</span><span class="p">,</span>
+    <span class="n">ligand_params_output</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseBuildContext</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build the structure-independent construction context.</span>
 
@@ -1006,6 +1007,10 @@
 <span class="sd">        ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;</span>
 <span class="sd">            "input" and "names" take the input's names where its hydrogens pair</span>
 <span class="sd">            up parent by parent. Only used when prepare_ligands=True.</span>
+
+<span class="sd">        ligand_params_output: Optional path for the reusable prepared parameter</span>
+<span class="sd">            bundle. Only used when prepare_ligands=True; input normalization is</span>
+<span class="sd">            identical to ordinary context construction.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">        PoseBuildContext containing canonical ordering, packed block</span>
@@ -1055,6 +1060,7 @@
             <span class="n">ph</span><span class="o">=</span><span class="n">ligand_ph</span><span class="p">,</span>
             <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
             <span class="n">params_files</span><span class="o">=</span><span class="n">ligand_params_files</span><span class="p">,</span>
+            <span class="n">params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
             <span class="n">strict_ligands</span><span class="o">=</span><span class="n">strict_ligands</span><span class="p">,</span>
             <span class="n">return_fragment_definitions</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
             <span class="n">return_cut_partners</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -1116,6 +1122,7 @@
     <span class="n">chem_comp_types</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_hydrogens</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"names"</span><span class="p">,</span>
+    <span class="n">ligand_params_output</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">packer_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">context</span><span class="p">:</span> <span class="n">PoseBuildContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1216,6 +1223,10 @@
 <span class="sd">            additional-disulfide detection are disabled so topology is fixed.</span>
 <span class="sd">        **kwargs: Additional arguments passed to pose_stack_from_canonical_form.</span>
 
+<span class="sd">        ligand_params_output: Optional path for the reusable prepared parameter</span>
+<span class="sd">            bundle. Only used when prepare_ligands=True; input normalization is</span>
+<span class="sd">            identical to ordinary context construction.</span>
+
 <span class="sd">    Returns:</span>
 <span class="sd">        PoseStack when no optional values requested and return_context is False.</span>
 <span class="sd">        ``(PoseStack, PoseBuildContext)`` when return_context is True.</span>
@@ -1266,6 +1277,7 @@
             <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
             <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
             <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
+            <span class="n">ligand_params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_input_hydrogens</span><span class="p">(</span>

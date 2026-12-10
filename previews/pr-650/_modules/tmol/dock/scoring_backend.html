@@ -1719,6 +1719,7 @@
 <div class="viewcode-block" id="GridBackend.from_pose_stack">
 <a class="viewcode-back" href="../../../api/dock.html#tmol.dock.GridBackend.from_pose_stack">[docs]</a>
     <span class="nd">@classmethod</span>
+    <span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_pose_stack</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span>
         <span class="n">reference_pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -1902,6 +1903,7 @@
             <span class="n">param_db</span><span class="p">,</span>
             <span class="n">sidechain_blocks</span><span class="o">=</span><span class="n">sidechain_blocks</span><span class="p">,</span>
             <span class="n">extra_blocks</span><span class="o">=</span><span class="n">metal_blocks</span><span class="p">,</span>
+            <span class="n">score_function</span><span class="o">=</span><span class="n">score_function</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">live_lk_ball</span> <span class="o">=</span> <span class="n">build_live_lk_ball_data</span><span class="p">(</span>
             <span class="n">reference_pose_stack</span><span class="p">,</span>

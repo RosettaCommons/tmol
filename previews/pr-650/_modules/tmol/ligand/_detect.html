@@ -452,9 +452,19 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">rdkit.Chem</span><span class="w"> </span><span class="kn">import</span> <span class="n">RWMol</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._input_repair</span><span class="w"> </span><span class="kn">import</span> <span class="n">_infer_oxyacid_bonds</span><span class="p">,</span> <span class="n">_normalize_radical_oxygens</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._input_repair</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_infer_oxyacid_bonds</span><span class="p">,</span>
+    <span class="n">_misplaced_hydrogens</span><span class="p">,</span>
+    <span class="n">_normalize_radical_oxygens</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._mol2_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_disambiguated_mol2_names</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._mol2_reader</span><span class="w"> </span><span class="kn">import</span> <span class="n">_kekulize_with_charges</span><span class="p">,</span> <span class="n">_mol2_skeleton</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._mol2_reader</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_drop_mol2_atoms</span><span class="p">,</span>
+    <span class="n">_kekulize_with_charges</span><span class="p">,</span>
+    <span class="n">_mol2_atom_rows</span><span class="p">,</span>
+    <span class="n">_mol2_formal_charges</span><span class="p">,</span>
+    <span class="n">_mol2_skeleton</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._rdkit_backend</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_source_atom_order_from_mapped_smiles</span><span class="p">,</span>
     <span class="n">smiles_to_charged_mol2</span><span class="p">,</span>
@@ -945,9 +955,60 @@
     <span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_oxyacid_aromatic_bonds</span><span class="p">(</span><span class="n">mol</span><span class="p">:</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">,</span> <span class="n">types</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]:</span>
+<span class="w">    </span><span class="sd">"""{center atom: indices of its AROMATIC bonds to O.co2 oxygens}."""</span>
+    <span class="n">groups</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">bond</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetBonds</span><span class="p">():</span>
+        <span class="k">if</span> <span class="n">bond</span><span class="o">.</span><span class="n">GetBondType</span><span class="p">()</span> <span class="o">!=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">BondType</span><span class="o">.</span><span class="n">AROMATIC</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">for</span> <span class="n">oxygen</span><span class="p">,</span> <span class="n">center</span> <span class="ow">in</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">bond</span><span class="o">.</span><span class="n">GetBeginAtom</span><span class="p">(),</span> <span class="n">bond</span><span class="o">.</span><span class="n">GetEndAtom</span><span class="p">()),</span>
+            <span class="p">(</span><span class="n">bond</span><span class="o">.</span><span class="n">GetEndAtom</span><span class="p">(),</span> <span class="n">bond</span><span class="o">.</span><span class="n">GetBeginAtom</span><span class="p">()),</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">types</span><span class="p">[</span><span class="n">oxygen</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()]</span> <span class="o">==</span> <span class="s2">"O.co2"</span><span class="p">:</span>
+                <span class="n">groups</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">center</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">(),</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">bond</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">())</span>
+    <span class="k">return</span> <span class="n">groups</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_without_misplaced_mol2_hydrogens</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The block without hydrogens that leave an atom at a valence it cannot take.</span>
+
+<span class="sd">    Bonds are read as written. An O.co2 bond counts 1.5, as one double bond</span>
+<span class="sd">    shared by the group. Atoms with a declared formal charge, atoms one bond</span>
+<span class="sd">    past their lowest valence (the onium cations), and atoms with other</span>
+<span class="sd">    aromatic bonds are left alone (PDBbind 3OPR's sulfinate S-H is removed).</span>
+<span class="sd">    """</span>
+    <span class="n">mol</span> <span class="o">=</span> <span class="n">_mol2_skeleton</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
+    <span class="n">rows</span> <span class="o">=</span> <span class="n">_mol2_atom_rows</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
+    <span class="n">declared</span> <span class="o">=</span> <span class="n">_mol2_formal_charges</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">atom</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">(),</span> <span class="n">rows</span><span class="p">):</span>
+        <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">(</span><span class="n">declared</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="mi">0</span><span class="p">))</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]</span>
+    <span class="n">table</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">GetPeriodicTable</span><span class="p">()</span>
+    <span class="n">oxyacid</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">b</span> <span class="k">for</span> <span class="n">bonds</span> <span class="ow">in</span> <span class="n">_oxyacid_aromatic_bonds</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">types</span><span class="p">)</span><span class="o">.</span><span class="n">values</span><span class="p">()</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">bonds</span>
+    <span class="p">}</span>
+    <span class="n">drop</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">():</span>
+        <span class="n">bonds</span> <span class="o">=</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetBonds</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetAtomicNum</span><span class="p">()</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="n">b</span><span class="o">.</span><span class="n">GetBondType</span><span class="p">()</span> <span class="o">==</span> <span class="n">Chem</span><span class="o">.</span><span class="n">BondType</span><span class="o">.</span><span class="n">AROMATIC</span> <span class="ow">and</span> <span class="n">b</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">oxyacid</span>
+            <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">bonds</span>
+        <span class="p">):</span>
+            <span class="k">continue</span>
+        <span class="n">valence</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="nb">sum</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">GetBondTypeAsDouble</span><span class="p">()</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">bonds</span><span class="p">)))</span>
+        <span class="n">allowed</span> <span class="o">=</span> <span class="p">[</span><span class="n">v</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">table</span><span class="o">.</span><span class="n">GetValenceList</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">GetAtomicNum</span><span class="p">())</span> <span class="k">if</span> <span class="n">v</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">allowed</span> <span class="ow">and</span> <span class="n">valence</span> <span class="o">==</span> <span class="nb">min</span><span class="p">(</span><span class="n">allowed</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">drop</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">rows</span><span class="p">[</span><span class="n">i</span><span class="p">][</span><span class="mi">0</span><span class="p">])</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">_misplaced_hydrogens</span><span class="p">(</span><span class="n">atom</span><span class="p">,</span> <span class="n">valence</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">_drop_mol2_atoms</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">,</span> <span class="n">drop</span><span class="p">)</span> <span class="k">if</span> <span class="n">drop</span> <span class="k">else</span> <span class="n">mol2_block</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_nonstandard_residue_info_from_mol2_block</span><span class="p">(</span>
     <span class="n">mol2_block</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">res_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">repair_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NonStandardResidueInfo</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Construct ``NonStandardResidueInfo`` from an in-memory mol2 *string*.</span>
 
@@ -955,11 +1016,23 @@
 <span class="sd">    TRIPOS mol2 block directly, with no temp-file write/read. Preferred for</span>
 <span class="sd">    high-throughput SMILES batches (see</span>
 <span class="sd">    :func:`nonstandard_residue_info_from_smiles_via_mol2`).</span>
+
+<span class="sd">    Args:</span>
+<span class="sd">        repair_hydrogens: Drop hydrogens drawn past an atom's valence; off for</span>
+<span class="sd">            generated mol2s, whose atoms must stay one-to-one with the generator's.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">mol2_block</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="s2">"@&lt;TRIPOS&gt;MOLECULE"</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Expected exactly one MOL2 molecule record"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">repair_hydrogens</span><span class="p">:</span>
+        <span class="n">mol2_block</span> <span class="o">=</span> <span class="n">_without_misplaced_mol2_hydrogens</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="n">mol</span> <span class="o">=</span> <span class="n">_mol2_skeleton</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="n">declared_charges</span><span class="p">,</span> <span class="n">synthesized_charges</span> <span class="o">=</span> <span class="n">_apply_mol2_metadata</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">mol2_block</span><span class="p">)</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">_mol2_atom_rows</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)]</span>
+    <span class="n">oxyacids</span> <span class="o">=</span> <span class="n">_oxyacid_aromatic_bonds</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">types</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">():</span>
+        <span class="c1"># N.4 denotes the cation; its charge stands unless a trusted total overrules it</span>
+        <span class="k">if</span> <span class="n">types</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()]</span> <span class="o">==</span> <span class="s2">"N.4"</span> <span class="ow">and</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">declared_charges</span><span class="p">:</span>
+            <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
     <span class="n">charge_model</span> <span class="o">=</span> <span class="n">_mol2_charge_model_from_text</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="c1"># Prepared partial charges fix the total; without them the fewest charges</span>
     <span class="c1"># the bonds require are placed.</span>
@@ -972,6 +1045,18 @@
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">total</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">total</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mf">1e-3</span><span class="p">:</span>
             <span class="n">prepared_net</span> <span class="o">=</span> <span class="nb">round</span><span class="p">(</span><span class="n">total</span><span class="p">)</span>
+            <span class="c1"># A metal's whole-number partial charge is its formal charge.</span>
+            <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">():</span>
+                <span class="n">q</span> <span class="o">=</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetDoubleProp</span><span class="p">(</span><span class="s2">"_TriposPartialCharge"</span><span class="p">)</span>
+                <span class="k">if</span> <span class="p">(</span>
+                    <span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">declared_charges</span>
+                    <span class="ow">and</span> <span class="n">atom</span><span class="o">.</span><span class="n">GetSymbol</span><span class="p">()</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="ow">in</span> <span class="n">METAL_ELEMENTS</span>
+                    <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">q</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span>
+                    <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">q</span> <span class="o">-</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mf">1e-3</span>
+                <span class="p">):</span>
+                    <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">(</span><span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">))</span>
+                    <span class="n">declared_charges</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">GetIdx</span><span class="p">()]</span> <span class="o">=</span> <span class="nb">round</span><span class="p">(</span><span class="n">q</span><span class="p">)</span>
     <span class="n">invalid</span> <span class="o">=</span> <span class="s2">"MOL2 atom and bond types do not define a sanitizable chemical graph"</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="n">_kekulize_with_charges</span><span class="p">(</span><span class="n">mol</span><span class="p">,</span> <span class="n">declared_charges</span><span class="p">,</span> <span class="n">prepared_net</span><span class="p">)</span>
@@ -980,6 +1065,15 @@
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">invalid</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">); supply corrected aromatic bond orders and "</span>
             <span class="s2">"protonation"</span>
         <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+    <span class="k">for</span> <span class="n">center</span><span class="p">,</span> <span class="n">bonds</span> <span class="ow">in</span> <span class="n">oxyacids</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="c1"># as in RDKit, each O.co2 group keeps one double bond to an oxygen</span>
+        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span>
+            <span class="n">mol</span><span class="o">.</span><span class="n">GetBondWithIdx</span><span class="p">(</span><span class="n">b</span><span class="p">)</span><span class="o">.</span><span class="n">GetBondType</span><span class="p">()</span> <span class="o">!=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">BondType</span><span class="o">.</span><span class="n">DOUBLE</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">bonds</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">invalid</span><span class="si">}</span><span class="s2"> (atom </span><span class="si">{</span><span class="n">center</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">'s O.co2 oxygens leave it no double "</span>
+                <span class="s2">"bond to oxygen); supply corrected bond orders"</span>
+            <span class="p">)</span>
     <span class="k">if</span> <span class="n">Chem</span><span class="o">.</span><span class="n">SanitizeMol</span><span class="p">(</span><span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">(</span><span class="n">mol</span><span class="p">),</span> <span class="n">catchErrors</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">invalid</span><span class="si">}</span><span class="s2">; supply corrected aromatic bond orders and protonation"</span>
@@ -1178,7 +1272,7 @@
 <span class="sd">    0. normalize bare radical oxygens (``[O]`` -&gt; ``[O-]``) so source</span>
 <span class="sd">       carboxylate/sulfonate notation has a well-defined charge,</span>
 <span class="sd">    1. optionally pKa-protonate the SMILES with Dimorphite-DL (``protonate``),</span>
-<span class="sd">    2. generate a 3D mol2 with MMFF94 partial charges (Gasteiger where MMFF94</span>
+<span class="sd">    2. generate a 3D mol2 with MMFF94 partial charges (EEM where MMFF94</span>
 <span class="sd">       cannot type the molecule), kept in memory as a string, then</span>
 <span class="sd">    3. read that mol2 with :func:`_nonstandard_residue_info_from_mol2_block`.</span>
 
@@ -1202,7 +1296,10 @@
     <span class="n">prep_smiles</span> <span class="o">=</span> <span class="n">_dimorphite_protonate_smiles</span><span class="p">(</span><span class="n">smiles</span><span class="p">,</span> <span class="n">ph</span><span class="p">)</span> <span class="k">if</span> <span class="n">protonate</span> <span class="k">else</span> <span class="n">smiles</span>
     <span class="n">source_order</span> <span class="o">=</span> <span class="n">_source_atom_order_from_mapped_smiles</span><span class="p">(</span><span class="n">prep_smiles</span><span class="p">)</span>
     <span class="n">generated</span> <span class="o">=</span> <span class="n">smiles_to_charged_mol2</span><span class="p">(</span><span class="n">prep_smiles</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">)</span>
-    <span class="n">info</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_mol2_block</span><span class="p">(</span><span class="n">generated</span><span class="o">.</span><span class="n">mol2</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">)</span>
+    <span class="c1"># The generated atoms must stay one-to-one with generated.formal_charges.</span>
+    <span class="n">info</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_mol2_block</span><span class="p">(</span>
+        <span class="n">generated</span><span class="o">.</span><span class="n">mol2</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">,</span> <span class="n">repair_hydrogens</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)</span>
     <span class="c1"># Mol2 preserves partial charges, but its atom types can lose formal charge</span>
     <span class="c1"># on fully deprotonated species. Keep the already protonated atom state.</span>
     <span class="n">info</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">set_annotation</span><span class="p">(</span>

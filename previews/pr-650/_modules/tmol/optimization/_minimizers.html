@@ -716,7 +716,7 @@
 <span class="w">        </span><span class="sd">"""Minimize one pose stack, reusing compatible rendered state."""</span>
 
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">_reset</span><span class="p">(</span>
-            <span class="n">sfxn</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">,</span> <span class="n">move_map</span>
+            <span class="n">sfxn</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">,</span> <span class="n">move_map</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span>
         <span class="p">):</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="o">=</span> <span class="n">_build_kinforest_network</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span>

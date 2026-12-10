@@ -585,9 +585,10 @@ function, and ranked by exact complex energy.</p>
 declares flexible sidechains and <code class="docutils literal notranslate"><span class="pre">RIGID_REFINE</span></code> otherwise. Pass a
 <code class="docutils literal notranslate"><span class="pre">RefineProtocol</span></code> to override it. <code class="docutils literal notranslate"><span class="pre">sidechains=()</span></code> holds the receptor fixed;
 an explicit tuple selects the sidechains for both packing and minimization.
-<code class="docutils literal notranslate"><span class="pre">space</span></code> selects Cartesian or torsion minimization. Torsion refinement currently
-requires <code class="docutils literal notranslate"><span class="pre">repack=False</span></code>; <code class="docutils literal notranslate"><span class="pre">opt_h=True</span></code> and nonzero <code class="docutils literal notranslate"><span class="pre">backbone_neighbors</span></code> are not
-implemented and raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">space</span></code> selects Cartesian or torsion minimization; both support repacking the
+selected sidechains. Atoms outside the refinement mask are restored after packing
+and remain fixed. <code class="docutils literal notranslate"><span class="pre">opt_h=True</span></code> and nonzero <code class="docutils literal notranslate"><span class="pre">backbone_neighbors</span></code> are not implemented
+and raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">result.finalization</span></code> carries every refined candidate: <code class="docutils literal notranslate"><span class="pre">pose_stack</span></code> holds them
 all, ranked, alongside the interaction energy <code class="docutils literal notranslate"><span class="pre">dH</span></code>, the entropy estimate <code class="docutils literal notranslate"><span class="pre">TdS</span></code>,
 and the <code class="docutils literal notranslate"><span class="pre">dG</span></code> estimate. The default ordering uses exact complex energy;

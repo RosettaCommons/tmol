@@ -743,6 +743,17 @@ lists the currently supported exports.</p>
 <section id="examples-and-reference">
 <h2>Examples and reference<a class="headerlink" href="#examples-and-reference" title="Link to this heading">#</a></h2>
 <p><a class="reference internal" href="../tutorial/01_tmol_tutorial.html#4.-Ligands-and-NCAAs"><span class="std std-ref">Ligand tutorial</span></a> · <a class="reference internal" href="../api/ligand.html"><span class="doc">Ligand API</span></a> · <a class="reference internal" href="scoring.html"><span class="doc">Scoring</span></a> · <a class="reference internal" href="../workflows/ligand_docking.html"><span class="doc">Ligand docking</span></a></p>
+<section id="hypervalent-phosphorus">
+<h3>Hypervalent phosphorus<a class="headerlink" href="#hypervalent-phosphorus" title="Link to this heading">#</a></h3>
+<p>AtomWorks 3.1.2 is the minimum supported release. TMol preserves declared
+trigonal-bipyramidal phosphorus stereochemistry during conformer generation and
+hydrogen rebuilding. When AtomWorks assigns one missing P–H and four observed
+single bonds determine its direction, TMol completes that hydrogen at 1.42 Å
+without moving the supplied atoms. Every pair angle must agree with a
+trigonal-bipyramidal shell within 15 degrees; incompatible or ambiguous geometry
+raises an error. This compatibility path does not infer hydrogen counts or
+change phosphorus bond orders, and needs no unreleased AtomWorks installation.</p>
+</section>
 </section>
 </section>
 
@@ -876,7 +887,10 @@ lists the currently supported exports.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#interaction-scores">Interaction scores</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#public-api">Public API</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hypervalent-phosphorus">Hypervalent phosphorus</a></li>
+</ul>
+</li>
 </ul>
   </nav></div>
 

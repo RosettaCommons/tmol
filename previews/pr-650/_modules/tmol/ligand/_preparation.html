@@ -2643,7 +2643,7 @@
 
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._conjugation_patches</span><span class="w"> </span><span class="kn">import</span> <span class="n">_declared_heavy_leaving_groups</span>
 
-    <span class="n">heavy_leaving</span> <span class="o">=</span> <span class="n">_declared_heavy_leaving_groups</span><span class="p">(</span><span class="n">atom_array</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">)</span>
+    <span class="n">heavy_leaving</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="n">hydrogen_counts</span><span class="p">,</span> <span class="n">bond_types</span><span class="p">,</span> <span class="n">open_geometries</span> <span class="o">=</span> <span class="p">{},</span> <span class="p">{},</span> <span class="p">{}</span>
     <span class="k">if</span> <span class="n">preparations</span> <span class="ow">or</span> <span class="n">canonical_sites</span><span class="p">:</span>
         <span class="c1"># Base definitions suffice for identifying polymer caps. Avoid a second</span>
@@ -2658,6 +2658,9 @@
         <span class="c1"># Everything below reads conjugate models off this array, and a residue</span>
         <span class="c1"># the loop above skipped is still covalently bonded in it. Cut those</span>
         <span class="c1"># bonds once, here, rather than at each model-building call site.</span>
+        <span class="c1"># Generated glycan definitions carry the leaving groups too. Looking</span>
+        <span class="c1"># only in the initial database misses O1/HO1 on a prepared sugar.</span>
+        <span class="n">heavy_leaving</span> <span class="o">=</span> <span class="n">_declared_heavy_leaving_groups</span><span class="p">(</span><span class="n">atom_array</span><span class="p">,</span> <span class="n">chemistry</span><span class="p">)</span>
         <span class="n">atom_array</span><span class="p">,</span> <span class="n">cut</span> <span class="o">=</span> <span class="n">_without_unprepared_partners</span><span class="p">(</span>
             <span class="n">atom_array</span><span class="p">,</span> <span class="n">chemistry</span><span class="p">,</span> <span class="n">strict_ligands</span>
         <span class="p">)</span>

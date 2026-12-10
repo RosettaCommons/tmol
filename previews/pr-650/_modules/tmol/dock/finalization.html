@@ -493,7 +493,7 @@
 <span class="sd">    declared, ``()`` holds the receptor rigid, and an explicit sequence of</span>
 <span class="sd">    block indices overrides both -- the relax stage need not use the same</span>
 <span class="sd">    freedom the search did. ``space`` selects Cartesian or torsion minimization;</span>
-<span class="sd">    torsion refinement does not support repacking. Hydrogen optimization and</span>
+<span class="sd">    both spaces support repacking. Hydrogen optimization and</span>
 <span class="sd">    neighboring-backbone motion are not implemented and are rejected explicitly.</span>
 <span class="sd">    """</span>
 
@@ -520,8 +520,6 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"refinement does not yet support opt_h or backbone_neighbors"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">space</span> <span class="o">==</span> <span class="s2">"torsion"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">repack</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"torsion refinement does not yet support repacking"</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sidechains</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">sidechains</span> <span class="o">!=</span> <span class="s2">"backend"</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"sidechains must be 'backend' or a sequence of block indices"</span>
@@ -864,7 +862,13 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_refine_cartesian</span><span class="p">(</span>
     <span class="n">promoted</span><span class="p">,</span> <span class="n">exact_sfxn</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">,</span> <span class="n">protocol</span><span class="p">,</span> <span class="n">pack_blocks</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Cartesian ramp_repack_min over the selected ligand and receptor atoms.</span>
+    <span class="k">return</span> <span class="n">_refine_packed</span><span class="p">(</span><span class="n">promoted</span><span class="p">,</span> <span class="n">exact_sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">,</span> <span class="n">protocol</span><span class="p">,</span> <span class="n">pack_blocks</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_refine_packed</span><span class="p">(</span>
+    <span class="n">promoted</span><span class="p">,</span> <span class="n">exact_sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">,</span> <span class="n">protocol</span><span class="p">,</span> <span class="n">pack_blocks</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">ligand_block</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""ramp_repack_min over the selected ligand and receptor atoms.</span>
 
 <span class="sd">    Runs tmol's own FastRelax so the repack at each ramp step, and the</span>
 <span class="sd">    accept-to-best across cycles, are the shared implementation rather than a</span>
@@ -872,16 +876,55 @@
 <span class="sd">    an empty selection disables receptor packing. The coordinate mask controls</span>
 <span class="sd">    which atoms may move during minimization.</span>
 <span class="sd">    """</span>
-    <span class="n">minimizer</span> <span class="o">=</span> <span class="n">CartesianRelaxMinimizer</span><span class="p">(</span>
-        <span class="n">CartesianMoveMap</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">),</span> <span class="n">max_iter</span><span class="o">=</span><span class="n">protocol</span><span class="o">.</span><span class="n">max_iter</span>
-    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">ligand_block</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">minimizer</span> <span class="o">=</span> <span class="n">CartesianRelaxMinimizer</span><span class="p">(</span>
+            <span class="n">CartesianMoveMap</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">),</span> <span class="n">max_iter</span><span class="o">=</span><span class="n">protocol</span><span class="o">.</span><span class="n">max_iter</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">minimizer</span> <span class="o">=</span> <span class="n">KinematicMinimizer</span><span class="p">(</span>
+            <span class="n">kin_dtype</span><span class="o">=</span><span class="n">promoted</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">coord_mask</span>
+        <span class="p">)</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">PreserveFixedAtoms</span><span class="p">:</span>
+        <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+            <span class="c1"># Packing rebuilds whole residues. Restore the atoms outside the</span>
+            <span class="c1"># move mask before scoring or minimizing a packed candidate.</span>
+            <span class="n">pose</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
+                <span class="n">pose</span><span class="p">,</span>
+                <span class="n">coords</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                    <span class="n">coord_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">promoted</span><span class="o">.</span><span class="n">coords</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">ligand_block</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">minimizer</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="n">rtol</span><span class="p">)</span>
+            <span class="c1"># Packing can change a residue's hydrogen form, so rebuild the</span>
+            <span class="c1"># kinematic selection against this stage's actual block types.</span>
+            <span class="n">forest</span><span class="p">,</span> <span class="n">moves</span> <span class="o">=</span> <span class="n">per_pose_fold_forest_and_move_map</span><span class="p">(</span>
+                <span class="n">pose</span><span class="p">,</span> <span class="n">ligand_block</span><span class="p">,</span> <span class="n">pack_blocks</span>
+            <span class="p">)</span>
+            <span class="n">options</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"max_iter"</span><span class="p">:</span> <span class="n">protocol</span><span class="o">.</span><span class="n">max_iter</span><span class="p">}</span>
+            <span class="k">if</span> <span class="n">rtol</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">options</span><span class="p">[</span><span class="s2">"rtol"</span><span class="p">]</span> <span class="o">=</span> <span class="n">rtol</span>
+            <span class="n">refined</span> <span class="o">=</span> <span class="n">minimizer</span><span class="p">(</span>
+                <span class="n">pose</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">forest</span><span class="p">,</span> <span class="n">moves</span><span class="p">,</span> <span class="n">optimizer_kwargs</span><span class="o">=</span><span class="n">options</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
+                <span class="n">refined</span><span class="p">,</span>
+                <span class="n">coords</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                    <span class="n">coord_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">refined</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+            <span class="n">minimizer</span><span class="o">.</span><span class="n">release_retained_state</span><span class="p">()</span>
+
     <span class="n">operations</span> <span class="o">=</span> <span class="n">refine_task_operations</span><span class="p">(</span>
         <span class="n">promoted</span><span class="p">,</span> <span class="n">exact_sfxn</span><span class="p">,</span> <span class="n">pack_blocks</span><span class="p">,</span> <span class="n">protocol</span><span class="o">.</span><span class="n">repack</span>
     <span class="p">)</span>
     <span class="n">refined</span> <span class="o">=</span> <span class="n">fast_relax</span><span class="p">(</span>
         <span class="n">promoted</span><span class="p">,</span>
         <span class="n">exact_sfxn</span><span class="p">,</span>
-        <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
+        <span class="n">minimizer</span><span class="o">=</span><span class="n">PreserveFixedAtoms</span><span class="p">(),</span>
         <span class="n">num_repeats</span><span class="o">=</span><span class="n">protocol</span><span class="o">.</span><span class="n">cycles</span><span class="p">,</span>
         <span class="n">schedule</span><span class="o">=</span><span class="nb">list</span><span class="p">(</span><span class="n">protocol</span><span class="o">.</span><span class="n">steps</span><span class="p">),</span>
         <span class="n">task_operations</span><span class="o">=</span><span class="n">operations</span> <span class="ow">or</span> <span class="kc">None</span><span class="p">,</span>
@@ -932,7 +975,16 @@
     <span class="n">protocol</span><span class="p">,</span>
     <span class="n">sidechain_blocks</span><span class="p">,</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Torsion-space soft-to-hard refinement bracketed by masked Cartesian min."""</span>
+<span class="w">    </span><span class="sd">"""Torsion refinement, optionally packing sidechains at each ramp step."""</span>
+    <span class="k">if</span> <span class="n">protocol</span><span class="o">.</span><span class="n">repack</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_refine_packed</span><span class="p">(</span>
+            <span class="n">promoted</span><span class="p">,</span>
+            <span class="n">exact_sfxn</span><span class="p">,</span>
+            <span class="n">coord_mask</span><span class="p">,</span>
+            <span class="n">protocol</span><span class="p">,</span>
+            <span class="n">sidechain_blocks</span><span class="p">,</span>
+            <span class="n">ligand_block</span><span class="o">=</span><span class="n">ligand_block</span><span class="p">,</span>
+        <span class="p">)</span>
     <span class="n">reference_coords</span> <span class="o">=</span> <span class="n">promoted</span><span class="o">.</span><span class="n">coords</span>
     <span class="c1"># One minimizer per distinct score function, reused across refine cycles:</span>
     <span class="c1"># the rendered network and its topology tensors are setup, not numerics.</span>
