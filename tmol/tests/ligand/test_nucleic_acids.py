@@ -436,38 +436,18 @@ def test_a_substituted_three_prime_oxygen_leaves_no_three_prime_port(
     assert names == ["RC:na5primephos", "CCC"]
 
 
-def test_the_component_definition_breaks_a_leaving_oxygen_tie(
-    torch_device, monkeypatch, tmp_path
-) -> None:
+def test_the_component_definition_breaks_a_leaving_oxygen_tie(torch_device) -> None:
     """LCC's 5'-terminal copy is completed with the definition's O1P and OXT.
 
-    Both are terminal hydroxyls on P; the definition declares OXT as leaving,
-    so O1P stays, as in the copies inside the chain (6C8D A:1-A:3).
+    Both are terminal hydroxyls on P. The complete component graph and the
+    linked copies identify OXT as leaving and O1P as retained (6C8D A:1-A:3).
     """
-    from atomworks.io.utils.ccd import atom_array_from_ccd_code, custom_ccd_residues
-
-    # This regression uses historical phosphate names and the corresponding
-    # leaving flags. Pin its component definitions, not the installed CCD version.
-    monkeypatch.delenv("CCD_MIRROR_PATH", raising=False)
-    import shutil
-
-    mirror = shutil.copytree(
-        data_path("sweep_regressions", "legacy_ccd"), tmp_path / "ccd"
-    )
-    components = {
-        code: atom_array_from_ccd_code(code, ccd_mirror_path=mirror)
-        for code in ("LCC", "LCG")
-    }
-    with custom_ccd_residues(components):
-        structure = _sweep_structure("lcc_leaving_atoms_6c8d")
-        # Reader-owned templates retain observed coordinates, including missing
-        # atoms. Completion also needs the finite historical component geometry.
-        structure._custom_ccd_registry = {
-            **structure._custom_ccd_registry,
-            **components,
-        }
-        original = structure.copy()
-        names, _chemdb = _block_type_names(structure, torch_device)
+    structure = _sweep_structure("lcc_leaving_atoms_6c8d")
+    template = structure._custom_ccd_registry["LCC"]
+    flags = dict(zip(template.atom_name, template.is_leaving_atom))
+    assert flags["OXT"] and not flags["O1P"]
+    original = structure.copy()
+    names, _chemdb = _block_type_names(structure, torch_device)
 
     assert names == ["LCC:na5prime", "LCC", "LCC", "LCG", "RA:na3prime"]
     np.testing.assert_equal(structure.coord, original.coord)
