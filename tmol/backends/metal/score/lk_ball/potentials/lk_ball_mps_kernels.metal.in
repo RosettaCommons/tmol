@@ -80,4 +80,3 @@ TMOL_LK_BALL_ENTRY(
     lk_ball_eval_rotamer_energies_by_block_f32,
     lk_ball_eval_rotamer_energies_by_block,
     RotCtx)
-
