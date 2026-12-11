@@ -82,15 +82,31 @@ def test_host_snapshot_omits_expired_sources_and_binding_targets():
 
 
 @requires_cuda
-def test_host_snapshot_and_restore_reject_cuda_values():
+@pytest.mark.parametrize("location", ["value", "attribute", "binding"])
+def test_host_snapshot_and_restore_reject_cuda_values(location):
     source = Source()
-    value = torch.ones(1, device="cuda")
+    tensor = torch.ones(1, device="cuda")
+    value = tensor if location == "value" else 1
+    attributes = (("published", tensor),) if location == "attribute" else ()
+    bindings = (
+        ((weakref.ref(source), "published", tensor),) if location == "binding" else ()
+    )
     cache = _AnnotationLRU()
-    cache.store(AnnotationKey.from_sources(source), value, (), ())
+    cache.store(AnnotationKey.from_sources(source), value, attributes, bindings)
     with pytest.raises(ValueError, match="Only host"):
         cache.snapshot_host()
     with pytest.raises(ValueError, match="Only host"):
-        _AnnotationLRU().restore_host((((source,), (), value, (), ()),))
+        _AnnotationLRU().restore_host(
+            (
+                (
+                    (source,),
+                    (),
+                    value,
+                    attributes,
+                    tuple((ref(), name, v) for ref, name, v in bindings),
+                ),
+            )
+        )
 
 
 def test_annotation_keys_match_identity_and_expire_without_retaining_sources():
