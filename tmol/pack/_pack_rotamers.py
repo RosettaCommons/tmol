@@ -42,7 +42,8 @@ def pack_rotamers(
     Args:
         pose_stack: Poses whose task-enabled blocks will be packed.
         sfxn: Score function used to rank rotamer assignments.
-        task: Allowed block types, conformers, and packing positions.
+        task: Allowed block types, conformers, and packing positions, or a
+            ``PreparedOptHTask`` for repeated coordinate-only OptH calls.
         verbose: Print synchronized stage timings when true.
         seed: Seed for this call only, leaving torch's global random state unchanged.
         anneal_device: Run annealing on this device instead of the pose
@@ -76,8 +77,15 @@ def pack_rotamers(
                 n_anneal_trajectories=n_anneal_trajectories,
             )
 
+    from tmol.pack._prepared_opth import PreparedOptHTask
+
+    prepared_task = task if isinstance(task, PreparedOptHTask) else None
+    if prepared_task is not None:
+        prepared_task.bind(pose_stack)
     max_poses_per_chunk = _max_poses_per_packing_chunk(pose_stack)
     if pose_stack.n_poses > max_poses_per_chunk:
+        if prepared_task is not None:
+            task = prepared_task._unprepared_task
         packed_chunks = []
         for first_pose in range(0, pose_stack.n_poses, max_poses_per_chunk):
             last_pose = min(first_pose + max_poses_per_chunk, pose_stack.n_poses)
@@ -103,10 +111,16 @@ def pack_rotamers(
         _synchronize_device(pose_stack.device)
     start_time = time.perf_counter()
 
-    task = SetPackerTask.from_packer_task(task)
+    task = (
+        prepared_task.bind(pose_stack)
+        if prepared_task is not None
+        else SetPackerTask.from_packer_task(task)
+    )
     pbt = pose_stack.packed_block_types
 
-    pose_stack, rotamer_set = build_rotamers(pose_stack, task, pbt.chem_db)
+    pose_stack, rotamer_set = build_rotamers(
+        pose_stack, task, pbt.chem_db, annotation_plan=prepared_task
+    )
     if verbose:
         _synchronize_device(pose_stack.device)
     end_time1 = time.perf_counter()
