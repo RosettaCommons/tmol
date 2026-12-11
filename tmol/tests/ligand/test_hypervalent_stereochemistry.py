@@ -104,7 +104,10 @@ def test_missing_phosphorane_h_uses_observed_shell(missing, reverse):
         _phosphorane_hydrogen_positions(state)
 
 
-def test_public_atomworks_missing_phosphorane_h_builds_and_scores(torch_device):
+@pytest.mark.parametrize("distorted", [False, True])
+def test_public_atomworks_missing_phosphorane_h_builds_and_scores(
+    torch_device, distorted
+):
     from tmol.io._protonation import _with_atomworks_hydrogens
 
     reference = atom_array_from_file(
@@ -112,6 +115,9 @@ def test_public_atomworks_missing_phosphorane_h_builds_and_scores(torch_device):
     )
     heavy = reference[reference.element != "H"]
     heavy._custom_ccd_registry = reference._custom_ccd_registry
+    if distorted:
+        # Distort the observed shell well beyond the former 15-degree gate.
+        heavy.coord = heavy.coord @ np.array([[1, 1.5, 0], [0, 1, 0], [0, 0, 1]])
     rebuilt = _with_atomworks_hydrogens(heavy)
     np.testing.assert_array_equal(rebuilt.coord[rebuilt.element != "H"], heavy.coord)
     np.testing.assert_array_equal(rebuilt.charge[rebuilt.element != "H"], heavy.charge)
@@ -123,9 +129,18 @@ def test_public_atomworks_missing_phosphorane_h_builds_and_scores(torch_device):
     original_h = original_neighbors[reference.element[original_neighbors] == "H"].item()
     expected = reference.coord[original_h] - reference.coord[original_parent]
     actual = rebuilt.coord[hydrogen] - rebuilt.coord[parent]
-    assert expected @ actual / np.linalg.norm(expected) / np.linalg.norm(
-        actual
-    ) > np.cos(np.deg2rad(5))
+    if distorted:
+        observed = rebuilt.coord[neighbors] - rebuilt.coord[parent]
+        units = observed / np.linalg.norm(observed, axis=1, keepdims=True)
+        angles = np.degrees(np.arccos(np.clip(units @ units.T, -1, 1)))
+        deviation = np.sort(angles[np.triu_indices(5, 1)]) - np.array(
+            [90] * 6 + [120] * 3 + [180]
+        )
+        assert np.max(np.abs(deviation)) > 15
+    else:
+        assert expected @ actual / np.linalg.norm(expected) / np.linalg.norm(
+            actual
+        ) > np.cos(np.deg2rad(5))
     assert np.linalg.norm(actual) == pytest.approx(1.42, abs=1e-5)
     pose, context = pose_stack_from_atom_array(
         heavy,
