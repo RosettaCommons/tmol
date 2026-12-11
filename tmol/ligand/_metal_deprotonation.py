@@ -130,8 +130,8 @@ def _metal_deprotonation_charges(restype, atom_types, base_charges):
     return rows
 
 
-def _combined_metal_charges(block_type, chem_db, residue_charges, resolve_charges):
-    """Resolve only the compound donor state being scored, never all subsets.
+def _metal_bound_charges(block_type, chem_db, residue_charges, resolve_charges):
+    """Resolve coupled donors and missing single-donor rows on demand.
 
     Complete explicit compound rows take precedence. Customized single-donor
     rows cannot define a coupled state: callers must supply compound charges.
@@ -140,9 +140,13 @@ def _combined_metal_charges(block_type, chem_db, residue_charges, resolve_charge
     tags = exact.split(":")
     metal_tags = {tag: re.fullmatch(r"metal([0-9]*)_(.+)", tag) for tag in tags}
     metal_tags = {tag: match for tag, match in metal_tags.items() if match is not None}
-    if len(metal_tags) < 2 or all(
+    if not metal_tags or all(
         atom.name in residue_charges and exact in residue_charges[atom.name]
         for atom in block_type.atoms
+    ):
+        return None
+    if len(metal_tags) == 1 and any(
+        tag in variants for tag in metal_tags for variants in residue_charges.values()
     ):
         return None
     if chem_db is None:
@@ -157,18 +161,35 @@ def _combined_metal_charges(block_type, chem_db, residue_charges, resolve_charge
                 f"{block_type.name}: combined metal charges require chem_db"
             )
         return None
-    reference_name = ":".join([base, *(tag for tag in tags if tag not in metal_tags)])
     by_name = {res.name: res for res in chem_db.residues}
-    reference = by_name[reference_name]
-    available = _deprotonating_donors(reference, chem_db.atom_types)
+    # Metal patches remove the base residue's leaving H. Neutral coordination
+    # (including on-demand neutral termini) needs no charge-model calculation.
+    original = by_name[base]
+    atom_types = {atom_type.name: atom_type for atom_type in chem_db.atom_types}
     present = {atom.name for atom in block_type.atoms}
     donors = {
-        match[2]: available[match[2]]
+        match[2]: hydrogen
         for match in metal_tags.values()
-        if match[2] in available and available[match[2]] not in present
+        if (hydrogen := _metal_leaving_hydrogen(original, match[2], atom_types))
+        is not None
+        and hydrogen not in present
     }
-    if len(donors) < 2:
+    if not donors:
         return None
+    if len(donors) == 1 and any(
+        tag in variants
+        for tag, match in metal_tags.items()
+        if match[2] in donors
+        for variants in residue_charges.values()
+    ):
+        return None
+    reference_name = ":".join([base, *(tag for tag in tags if tag not in metal_tags)])
+    if reference_name not in by_name:
+        raise ValueError(
+            f"{block_type.name}: missing reference chemistry {reference_name}; "
+            "provide explicit charges for the complete metal-bound variant"
+        )
+    reference = by_name[reference_name]
     expected = {atom.name for atom in reference.atoms} - set(donors.values())
     if present != expected:
         raise ValueError(
@@ -177,7 +198,6 @@ def _combined_metal_charges(block_type, chem_db, residue_charges, resolve_charge
     # Detect user edits to individual donor tables rather than silently ignoring
     # them when constructing a coupled state. These tables were generated from
     # the unpatched base, even when the scored state also carries termini.
-    original = by_name[base]
     original_charges = resolve_charges(original)
     generated = _metal_deprotonation_charges(
         original, chem_db.atom_types, original_charges

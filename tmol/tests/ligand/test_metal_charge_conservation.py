@@ -155,6 +155,64 @@ def test_invalid_models_do_not_emit_bound_charges(thiol_preparation, monkeypatch
         )
 
 
+def test_failed_single_donor_models_cannot_reuse_neutral_charges(monkeypatch):
+    import tmol.ligand._metal_deprotonation as metal
+
+    prep = prepare_single_ligand(
+        nonstandard_residue_info_from_smiles_via_mol2(
+            "CS", res_name="THL", protonate=False, seed=41
+        )
+    )
+    monkeypatch.setattr(metal, "mmff94_charges", lambda mol: None)
+    monkeypatch.setattr(
+        metal, "_eem_partial_charges", lambda mol: [0.0] * mol.GetNumAtoms()
+    )
+    # Preparing an unbound ligand remains possible, but scoring its bound state
+    # must not silently use the neutral table after automatic charging failed.
+    _, _, _, bound, resolver = _case(prep, 0, 1)
+    with pytest.raises(ValueError, match="no valid joint deprotonation charges"):
+        resolver.get_partial_charges_for_block(bound)
+    exact = {atom.name: -1.0 / len(bound.atoms) for atom in bound.atoms}
+    prep = replace(prep, variant_partial_charges={bound.name: exact})
+    _, _, _, bound, resolver = _case(prep, 0, 1)
+    np.testing.assert_allclose(
+        resolver.get_partial_charges_for_block(bound), list(exact.values())
+    )
+
+
+def test_neutral_coordination_does_not_require_dynamic_reference_chemistry():
+    import attr
+    from tmol.chemical import ResidueTypeSet
+    from tmol.io.details._metal_detection import _metal_donor_patch
+
+    db = ParameterDatabase.get_default()
+    neutral = next(v for v in db.chemical.variants if v.display_name == "nterm_neutral")
+    neutral = attr.evolve(
+        neutral,
+        name="NeutralGlyChargeTest",
+        applies_to=attr.evolve(neutral.applies_to, base_names=("GLY",)),
+    )
+    chemical = db.chemical.with_variants_applied(
+        (neutral, _metal_donor_patch("GLY", "N"), _metal_donor_patch("GLY", "O"))
+    )
+    blocks = ResidueTypeSet.from_database(chemical).residue_types
+    bound = next(
+        b
+        for b in blocks
+        if b.base_name == "GLY"
+        and set(b.name.split(":")[1:]) == {"nterm_neutral", "metal_N", "metal_O"}
+    )
+    reference = next(b for b in blocks if b.name == "GLY:nterm_neutral")
+    assert reference.name not in {r.name for r in db.chemical.residues}
+    resolver = ElecParamResolver.from_database(
+        db.scoring.elec, device=torch.device("cpu"), chem_db=db.chemical
+    )
+    np.testing.assert_array_equal(
+        resolver.get_partial_charges_for_block(bound),
+        resolver.get_partial_charges_for_block(reference),
+    )
+
+
 def test_compound_resolver_requires_chemical_context(thiol_preparation):
     _, db, donors, bound, _ = _case(thiol_preparation, 0, 1)
     if len(donors) < 2:

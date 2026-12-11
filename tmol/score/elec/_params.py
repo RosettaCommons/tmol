@@ -77,14 +77,14 @@ class ElecParamResolver(ValidateAttrs):
         return {atom.name: lookup_charge(atom) for atom in block_type.atoms}
 
     def get_partial_charges_for_block(self, block_type: RefinedResidueType):
-        from tmol.ligand._metal_deprotonation import _combined_metal_charges
+        from tmol.ligand._metal_deprotonation import _metal_bound_charges
 
         values = self._partial_charge_map(block_type)
         base = block_type.name.partition(":")[0]
         residue_charges = (
             self.partial_charges[base] if base in self.partial_charges else {}
         )
-        combined = _combined_metal_charges(
+        combined = _metal_bound_charges(
             block_type, self.chem_db, residue_charges, self._partial_charge_map
         )
         if combined is not None:
