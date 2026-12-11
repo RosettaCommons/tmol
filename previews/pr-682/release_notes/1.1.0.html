@@ -494,8 +494,8 @@ score-function weights if a step fails.</p></li>
 longer required; ligand generation uses RDKit.</p></li>
 <li><p>Supplied phosphorane stereochemistry and observed coordinates are preserved.
 Missing phosphorus hydrogens are placed only when the observed neighbors
-support the declared trigonal-bipyramidal geometry; ambiguous geometry fails
-explicitly.</p></li>
+determine a direction, including distorted finite shells that can be minimized;
+undefined directions fail explicitly.</p></li>
 <li><p>Current and historical CCD atom names are covered by separate regressions.
 Conjugate preparation preserves atom frames and validates component chemistry.</p></li>
 <li><p>Numeric bond orders retain their declared order. Unsupported declared bond

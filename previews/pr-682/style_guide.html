@@ -1083,6 +1083,12 @@ keyword-only, their position stops mattering.</p>
 <code class="docutils literal notranslate"><span class="pre">torch.set_default_device(&quot;cuda&quot;)</span></code> gets TMol objects on that device without
 passing <code class="docutils literal notranslate"><span class="pre">device</span></code> everywhere, and a function that receives a CUDA pose stack
 works on CUDA without being told.</p>
+<p>Serialized scoring libraries are host data, independent of a caller’s compute
+device. Their converters deliberately build CPU tensors and their loaders use
+<code class="docutils literal notranslate"><span class="pre">map_location=&quot;cpu&quot;</span></code>; <code class="docutils literal notranslate"><span class="pre">torch.load</span></code> restores recorded storage locations and does
+not follow the default device. Device tests therefore cover both non-CPU
+defaults during conversion and a file recording CUDA storage during loading.
+Scoring modules still move the needed parameters to their requested device.</p>
 <p>The cost is that every positional call changes: 46 public parameters are
 positional today, including <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file(path,</span> <span class="pre">device)</span></code> in the
 quickstart. TMol has no public users yet, so it changes them now.</p>
