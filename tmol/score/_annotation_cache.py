@@ -156,6 +156,10 @@ class _AnnotationLRU:
                 tuple(item[2] for item in bindings),
             )
         )
+        return self._publish(key, value, attributes, bindings, readiness)
+
+    def _publish(self, key, value, attributes, bindings, readiness):
+        """Publish after the caller has established tensor stream readiness."""
         entry = _AnnotationEntry(key, value, attributes, bindings, readiness)
         with self._lock:
             self._invalidate_matching(key)
@@ -214,11 +218,15 @@ class _AnnotationLRU:
         for sources, settings, value, attributes, bindings in snapshot:
             if _cuda_devices((value, attributes, tuple(v for _, _, v in bindings))):
                 raise ValueError("Only host annotations can be restored")
-            self.store(
+            # The host-only validation above has already traversed this graph.
+            # No CUDA event is needed; do not traverse the same graph again in
+            # store(). Keep ordinary stores on the stream-aware path.
+            self._publish(
                 AnnotationKey.from_sources(*sources, settings=settings),
                 value,
                 attributes,
                 tuple((weakref.ref(target), name, v) for target, name, v in bindings),
+                (),
             )
 
     def _invalidate_matching(self, key):
