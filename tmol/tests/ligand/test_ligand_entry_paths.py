@@ -59,14 +59,16 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
     import numpy as np
     from tmol import pose_stack_from_atom_array
     from tmol.ligand import prepare_ligand_from_smiles
-    from tmol.ligand._conformer_generation import _generate_conformer
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+    from tmol.ligand._rdkit_backend import _conformer
     from tmol.ligand import nonstandard_residue_info_from_smiles_via_mol2
 
-    first = _generate_conformer(smiles, seed=47)
-    expected = first.write("mol2")
-    first.OBMol.GetAtom(1).SetVector(100, 200, 300)
-    first.OBMol.GetAtom(1).SetFormalCharge(0)
-    assert _generate_conformer(smiles, seed=47).write("mol2") == expected
+    first = _conformer(smiles, seed=47)
+    expected = Chem.MolToMolBlock(first)
+    first.GetConformer().SetAtomPosition(0, Point3D(100, 200, 300))
+    first.GetAtomWithIdx(0).SetFormalCharge(0)
+    assert Chem.MolToMolBlock(_conformer(smiles, seed=47)) == expected
     info = nonstandard_residue_info_from_smiles_via_mol2(
         smiles, res_name="LG1", protonate=False, seed=47
     )
@@ -257,12 +259,12 @@ def test_neutralized_mol2_protonation_workflow(
     from tmol.ligand import prepare_ligand_from_cif, prepare_ligand_from_mol2
     from tmol.ligand import write_params_from_mol2
     from tmol.ligand import nonstandard_residue_info_from_mol2
-    from tmol.ligand._openbabel_compat import _build_charged_3d_mol2_mol
+    from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
 
     # Reproduce neutralized phosphate inputs, including the EOP chemistry in
     # 2FZC; this is not the unavailable original PDBbind addH MOL2 file.
     path = tmp_path / "neutralized_addH.mol2"
-    path.write_text(_build_charged_3d_mol2_mol(smiles, seed=17).write("mol2"))
+    path.write_text(smiles_to_charged_mol2(smiles, seed=17).mol2)
     source = nonstandard_residue_info_from_mol2(path, res_name="L_1")
     assert source.skip_protonation  # Auto preserves complete, prepared input.
     assert source.atom_array.charge.sum() == 0

@@ -417,8 +417,8 @@ def prepare_single_ligand(
 
     This is the final, naming-and-typing step of the unified pipeline. Its input
     must already be fully resolved chemistry: explicit hydrogens at the desired
-    protonation state and authoritative per-atom partial charges (the OpenBabel
-    MMFF94 charges produced by the SMILES -> mol2 step). Protonation and charge
+    protonation state and authoritative per-atom partial charges (the charges
+    produced by the SMILES -> mol2 step). Protonation and charge
     generation are *not* done here -- they happen upstream in
     ``tmol.ligand.nonstandard_residue_info_from_smiles_via_mol2``.
 
@@ -452,8 +452,8 @@ def prepare_single_ligand(
             "already carries explicit hydrogens and authoritative partial charges "
             "(skip_protonation=True). Route raw CIF/atom-array ligands through the "
             "unified SMILES path (prepare_ligands / prepare_ligand_from_cif), which "
-            "derives a SMILES and generates OpenBabel MMFF94 charges. No RDKit/"
-            "Gasteiger charge fallback is used."
+            "derives a SMILES and generates its partial charges. Charges are not "
+            "recomputed here."
         )
 
     from tmol.ligand._atom_typing import _sanitize_tolerant
@@ -471,7 +471,7 @@ def prepare_single_ligand(
     chemical_orders = _kekule_bond_orders(protonated)
     atom_types, typing_state = _assign_tmol_atom_types(protonated, return_state=True)
 
-    # Charges come straight from the SMILES -> OpenBabel MMFF94 step, carried on
+    # Charges come straight from the SMILES -> mol2 step, carried on
     # ``ligand_info`` in source-atom order. Map them onto atoms by stable RDKit
     # index *before* renaming so they are wholly independent of atom naming --
     # no name-based bridging and no force-field recomputation.
@@ -1866,7 +1866,7 @@ def prepare_ligands(  # noqa: C901
     """Detect, prepare, and register all non-standard residues.
 
     Scans the input AtomArray for residues not in the ParameterDatabase,
-    runs each through the unified SMILES→OpenBabel mol2→typing→residue-build
+    runs each through the unified SMILES→mol2→typing→residue-build
     pipeline, and returns a **new** ParameterDatabase with the ligand data
     injected. Ligand/glycan attachment chemistry uses the connected capped
     model for local typing, bonded terms and atom construction, preserving
@@ -2457,8 +2457,8 @@ def prepare_ligand_from_smiles(
     """Prepare a single ligand from a SMILES string and inject it into a database.
 
     Follows the canonical ligand-prep protocol: Dimorphite-DL pKa-protonates
-    the SMILES at ``ph``, OpenBabel generates a 3D mol2 with MMFF94 partial
-    charges, and that mol2 is read verbatim (atom names, coordinates, charges,
+    the SMILES at ``ph``, a 3D mol2 with MMFF94 partial charges is generated,
+    and that mol2 is read verbatim (atom names, coordinates, charges,
     and bond orders preserved). The MMFF94 charges flow through untouched —
     there is no biotite atom-array round-trip or MMFF recompute.
 

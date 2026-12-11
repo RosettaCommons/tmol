@@ -40,9 +40,8 @@ def test_core_dependencies_leave_optional_and_transitive_packages_to_their_owner
         }
     )
     extras = project["optional-dependencies"]
-    assert any(Requirement(r).name == "openbabel-wheel" for r in extras["ligand"])
-    for extra in ("dev", "docs"):
-        assert any(
-            Requirement(r).name == "tmol" and "ligand" in Requirement(r).extras
-            for r in extras[extra]
-        )
+    assert all(
+        Requirement(r).name != "openbabel-wheel"
+        for requirements in extras.values()
+        for r in requirements
+    )
