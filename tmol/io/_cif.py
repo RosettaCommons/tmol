@@ -139,6 +139,9 @@ def _atom_array_from_pdbx(
     ):
         raise ValueError("assembly_id must be a nonempty string or None")
     array, block = _read_structure(cif_path, model=model, assembly_id=assembly_id)
+    from tmol.io._ccd_compat import _supplement_mixed_name_templates
+
+    _supplement_mixed_name_templates(array, block)
     array = _with_polymer_entity_flag(array, block)
     array = _with_component_type_annotation(array, block)
     templates = _completion_templates(
