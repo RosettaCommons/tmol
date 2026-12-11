@@ -16,6 +16,10 @@ def _cuda_devices(value):
     seen = set()
     while pending:
         item = pending.pop()
+        # Exact built-ins cannot contain tensors. Do not skip subclasses: an
+        # attrs/dataclass subclass may still carry a CUDA tensor field.
+        if type(item) in (str, bytes, int, float, bool, complex, type(None)):
+            continue
         item_id = id(item)
         if item_id in seen:
             continue
