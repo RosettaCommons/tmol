@@ -826,26 +826,26 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">PackerTask</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Configure residue identities, conformers, and movable sites for packing."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">systems</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">palette</span><span class="p">:</span> <span class="n">PackerPalette</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">palette</span><span class="p">:</span> <span class="n">PackerPalette</span><span class="p">):</span>
         <span class="c1"># Retained so a sampler bundle can inspect connectivity when it</span>
         <span class="c1"># registers itself; the task already derives its tensors from here.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">systems</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pbt</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">device</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">real_block_pose</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">real_block_block</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">per_block_orig_block_type</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">per_block_orig_block_type</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
         <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_n_considered_block_types</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types_is_orig</span><span class="p">,</span>
         <span class="p">)</span> <span class="o">=</span> <span class="n">palette</span><span class="o">.</span><span class="n">block_types_from_original</span><span class="p">(</span>
-            <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">restrict_to_repacking_masks</span> <span class="o">=</span> <span class="n">palette</span><span class="o">.</span><span class="n">create_restrict_to_repacking_mask</span><span class="p">(</span>
-            <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span>
@@ -859,19 +859,19 @@
             <span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">):</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)</span>
         <span class="p">}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">systems</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)),</span>
+            <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)),</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">systems</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_chi_expansion</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
             <span class="p">(</span>
-                <span class="n">systems</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
-                <span class="n">systems</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span>
                 <span class="mi">4</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">systems</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_bump_check</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="c1"># how many conformers a block's (or a conjugated group's) sampled chi</span>

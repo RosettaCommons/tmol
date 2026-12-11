@@ -94,7 +94,7 @@ ddg = calculate_block_pair_ddg(
     sfxn=sfxn,
     minimize=False,
     pack=False,
-    database=context.parameter_database,
+    param_db=context.parameter_database,
 )
 ```
 

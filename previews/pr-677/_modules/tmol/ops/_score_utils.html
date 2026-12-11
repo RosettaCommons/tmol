@@ -532,7 +532,7 @@
     <span class="n">mask2</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">max_workspace_bytes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">database</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">minimize</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
@@ -552,7 +552,7 @@
 <span class="sd">        sum_terms: Sum score terms into one value per pose.</span>
 <span class="sd">        minimize: Minimize selected and nearby side-chain atoms before scoring.</span>
 <span class="sd">        pack: Repack selected and adjacent blocks before minimization.</span>
-<span class="sd">        database: Parameter database used to construct the Dunbrack sampler.</span>
+<span class="sd">        param_db: Parameter database used to construct the Dunbrack sampler.</span>
 <span class="sd">        return_pose_stack: Return the packed/minimized poses with their scores.</span>
 <span class="sd">        memory_efficient: Use a lower-memory Boolean-mask reduction. Its floating-</span>
 <span class="sd">            point summation order may differ from the default path.</span>
@@ -602,12 +602,12 @@
         <span class="c1"># Build a PackerTask restricted to repacking only the selected residues.</span>
         <span class="n">palette</span> <span class="o">=</span> <span class="n">PackerPalette</span><span class="p">()</span>
 
-        <span class="k">if</span> <span class="n">database</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">database</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="s2">"_param_db"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">param_db</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">param_db</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="s2">"_param_db"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="n">task</span> <span class="o">=</span> <span class="n">PackerTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">palette</span><span class="p">)</span>
         <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span>
             <span class="n">ConjugatedSCSampler</span><span class="p">(</span>
-                <span class="n">SidechainSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+                <span class="n">SidechainSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
             <span class="p">)</span>
         <span class="p">)</span>
         <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">())</span>
