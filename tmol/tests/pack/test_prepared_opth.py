@@ -1,0 +1,99 @@
+"""Prepared OptH must preserve fresh-coordinate packing and reject edits."""
+
+import copy
+
+import pytest
+import torch
+
+from tmol import (
+    pose_stack_from_file,
+    beta2016_score_function,
+    pack_rotamers,
+    PackerTask,
+    PackerPalette,
+)
+from tmol.pack.rotamer._opth_sampler import OptHSampler
+from tmol.pack import PreparedOptHTask
+
+
+def test_prepared_opth_matches_fresh_tasks(ubq_pdb, torch_device):
+    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    score = beta2016_score_function(torch_device)
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    for displacement in (0.0, 0.01):
+        live = copy.copy(pose)
+        live.coords = pose.coords.clone()
+        live.coords[:, :, 0] += displacement * torch.sin(
+            torch.arange(live.coords.shape[1], device=torch_device)
+        )
+        sampler = OptHSampler(flip_NHQ=False)
+        ordinary = PackerTask(live, PackerPalette())
+        types = live.block_type_ind64
+        mask = (types >= 0) & sampler.defines_rotamers_for_bts(
+            live.packed_block_types, types.clamp_min(0)
+        )
+        ordinary.restrict_to_repacking()
+        ordinary.add_conformer_sampler_by_block_mask(sampler, mask)
+        ordinary.disable_packing_by_block_mask((types >= 0) & ~mask)
+        with torch.no_grad():
+            expected = pack_rotamers(live, score, ordinary, seed=42)
+            actual = pack_rotamers(live, score, prepared, seed=42)
+        torch.testing.assert_close(
+            actual.coords, expected.coords, rtol=0, atol=0, equal_nan=True
+        )
+        torch.testing.assert_close(
+            live.coords,
+            pose.coords
+            + torch.stack(
+                [
+                    displacement
+                    * torch.sin(
+                        torch.arange(live.coords.shape[1], device=torch_device)
+                    ),
+                    torch.zeros(live.coords.shape[1], device=torch_device),
+                    torch.zeros(live.coords.shape[1], device=torch_device),
+                ],
+                dim=-1,
+            )[None],
+            rtol=0,
+            atol=0,
+            equal_nan=True,
+        )
+
+
+def test_prepared_opth_checks_topology_and_keeps_rng(ubq_pdb, torch_device):
+    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    rng = torch.random.get_rng_state().clone()
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    assert torch.equal(rng, torch.random.get_rng_state())
+    changed = copy.copy(pose)
+    changed.block_type_ind = pose.block_type_ind.clone()
+    with pytest.raises(ValueError, match="topology changed"):
+        prepared.bind(changed)
+    pose.block_type_ind.add_(0)
+    with pytest.raises(ValueError, match="topology changed"):
+        prepared.bind(pose)
+
+
+def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
+    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    score = beta2016_score_function(torch_device)
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    state = prepared.snapshot()
+    restored = PreparedOptHTask(pose, flip_NHQ=False, state=state)
+    with torch.no_grad():
+        expected = pack_rotamers(pose, score, prepared, seed=42)
+        actual = pack_rotamers(pose, score, restored, seed=42)
+    torch.testing.assert_close(
+        actual.coords, expected.coords, rtol=0, atol=0, equal_nan=True
+    )
+    with pytest.raises(ValueError, match="settings"):
+        PreparedOptHTask(pose, flip_NHQ=True, state=state)
+
+
+def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):
+    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    pose.inter_block_bondsep.bondsep.add_(0)
+    with pytest.raises(ValueError, match="inter_block_bondsep"):
+        prepared.bind(pose)
