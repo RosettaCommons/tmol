@@ -37,6 +37,15 @@ See {ref}`FastRelax </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimizatio
 to combine packing with minimization, or {doc}`DNA/RNA <nucleic_acids>` for
 nucleic-acid samplers.
 
+CUDA's streaming interaction graph accumulates float32 score contributions in
+float64 scratch tables, then rounds once to the float32 tables consumed by the
+annealer. This reduces scheduling-dependent summation errors that can change
+nearly tied hydrogen assignments. Score terms, candidate conformers, annealing
+trajectories and RNG behavior are unchanged. The accumulation scratch uses twice
+the bytes of float32 graph energies; sparse score layouts remain streamed one
+at a time. A seed alone does not guarantee identical results across devices or
+different numerical implementations.
+
 ## Examples and reference
 
 {ref}`Scoring and optimization tutorial </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` · {ref}`Packer extensions </tutorial/01_tmol_tutorial.ipynb#8.-advanced-topics>` · {doc}`Packing API </api/pack>`
