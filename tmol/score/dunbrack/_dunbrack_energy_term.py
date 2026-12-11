@@ -69,6 +69,10 @@ class DunbrackEnergyTerm(EnergyTerm):
             for field in attr.fields(ScoringDunbrackDatabaseView)
         ]
         self.device = device
+        # Residue annotations contain host indices/offsets determined by the
+        # database. A resolver is device-local and owns the large tensor tables;
+        # do not make host snapshots retain that transient resolver.
+        self._block_annotation_key = AnnotationKey.from_sources(param_db.scoring.dun)
         self._annotation_key = AnnotationKey.from_sources(self.global_params)
         # Small lookup metadata are host-side; do not read device scalars per RT.
         self._table_indices = []
@@ -109,13 +113,13 @@ class DunbrackEnergyTerm(EnergyTerm):
         super(DunbrackEnergyTerm, self).setup_block_type(block_type)
 
         cached = _cached_annotation(
-            block_type, "_dunbrack_annotation", self._annotation_key
+            block_type, "_dunbrack_annotation", self._block_annotation_key
         )
         if cached is None:
             cached = _store_annotation(
                 block_type,
                 "_dunbrack_annotation",
-                self._annotation_key,
+                self._block_annotation_key,
                 self._create_block_attrs(block_type),
             )
         block_type.dunbrack_attrs = cached
