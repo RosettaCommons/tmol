@@ -508,7 +508,9 @@ ligand types.</p>
 Python annotation setup can dominate scoring time. Set
 <code class="docutils literal notranslate"><span class="pre">TMOL_ANNOTATION_CACHE_SIZE=32</span></code> before importing TMol to retain more annotation
 configurations per shared residue type. The default remains two; values must
-be positive integers. Entries use weak database identity and remain bounded,
+be positive integers. Invalid settings log a warning and use the default, since
+this performance hint does not change scoring behavior. Entries use weak database
+identity and remain bounded,
 so equal but distinct databases cannot reuse each other’s annotations. Larger
 caches consume more host/device memory: measure the working set and total
 preparation/scoring latency, including heterogeneous batches, before selecting
