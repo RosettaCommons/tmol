@@ -271,7 +271,7 @@ AtomWorks 3.1.2 is the minimum supported release. TMol preserves declared
 trigonal-bipyramidal phosphorus stereochemistry during conformer generation and
 hydrogen rebuilding. When AtomWorks assigns one missing P–H and four observed
 single bonds determine its direction, TMol completes that hydrogen at 1.42 Å
-without moving the supplied atoms. Every pair angle must agree with a
-trigonal-bipyramidal shell within 15 degrees; incompatible or ambiguous geometry
-raises an error. This compatibility path does not infer hydrogen counts or
+without moving the supplied atoms. Distorted finite shells are accepted so
+minimization can improve their geometry. Coincident, non-finite or directionally
+ambiguous neighbors raise an error. This compatibility path does not infer hydrogen counts or
 change phosphorus bond orders, and needs no unreleased AtomWorks installation.

@@ -662,8 +662,8 @@ def _phosphorane_hydrogen_positions(state: struc.AtomArray):
 
     AtomWorks 3.1.2 assigns this state but cannot place its fifth neighbor. An
     ideal trigonal-bipyramidal shell sums to zero, so the four observed unit
-    vectors determine the missing one. Require every pair angle to be within
-    15 degrees of that shell; tetrahedral or ambiguous geometry is rejected.
+    vectors estimate the missing one, including for distorted finite shells that
+    will be minimized. Only undefined directions are rejected.
     Other hydrogen counts, elements and bond orders stay with AtomWorks.
     """
     parents, coords = [], []
@@ -686,18 +686,9 @@ def _phosphorane_hydrogen_positions(state: struc.AtomArray):
         length = numpy.linalg.norm(direction)
         if length < 1e-8:
             raise ValueError(
-                f"Phosphorus {parent} does not fit trigonal-bipyramidal geometry"
+                f"Phosphorus {parent} has ambiguous trigonal-bipyramidal H direction"
             )
         direction /= length
-        shell = numpy.vstack([observed, direction])
-        angles = numpy.degrees(numpy.arccos(numpy.clip(shell @ shell.T, -1, 1)))
-        angles = numpy.sort(angles[numpy.triu_indices(5, 1)])
-        if not numpy.all(
-            numpy.abs(angles - numpy.array([90] * 6 + [120] * 3 + [180])) < 15
-        ):
-            raise ValueError(
-                f"Phosphorus {parent} does not fit trigonal-bipyramidal geometry"
-            )
         parents.append(parent)
         coords.append(state.coord[parent] + 1.42 * direction)
     return numpy.asarray(parents, dtype=numpy.int64), numpy.asarray(coords).reshape(
