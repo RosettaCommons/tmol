@@ -388,9 +388,7 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
     # ancestors. Their declared hydrogens can still use the context builder's
     # live anchors and free-orientation search (e.g. nitroxyl and water).
     small_components = [
-        bt.n_atoms == 3
-        and not bt.connections
-        and not bt.properties.polymer.is_polymer
+        bt.n_atoms == 3 and not bt.connections and not bt.properties.polymer.is_polymer
         for bt in pbt.active_block_types
     ]
     conformer_types = [
