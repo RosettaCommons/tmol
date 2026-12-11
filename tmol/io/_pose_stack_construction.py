@@ -33,6 +33,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     metal_origins: Optional[NDArray[object][:, :]] = None,
     residue_annotations: Optional[numpy.ndarray] = None,
     protonation_variants: Optional[Tensor[torch.int64][:, :]] = None,
+    methyl_branch_is_equivalent: Optional[Tensor[torch.bool][:, :]] = None,
     *,
     ligand_hydrogens: str = "names",
     find_additional_disulfides: Optional[bool] = True,
@@ -84,6 +85,9 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         protonation_variants: Per residue, the res_type_variant the input's
             protonation state selects, or -1 to leave it to tmol. Disulfides
             are tmol's to find.
+        methyl_branch_is_equivalent: Optional source-chemistry qualification
+            mask. False excludes a residue from equivalent VAL/LEU methyl
+            naming. None trusts the selected native residue chemistry.
         find_additional_metal_coordination: Detect the geometry and donors of
             metals absent from metal_sites; otherwise they take their default
             geometry with every site open.
@@ -187,6 +191,10 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             kept,
             torch.gather(protonation_variants.to(res_types.device), 1, order),
             -1,
+        )
+    if methyl_branch_is_equivalent is not None:
+        methyl_branch_is_equivalent = kept & torch.gather(
+            methyl_branch_is_equivalent, 1, order
         )
     if metal_origins is not None:
         metal_origins = numpy.where(
@@ -371,6 +379,26 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         atom_b_factor,
         ligand_hydrogens=ligand_hydrogens,
     )
+
+    from tmol.io.details._methyl_branch_construction import (
+        _normalize_methyl_block_coords,
+    )
+
+    block_coords, methyl_permutation = _normalize_methyl_block_coords(
+        pbt, block_types64, block_coords, missing_atoms, methyl_branch_is_equivalent
+    )
+    missing_atoms = torch.gather(missing_atoms, 2, methyl_permutation)
+    canonical_indices = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+        block_types64.clamp_min(0)
+    ]
+    real_canonical_atom_inds = torch.gather(canonical_indices, 2, methyl_permutation)[
+        real_atoms
+    ]
+    for metadata in (atom_occupancy, atom_b_factor):
+        if metadata is not None:
+            metadata[:] = numpy.take_along_axis(
+                metadata, methyl_permutation.cpu().numpy(), axis=2
+            )
 
     # 6a: a free ion's site virtuals have no frame to build from; orient them
     #     from the fitted geometry

@@ -75,31 +75,38 @@ templates use specific names for torsions and hydrogen construction frames:
 | VAL | `CG1`, `CG2` | `chi1` uses `CG1`; the `HB` construction frame uses `CG2` |
 | LEU | `CD1`, `CD2` | `chi2` uses `CD1`; the `HG` construction frame uses `CD2` |
 
-For such model outputs, normalize these equivalent labels to the native
-template convention **before building missing hydrogens**. The tensor
-constructors map the names supplied by the caller; they do not automatically
-infer a VAL/LEU branch permutation from geometry. Inputs that already follow
-the template naming convention need no additional permutation.
+TMol automatically normalizes these equivalent labels to the selected native
+template convention **before building missing hydrogens**. This applies to
+AtomArray/file inputs, tensor-only Atom37 inputs, and prepared builders on every
+replay. Supplied methyl hydrogens and per-atom occupancy/B-factor values move
+with their parent methyl. The input tensors and arrays are unchanged.
 
-A caller can compare the signed triple product of the three
-center-to-substituent vectors with the corresponding template sign. Use
-`(CB, CA, CG1, CG2)` for VAL and `(CG, CB, CD1, CD2)` for LEU, with the first
-atom as the center. Exchange the two methyl labels when their orientation
-disagrees with the template. Determine this discrete permutation from detached
-coordinates, then apply it with a differentiable gather to the live prediction
-tensor. Preserve the mapping so coordinate gradients return to the original
-model slots. This is a scoring-view permutation, not a coordinate relaxation
-or a repair of backbone stereochemistry. It applies only when the branches are
-chemically equivalent; isotope labels, modifications or different connectivity
-require their own chemistry policy.
+TMol compares `(CB, CA, CG1, CG2)` for VAL and `(CG, CB, CD1, CD2)` for LEU
+with ideal template coordinates indexed by **icoor name**. The orientation
+decision uses detached float64 coordinates; a gather on the live tensor routes
+gradients back to the original model slots. Returned source atom mappings and
+post-OptH coordinate restoration include the permutation. Prepared builders
+cache only topology: the naming decision is recalculated for each frame.
 
-Keep numerical ambiguity separate from geometry quality. TMol does not require
-an absolute normalized triple-product cutoff of `0.05`. A distorted but
-numerically resolved orientation can still determine the label permutation;
-an exactly planar center, coincident defining atoms, or non-finite coordinates
-cannot. Use sufficient precision and an explicit numerical-uncertainty policy
-for the orientation test. If an application also rejects poor geometry, expose
-that as a separate application policy rather than a TMol naming requirement.
+Only equivalent native methyl neighborhoods qualify. Different atom types,
+connectivity, charge/H states, or isotope labels exclude a branch. Tensor-only
+inputs take their chemistry from the selected residue types; represent modified
+chemistry explicitly rather than labelling it as ordinary VAL/LEU. Missing
+branch-defining atoms retain the usual missing-atom behavior. Other residue
+symmetries and backbone stereochemistry are unchanged.
+
+Distorted but numerically resolved predictions remain admissible: there is no
+`0.05` geometry-quality cutoff for inputs. Nonfinite/coincident defining atoms
+or orientation unresolved within `64 * float64 epsilon` raise `ValueError`.
+The native ideal template has a separate sanity check.
+
+Integrations that bind a packed pose directly, bypassing pose construction,
+can use the same public implementation: `build_methyl_branch_plan()` qualifies
+native/source graphs, `prepare_methyl_branch_indices()` caches topology-only
+indices, and `normalize_methyl_branches()` returns live heavy coordinates and a
+destination-to-source row permutation. Apply that result to both hydrogen
+completion and live-heavy restoration. `METHYL_NAMING_PROTOCOL` identifies the
+numerical policy; cache qualification must also bind the installed TMol sources.
 
 ## One tensor path for any chemistry
 

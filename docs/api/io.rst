@@ -17,6 +17,9 @@ guidance, and search workloads should bind their fixed topology once with
 :func:`tmol.io.prepare_atom37_pose_builder`; its returned callable accepts
 each coordinate batch and preserves ordinary finite authored protein hydrogens
 by default. Generated ligand types rebuild their hydrogen coordinates.
+Equivalent VAL/LEU methyl labels are normalized before hydrogen completion,
+including on prepared replay; source-coordinate gradients follow the permutation.
+See :doc:`/user_guide/integrations` for chemistry exclusions and packed-pose helpers.
 
 Use :func:`tmol.atom_array_from_file` or
 :func:`tmol.pose_stack_from_file` for PDB, CIF, compressed CIF and binary CIF.

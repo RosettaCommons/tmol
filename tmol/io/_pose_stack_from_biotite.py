@@ -77,6 +77,9 @@ class _PreparedAtom37PoseTopology:
     mapped_is_nonleaf: torch.Tensor
     mapped_has_sibling: torch.Tensor
     mapped_sibling: torch.Tensor
+    methyl_branch_is_equivalent: torch.Tensor | None
+    canonical_atom_occupancy: numpy.ndarray | None
+    canonical_atom_b_factor: numpy.ndarray | None
 
     @classmethod
     def from_pose(
@@ -86,6 +89,9 @@ class _PreparedAtom37PoseTopology:
         canonical_atom_mapping: torch.Tensor,
         pose_atom_mapping: torch.Tensor,
         block_has_missing_atoms: torch.Tensor,
+        methyl_branch_is_equivalent: torch.Tensor | None = None,
+        atom_occupancy: numpy.ndarray | None = None,
+        atom_b_factor: numpy.ndarray | None = None,
     ) -> "_PreparedAtom37PoseTopology":
         canonical_atom_mapping = canonical_atom_mapping.to(torch.int64)
         pose_atom_mapping = pose_atom_mapping.to(torch.int64)
@@ -109,6 +115,14 @@ class _PreparedAtom37PoseTopology:
         block_atom = pose_atom - offsets
         block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
         pbt = pose_stack.packed_block_types
+        # A construction mapping may include this frame's methyl permutation.
+        # Cache the topology's named mapping, never a coordinate-dependent swap.
+        canonical_atom_mapping = canonical_atom_mapping.clone()
+        canonical_atom_mapping[:, 2] = (
+            pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+                block_type, block_atom
+            ]
+        )
         sibling = pbt.terminal_chi_sibling[block_type, block_atom]
         pose_to_mapping = torch.full(
             pose_stack.coords.shape[:2], -1, dtype=torch.int64, device=pose_stack.device
@@ -129,9 +143,14 @@ class _PreparedAtom37PoseTopology:
             mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
             mapped_has_sibling=(sibling >= 0) & (sibling_mapping >= 0),
             mapped_sibling=sibling_mapping.clamp_min(0),
+            methyl_branch_is_equivalent=methyl_branch_is_equivalent,
+            canonical_atom_occupancy=atom_occupancy,
+            canonical_atom_b_factor=atom_b_factor,
         )
 
-    def pose_from_canonical(self, canonical_coords: torch.Tensor) -> PoseStack:
+    def pose_from_canonical(
+        self, canonical_coords: torch.Tensor
+    ) -> tuple[PoseStack, torch.Tensor]:
         """Rebind coordinates and rebuild leaf atoms in the prepared pose layout."""
         mapping = self.canonical_atom_mapping
         pose_mapping = self.pose_atom_mapping
@@ -143,6 +162,30 @@ class _PreparedAtom37PoseTopology:
         block_atom = (
             pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
         )
+        from tmol.io.details._methyl_branch_construction import (
+            _normalize_methyl_block_coords,
+        )
+
+        block_coords = canonical_coords.new_full(
+            (*self.block_leaf_atom_is_missing.shape, 3), torch.nan
+        )
+        block_coords[pose_ind, block_ind, block_atom] = source_coords
+        _, permutation = _normalize_methyl_block_coords(
+            self.pose_stack.packed_block_types,
+            self.pose_stack.block_type_ind64,
+            block_coords,
+            ~torch.isfinite(block_coords).all(dim=-1),
+            self.methyl_branch_is_equivalent,
+        )
+        mapping = mapping.clone()
+        mapping[:, 2] = (
+            self.pose_stack.packed_block_types.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+                self.pose_stack.block_type_ind64[pose_ind, block_ind],
+                permutation[pose_ind, block_ind, block_atom],
+            ]
+        )
+        source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
+        finite = torch.isfinite(source_coords).all(dim=-1)
         block_leaf_atom_is_missing = self.block_leaf_atom_is_missing.clone()
         block_leaf_atom_is_missing[
             pose_ind[~finite], block_ind[~finite], block_atom[~finite]
@@ -183,7 +226,21 @@ class _PreparedAtom37PoseTopology:
         )
         pose_stack = _clone_pose_topology(self.pose_stack)
         pose_stack.coords = coords
-        return pose_stack
+        # Metadata belongs to the source atom too; the first frame's naming
+        # decision must not become the metadata convention for later frames.
+        if (
+            self.canonical_atom_occupancy is not None
+            or self.canonical_atom_b_factor is not None
+        ):
+            source_rows = tuple(mapping.cpu().numpy().T)
+            pose_rows = tuple(pose_mapping.cpu().numpy().T)
+            for name, values in (
+                ("atom_occupancy", self.canonical_atom_occupancy),
+                ("atom_b_factor", self.canonical_atom_b_factor),
+            ):
+                if values is not None:
+                    getattr(pose_stack.pdb_info, name)[pose_rows] = values[source_rows]
+        return pose_stack, mapping
 
     def has_missing_nonleaf(self, canonical_coords: torch.Tensor) -> bool:
         """Return whether replay would require sidechain packing."""
@@ -302,6 +359,9 @@ class PreparedAtom37PoseBuilder:
                 details["can_atom_mapping"],
                 details["ps_atom_mapping"],
                 block_has_missing_atoms,
+                cf.methyl_branch_is_equivalent,
+                cf.atom_occupancy,
+                cf.atom_b_factor,
             )
         else:
             if topology.has_missing_nonleaf(canonical_coords):
@@ -316,7 +376,7 @@ class PreparedAtom37PoseBuilder:
                     fragment_mapping=self.fragment_mapping,
                 )
         # a new topology replays too, so every call places hydrogens the same way
-        pose_stack = topology.pose_from_canonical(canonical_coords)
+        pose_stack, source_mapping = topology.pose_from_canonical(canonical_coords)
         if len(self._pose_topologies) >= _MAX_PREPARED_BATCH_SIZES:
             self._pose_topologies.pop(next(iter(self._pose_topologies)))
         self._pose_topologies[n_poses] = topology
@@ -355,7 +415,7 @@ class PreparedAtom37PoseBuilder:
             pose_stack = _restore_canonical_input_coords(
                 pose_stack,
                 canonical_coords,
-                topology.canonical_atom_mapping,
+                source_mapping,
                 topology.pose_atom_mapping,
             )
         # Pose construction validates the initial topology. Check the initial
@@ -437,6 +497,9 @@ class PreparedAtom37PoseBuilder:
             covalent_bonds=bonds_for_poses(template.covalent_bonds),
             metal_coordination=bonds_for_poses(template.metal_coordination),
             residue_annotations=array_for_poses(template.residue_annotations),
+            methyl_branch_is_equivalent=tensor_for_poses(
+                template.methyl_branch_is_equivalent
+            ),
         )
 
 
@@ -1860,6 +1923,11 @@ def _with_peptide_tautomers(structure):
 
 def _with_input_chemistry_normalized(structure, metal_atom):
     """Input chemistry as tmol models it: amide peptide links, chelated metals split."""
+    from tmol.io.details._methyl_branch_construction import (
+        _annotate_methyl_source_equivalence,
+    )
+
+    structure = _annotate_methyl_source_equivalence(structure)
     return _with_chelated_metals_split(_with_peptide_tautomers(structure), metal_atom)
 
 
@@ -3128,6 +3196,15 @@ def canonical_form_from_biotite(
         metal_origins=metal_origins,
         residue_annotations=residue_annotations,
         protonation_variants=protonation_variants,
+        methyl_branch_is_equivalent=torch.as_tensor(
+            copy_for_all_poses(
+                biotite_structure.get_annotation("tmol_equivalent_methyls")[
+                    biotite.structure.get_residue_starts(biotite_structure)
+                ]
+            ),
+            dtype=torch.bool,
+            device=device,
+        ),
     )
 
 

@@ -29,8 +29,22 @@ from ._pose_stack_from_biotite import (  # noqa: F401
 from . import _structure_io  # noqa: F401
 from . import _assemble  # noqa: F401
 from . import _metal_coordination  # noqa: F401
+from ._methyl_branches import (
+    METHYL_NAMING_PROTOCOL,
+    MethylBranch,
+    PreparedMethylBranchIndices,
+    build_methyl_branch_plan,
+    normalize_methyl_branches,
+    prepare_methyl_branch_indices,
+)
 
 __all__ = [
+    "METHYL_NAMING_PROTOCOL",
+    "MethylBranch",
+    "PreparedMethylBranchIndices",
+    "build_methyl_branch_plan",
+    "normalize_methyl_branches",
+    "prepare_methyl_branch_indices",
     "ATOMWORKS_ATOM37_NAMES",
     "atom37_slot_map_for_ordering",
     "atomworks_from_pose_stack",
