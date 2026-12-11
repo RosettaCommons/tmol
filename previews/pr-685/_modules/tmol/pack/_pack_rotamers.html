@@ -1309,8 +1309,18 @@
     <span class="p">)</span>
     <span class="k">del</span> <span class="n">chunk_topology</span>
 
-    <span class="c1"># Pass three adds terms in canonical order. Native accumulation is</span>
-    <span class="c1"># additive, preserving duplicate coordinates and CSR transpose symmetry.</span>
+    <span class="c1"># Float32 atomic sums can change with scheduling and perturb nearly tied</span>
+    <span class="c1"># OptH assignments. Accumulate the existing float32 terms in float64 on</span>
+    <span class="c1"># CUDA, then round once for the unchanged float32 annealer. The scratch</span>
+    <span class="c1"># remains bounded by the graph and one streamed term layout.</span>
+    <span class="n">accumulation_dtype</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">float64</span> <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">15</span><span class="p">):</span>
+        <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">accumulation_dtype</span><span class="p">)</span>
+
+    <span class="c1"># Pass three adds terms in canonical order, preserving duplicate entries</span>
+    <span class="c1"># and CSR transpose symmetry.</span>
     <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span> <span class="ow">in</span> <span class="n">rotamer_scoring_module</span><span class="o">.</span><span class="n">_iter_weighted_sparse_entries</span><span class="p">(</span>
         <span class="n">coords</span><span class="p">,</span> <span class="n">retain_shared_dispatch</span><span class="o">=</span><span class="kc">False</span>
     <span class="p">):</span>
@@ -1331,9 +1341,11 @@
             <span class="n">base</span><span class="p">[</span><span class="mi">10</span><span class="p">],</span>
             <span class="n">base</span><span class="p">[</span><span class="mi">15</span><span class="p">],</span>
             <span class="n">indices</span><span class="p">,</span>
-            <span class="n">values</span><span class="p">,</span>
+            <span class="n">values</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">accumulation_dtype</span><span class="p">),</span>
         <span class="p">)</span>
         <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span>
+    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">15</span><span class="p">):</span>
+        <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
     <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">base</span><span class="p">)</span>
 </pre></div>
 
