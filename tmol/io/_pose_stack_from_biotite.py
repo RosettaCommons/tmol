@@ -179,10 +179,26 @@ class _PreparedAtom37PoseTopology:
             pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
         )
         block_type = self.pose_stack.block_type_ind64[pose_ind, block_ind]
-        is_leaf = self.pose_stack.packed_block_types.is_leaf_atom[
-            block_type, block_atom
-        ]
-        return bool(torch.any(missing & ~is_leaf))
+        pbt = self.pose_stack.packed_block_types
+        is_leaf = pbt.is_leaf_atom[block_type, block_atom]
+
+        # An atom that ends a chi (OE1) is rebuilt from its sibling (NE2), so it
+        # does not need packing as long as the sibling was supplied.
+        sibling = pbt.terminal_chi_sibling[block_type, block_atom]
+        has_sibling = sibling >= 0
+        present = torch.zeros(
+            self.pose_stack.coords.shape[:2],
+            dtype=torch.bool,
+            device=self.pose_stack.coords.device,
+        )
+        present[pose_ind, pose_atom] = ~missing
+        sibling_pose_atom = (
+            self.pose_stack.block_coord_offset64[pose_ind, block_ind] + sibling
+        )
+        sibling_present = (
+            has_sibling & present[pose_ind, sibling_pose_atom.clamp_min(0)]
+        )
+        return bool(torch.any(missing & ~is_leaf & ~sibling_present))
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -965,22 +981,13 @@ def _pose_stack_from_canonical_form_and_context(
     """
     from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
     from tmol.pack import FixedAAChiSampler
-    from tmol.pack.rotamer._bfs_sidechain import _bfs_sidechain_atoms
-    from tmol.pack.rotamer._single_residue_kinforest import (
-        _construct_single_residue_kinforest,
-    )
+    from tmol.pack._build_missing_sidechains import _atoms_placed_by_samplers
 
     # amino-acid side chains a rotamer sampler covers are left for the packer
     samplers = (context._dunbrack_sampler, FixedAAChiSampler())
 
     def packer_atoms(rt):
-        placed = numpy.zeros(rt.n_atoms, dtype=bool)
-        for sampler in samplers:
-            if sampler.defines_rotamers_for_rt(rt):
-                _construct_single_residue_kinforest(rt)
-                roots = [rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_rt(rt)]
-                placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
-        return placed
+        return _atoms_placed_by_samplers(rt, samplers)
 
     if atom37_coords is not None:
         # Both searches are geometric, so leaving either on makes the chemistry
@@ -1065,13 +1072,19 @@ def _pose_stack_from_canonical_form_and_context(
             flip_NHQ=flip_NHQ,
         )
 
-    # finite atom37 inputs, hydrogens included, keep their coordinates
+    # finite atom37 inputs, hydrogens included, keep their coordinates; a block
+    # whose side chain the packer rebuilt keeps only its non-rebuilt atoms
     if atom37_coords is not None and (needs_packing or optimized):
         pose_stack = _restore_canonical_input_coords(
             pose_stack,
             cf.coords,
             opt_return_vals["can_atom_mapping"],
             opt_return_vals["ps_atom_mapping"],
+            repacked_blocks=block_has_missing_atoms if has_missing_atoms else None,
+            samplers=(
+                *samplers,
+                context._na_sampler if has_missing_atoms else None,
+            ),
         )
     if atom37_coords is not None and not caller_requested_atom_mapping:
         del opt_return_vals["can_atom_mapping"]
@@ -1153,6 +1166,8 @@ def _restore_canonical_input_coords(
     canonical_coords: torch.Tensor,
     canonical_atom_mapping: torch.Tensor,
     pose_atom_mapping: torch.Tensor,
+    repacked_blocks: torch.Tensor | None = None,
+    samplers: tuple = (),
 ) -> PoseStack:
     """Restore finite canonical inputs after coordinate rebuilding or packing.
 
@@ -1162,6 +1177,13 @@ def _restore_canonical_input_coords(
     every finite input atom back to the differentiable canonical tensor. The
     atom mapping returned by pose construction makes this a pair of indexed
     tensor operations and avoids matching residue or atom names.
+
+    A block in ``repacked_blocks`` ([n_poses, max_n_blocks]) had its side chain
+    rebuilt by ``samplers``, and the rebuilt side chain is one rotamer. Input
+    side-chain atoms of such a block, observed or not, are not restored: mixing
+    them with the rotamer's atoms would give a side chain that belongs to
+    neither. Only the atoms the packer itself copies from the input (those
+    ``_atoms_placed_by_samplers`` does not rebuild) are restored.
     """
     canonical_atom_mapping = canonical_atom_mapping.to(torch.int64)
     pose_atom_mapping = pose_atom_mapping.to(torch.int64)
@@ -1170,8 +1192,16 @@ def _restore_canonical_input_coords(
         canonical_atom_mapping[:, 1],
         canonical_atom_mapping[:, 2],
     ]
-    coords = pose_stack.coords.clone()
     finite = torch.isfinite(source_coords).all(dim=-1)
+    if repacked_blocks is not None and bool(torch.any(repacked_blocks)):
+        finite = finite & ~_atom_is_rebuilt_by_packer(
+            pose_stack,
+            canonical_atom_mapping,
+            pose_atom_mapping,
+            repacked_blocks,
+            samplers,
+        )
+    coords = pose_stack.coords.clone()
     coords[
         pose_atom_mapping[finite, 0],
         pose_atom_mapping[finite, 1],
@@ -1179,6 +1209,36 @@ def _restore_canonical_input_coords(
     result = copy.copy(pose_stack)
     result.coords = coords
     return result
+
+
+def _atom_is_rebuilt_by_packer(
+    pose_stack: PoseStack,
+    canonical_atom_mapping: torch.Tensor,
+    pose_atom_mapping: torch.Tensor,
+    repacked_blocks: torch.Tensor,
+    samplers: tuple,
+) -> torch.Tensor:
+    """For each mapped input atom: was it rebuilt by the packer?"""
+    from tmol.pack._build_missing_sidechains import _atoms_placed_by_samplers
+
+    pbt = pose_stack.packed_block_types
+    pose_ind = pose_atom_mapping[:, 0]
+    block_ind = canonical_atom_mapping[:, 1]
+    block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
+    block_atom = (
+        pose_atom_mapping[:, 1] - pose_stack.block_coord_offset64[pose_ind, block_ind]
+    )
+    repacked = repacked_blocks[pose_ind, block_ind]
+
+    placed = torch.zeros(
+        (pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device=pbt.device
+    )
+    for bt_ind in torch.unique(block_type[repacked]).tolist():
+        rt = pbt.active_block_types[bt_ind]
+        placed[bt_ind, : rt.n_atoms] = torch.from_numpy(
+            _atoms_placed_by_samplers(rt, samplers)
+        ).to(pbt.device)
+    return repacked & placed[block_type.clamp_min(0), block_atom]
 
 
 def _assert_no_ligand_with_missing_atoms(
