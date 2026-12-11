@@ -99,7 +99,9 @@ class DunbrackRotamerLibrary:
                 (RotamericDataForAA, f"{_OLD}.RotamericDataForAA"),
             ]
         ):
-            library = torch.load(fname, mmap=True, weights_only=True)
+            library = torch.load(
+                fname, map_location="cpu", mmap=True, weights_only=True
+            )
         # Older binary records predate this field. These are newly loaded,
         # owned objects; no source file or previously shared record is changed.
         for entry in (*library.rotameric_libraries, *library.semi_rotameric_libraries):
