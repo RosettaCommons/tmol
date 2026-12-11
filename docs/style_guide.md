@@ -539,6 +539,13 @@ The `None` default also follows PyTorch. Code that already calls
 passing `device` everywhere, and a function that receives a CUDA pose stack
 works on CUDA without being told.
 
+Serialized scoring libraries are host data, independent of a caller's compute
+device. Their converters deliberately build CPU tensors and their loaders use
+`map_location="cpu"`; `torch.load` restores recorded storage locations and does
+not follow the default device. Device tests therefore cover both non-CPU
+defaults during conversion and a file recording CUDA storage during loading.
+Scoring modules still move the needed parameters to their requested device.
+
 The cost is that every positional call changes: 46 public parameters are
 positional today, including `pose_stack_from_file(path, device)` in the
 quickstart. TMol has no public users yet, so it changes them now.
