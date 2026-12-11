@@ -1,11 +1,12 @@
 """Build database tensors on the CPU whatever PyTorch's default device is."""
 
 import functools
+from collections.abc import Callable
 
 import torch
 
 
-def on_cpu(function):
+def on_cpu[**P, R](function: Callable[P, R]) -> Callable[P, R]:
     """Run ``function`` with the CPU as the device for new tensors.
 
     The converters build tensors without naming a device, and torch.save
@@ -14,7 +15,7 @@ def on_cpu(function):
     """
 
     @functools.wraps(function)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         with torch.device("cpu"):
             return function(*args, **kwargs)
 

@@ -119,3 +119,33 @@ def test_symmetric_gly_tables_are_built_on_cpu_under_other_default_device(
     for database in (rama, omega):
         devices = {t.device for t in _tensors(database)}
         assert devices == {torch.device("cpu")}
+
+
+@pytest.mark.parametrize("library_name", ["dun", "rama", "omega_bbdep"])
+def test_cuda_tagged_libraries_are_remapped_to_cpu(
+    default_database, library_name, tmp_path, monkeypatch
+):
+    """Exercise map_location without needing a CUDA device to write the fixture."""
+    source = getattr(default_database.scoring, library_name)
+    path = tmp_path / f"{library_name}.pt"
+    # Only the recorded location changes; the CPU tensor bytes stay real.
+    # Restore PyTorch's process-wide registry before invoking the loader.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            torch.serialization,
+            "_package_registry",
+            list(torch.serialization._package_registry),
+        )
+        torch.serialization.register_package(
+            0, lambda storage: "cuda:0", lambda storage, location: None
+        )
+        torch.save(source, path)
+    assert _recorded_locations(path) == {"cuda:0"}
+    with torch.device("meta"):
+        loaded = type(source).from_file(str(path))
+    expected = list(_tensors(source))
+    actual = list(_tensors(loaded))
+    assert len(actual) == len(expected) > 0
+    for got, want in zip(actual, expected):
+        assert got.device == torch.device("cpu")
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
