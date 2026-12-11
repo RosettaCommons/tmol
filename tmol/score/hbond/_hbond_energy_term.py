@@ -74,14 +74,14 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
         super(HBondEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
-    def setup_poses(self, poses: PoseStack):
-        super(HBondEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(HBondEnergyTerm, self).setup_poses(pose_stack)
         # Count actual residues once, before scoring or CUDA Graph capture.
         # Padded stack size alone can overestimate work in jagged batches.
-        poses._hbond_allow_split_pairs = (
-            poses.device.type == "cuda"
-            and poses.block_type_ind.numel() >= 4096
-            and int((poses.block_type_ind >= 0).sum()) >= 2048
+        pose_stack._hbond_allow_split_pairs = (
+            pose_stack.device.type == "cuda"
+            and pose_stack.block_type_ind.numel() >= 4096
+            and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
     def pose_score_hbond(self, *args):

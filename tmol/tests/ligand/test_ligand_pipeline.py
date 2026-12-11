@@ -251,7 +251,7 @@ def test_ddg_from_cif_complex_with_onthefly_ligand_prep(
         sfxn=sfxn,
         minimize=False,
         pack=False,
-        database=context.parameter_database,
+        param_db=context.parameter_database,
     )
 
     assert torch.isfinite(ddg).all(), f"non-finite ddG from on-the-fly path: {ddg}"

@@ -260,8 +260,8 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(ElecEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(ElecEnergyTerm, self).setup_poses(pose_stack)
 
     score_only_in_no_grad = True
 

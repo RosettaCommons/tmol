@@ -163,8 +163,8 @@ class ConstraintEnergyTerm(EnergyTerm):
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
         super(ConstraintEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
-    def setup_poses(self, poses: PoseStack):
-        super(ConstraintEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(ConstraintEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         return self._constraint_pose_scores_positional
