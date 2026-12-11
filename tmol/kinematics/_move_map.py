@@ -94,7 +94,6 @@ class MoveMap:
         self,
         pose_selection: TensorSelection,
         jump_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable all jump dofs for a particular set of jumps on particular poses.
@@ -109,7 +108,6 @@ class MoveMap:
         self,
         pose_selection: TensorSelection,
         root_jump_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable all jump dofs for a particular set of root-jumps on particular poses.
@@ -126,7 +124,6 @@ class MoveMap:
         self,
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable all DOFs for a partiular set of blocks on particular poses.
@@ -148,7 +145,6 @@ class MoveMap:
         self,
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         self._assert_valid_pose_block_selection(pose_selection, block_selection)
@@ -158,7 +154,6 @@ class MoveMap:
         self,
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         self._assert_valid_pose_block_selection(pose_selection, block_selection)
@@ -171,7 +166,6 @@ class MoveMap:
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
         tor_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable partiular main-chain torsions for a particular set of blocks on particular poses.
@@ -193,7 +187,6 @@ class MoveMap:
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
         dof_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable partiular side-chain torsions for a particular set of blocks on particular poses."""
@@ -209,7 +202,6 @@ class MoveMap:
         pose_selection: TensorSelection,
         block_selection: TensorSelection | None = None,
         tor_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable partiular named-torsions for a particular set of blocks on particular poses."""
@@ -225,7 +217,6 @@ class MoveMap:
         pose_selection: TensorSelection,
         jump_selection: TensorSelection | None = None,
         dof_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable all jump dofs for a particular set of jumps on particular poses.
@@ -246,7 +237,6 @@ class MoveMap:
         pose_selection: TensorSelection,
         root_jump_selection: TensorSelection | None = None,
         dof_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable all jump dofs for a particular set of root-jumps on particular poses.
@@ -268,7 +258,6 @@ class MoveMap:
         block_selection: TensorSelection | None = None,
         atom_selection: TensorSelection | None = None,
         dof_selection: TensorSelection | None = None,
-        *,
         value: bool = True,
     ) -> None:
         """Enable or disable partiular atom dofs for a particular set of blocks on particular poses.

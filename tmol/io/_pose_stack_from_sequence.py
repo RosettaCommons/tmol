@@ -131,9 +131,9 @@ EXTENDED_BACKBONE_TORSIONS = {
 
 def extended_pose_stack_from_sequences(
     seqs: str | Sequence[str],
-    *,
     context: PoseBuildContext | None = None,
     param_db: ParameterDatabase | None = None,
+    *,
     termini: bool = True,
     return_context: bool = False,
     device: Optional[torch.device] = None,

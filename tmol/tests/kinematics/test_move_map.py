@@ -292,6 +292,9 @@ def test_set_move_all_jump_dofs_for_jump_by_index(mm_for_two_six_res_ubqs_no_ter
     assert mm.move_jumps_mask[0, 0].item() is False
     assert mm.move_jumps[1, 0]
     assert mm.move_jumps_mask[1, 0]
+    mm.set_move_all_jump_dofs_for_jump(1, 0, False)
+    assert not mm.move_jumps[1, 0]
+    assert mm.move_jumps_mask[1, 0]
 
 
 def test_set_move_all_jump_dofs_for_root_jump_by_index(mm_for_two_six_res_ubqs_no_term):

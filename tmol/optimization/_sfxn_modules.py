@@ -282,9 +282,9 @@ class KinForestSfxnNetwork(torch.nn.Module):
         kin_module: PoseStackKinematicsModule,
         dof_mask: torch.Tensor | None = None,
         kin_dtype: torch.dtype = torch.float32,
-        *,
         fold_forest: FoldForest | None = None,
         move_map: MoveMap | None = None,
+        *,
         movable_blocks: torch.Tensor | None = None,
         cuda_graph: bool | str = False,
     ):

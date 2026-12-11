@@ -29,10 +29,10 @@ def pack_rotamers(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
     task: PackerTask,
-    *,
     seed: int | None = None,
     anneal_device: torch.device | str | None = None,
     n_anneal_trajectories: int = DEFAULT_ANNEAL_TRAJECTORIES,
+    *,
     verbose: bool = False,
 ) -> PoseStack:
     """Optimize side-chain conformers for a pose stack.

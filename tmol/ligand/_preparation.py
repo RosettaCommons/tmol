@@ -1879,7 +1879,6 @@ def _state_variants(
 
 def prepare_ligands(  # noqa: C901
     atom_array: struc.AtomArray,
-    *,
     ph: float = 7.4,
     params_files: list[str] | None = None,
     params_output: str | None = None,
@@ -1887,6 +1886,7 @@ def prepare_ligands(  # noqa: C901
     coordinating_atoms: dict[str, frozenset[str]] | None = None,
     seed: int | None = None,
     param_db: Optional[ParameterDatabase] = None,
+    *,
     strict_atom_types: bool = False,
     strict_ligands: bool = True,
     input_hydrogen_names: bool = True,

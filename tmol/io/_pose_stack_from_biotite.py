@@ -536,9 +536,9 @@ def prepare_atom37_pose_builder(
 @_validate_args
 def build_context_from_atom_array(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    *,
     ligand_ph: float = 7.4,
     ligand_params_files: list[str] | None = None,
+    *,
     ligand_params_output: str | None = None,
     chem_comp_types: dict | None = None,
     ligand_hydrogens: str = "names",
@@ -689,11 +689,11 @@ def build_context_from_atom_array(
 @_validate_args
 def pose_stack_from_atom_array(  # noqa: C901
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    *,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
     ligand_ph: float = 7.4,
     ligand_params_files: list[str] | None = None,
+    *,
     ligand_params_output: str | None = None,
     chem_comp_types: dict | None = None,
     ligand_hydrogens: str = "names",
@@ -2877,10 +2877,10 @@ def _detected_metal_bonds(biotite_structure, co, chemdb):
 
 def canonical_form_from_biotite(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    *,
     missing_density_distance_threshold: float = 2.4,
     atom37_coords: torch.Tensor | None = None,
     canonical_ordering: CanonicalOrdering | None = None,
+    *,
     device: torch.device | None = None,
     _filter_missing_mainchain: bool = True,
     _cut_covalent_partners: frozenset[str] = frozenset(),
