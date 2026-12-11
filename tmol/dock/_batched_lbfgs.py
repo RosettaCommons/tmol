@@ -11,6 +11,7 @@ iteration is captured once as a CUDA graph and replayed.
 
 from __future__ import annotations
 
+import gc
 import threading
 from typing import Callable
 
@@ -110,7 +111,16 @@ class BatchedLBFGS:
 
     def _capture(self) -> None:
         with _CAPTURE_LOCK:
-            self._capture_locked()
+            # Cyclic finalizers may release old CUDA graphs/tensors, operations
+            # that are illegal while another graph is being recorded. Preserve
+            # the caller's GC setting, including when capture raises.
+            gc_enabled = gc.isenabled()
+            gc.disable()
+            try:
+                self._capture_locked()
+            finally:
+                if gc_enabled:
+                    gc.enable()
 
     def _capture_locked(self) -> None:
         stream = torch.cuda.Stream(device=self.x.device)

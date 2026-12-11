@@ -1048,9 +1048,13 @@ class _PopulationMinimizer:
         )
         self.n_trials = n_trials
         shape = (n_trials, n_poses, -1)
+        # Capture the objective, not its owner: owner -> lbfgs -> evaluate ->
+        # owner otherwise keeps old CUDA graphs alive until cyclic GC, which
+        # can run during a subsequent capture and invalidate its stream.
+        objective = self.objective
 
         def evaluate(x):
-            energy, gradient = self.objective.energy_and_gradient(x.reshape(-1))
+            energy, gradient = objective.energy_and_gradient(x.reshape(-1))
             return energy.reshape(n_trials, n_poses).to(x.dtype), gradient.reshape(
                 shape
             )
