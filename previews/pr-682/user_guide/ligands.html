@@ -782,6 +782,22 @@ minimization can improve their geometry. Coincident, non-finite or directionally
 ambiguous neighbors raise an error. This compatibility path does not infer hydrogen counts or
 change phosphorus bond orders, and needs no unreleased AtomWorks installation.</p>
 </section>
+<section id="metal-bound-ligand-charges">
+<h3>Metal-bound ligand charges<a class="headerlink" href="#metal-bound-ligand-charges" title="Link to this heading">#</a></h3>
+<p>Removing a donor proton changes the residue’s net charge by −1, including when
+partial charges were supplied by the caller. TMol transfers the departing
+hydrogen’s charge offset to its donor and preserves the other supplied offsets.
+Multiple deprotonated donors use charges for their combined molecular state;
+individual donor patches are not independent charge tables that can be overlaid.</p>
+<p>Charge differences use MMFF94 when both states conserve their formal charges.
+Otherwise TMol reports use of its existing EEM model for both states, evaluated on
+the same reference geometry. It validates finite charges and the net charge
+change. Reference chemistry is part of scoring-cache identity, and joint states
+are calculated only when requested rather than enumerating all donor subsets.
+Complete caller-supplied charges for the exact compound variant take precedence.
+If individual donor charge tables were customized, supply the complete compound
+variant explicitly so their intended combined charges are unambiguous.</p>
+</section>
 </section>
 </section>
 
@@ -917,6 +933,7 @@ change phosphorus bond orders, and needs no unreleased AtomWorks installation.</
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#public-api">Public API</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hypervalent-phosphorus">Hypervalent phosphorus</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#metal-bound-ligand-charges">Metal-bound ligand charges</a></li>
 </ul>
 </li>
 </ul>

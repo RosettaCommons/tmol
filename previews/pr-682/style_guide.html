@@ -480,7 +480,7 @@
                   
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
-<p>Version: 26</p>
+<p>Version: 27</p>
 <p>The code rules apply to all project-owned Python code and notebook cells,
 including tools, tests and private implementations; vendored dependencies are
 excluded. The API and review rules are enforced on the
@@ -653,6 +653,8 @@ same reasons as FMT1.</p>
 </section>
 <section id="api-rules">
 <h2>API rules<a class="headerlink" href="#api-rules" title="Link to this heading">#</a></h2>
+<p>Rules are grouped by scope and purpose. Their stable IDs preserve links, checker
+diagnostics and review history when the presentation order changes.</p>
 <section id="api001-public-signatures-are-annotated">
 <h3>API001: public signatures are annotated<a class="headerlink" href="#api001-public-signatures-are-annotated" title="Link to this heading">#</a></h3>
 <div class="admonition tip">
@@ -710,64 +712,6 @@ signatures (<code class="docutils literal notranslate"><span class="pre">def</sp
 checkers therefore know the types of every torch call, and TMol’s annotations
 give callers the same for TMol calls. PyTorch also runs mypy over its own
 code; TMol checks only that annotations are present.</p>
-</details>
-</section>
-<section id="api002-boolean-options-are-keyword-only">
-<h3>API002: boolean options are keyword-only<a class="headerlink" href="#api002-boolean-options-are-keyword-only" title="Link to this heading">#</a></h3>
-<div class="admonition caution">
-<p class="admonition-title">Caution</p>
-<p><strong>May break existing calls.</strong> Calls that pass the flag positionally raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code>.</p>
-</div>
-<p>A boolean parameter with a default value in a public signature is
-keyword-only. Boolean options are group 4 of the standard argument order, so
-API003 sets where the <code class="docutils literal notranslate"><span class="pre">*</span></code> goes: anywhere among the optional arguments before
-them.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
-<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># True what?</span>
-
-<span class="c1"># Do</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
-<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-</pre></div>
-</div>
-<p>A parameter counts as boolean when it is annotated <code class="docutils literal notranslate"><span class="pre">bool</span></code>, <code class="docutils literal notranslate"><span class="pre">Optional[bool]</span></code> or
-<code class="docutils literal notranslate"><span class="pre">bool</span> <span class="pre">|</span> <span class="pre">None</span></code> (including the <code class="docutils literal notranslate"><span class="pre">typing.Optional</span></code> and <code class="docutils literal notranslate"><span class="pre">typing.Union</span></code> spellings),
-or is unannotated with a <code class="docutils literal notranslate"><span class="pre">True</span></code> or <code class="docutils literal notranslate"><span class="pre">False</span></code> default. Exempt:</p>
-<ul class="simple">
-<li><p>a method whose only parameter is the boolean, such as
-<code class="docutils literal notranslate"><span class="pre">PackerTask.or_bump_check(setting)</span></code>, where the value is the subject of the
-call. Constructors are not exempt: <code class="docutils literal notranslate"><span class="pre">PackerPalette(True)</span></code> doesn’t say what
-<code class="docutils literal notranslate"><span class="pre">True</span></code> turns on;</p></li>
-<li><p>a parameter named <code class="docutils literal notranslate"><span class="pre">value</span></code>, the value applied to what was addressed (group
-2b or 3b of API003), such as <code class="docutils literal notranslate"><span class="pre">MoveMap.set_move_all_mc_tors_for_blocks(...,</span> <span class="pre">value=True)</span></code>;</p></li>
-<li><p>parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p></li>
-</ul>
-<p>Not yet decided: whether unions such as <code class="docutils literal notranslate"><span class="pre">cuda_graph:</span> <span class="pre">bool</span> <span class="pre">|</span> <span class="pre">str</span></code> count.</p>
-<details>
-<summary>Reasoning</summary>
-<p>A positional flag is unreadable at the
-call site: in <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom37_and_topology(coords,</span> <span class="pre">topology,</span> <span class="pre">context,</span> <span class="pre">True)</span></code>, nothing says what <code class="docutils literal notranslate"><span class="pre">True</span></code> does. Adjacent flags such as <code class="docutils literal notranslate"><span class="pre">no_optH</span></code> and
-<code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild</span></code> can be swapped by mistake with no error.
-Keyword-only flags also make later changes safe: renaming or reordering a flag
-then fails loudly with a <code class="docutils literal notranslate"><span class="pre">TypeError</span></code> instead of silently changing what existing
-calls do, which matters while negative flags like <code class="docutils literal notranslate"><span class="pre">no_optH</span></code> are under
-discussion. A setter’s single argument is exempt because there the value is the
-subject of the call.</p>
-</details>
-<details>
-<summary>Comparison with PyTorch</summary>
-<p><strong>Matches PyTorch’s newer signatures; stricter than its older ones.</strong>
-PyTorch’s recent functions make flags keyword-only
-(<code class="docutils literal notranslate"><span class="pre">torch.std(input,</span> <span class="pre">dim=None,</span> <span class="pre">*,</span> <span class="pre">correction=1,</span> <span class="pre">keepdim=False)</span></code>), as does the
-Python array API standard that PyTorch implements
-(<code class="docutils literal notranslate"><span class="pre">sum(x,</span> <span class="pre">/,</span> <span class="pre">*,</span> <span class="pre">axis=None,</span> <span class="pre">dtype=None,</span> <span class="pre">keepdims=False)</span></code>). Many older
-signatures keep flags positional for backward compatibility:
-<code class="docutils literal notranslate"><span class="pre">torch.sum(input,</span> <span class="pre">dim,</span> <span class="pre">keepdim=False,</span> <span class="pre">*,</span> <span class="pre">dtype=None)</span></code>,
-<code class="docutils literal notranslate"><span class="pre">torch.sort(input,</span> <span class="pre">dim=-1,</span> <span class="pre">descending=False,</span> <span class="pre">...)</span></code> and
-<code class="docutils literal notranslate"><span class="pre">nn.Linear(in_features,</span> <span class="pre">out_features,</span> <span class="pre">bias=True,</span> <span class="pre">...)</span></code>. TMol has no such
-compatibility to keep, so it follows the newer style throughout.</p>
 </details>
 </section>
 <section id="api003-standard-argument-order">
@@ -869,6 +813,9 @@ parameters and as PyTorch orders its signatures
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">*</span></code> can come anywhere from the start of group 3 to the first boolean
 option (API002). Everything after it is keyword-only, in the same order.</p>
+<p>When updating an existing signature, preserve positional optional arguments
+unless a rule requires making them keyword-only. Setter <code class="docutils literal notranslate"><span class="pre">value</span></code> arguments are
+values applied to the addressed object, rather than boolean options.</p>
 <ul class="simple">
 <li><p>A parameter’s group is its role in that function: <code class="docutils literal notranslate"><span class="pre">param_db</span></code> is the
 primary input of <code class="docutils literal notranslate"><span class="pre">inject_params_file(param_db,</span> <span class="pre">path)</span></code>.</p></li>
@@ -996,6 +943,62 @@ no TMol equivalent.</p></li>
 </ul>
 </details>
 </section>
+<section id="api009-optional-fields-are-keyword-only">
+<h3>API009: optional fields are keyword-only<a class="headerlink" href="#api009-optional-fields-are-keyword-only" title="Link to this heading">#</a></h3>
+<div class="admonition caution">
+<p class="admonition-title">Caution</p>
+<p><strong>May break existing calls.</strong> Calls that pass an optional field positionally raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code>.</p>
+</div>
+<p><strong>Checked</strong>. In a public class whose constructor is generated by <code class="docutils literal notranslate"><span class="pre">attrs</span></code> or a
+dataclass, a field with a default is keyword-only: <code class="docutils literal notranslate"><span class="pre">kw_only=True</span></code> on the
+field, or on the class when every field has a default. A default set with a
+<code class="docutils literal notranslate"><span class="pre">&#64;field.default</span></code> decorator or a factory counts. Fields without a default stay
+positional (API003), and fields with <code class="docutils literal notranslate"><span class="pre">init=False</span></code> aren’t constructor
+parameters.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">OptHSampler</span><span class="p">:</span>
+    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
+
+<span class="n">OptHSampler</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>  <span class="c1"># 4 what?</span>
+
+<span class="c1"># Do</span>
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">OptHSampler</span><span class="p">:</span>
+    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+<span class="n">OptHSampler</span><span class="p">(</span><span class="n">chi_sample_limit</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>For a generated constructor, this puts the <code class="docutils literal notranslate"><span class="pre">*</span></code> of API003 at the start of the
+optional arguments.</p>
+<details>
+<summary>Reasoning</summary>
+<p>A generated constructor is a record of fields, often many: <code class="docutils literal notranslate"><span class="pre">RawResidueType</span></code>
+has 23. Positional calls to it are unreadable, and they break silently when a
+field is added or the class is reordered, because the field order is the
+signature. Making optional fields keyword-only also frees the declaration
+order: attrs refuses a positional field without a default after one with a
+default, which constrains subclasses such as <code class="docutils literal notranslate"><span class="pre">RefinedResidueType</span></code> that add
+fields to an inherited record. Records are mostly built by loaders that pass
+keywords (<code class="docutils literal notranslate"><span class="pre">cattr.structure</span></code>), so the cost to callers is small. Required
+fields stay positional so that a record’s identity, such as a residue type’s
+<code class="docutils literal notranslate"><span class="pre">name</span></code>, can still be passed first.</p>
+</details>
+<details>
+<summary>Comparison with PyTorch</summary>
+<p><strong>Stricter than PyTorch.</strong> PyTorch’s public API has few attrs or dataclass
+records; its configuration-heavy constructors are <code class="docutils literal notranslate"><span class="pre">nn</span></code> modules, which keep
+optional arguments positional for backward compatibility
+(<code class="docutils literal notranslate"><span class="pre">nn.Conv2d(in_channels,</span> <span class="pre">out_channels,</span> <span class="pre">kernel_size,</span> <span class="pre">stride=1,</span> <span class="pre">padding=0,</span> <span class="pre">dilation=1,</span> <span class="pre">groups=1,</span> <span class="pre">bias=True,</span> <span class="pre">...)</span></code>).
+Its newer configuration APIs are keyword-only
+(<code class="docutils literal notranslate"><span class="pre">torch.compile(model=None,</span> <span class="pre">*,</span> <span class="pre">fullgraph=False,</span> <span class="pre">dynamic=None,</span> <span class="pre">...)</span></code>).
+TMol follows the newer style, and its records are larger than any torch
+constructor.</p>
+</details>
+</section>
 <section id="api004-device-dtype-and-requires-grad-are-keyword-only-with-pytorch-s-defaults">
 <span id="api004-device-dtype-and-requires_grad-are-keyword-only-with-pytorchs-defaults"></span><h3>API004: <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">dtype</span></code> and <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code> are keyword-only, with PyTorch’s defaults<a class="headerlink" href="#api004-device-dtype-and-requires-grad-are-keyword-only-with-pytorch-s-defaults" title="Link to this heading">#</a></h3>
 <div class="admonition caution">
@@ -1110,58 +1113,62 @@ which are what callers write most often.</p></li>
 </ul>
 </details>
 </section>
-<section id="api005-names-follow-types">
-<h3>API005: names follow types<a class="headerlink" href="#api005-names-follow-types" title="Link to this heading">#</a></h3>
+<section id="api002-boolean-options-are-keyword-only">
+<h3>API002: boolean options are keyword-only<a class="headerlink" href="#api002-boolean-options-are-keyword-only" title="Link to this heading">#</a></h3>
 <div class="admonition caution">
 <p class="admonition-title">Caution</p>
-<p><strong>May break existing calls.</strong> Renaming a parameter breaks calls that pass it by keyword.</p>
+<p><strong>May break existing calls.</strong> Calls that pass the flag positionally raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code>.</p>
 </div>
-<p><strong>Checked</strong>. A parameter annotated with one of these types uses the matching
-name. A suffixed name is allowed where a signature needs to tell two objects
-of the same type apart.</p>
-<div class="pst-scrollable-table-container"><table class="table">
-<thead>
-<tr class="row-odd"><th class="head"><p>Type</p></th>
-<th class="head"><p>Name</p></th>
-<th class="head"><p>Also allowed</p></th>
-</tr>
-</thead>
-<tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">ParameterDatabase</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code></p></td>
-<td><p>—</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">torch.device</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">device</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">*_device</span></code>, such as <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> (never <code class="docutils literal notranslate"><span class="pre">torch_device</span></code>)</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">PoseStack</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">*_pose_stack</span></code>, such as <code class="docutils literal notranslate"><span class="pre">orig_pose_stack</span></code></p></td>
-</tr>
-</tbody>
-</table>
+<p>A boolean parameter with a default value in a public signature is
+keyword-only. Boolean options are group 4 of the standard argument order, so
+API003 sets where the <code class="docutils literal notranslate"><span class="pre">*</span></code> goes: anywhere among the optional arguments before
+them.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>  <span class="c1"># True what?</span>
+
+<span class="c1"># Do</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span> <span class="o">...</span>
+<span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</pre></div>
 </div>
-<p>Container annotations such as <code class="docutils literal notranslate"><span class="pre">list[PoseStack]</span></code> are exempt; name those as
-plurals (<code class="docutils literal notranslate"><span class="pre">pose_stacks</span></code>).</p>
+<p>A parameter counts as boolean when it is annotated <code class="docutils literal notranslate"><span class="pre">bool</span></code>, <code class="docutils literal notranslate"><span class="pre">Optional[bool]</span></code> or
+<code class="docutils literal notranslate"><span class="pre">bool</span> <span class="pre">|</span> <span class="pre">None</span></code> (including the <code class="docutils literal notranslate"><span class="pre">typing.Optional</span></code> and <code class="docutils literal notranslate"><span class="pre">typing.Union</span></code> spellings),
+or is unannotated with a <code class="docutils literal notranslate"><span class="pre">True</span></code> or <code class="docutils literal notranslate"><span class="pre">False</span></code> default. Exempt:</p>
+<ul class="simple">
+<li><p>a method whose only parameter is the boolean, such as
+<code class="docutils literal notranslate"><span class="pre">PackerTask.or_bump_check(setting)</span></code>, where the value is the subject of the
+call. Constructors are not exempt: <code class="docutils literal notranslate"><span class="pre">PackerPalette(True)</span></code> doesn’t say what
+<code class="docutils literal notranslate"><span class="pre">True</span></code> turns on;</p></li>
+<li><p>a parameter named <code class="docutils literal notranslate"><span class="pre">value</span></code>, the value applied to what was addressed (group
+2b or 3b of API003), such as <code class="docutils literal notranslate"><span class="pre">MoveMap.set_move_all_mc_tors_for_blocks(...,</span> <span class="pre">value=True)</span></code>;</p></li>
+<li><p>parameters whose names start with <code class="docutils literal notranslate"><span class="pre">_</span></code>.</p></li>
+</ul>
+<p>Not yet decided: whether unions such as <code class="docutils literal notranslate"><span class="pre">cuda_graph:</span> <span class="pre">bool</span> <span class="pre">|</span> <span class="pre">str</span></code> count.</p>
 <details>
 <summary>Reasoning</summary>
-<p>The same object should have the same name everywhere,
-so code reads the same across modules and keyword arguments carry over from one
-function to the next. Before this rule a <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> was called <code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>,
-<code class="docutils literal notranslate"><span class="pre">poses</span></code>, <code class="docutils literal notranslate"><span class="pre">systems</span></code> or <code class="docutils literal notranslate"><span class="pre">ps</span></code> depending on the file. Tying the name to the type
-annotation also makes the rule checkable without guessing what a parameter
-holds. The suffix form exists because some signatures take two objects of one
-type (<code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> alongside <code class="docutils literal notranslate"><span class="pre">device</span></code>).</p>
+<p>A positional flag is unreadable at the
+call site: in <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom37_and_topology(coords,</span> <span class="pre">topology,</span> <span class="pre">context,</span> <span class="pre">True)</span></code>, nothing says what <code class="docutils literal notranslate"><span class="pre">True</span></code> does. Adjacent flags such as <code class="docutils literal notranslate"><span class="pre">no_optH</span></code> and
+<code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild</span></code> can be swapped by mistake with no error.
+Keyword-only flags also make later changes safe: renaming or reordering a flag
+then fails loudly with a <code class="docutils literal notranslate"><span class="pre">TypeError</span></code> instead of silently changing what existing
+calls do, which matters while negative flags like <code class="docutils literal notranslate"><span class="pre">no_optH</span></code> are under
+discussion. A setter’s single argument is exempt because there the value is the
+subject of the call.</p>
 </details>
 <details>
 <summary>Comparison with PyTorch</summary>
-<p><strong>Matches in spirit.</strong> PyTorch uses one name per role across its API: the
-main tensor is <code class="docutils literal notranslate"><span class="pre">input</span></code> (<code class="docutils literal notranslate"><span class="pre">self</span></code> on methods), and <code class="docutils literal notranslate"><span class="pre">dim</span></code>, <code class="docutils literal notranslate"><span class="pre">dtype</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>,
-<code class="docutils literal notranslate"><span class="pre">generator</span></code> and <code class="docutils literal notranslate"><span class="pre">out</span></code> mean the same thing in every function, because its
-native functions are declared in one schema file with shared argument names.
-PyTorch doesn’t tie names to type annotations as this rule does; TMol does so
-because that makes the rule checkable.</p>
+<p><strong>Matches PyTorch’s newer signatures; stricter than its older ones.</strong>
+PyTorch’s recent functions make flags keyword-only
+(<code class="docutils literal notranslate"><span class="pre">torch.std(input,</span> <span class="pre">dim=None,</span> <span class="pre">*,</span> <span class="pre">correction=1,</span> <span class="pre">keepdim=False)</span></code>), as does the
+Python array API standard that PyTorch implements
+(<code class="docutils literal notranslate"><span class="pre">sum(x,</span> <span class="pre">/,</span> <span class="pre">*,</span> <span class="pre">axis=None,</span> <span class="pre">dtype=None,</span> <span class="pre">keepdims=False)</span></code>). Many older
+signatures keep flags positional for backward compatibility:
+<code class="docutils literal notranslate"><span class="pre">torch.sum(input,</span> <span class="pre">dim,</span> <span class="pre">keepdim=False,</span> <span class="pre">*,</span> <span class="pre">dtype=None)</span></code>,
+<code class="docutils literal notranslate"><span class="pre">torch.sort(input,</span> <span class="pre">dim=-1,</span> <span class="pre">descending=False,</span> <span class="pre">...)</span></code> and
+<code class="docutils literal notranslate"><span class="pre">nn.Linear(in_features,</span> <span class="pre">out_features,</span> <span class="pre">bias=True,</span> <span class="pre">...)</span></code>. TMol has no such
+compatibility to keep, so it follows the newer style throughout.</p>
 </details>
 </section>
 <section id="api006-no-negative-flags">
@@ -1226,44 +1233,58 @@ apart; one rule picks a direction.</p>
 with context managers such as <code class="docutils literal notranslate"><span class="pre">torch.no_grad()</span></code>, which aren’t flags.</p>
 </details>
 </section>
-<section id="api007-no-built-in-names-as-public-parameters">
-<h3>API007: no built-in names as public parameters<a class="headerlink" href="#api007-no-built-in-names-as-public-parameters" title="Link to this heading">#</a></h3>
+<section id="api005-names-follow-types">
+<h3>API005: names follow types<a class="headerlink" href="#api005-names-follow-types" title="Link to this heading">#</a></h3>
 <div class="admonition caution">
 <p class="admonition-title">Caution</p>
 <p><strong>May break existing calls.</strong> Renaming a parameter breaks calls that pass it by keyword.</p>
 </div>
-<p>A public parameter isn’t named after a Python built-in, such
-as <code class="docutils literal notranslate"><span class="pre">format</span></code>, <code class="docutils literal notranslate"><span class="pre">type</span></code>, <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">input</span></code>, <code class="docutils literal notranslate"><span class="pre">filter</span></code> or <code class="docutils literal notranslate"><span class="pre">max</span></code>.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-
-<span class="c1"># Do</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
-</pre></div>
+<p><strong>Checked</strong>. A parameter annotated with one of these types uses the matching
+name. A suffixed name is allowed where a signature needs to tell two objects
+of the same type apart.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Type</p></th>
+<th class="head"><p>Name</p></th>
+<th class="head"><p>Also allowed</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">ParameterDatabase</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">param_db</span></code></p></td>
+<td><p>—</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">torch.device</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">device</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">*_device</span></code>, such as <code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> (never <code class="docutils literal notranslate"><span class="pre">torch_device</span></code>)</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">PoseStack</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">pose_stack</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">*_pose_stack</span></code>, such as <code class="docutils literal notranslate"><span class="pre">orig_pose_stack</span></code></p></td>
+</tr>
+</tbody>
+</table>
 </div>
-<p>Fields and methods are exempt: <code class="docutils literal notranslate"><span class="pre">pose.type</span></code> is reached through its object, so
-it doesn’t hide <code class="docutils literal notranslate"><span class="pre">type()</span></code>.</p>
-<p>Not yet decided: the replacement for <code class="docutils literal notranslate"><span class="pre">format</span></code> in the four structure I/O
-functions (<code class="docutils literal notranslate"><span class="pre">file_format</span></code> or <code class="docutils literal notranslate"><span class="pre">structure_format</span></code>).</p>
+<p>Container annotations such as <code class="docutils literal notranslate"><span class="pre">list[PoseStack]</span></code> are exempt; name those as
+plurals (<code class="docutils literal notranslate"><span class="pre">pose_stacks</span></code>).</p>
 <details>
 <summary>Reasoning</summary>
-<p>Inside the function, a parameter named after a built-in hides it: a call to
-<code class="docutils literal notranslate"><span class="pre">format(...)</span></code> in <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file</span></code> would call the caller’s string and
-fail with a confusing error. Built-in names are also vague as parameters:
-<code class="docutils literal notranslate"><span class="pre">file_format</span></code> says which format. Ruff reports the same thing as <code class="docutils literal notranslate"><span class="pre">A002</span></code>.
-Fields are exempt for the same reason Ruff made its attribute check
-optional: an attribute is always reached through its object, so it hides
-nothing.</p>
+<p>The same object should have the same name everywhere,
+so code reads the same across modules and keyword arguments carry over from one
+function to the next. Before this rule a <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> was called <code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>,
+<code class="docutils literal notranslate"><span class="pre">poses</span></code>, <code class="docutils literal notranslate"><span class="pre">systems</span></code> or <code class="docutils literal notranslate"><span class="pre">ps</span></code> depending on the file. Tying the name to the type
+annotation also makes the rule checkable without guessing what a parameter
+holds. The suffix form exists because some signatures take two objects of one
+type (<code class="docutils literal notranslate"><span class="pre">anneal_device</span></code> alongside <code class="docutils literal notranslate"><span class="pre">device</span></code>).</p>
 </details>
 <details>
 <summary>Comparison with PyTorch</summary>
-<p><strong>Departs from PyTorch.</strong> PyTorch names its main tensor <code class="docutils literal notranslate"><span class="pre">input</span></code> in almost
-every function (<code class="docutils literal notranslate"><span class="pre">torch.add(input,</span> <span class="pre">other)</span></code>), and uses <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code> in
-<code class="docutils literal notranslate"><span class="pre">torch.clamp(input,</span> <span class="pre">min=None,</span> <span class="pre">max=None)</span></code>. TMol’s primary inputs have domain
-names (<code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>), so the cases this rule
-covers are rare and mostly <code class="docutils literal notranslate"><span class="pre">format</span></code> and <code class="docutils literal notranslate"><span class="pre">type</span></code>. The cost of the departure is
-small, since callers rarely pass <code class="docutils literal notranslate"><span class="pre">input=</span></code> by keyword to torch either, and it
-keeps TMol functions from shadowing the built-ins they may need.</p>
+<p><strong>Matches in spirit.</strong> PyTorch uses one name per role across its API: the
+main tensor is <code class="docutils literal notranslate"><span class="pre">input</span></code> (<code class="docutils literal notranslate"><span class="pre">self</span></code> on methods), and <code class="docutils literal notranslate"><span class="pre">dim</span></code>, <code class="docutils literal notranslate"><span class="pre">dtype</span></code>, <code class="docutils literal notranslate"><span class="pre">device</span></code>,
+<code class="docutils literal notranslate"><span class="pre">generator</span></code> and <code class="docutils literal notranslate"><span class="pre">out</span></code> mean the same thing in every function, because its
+native functions are declared in one schema file with shared argument names.
+PyTorch doesn’t tie names to type annotations as this rule does; TMol does so
+because that makes the rule checkable.</p>
 </details>
 </section>
 <section id="api008-no-banned-abbreviations">
@@ -1387,60 +1408,44 @@ a reader can’t decode. <code class="docutils literal notranslate"><span class=
 </table>
 </div>
 </section>
-<section id="api009-optional-fields-are-keyword-only">
-<h3>API009: optional fields are keyword-only<a class="headerlink" href="#api009-optional-fields-are-keyword-only" title="Link to this heading">#</a></h3>
+<section id="api007-no-built-in-names-as-public-parameters">
+<h3>API007: no built-in names as public parameters<a class="headerlink" href="#api007-no-built-in-names-as-public-parameters" title="Link to this heading">#</a></h3>
 <div class="admonition caution">
 <p class="admonition-title">Caution</p>
-<p><strong>May break existing calls.</strong> Calls that pass an optional field positionally raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code>.</p>
+<p><strong>May break existing calls.</strong> Renaming a parameter breaks calls that pass it by keyword.</p>
 </div>
-<p><strong>Checked</strong>. In a public class whose constructor is generated by <code class="docutils literal notranslate"><span class="pre">attrs</span></code> or a
-dataclass, a field with a default is keyword-only: <code class="docutils literal notranslate"><span class="pre">kw_only=True</span></code> on the
-field, or on the class when every field has a default. A default set with a
-<code class="docutils literal notranslate"><span class="pre">&#64;field.default</span></code> decorator or a factory counts. Fields without a default stay
-positional (API003), and fields with <code class="docutils literal notranslate"><span class="pre">init=False</span></code> aren’t constructor
-parameters.</p>
+<p>A public parameter isn’t named after a Python built-in, such
+as <code class="docutils literal notranslate"><span class="pre">format</span></code>, <code class="docutils literal notranslate"><span class="pre">type</span></code>, <code class="docutils literal notranslate"><span class="pre">id</span></code>, <code class="docutils literal notranslate"><span class="pre">input</span></code>, <code class="docutils literal notranslate"><span class="pre">filter</span></code> or <code class="docutils literal notranslate"><span class="pre">max</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Don't</span>
-<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">OptHSampler</span><span class="p">:</span>
-    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
-
-<span class="n">OptHSampler</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>  <span class="c1"># 4 what?</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
 
 <span class="c1"># Do</span>
-<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">OptHSampler</span><span class="p">:</span>
-    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-<span class="n">OptHSampler</span><span class="p">(</span><span class="n">chi_sample_limit</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">pose_stack_from_file</span><span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span> <span class="o">...</span>
 </pre></div>
 </div>
-<p>For a generated constructor, this puts the <code class="docutils literal notranslate"><span class="pre">*</span></code> of API003 at the start of the
-optional arguments.</p>
+<p>Fields and methods are exempt: <code class="docutils literal notranslate"><span class="pre">pose.type</span></code> is reached through its object, so
+it doesn’t hide <code class="docutils literal notranslate"><span class="pre">type()</span></code>.</p>
+<p>Not yet decided: the replacement for <code class="docutils literal notranslate"><span class="pre">format</span></code> in the four structure I/O
+functions (<code class="docutils literal notranslate"><span class="pre">file_format</span></code> or <code class="docutils literal notranslate"><span class="pre">structure_format</span></code>).</p>
 <details>
 <summary>Reasoning</summary>
-<p>A generated constructor is a record of fields, often many: <code class="docutils literal notranslate"><span class="pre">RawResidueType</span></code>
-has 23. Positional calls to it are unreadable, and they break silently when a
-field is added or the class is reordered, because the field order is the
-signature. Making optional fields keyword-only also frees the declaration
-order: attrs refuses a positional field without a default after one with a
-default, which constrains subclasses such as <code class="docutils literal notranslate"><span class="pre">RefinedResidueType</span></code> that add
-fields to an inherited record. Records are mostly built by loaders that pass
-keywords (<code class="docutils literal notranslate"><span class="pre">cattr.structure</span></code>), so the cost to callers is small. Required
-fields stay positional so that a record’s identity, such as a residue type’s
-<code class="docutils literal notranslate"><span class="pre">name</span></code>, can still be passed first.</p>
+<p>Inside the function, a parameter named after a built-in hides it: a call to
+<code class="docutils literal notranslate"><span class="pre">format(...)</span></code> in <code class="docutils literal notranslate"><span class="pre">pose_stack_from_file</span></code> would call the caller’s string and
+fail with a confusing error. Built-in names are also vague as parameters:
+<code class="docutils literal notranslate"><span class="pre">file_format</span></code> says which format. Ruff reports the same thing as <code class="docutils literal notranslate"><span class="pre">A002</span></code>.
+Fields are exempt for the same reason Ruff made its attribute check
+optional: an attribute is always reached through its object, so it hides
+nothing.</p>
 </details>
 <details>
 <summary>Comparison with PyTorch</summary>
-<p><strong>Stricter than PyTorch.</strong> PyTorch’s public API has few attrs or dataclass
-records; its configuration-heavy constructors are <code class="docutils literal notranslate"><span class="pre">nn</span></code> modules, which keep
-optional arguments positional for backward compatibility
-(<code class="docutils literal notranslate"><span class="pre">nn.Conv2d(in_channels,</span> <span class="pre">out_channels,</span> <span class="pre">kernel_size,</span> <span class="pre">stride=1,</span> <span class="pre">padding=0,</span> <span class="pre">dilation=1,</span> <span class="pre">groups=1,</span> <span class="pre">bias=True,</span> <span class="pre">...)</span></code>).
-Its newer configuration APIs are keyword-only
-(<code class="docutils literal notranslate"><span class="pre">torch.compile(model=None,</span> <span class="pre">*,</span> <span class="pre">fullgraph=False,</span> <span class="pre">dynamic=None,</span> <span class="pre">...)</span></code>).
-TMol follows the newer style, and its records are larger than any torch
-constructor.</p>
+<p><strong>Departs from PyTorch.</strong> PyTorch names its main tensor <code class="docutils literal notranslate"><span class="pre">input</span></code> in almost
+every function (<code class="docutils literal notranslate"><span class="pre">torch.add(input,</span> <span class="pre">other)</span></code>), and uses <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code> in
+<code class="docutils literal notranslate"><span class="pre">torch.clamp(input,</span> <span class="pre">min=None,</span> <span class="pre">max=None)</span></code>. TMol’s primary inputs have domain
+names (<code class="docutils literal notranslate"><span class="pre">pose_stack</span></code>, <code class="docutils literal notranslate"><span class="pre">biotite_structure</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>), so the cases this rule
+covers are rare and mostly <code class="docutils literal notranslate"><span class="pre">format</span></code> and <code class="docutils literal notranslate"><span class="pre">type</span></code>. The cost of the departure is
+small, since callers rarely pass <code class="docutils literal notranslate"><span class="pre">input=</span></code> by keyword to torch either, and it
+keeps TMol functions from shadowing the built-ins they may need.</p>
 </details>
 </section>
 </section>
@@ -2254,15 +2259,15 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#formatting">Formatting</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#api-rules">API rules</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api001-public-signatures-are-annotated">API001: public signatures are annotated</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api002-boolean-options-are-keyword-only">API002: boolean options are keyword-only</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api003-standard-argument-order">API003: standard argument order</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api009-optional-fields-are-keyword-only">API009: optional fields are keyword-only</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api004-device-dtype-and-requires-grad-are-keyword-only-with-pytorch-s-defaults">API004: <code class="docutils literal notranslate"><span class="pre">device</span></code>, <code class="docutils literal notranslate"><span class="pre">dtype</span></code> and <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code> are keyword-only, with PyTorch’s defaults</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api005-names-follow-types">API005: names follow types</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api002-boolean-options-are-keyword-only">API002: boolean options are keyword-only</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api006-no-negative-flags">API006: no negative flags</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api007-no-built-in-names-as-public-parameters">API007: no built-in names as public parameters</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api005-names-follow-types">API005: names follow types</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api008-no-banned-abbreviations">API008: no banned abbreviations</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#vocabulary">Vocabulary</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api009-optional-fields-are-keyword-only">API009: optional fields are keyword-only</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#api007-no-built-in-names-as-public-parameters">API007: no built-in names as public parameters</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#code-rules">Code rules</a><ul class="nav section-nav flex-column">
