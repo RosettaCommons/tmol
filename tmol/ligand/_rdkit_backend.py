@@ -256,19 +256,18 @@ def _partial_charges(mol: Chem.Mol, smiles: str) -> tuple[str, list[float]]:
 
 
 def mmff94_charges(mol: Chem.Mol) -> Optional[list[float]]:
-    """Per-atom MMFF94 charges, indexed as mol indexes its atoms; None if untypeable.
+    """Per-atom MMFF94 charges, indexed as mol indexes its atoms; None if unusable.
 
     MMFF94 charges are bond-charge increments, so no conformer is needed. No
-    fallback model is taken: a polymer residue that needs one should say so.
+    fallback model is taken here. Charges must be finite and conserve the
+    molecule's formal charge; callers explicitly choose any alternative model.
     """
     try:
         charges = _mmff94_partial_charges(mol)
     except Exception as err:  # noqa: BLE001 - report and let the caller fall back
         logger.warning("MMFF94 charges unavailable: %s", err)
         return None
-    if charges is None or len(charges) != mol.GetNumAtoms():
-        return None
-    return charges if all(math.isfinite(q) for q in charges) else None
+    return charges if _usable(charges, mol) else None
 
 
 # Tripos atom and bond types

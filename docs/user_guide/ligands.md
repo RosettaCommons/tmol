@@ -275,3 +275,20 @@ without moving the supplied atoms. Every pair angle must agree with a
 trigonal-bipyramidal shell within 15 degrees; incompatible or ambiguous geometry
 raises an error. This compatibility path does not infer hydrogen counts or
 change phosphorus bond orders, and needs no unreleased AtomWorks installation.
+
+### Metal-bound ligand charges
+
+Removing a donor proton changes the residue's net charge by −1, including when
+partial charges were supplied by the caller. TMol transfers the departing
+hydrogen's charge offset to its donor and preserves the other supplied offsets.
+Multiple deprotonated donors use charges for their combined molecular state;
+individual donor patches are not independent charge tables that can be overlaid.
+
+Charge differences use MMFF94 when both states conserve their formal charges.
+Otherwise TMol reports use of its existing EEM model for both states, evaluated on
+the same reference geometry. It validates finite charges and the net charge
+change. Reference chemistry is part of scoring-cache identity, and joint states
+are calculated only when requested rather than enumerating all donor subsets.
+Complete caller-supplied charges for the exact compound variant take precedence.
+If individual donor charge tables were customized, supply the complete compound
+variant explicitly so their intended combined charges are unambiguous.
