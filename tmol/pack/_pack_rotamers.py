@@ -887,8 +887,18 @@ def _build_streaming_interaction_graph(
     )
     del chunk_topology
 
-    # Pass three adds terms in canonical order. Native accumulation is
-    # additive, preserving duplicate coordinates and CSR transpose symmetry.
+    # Float32 atomic sums can change with scheduling and perturb nearly tied
+    # OptH assignments. Accumulate the existing float32 terms in float64 on
+    # CUDA, then round once for the unchanged float32 annealer. The scratch
+    # remains bounded by the graph and one streamed term layout.
+    accumulation_dtype = (
+        torch.float64 if coords.device.type == "cuda" else torch.float32
+    )
+    for index in (9, 10, 15):
+        base[index] = base[index].to(accumulation_dtype)
+
+    # Pass three adds terms in canonical order, preserving duplicate entries
+    # and CSR transpose symmetry.
     for _, indices, values in rotamer_scoring_module._iter_weighted_sparse_entries(
         coords, retain_shared_dispatch=False
     ):
@@ -909,7 +919,9 @@ def _build_streaming_interaction_graph(
             base[10],
             base[15],
             indices,
-            values,
+            values.to(accumulation_dtype),
         )
         del indices, values
+    for index in (9, 10, 15):
+        base[index] = base[index].float()
     return tuple(base)
