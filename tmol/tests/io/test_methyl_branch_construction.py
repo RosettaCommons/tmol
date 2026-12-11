@@ -42,8 +42,12 @@ def _swap(array):
 
 
 @pytest.mark.parametrize("adapter", ["direct", "prepared", "tensor"])
-@pytest.mark.parametrize("optimize", [False, True])
-def test_methyl_construction_and_replay(methyl_array, torch_device, adapter, optimize):
+@pytest.mark.parametrize(
+    "optimize, backprop", [(False, True), (True, True), (True, False)]
+)
+def test_methyl_construction_and_replay(
+    methyl_array, torch_device, adapter, optimize, backprop
+):
     array, reference = _atomized_atom37(methyl_array, torch_device, n_poses=2)
     permutation = torch.as_tensor(_swap(array), device=torch_device)
     context = build_context_from_atom_array(array, device=torch_device)
@@ -94,7 +98,9 @@ def test_methyl_construction_and_replay(methyl_array, torch_device, adapter, opt
             .requires_grad_()
         )
         original = x.detach().clone()
-        pose = builder(x, optimize_hydrogens=optimize)
+        pose = builder(
+            x, optimize_hydrogens=optimize, backprop_compatible_rebuild=backprop
+        )
         weights = torch.arange(pose.coords.numel(), device=torch_device).reshape_as(
             pose.coords
         )
