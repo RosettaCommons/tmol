@@ -30,3 +30,29 @@ def test_batched_lbfgs_minimizes_independent_poses(torch_device, graph):
     # The minimizer is reusable: a second run restarts from the new start.
     second = minimizer.minimize(x0 + 1.0, 60)
     torch.testing.assert_close(second, centers, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_capture_preserves_gc_state(monkeypatch, enabled, fails):
+    import gc
+
+    original = gc.isenabled()
+    (gc.enable if enabled else gc.disable)()
+    minimizer = object.__new__(BatchedLBFGS)
+
+    def capture(self):
+        assert not gc.isenabled()
+        if fails:
+            raise RuntimeError("capture failed")
+
+    monkeypatch.setattr(BatchedLBFGS, "_capture_locked", capture)
+    try:
+        if fails:
+            with pytest.raises(RuntimeError, match="capture failed"):
+                minimizer._capture()
+        else:
+            minimizer._capture()
+        assert gc.isenabled() == enabled
+    finally:
+        (gc.enable if original else gc.disable)()

@@ -681,8 +681,19 @@ def test_grid_backend_reuse_after_block_reordering(cpu_grid_case, torch_device):
     new_dofs = build_ligand_docking_dofs(reordered, 1)
     backend.minimize(pose, old_dofs, maxiter=1)
     reused = backend.minimize(reordered, new_dofs, maxiter=1)
-    backend._minimizers.clear()
-    fresh = backend.minimize(reordered, new_dofs, maxiter=1)
+    import gc
+    import weakref
+
+    old_minimizers = [weakref.ref(value[1]) for value in backend._minimizers.values()]
+    gc_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        backend._minimizers.clear()
+        assert all(reference() is None for reference in old_minimizers)
+        fresh = backend.minimize(reordered, new_dofs, maxiter=1)
+    finally:
+        if gc_enabled:
+            gc.enable()
     torch.testing.assert_close(
         reused.pose_stack.coords, fresh.pose_stack.coords, rtol=0, atol=1e-10
     )
