@@ -12,27 +12,27 @@ Rules (IDs match docs/style_guide.md):
   API001  Public parameters, except ``self``, ``cls``, ``*args`` and
           ``**kwargs``, and return values, except ``__init__``'s, are
           annotated.
-  API002  Boolean parameters with a default are keyword-only, except a
-          method's sole parameter, a ``value`` and ``_``-prefixed parameters.
-  API003  Arguments follow the standard order: required arguments, which
+  API002  Arguments follow the standard order: required arguments, which
           are positional, then optional ones, each in the group order of
           ORDER_GROUPS and ending with the environment (ENVIRONMENT_RANK);
           then boolean options, then ``dtype``, ``device`` and
           ``requires_grad``, then private parameters. Boolean options,
           tensor options and private parameters are keyword-only.
+  API003  Fields with a default in an attrs/dataclass-generated constructor
+          are keyword-only.
   API004  ``device``, ``dtype`` and ``requires_grad`` are keyword-only and
           default to ``None``, ``None`` and ``False``, except in ``to``
           methods and as a function's only parameter.
-  API005  A parameter's name matches its annotated type: ``ParameterDatabase``
+  API005  Boolean parameters with a default are keyword-only, except a
+          method's sole parameter, a ``value`` and ``_``-prefixed parameters.
+  API006  Boolean parameters and fields have positive names: none starts
+          with a prefix in NEGATIVE_PREFIXES.
+  API007  A parameter's name matches its annotated type: ``ParameterDatabase``
           is ``param_db``; ``torch.device`` is ``device`` or ends in
           ``_device``; ``PoseStack`` is ``pose_stack`` or ends in
           ``_pose_stack``.
-  API006  Boolean parameters and fields have positive names: none starts
-          with a prefix in NEGATIVE_PREFIXES.
-  API007  Public parameters don't hide built-in names.
   API008  Public names are not one of the banned names in BANNED_NAMES.
-  API009  Fields with a default in an attrs/dataclass-generated constructor
-          are keyword-only.
+  API009  Public parameters don't hide built-in names.
 
 Provisional rules (reported only with --extended; never fail):
 
@@ -78,9 +78,9 @@ EXCLUDED_DIRS = {"tests", "extern"}
 # the guide). After
 # changing the rules, update both; --guide-fingerprint prints the new values.
 STYLE_GUIDE = Path("docs") / "style_guide.md"
-STYLE_GUIDE_VERSION = 27
+STYLE_GUIDE_VERSION = 1
 STYLE_GUIDE_FINGERPRINT = (
-    "2d732d8d2fabab54c167c422880cd31803c494de11ded040688826081088b758"
+    "9a91c722699f5b0c8543219421bd66eed1ed727c679a21dd4f74fd0b09f504a9"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -93,9 +93,9 @@ PROVISIONAL_RULES = {
 }
 
 # Names of "the" device. *_device names such as anneal_device are not included.
-DEVICE_NAMES = {"device", "torch_device"}
+DEVICE_NAMES = {"device"}
 
-# API003: argument-order ranks for the names whose role is unambiguous: the
+# API002: argument-order ranks for the names whose role is unambiguous: the
 # primary input, then the configuration objects (groups 2c and 3c) in
 # pipeline order, with score_type right after the score function it addresses.
 # Lower ranks come first. Other addressing, values and options are ordered in review.
@@ -110,25 +110,23 @@ ORDER_GROUPS = {
     "fold_forest": (5, "operator"),
     "move_map": (6, "operator"),
 }
-# API003: the environment (groups 2d and 3d), broadest first. Aliases count
-# until they are renamed (API005, API008).
+# API002: the environment (groups 2d and 3d), broadest first. chemical_db and
+# chemdb count as chem_db.
 ENVIRONMENT_RANK = {
     "context": 0,
     "param_db": 1,
-    "database": 1,
     "chem_db": 2,
     "chemical_db": 2,
     "chemdb": 2,
     "canonical_ordering": 3,
-    "co": 3,
 }
 # API004: tensor-creation options that are keyword-only, as in torch factories.
 TENSOR_OPTION_NAMES = DEVICE_NAMES | {"dtype", "requires_grad"}
 
-# API003: tensor options come last, in torch's order.
-TENSOR_OPTION_RANK = {"dtype": 0, "device": 1, "torch_device": 1, "requires_grad": 2}
+# API002: tensor options come last, in torch's order.
+TENSOR_OPTION_RANK = {"dtype": 0, "device": 1, "requires_grad": 2}
 
-# API007: built-in names that a public parameter must not hide.
+# API009: built-in names that a public parameter must not hide.
 BUILTIN_NAMES = {n for n in dir(builtins) if not n.startswith("_")}
 
 # API013: annotations that hold tensors, assignments that create them, and
@@ -156,7 +154,7 @@ BANNED_NAMES = {
     "ps": "pose_stack",
 }
 
-# API005: annotated type -> (exact name, allowed suffix or None, banned names).
+# API007: annotated type -> (exact name, allowed suffix or None, banned names).
 TYPED_NAMES = {
     "ParameterDatabase": ("param_db", None, set()),
     "device": ("device", "_device", {"torch_device"}),
@@ -421,7 +419,7 @@ def _check_function(func, owner: str):
             )
             if not ok and p.arg not in BANNED_NAMES:  # API008 already reports those
                 want = repr(exact) + (f" or '*{suffix}'" if suffix else "")
-                yield p.lineno, owner, "API005", f"parameter {p.arg!r} ({type_name})", f"name it {want}"
+                yield p.lineno, owner, "API007", f"parameter {p.arg!r} ({type_name})", f"name it {want}"
     yield from _check_annotations(func, owner)
     yield from _check_keyword_only_flags(func, owner)
     yield from _check_negative_flags(func, owner)
@@ -456,10 +454,10 @@ def _check_keyword_only_tensor_options(func, owner: str):
 
 
 def _check_builtin_names(func, owner: str):
-    """API007: public parameters don't hide built-in names."""
+    """API009: public parameters don't hide built-in names."""
     for p in _parameters(func):
         if p.arg in BUILTIN_NAMES:
-            yield p.lineno, owner, "API007", f"parameter {p.arg!r} hides a built-in", (
+            yield p.lineno, owner, "API009", f"parameter {p.arg!r} hides a built-in", (
                 f"rename it so {p.arg!r} keeps meaning the built-in"
             )
 
@@ -496,20 +494,20 @@ def _overloaded_names(body) -> set[str]:
 
 
 def _check_tensor_options_last(pairs, owner: str):
-    """API003: dtype, device and requires_grad come last, in that order."""
+    """API002: dtype, device and requires_grad come last, in that order."""
     first_option = None
     for p, _ in pairs:
         if p.arg in TENSOR_OPTION_RANK:
             first_option = first_option or p.arg
         elif first_option and not p.arg.startswith("_"):
-            yield p.lineno, owner, "API003", (
+            yield p.lineno, owner, "API002", (
                 f"parameter {p.arg!r} after tensor option {first_option!r}"
             ), "put dtype, device and requires_grad last"
             break
     options = [p for p, _ in pairs if p.arg in TENSOR_OPTION_RANK]
     for earlier, later in zip(options, options[1:]):
         if TENSOR_OPTION_RANK[later.arg] < TENSOR_OPTION_RANK[earlier.arg]:
-            yield later.lineno, owner, "API003", (
+            yield later.lineno, owner, "API002", (
                 f"tensor option {later.arg!r} after {earlier.arg!r}"
             ), "order tensor options dtype, device, requires_grad"
 
@@ -531,7 +529,7 @@ def _is_boolean_option(p, default) -> bool:
 
 
 def _check_boolean_options_late(pairs, owner: str):
-    """API003: boolean options come after every other parameter of groups 1-3.
+    """API002: boolean options come after every other parameter of groups 1-3.
 
     A boolean without a default is an input or a value, not an option.
     """
@@ -545,13 +543,13 @@ def _check_boolean_options_late(pairs, owner: str):
     flag = pairs[flags[0]][0]
     for q, d in pairs[flags[0] + 1 :]:
         if _is_configuration(q) and not _is_bool_parameter(q, d):
-            yield q.lineno, owner, "API003", (
+            yield q.lineno, owner, "API002", (
                 f"parameter {q.arg!r} after boolean option {flag.arg!r}"
             ), "put boolean options after the other options"
 
 
 def _check_environment_last(pairs, owner: str):
-    """API003: the environment ends the required or the optional arguments
+    """API002: the environment ends the required or the optional arguments
     (group 2d or 3d), broadest first. A first parameter is the primary input,
     not the environment."""
     previous = None  # (rank, name, required) of the last environment seen
@@ -564,7 +562,7 @@ def _check_environment_last(pairs, owner: str):
         rank = ENVIRONMENT_RANK.get(p.arg) if i else None
         if rank is not None:
             if previous and rank < previous[0]:
-                yield p.lineno, owner, "API003", (
+                yield p.lineno, owner, "API002", (
                     f"environment {p.arg!r} after {previous[1]!r}"
                 ), f"move {p.arg!r} before {previous[1]!r}"
             elif not previous or rank > previous[0]:
@@ -579,7 +577,7 @@ def _check_environment_last(pairs, owner: str):
             detail = f"required parameter {p.arg!r} after {previous[1]!r}"
         else:
             detail = f"parameter {p.arg!r} after {previous[1]!r}"
-        yield p.lineno, owner, "API003", detail, (
+        yield p.lineno, owner, "API002", detail, (
             f"move {previous[1]!r} after the other "
             + ("required arguments" if previous[2] else "optional arguments")
         )
@@ -597,7 +595,7 @@ def _public_pairs(func):
 
 def _keyword_only_group(func, pairs, p, default) -> str | None:
     """The keyword-only group (4-6) of a parameter, or None. Exemptions match
-    API002 (a method's only parameter) and API004 (to(), a lone parameter)."""
+    API005 (a method's only parameter) and API004 (to(), a lone parameter)."""
     if p.arg.startswith("_"):
         return "private parameter"
     alone = len(pairs) == 1 and not func.args.kwonlyargs
@@ -611,16 +609,16 @@ def _keyword_only_group(func, pairs, p, default) -> str | None:
 
 
 def _check_required_positional(func, pairs, owner: str):
-    """API003: required arguments (groups 1-2) are not keyword-only."""
+    """API002: required arguments (groups 1-2) are not keyword-only."""
     for p, default in pairs:
         if default is None and p in func.args.kwonlyargs and _is_configuration(p):
-            yield p.lineno, owner, "API003", (
+            yield p.lineno, owner, "API002", (
                 f"required parameter {p.arg!r} is keyword-only"
             ), "make it positional, before the optional parameters, or give it a default"
 
 
 def _check_keyword_only_boundary(func, pairs, owner: str):
-    """API003: boolean options, tensor options and private parameters (groups
+    """API002: boolean options, tensor options and private parameters (groups
     4-6) come after the '*'. Report the first that doesn't: the ones after it
     are positional too."""
     positional = func.args.posonlyargs + func.args.args
@@ -629,14 +627,14 @@ def _check_keyword_only_boundary(func, pairs, owner: str):
             return
         group = _keyword_only_group(func, pairs, p, default)
         if group:
-            yield p.lineno, owner, "API003", (
+            yield p.lineno, owner, "API002", (
                 f"{group} {p.arg!r} before the '*'"
             ), f"put '*' before {p.arg!r}"
             return
 
 
 def _check_argument_order(func, owner: str):
-    """API003: arguments follow the standard group order."""
+    """API002: arguments follow the standard group order."""
     a = func.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
@@ -650,7 +648,7 @@ def _check_argument_order(func, owner: str):
     for p, _ in pairs:
         group = (ORDER_GROUPS[p.arg] if p.arg in ORDER_GROUPS else (None,))[0]
         if group == 1 and known:
-            yield p.lineno, owner, "API003", (
+            yield p.lineno, owner, "API002", (
                 f"primary input {p.arg!r} after {known!r}"
             ), "put the primary input first"
         elif group and group > 1 and not known:
@@ -672,7 +670,7 @@ def _check_argument_order(func, owner: str):
         if group is None or group == 1:
             continue
         if latest and group < latest[0]:
-            yield p.lineno, owner, "API003", (
+            yield p.lineno, owner, "API002", (
                 f"{role} {p.arg!r} after {latest[1]!r}"
             ), f"move {p.arg!r} before {latest[1]!r}"
         elif not latest or group > latest[0]:
@@ -695,7 +693,7 @@ def _check_argument_order(func, owner: str):
     if private:
         for p, _ in pairs[names.index(private) + 1 :]:
             if not p.arg.startswith("_"):
-                yield p.lineno, owner, "API003", (
+                yield p.lineno, owner, "API002", (
                     f"parameter {p.arg!r} after private {private!r}"
                 ), "put private parameters last"
 
@@ -743,7 +741,7 @@ def _check_negative_flags(func, owner: str):
 
 
 def _check_keyword_only_flags(func, owner: str):
-    """API002: defaulted boolean parameters are keyword-only."""
+    """API005: defaulted boolean parameters are keyword-only."""
     a = func.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
@@ -760,7 +758,7 @@ def _check_keyword_only_flags(func, owner: str):
         if default is None or p.arg.startswith("_") or p.arg in VALUE_NAMES:
             continue
         if _is_bool_parameter(p, default):
-            yield p.lineno, owner, "API002", f"parameter {p.arg!r} is positional", (
+            yield p.lineno, owner, "API005", f"parameter {p.arg!r} is positional", (
                 f"put '*' before {p.arg!r} so it must be passed by keyword"
             )
 
@@ -1168,16 +1166,16 @@ def _check_instance_fields(node, owner):
 
 
 def _check_optional_fields_keyword_only(constructor, owner: str):
-    """API009: generated constructors take optional fields by keyword."""
+    """API003: generated constructors take optional fields by keyword."""
     a = constructor.args
     for p in a.args[len(a.args) - len(a.defaults) :]:
-        yield p.lineno, owner, "API009", f"optional field {p.arg!r} is positional", (
+        yield p.lineno, owner, "API003", f"optional field {p.arg!r} is positional", (
             f"add kw_only=True to {p.arg!r}"
         )
 
 
 # Rules that apply to attrs/dataclass-generated constructors.
-GENERATED_CONSTRUCTOR_RULES = {"API001", "API002", "API004"}
+GENERATED_CONSTRUCTOR_RULES = {"API001", "API004", "API005"}
 
 
 def check_definition(path: Path, node, root: Path, extended=False) -> list[Violation]:
@@ -1213,7 +1211,7 @@ def check_definition(path: Path, node, root: Path, extended=False) -> list[Viola
     if constructor is not None:
         # Generated parameters are fields, which keep their naming exemptions;
         # only the signature rules apply to the constructor itself, and of
-        # API003 only the keyword-only column: field order follows the class.
+        # API002 only the keyword-only column: field order follows the class.
         add(
             path,
             (

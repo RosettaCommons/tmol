@@ -76,7 +76,7 @@ def _rules(violations, include=()):
 def test_reports_each_rule_on_public_names_only(repo):
     found = _rules(check_api_style.collect_violations(repo))
     assert found == [
-        ("API005", "Thing.set_move_mc_tor", "parameter 'poses' (PoseStack)"),
+        ("API007", "Thing.set_move_mc_tor", "parameter 'poses' (PoseStack)"),
         ("API008", "Thing.set_move_mc_tor", "parameter 'rt'"),
     ]
 
@@ -223,10 +223,10 @@ def test_provisional_rules_hidden_by_default(repo):
 
 def test_reports_keyword_only_flags(repo):
     found = check_api_style.collect_violations(_flag_repo(repo), extended=True)
-    assert _rules(v for v in found if v.rule == "API002") == [
-        ("API002", "Thing", "parameter 'design' is positional"),
-        ("API002", "Thing.build", "parameter 'verbose' is positional"),
-        ("API002", "Thing.ramp", "parameter 'ramp' is positional"),
+    assert _rules(v for v in found if v.rule == "API005") == [
+        ("API005", "Thing", "parameter 'design' is positional"),
+        ("API005", "Thing.build", "parameter 'verbose' is positional"),
+        ("API005", "Thing.ramp", "parameter 'ramp' is positional"),
     ]
 
 
@@ -240,7 +240,7 @@ def test_boolean_value_is_positional(repo):
         "        pass\n",
     )
     found = check_api_style.collect_violations(repo, extended=True)
-    assert not [v for v in found if v.rule in ("API002", "API003")]
+    assert not [v for v in found if v.rule in ("API005", "API002")]
 
 
 NEGATIVE = """
@@ -338,39 +338,39 @@ def test_reports_argument_order(repo):
     _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
     _write(repo, "tmol/sub/_thing.py", ORDER)
     found = check_api_style.collect_violations(repo, extended=True)
-    assert _rules(v for v in found if v.rule == "API003") == [
-        ("API003", "Thing", "operator 'fold_forest' after 'move_map'"),
-        ("API003", "Thing", "primary input 'pose_stack' after 'score_function'"),
-        ("API003", "Thing.build", "parameter 'seed' after tensor option 'device'"),
-        ("API003", "Thing.build", "tensor option 'device' before the '*'"),
-        ("API003", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
-        ("API003", "Thing.create", "tensor option 'device' before the '*'"),
-        ("API003", "Thing.crossing", "operator 'sfxn' after 'move_map'"),
-        ("API003", "Thing.energies", "operator 'score_function' after 'score_type'"),
-        ("API003", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
-        ("API003", "Thing.env", "tensor option 'device' before the '*'"),
-        ("API003", "Thing.environment_order", "environment 'context' after 'chem_db'"),
-        ("API003", "Thing.environment_order", "parameter 'ph' after 'chem_db'"),
-        ("API003", "Thing.flags", "parameter 'seed' after boolean option 'verbose'"),
-        ("API003", "Thing.inject", "tensor option 'device' before the '*'"),
-        ("API003", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
-        ("API003", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
-        ("API003", "Thing.late", "required parameter 'pose_stack' is keyword-only"),
-        ("API003", "Thing.late_type", "score type 'score_type' after 'task'"),
-        ("API003", "Thing.load", "parameter 'verbose' after private '_filter'"),
-        ("API003", "Thing.load", "private parameter '_filter' before the '*'"),
-        ("API003", "Thing.mutate", "parameter 'seed' after 'param_db'"),
-        ("API003", "Thing.operator_late", "operator 'sfxn' after 'param_db'"),
+    assert _rules(v for v in found if v.rule == "API002") == [
+        ("API002", "Thing", "operator 'fold_forest' after 'move_map'"),
+        ("API002", "Thing", "primary input 'pose_stack' after 'score_function'"),
+        ("API002", "Thing.build", "parameter 'seed' after tensor option 'device'"),
+        ("API002", "Thing.build", "tensor option 'device' before the '*'"),
+        ("API002", "Thing.create", "parameter 'n_poses' after tensor option 'device'"),
+        ("API002", "Thing.create", "tensor option 'device' before the '*'"),
+        ("API002", "Thing.crossing", "operator 'sfxn' after 'move_map'"),
+        ("API002", "Thing.energies", "operator 'score_function' after 'score_type'"),
+        ("API002", "Thing.env", "parameter 'param_db' after tensor option 'device'"),
+        ("API002", "Thing.env", "tensor option 'device' before the '*'"),
+        ("API002", "Thing.environment_order", "environment 'context' after 'chem_db'"),
+        ("API002", "Thing.environment_order", "parameter 'ph' after 'chem_db'"),
+        ("API002", "Thing.flags", "parameter 'seed' after boolean option 'verbose'"),
+        ("API002", "Thing.inject", "tensor option 'device' before the '*'"),
+        ("API002", "Thing.late", "parameter 'pose_stack' after tensor option 'device'"),
+        ("API002", "Thing.late", "required parameter 'pose_stack' after 'param_db'"),
+        ("API002", "Thing.late", "required parameter 'pose_stack' is keyword-only"),
+        ("API002", "Thing.late_type", "score type 'score_type' after 'task'"),
+        ("API002", "Thing.load", "parameter 'verbose' after private '_filter'"),
+        ("API002", "Thing.load", "private parameter '_filter' before the '*'"),
+        ("API002", "Thing.mutate", "parameter 'seed' after 'param_db'"),
+        ("API002", "Thing.operator_late", "operator 'sfxn' after 'param_db'"),
         (
-            "API003",
+            "API002",
             "Thing.optional_db",
             "parameter 'param_db' after tensor option 'device'",
         ),
-        ("API003", "Thing.optional_db", "tensor option 'device' before the '*'"),
-        ("API003", "Thing.positional_flag", "boolean option 'verbose' before the '*'"),
-        ("API003", "Thing.required_kw", "required parameter 'sfxn' is keyword-only"),
-        ("API003", "Thing.tensor", "parameter 'requires_grad' after private '_cache'"),
-        ("API003", "Thing.tensor", "tensor option 'dtype' after 'device'"),
+        ("API002", "Thing.optional_db", "tensor option 'device' before the '*'"),
+        ("API002", "Thing.positional_flag", "boolean option 'verbose' before the '*'"),
+        ("API002", "Thing.required_kw", "required parameter 'sfxn' is keyword-only"),
+        ("API002", "Thing.tensor", "parameter 'requires_grad' after private '_cache'"),
+        ("API002", "Thing.tensor", "tensor option 'dtype' after 'device'"),
     ]
 
 
@@ -426,9 +426,9 @@ def test_extended_reports_builtin_names_and_return_flags(repo):
     _write(repo, "tmol/_impl.py", "def good(param_db, *, device=None):\n    pass\n")
     _write(repo, "tmol/sub/_thing.py", BUILTINS_AND_RETURNS)
     found = check_api_style.collect_violations(repo, extended=True)
-    assert _rules(v for v in found if v.rule in ("API007", "API011")) == [
-        ("API007", "Thing.load", "parameter 'filter' hides a built-in"),
-        ("API007", "Thing.load", "parameter 'format' hides a built-in"),
+    assert _rules(v for v in found if v.rule in ("API009", "API011")) == [
+        ("API009", "Thing.load", "parameter 'filter' hides a built-in"),
+        ("API009", "Thing.load", "parameter 'format' hides a built-in"),
         ("API011", "Thing.build", "parameter 'return_context' changes the return type"),
     ]
 
@@ -545,7 +545,7 @@ def test_qualified_boolean_annotations_are_checked(repo, annotation):
         f"def good(value: int, no_cache: {annotation} = None) -> None: pass",
     )
     found = check_api_style.collect_violations(repo)
-    assert {v.rule for v in found if v.owner == "good"} >= {"API002", "API006"}
+    assert {v.rule for v in found if v.owner == "good"} >= {"API005", "API006"}
 
 
 def test_aliased_exports_and_augmented_all_are_checked(repo):
@@ -567,7 +567,7 @@ def test_aliased_exports_and_augmented_all_are_checked(repo):
         "def _implementation(value, verbose=False): pass\ndef other(value: int) -> None: pass\n",
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.rule == "API002" and "verbose" in v.detail for v in found)
+    assert any(v.rule == "API005" and "verbose" in v.detail for v in found)
     assert any(v.rule == "API008" and "ff" in v.detail for v in found)
 
 
@@ -583,7 +583,7 @@ def test_inherited_public_methods_are_checked(repo):
         "from tmol._base import Base as Parent\nclass Thing(Parent): pass\n",
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.rule == "API002" and v.path == "tmol/_base.py" for v in found)
+    assert any(v.rule == "API005" and v.path == "tmol/_base.py" for v in found)
     assert any(v.rule == "API006" and v.path == "tmol/_base.py" for v in found)
 
 
@@ -602,7 +602,7 @@ class Thing:
     found = check_api_style.collect_violations(repo)
     assert any(v.rule == "API008" and v.detail == "field 'ff'" for v in found)
     assert any(v.rule == "API006" and v.detail == "field 'skip_cache'" for v in found)
-    assert any(v.rule == "API002" and v.owner == "Thing.__call__" for v in found)
+    assert any(v.rule == "API005" and v.owner == "Thing.__call__" for v in found)
 
 
 def test_overload_implementation_is_checked(repo):
@@ -616,7 +616,7 @@ def good(value, verbose=False): pass
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.rule == "API002" and v.owner == "good" for v in found)
+    assert any(v.rule == "API005" and v.owner == "good" for v in found)
     assert any(
         v.rule == "API001" and v.detail == "parameter 'value' has no type annotation"
         for v in found
@@ -632,7 +632,7 @@ def test_keyword_only_boundary_does_not_restart_the_order(repo):
     assert sorted(
         v.detail
         for v in check_api_style.collect_violations(repo)
-        if v.owner == "good" and v.rule == "API003"
+        if v.owner == "good" and v.rule == "API002"
     ) == [
         "primary input 'pose_stack' after 'task'",
         "required parameter 'pose_stack' is keyword-only",
@@ -649,7 +649,7 @@ def test_nested_forward_boolean_annotations_are_checked(repo, annotation):
         f"def good(value: int, no_cache: {annotation} = None) -> None: pass",
     )
     found = check_api_style.collect_violations(repo)
-    assert {v.rule for v in found if v.owner == "good"} >= {"API002", "API006"}
+    assert {v.rule for v in found if v.owner == "good"} >= {"API005", "API006"}
 
 
 def test_type_names_handle_forward_references_and_all_containers(repo):
@@ -661,7 +661,7 @@ def test_type_names_handle_forward_references_and_all_containers(repo):
     found = [
         v
         for v in check_api_style.collect_violations(repo)
-        if v.rule == "API005" and v.owner == "good"
+        if v.rule == "API007" and v.owner == "good"
     ]
     assert len(found) == 1
     assert "'other'" in found[0].detail
@@ -681,7 +681,7 @@ class Thing(Left, Right): pass
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.owner == "Right.run" and v.rule == "API002" for v in found)
+    assert any(v.owner == "Right.run" and v.rule == "API005" for v in found)
 
 
 def test_class_overloads_are_checked_even_when_implementation_complies(repo):
@@ -697,7 +697,7 @@ class Thing(Base): pass
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.owner == "Base.run" and v.rule == "API002" for v in found)
+    assert any(v.owner == "Base.run" and v.rule == "API005" for v in found)
 
 
 def test_property_accessors_are_all_checked(repo):
@@ -775,8 +775,8 @@ class Thing:
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert {v.rule for v in found if v.owner == "Thing"} >= {"API002", "API004"}
-    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
+    assert {v.rule for v in found if v.owner == "Thing"} >= {"API005", "API004"}
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API002"] == [
         "boolean option 'verbose' before the '*'"
     ]
 
@@ -797,7 +797,7 @@ class Thing(Base):
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.owner == "Thing" and v.rule == "API002" for v in found)
+    assert any(v.owner == "Thing" and v.rule == "API005" for v in found)
 
 
 @pytest.mark.parametrize("field", ["attr.ib", "attrs.field", "dataclasses.field"])
@@ -833,13 +833,13 @@ class Thing:
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API002"] == [
         "required parameter 'task' is keyword-only"
     ]
 
 
 def test_generated_constructor_parameters_keep_the_field_exemptions(repo):
-    # Fields are exempt from API007, including through a constructor alias.
+    # Fields are exempt from API009, including through a constructor alias.
     _write(
         repo,
         "tmol/sub/_thing.py",
@@ -851,7 +851,7 @@ class Thing:
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert not [v for v in found if v.owner == "Thing" and v.rule == "API007"]
+    assert not [v for v in found if v.owner == "Thing" and v.rule == "API009"]
 
 
 def test_explicit_constructor_takes_precedence_over_field_defaults(repo):
@@ -917,7 +917,7 @@ class Thing(Base): pass
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert any(v.owner == "Thing" and v.rule == "API002" for v in found)
+    assert any(v.owner == "Thing" and v.rule == "API005" for v in found)
 
 
 def test_legacy_baseline_cannot_suppress_violations(repo, capsys):
@@ -968,7 +968,7 @@ class Thing:
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API009"] == [
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
         "optional field 'limit' is positional"
     ]
 
@@ -986,7 +986,7 @@ class Thing:
 """,
     )
     found = check_api_style.collect_violations(repo)
-    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API009"] == [
+    assert [v.detail for v in found if v.owner == "Thing" and v.rule == "API003"] == [
         "optional field 'names' is positional"
     ]
 

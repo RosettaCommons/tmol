@@ -1,4 +1,4 @@
-"""Boolean options of attrs-generated constructors are keyword-only (API002)."""
+"""Boolean options of attrs-generated constructors are keyword-only (API005)."""
 
 import inspect
 
