@@ -40,7 +40,7 @@
   <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="_static/documentation_options.js?v=8d563738"></script>
+    <script src="_static/documentation_options.js?v=fc837d61"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -63,7 +63,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -189,13 +189,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -332,6 +349,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -393,6 +417,7 @@
 <li class="toctree-l1"><a class="reference internal" href="api/top_level.html">Top-level API</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api/chemical.html">Chemical Types</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api/database.html">Parameter Database</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api/dock.html">Docking</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api/io.html">Input and Output</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api/kinematics.html">Kinematics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="api/ligand.html">Ligands</a></li>
@@ -489,6 +514,18 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 <li class="toctree-l2"><a class="reference internal" href="api/database.html#tmol.database.scoring.NaTorsionDatabase"><code class="docutils literal notranslate"><span class="pre">NaTorsionDatabase</span></code></a></li>
 </ul>
 </li>
+<li class="toctree-l1"><a class="reference internal" href="api/dock.html">Docking</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.ExactBackend"><code class="docutils literal notranslate"><span class="pre">ExactBackend</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.DockingResult"><code class="docutils literal notranslate"><span class="pre">DockingResult</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.RefineProtocol"><code class="docutils literal notranslate"><span class="pre">RefineProtocol</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.GASchedule"><code class="docutils literal notranslate"><span class="pre">GASchedule</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.GridBackend"><code class="docutils literal notranslate"><span class="pre">GridBackend</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.LigandAligner"><code class="docutils literal notranslate"><span class="pre">LigandAligner</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.RandomPlacement"><code class="docutils literal notranslate"><span class="pre">RandomPlacement</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.run_docking"><code class="docutils literal notranslate"><span class="pre">run_docking()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/dock.html#tmol.dock.select_pocket_residues"><code class="docutils literal notranslate"><span class="pre">select_pocket_residues()</span></code></a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="api/io.html">Input and Output</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.atom37_slot_map_for_ordering"><code class="docutils literal notranslate"><span class="pre">atom37_slot_map_for_ordering()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.atomworks_from_pose_stack"><code class="docutils literal notranslate"><span class="pre">atomworks_from_pose_stack()</span></code></a></li>
@@ -561,12 +598,15 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.get_polymer_type_mask"><code class="docutils literal notranslate"><span class="pre">get_polymer_type_mask()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.metal_blocks"><code class="docutils literal notranslate"><span class="pre">metal_blocks()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.repeat_pose_stack"><code class="docutils literal notranslate"><span class="pre">repeat_pose_stack()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.replace_poses"><code class="docutils literal notranslate"><span class="pre">replace_poses()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.select_poses"><code class="docutils literal notranslate"><span class="pre">select_poses()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.residue_label"><code class="docutils literal notranslate"><span class="pre">residue_label()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/pose.html#tmol.pose.select_blocks"><code class="docutils literal notranslate"><span class="pre">select_blocks()</span></code></a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="api/relax.html">Relax</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/relax.html#tmol.relax.RelaxMinimizer"><code class="docutils literal notranslate"><span class="pre">RelaxMinimizer</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/relax.html#tmol.relax.fast_relax"><code class="docutils literal notranslate"><span class="pre">fast_relax()</span></code></a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="api/score.html">Scoring</a></li>

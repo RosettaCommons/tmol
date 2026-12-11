@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -324,6 +341,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -506,7 +530,11 @@
         <span class="c1"># Per residue type, not pooled: H1, H2 and H3 are terminus-only on an</span>
         <span class="c1"># amino acid but ordinary base atoms of DG, DA, DT and water, and a</span>
         <span class="c1"># pooled set would leave those unrouted and silently rebuilt.</span>
-        <span class="n">terminus_atoms</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">termini_only_atoms_by_class</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name3</span><span class="p">,</span> <span class="p">())</span>
+        <span class="n">terminus_atoms</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">termini_only_atoms_by_class</span><span class="p">[</span><span class="n">name3</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">name3</span> <span class="ow">in</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">termini_only_atoms_by_class</span>
+            <span class="k">else</span> <span class="p">()</span>
+        <span class="p">)</span>
         <span class="n">atom_index</span> <span class="o">=</span> <span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">name3</span><span class="p">]</span>
         <span class="k">for</span> <span class="n">slot</span><span class="p">,</span> <span class="n">atom_name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">names</span><span class="p">):</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="n">atom_name</span> <span class="ow">or</span> <span class="n">atom_name</span> <span class="ow">in</span> <span class="n">terminus_atoms</span><span class="p">:</span>
@@ -685,10 +713,11 @@
 <span class="sd">        coordinates either way. Pass ``optH_minimize=True`` to also minimize</span>
 <span class="sd">        the optimized proton chis.</span>
 <span class="sd">      backprop_compatible_rebuild: Optimize hydrogens differentiably, and</span>
-<span class="sd">        raise ``ValueError`` if a residue is missing heavy atoms, which only</span>
-<span class="sd">        the packer can build, without gradients (default). False packs</span>
-<span class="sd">        instead, without gradients for the atoms it places, and builds</span>
-<span class="sd">        missing heavy atoms.</span>
+<span class="sd">        raise ``ValueError`` if missing atoms require sidechain packing</span>
+<span class="sd">        (default). False allows packing to rebuild the entire affected</span>
+<span class="sd">        sidechain, including observed atoms, without input-coordinate</span>
+<span class="sd">        gradients. The input backbone is retained. Terminal-chi oxygens with</span>
+<span class="sd">        observed siblings can be rebuilt differentiably in either mode.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">      A pose whose coordinates carry gradients back to ``atom37_coords``.</span>

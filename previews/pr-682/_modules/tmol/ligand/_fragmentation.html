@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -451,6 +475,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical._ideal_coords</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_coords_from_icoors</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical._restypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">_bond_type</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">Connection</span><span class="p">,</span> <span class="n">Icoor</span><span class="p">,</span> <span class="n">RawResidueType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._icoor_tree</span><span class="w"> </span><span class="kn">import</span> <span class="n">_signed_dihedral_angle</span><span class="p">,</span> <span class="n">_vertex_angle</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._registry</span><span class="w"> </span><span class="kn">import</span> <span class="n">LigandPreparation</span>
@@ -594,13 +619,7 @@
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">bond</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">2</span><span class="p">:</span>
         <span class="k">return</span> <span class="s2">"SINGLE"</span>
     <span class="n">value</span> <span class="o">=</span> <span class="n">bond</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">value</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="s2">"name"</span><span class="p">):</span>
-        <span class="k">return</span> <span class="nb">str</span><span class="p">(</span><span class="n">value</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
-    <span class="k">return</span> <span class="p">{</span><span class="mi">1</span><span class="p">:</span> <span class="s2">"SINGLE"</span><span class="p">,</span> <span class="mi">2</span><span class="p">:</span> <span class="s2">"DOUBLE"</span><span class="p">,</span> <span class="mi">3</span><span class="p">:</span> <span class="s2">"TRIPLE"</span><span class="p">,</span> <span class="mi">4</span><span class="p">:</span> <span class="s2">"AROMATIC"</span><span class="p">}</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-        <span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="s2">"SINGLE"</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_bond_type</span><span class="p">(</span><span class="n">value</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="n">value</span><span class="p">)</span><span class="o">.</span><span class="n">name</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_full_ideal_coords</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">RawResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]:</span>
@@ -659,22 +678,23 @@
     <span class="n">grandparents</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">order</span><span class="p">:</span>
         <span class="n">par</span> <span class="o">=</span> <span class="n">parent</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
-        <span class="n">gp</span> <span class="o">=</span> <span class="n">parent</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">par</span><span class="p">,</span> <span class="n">par</span><span class="p">)</span>
+        <span class="n">gp</span> <span class="o">=</span> <span class="n">parent</span><span class="p">[</span><span class="n">par</span><span class="p">]</span> <span class="k">if</span> <span class="n">par</span> <span class="ow">in</span> <span class="n">parent</span> <span class="k">else</span> <span class="n">par</span>
         <span class="k">if</span> <span class="n">name</span> <span class="o">!=</span> <span class="n">root</span> <span class="ow">and</span> <span class="n">gp</span> <span class="o">==</span> <span class="n">par</span><span class="p">:</span>
             <span class="n">alternatives</span> <span class="o">=</span> <span class="p">[</span>
                 <span class="n">n</span>
                 <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">adjacency</span><span class="p">[</span><span class="n">par</span><span class="p">]</span>
-                <span class="k">if</span> <span class="n">n</span> <span class="o">!=</span> <span class="n">name</span> <span class="ow">and</span> <span class="n">position</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">order</span><span class="p">))</span> <span class="o">&lt;</span> <span class="n">position</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="k">if</span> <span class="n">n</span> <span class="o">!=</span> <span class="n">name</span>
+                <span class="ow">and</span> <span class="p">(</span><span class="n">position</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="k">if</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">position</span> <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="n">order</span><span class="p">))</span> <span class="o">&lt;</span> <span class="n">position</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
             <span class="p">]</span>
             <span class="k">if</span> <span class="n">alternatives</span><span class="p">:</span>
                 <span class="n">gp</span> <span class="o">=</span> <span class="n">alternatives</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">ggp</span> <span class="o">=</span> <span class="n">parent</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">gp</span><span class="p">,</span> <span class="n">gp</span><span class="p">)</span>
+        <span class="n">ggp</span> <span class="o">=</span> <span class="n">parent</span><span class="p">[</span><span class="n">gp</span><span class="p">]</span> <span class="k">if</span> <span class="n">gp</span> <span class="ow">in</span> <span class="n">parent</span> <span class="k">else</span> <span class="n">gp</span>
         <span class="k">if</span> <span class="n">name</span> <span class="o">!=</span> <span class="n">root</span> <span class="ow">and</span> <span class="n">ggp</span> <span class="ow">in</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">par</span><span class="p">,</span> <span class="n">gp</span><span class="p">):</span>
             <span class="n">alternatives</span> <span class="o">=</span> <span class="p">[</span>
                 <span class="n">n</span>
-                <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">adjacency</span><span class="p">[</span><span class="n">par</span><span class="p">],</span> <span class="o">*</span><span class="n">adjacency</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">gp</span><span class="p">,</span> <span class="p">[]))</span>
+                <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">adjacency</span><span class="p">[</span><span class="n">par</span><span class="p">],</span> <span class="o">*</span><span class="p">(</span><span class="n">adjacency</span><span class="p">[</span><span class="n">gp</span><span class="p">]</span> <span class="k">if</span> <span class="n">gp</span> <span class="ow">in</span> <span class="n">adjacency</span> <span class="k">else</span> <span class="p">[]))</span>
                 <span class="k">if</span> <span class="n">n</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">par</span><span class="p">,</span> <span class="n">gp</span><span class="p">)</span>
-                <span class="ow">and</span> <span class="n">position</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">order</span><span class="p">))</span> <span class="o">&lt;</span> <span class="n">position</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="ow">and</span> <span class="p">(</span><span class="n">position</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="k">if</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">position</span> <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="n">order</span><span class="p">))</span> <span class="o">&lt;</span> <span class="n">position</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
             <span class="p">]</span>
             <span class="k">if</span> <span class="n">alternatives</span><span class="p">:</span>
                 <span class="n">ggp</span> <span class="o">=</span> <span class="n">alternatives</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
@@ -807,7 +827,9 @@
         <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="n">bond</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
         <span class="k">for</span> <span class="n">atom_name</span><span class="p">,</span> <span class="n">neighbor_name</span> <span class="ow">in</span> <span class="p">((</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">a</span><span class="p">)):</span>
             <span class="n">atom_type</span> <span class="o">=</span> <span class="n">atom_type_by_name</span><span class="p">[</span><span class="n">atom_name</span><span class="p">]</span>
-            <span class="k">if</span> <span class="n">hbond_properties</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom_type</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"is_acceptor"</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">atom_type</span> <span class="ow">in</span> <span class="n">hbond_properties</span> <span class="ow">and</span> <span class="n">hbond_properties</span><span class="p">[</span><span class="n">atom_type</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+                <span class="s2">"is_acceptor"</span>
+            <span class="p">):</span>
                 <span class="n">bad_cuts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">atom_name</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">neighbor_name</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">atom_type</span><span class="si">}</span><span class="s2">)"</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">bad_cuts</span><span class="p">:</span>
@@ -954,15 +976,19 @@
                 <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">restype</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">fragment_id</span><span class="si">}</span><span class="s2">: fragment must be one connected component"</span>
             <span class="p">)</span>
 
-        <span class="n">element_by_name</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="p">(</span>
-                <span class="n">source_elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="p">(</span><span class="n">preparation</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="p">(</span><span class="s2">"H"</span> <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"H"</span><span class="p">)</span> <span class="k">else</span> <span class="s2">""</span><span class="p">)</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span>
-            <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">restype</span><span class="o">.</span><span class="n">atoms</span>
-            <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">name_set</span>
-        <span class="p">}</span>
+        <span class="n">element_by_name</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">restype</span><span class="o">.</span><span class="n">atoms</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">name_set</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">element</span> <span class="o">=</span> <span class="n">source_elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+            <span class="c1"># Sources may omit element labels. Prefer the declared atom-type</span>
+            <span class="c1"># metadata, then recognize hydrogen from the type name. Unknown</span>
+            <span class="c1"># elements count as heavy atoms for the minimum fragment size.</span>
+            <span class="k">if</span> <span class="n">element</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span> <span class="ow">and</span> <span class="n">preparation</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">element</span> <span class="o">=</span> <span class="n">preparation</span><span class="o">.</span><span class="n">atom_type_elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">element</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">""</span><span class="p">):</span>
+                <span class="n">element</span> <span class="o">=</span> <span class="s2">"H"</span> <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"H"</span><span class="p">)</span> <span class="k">else</span> <span class="s2">""</span>
+            <span class="n">element_by_name</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">element</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span>
         <span class="n">n_heavy</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">element</span> <span class="o">!=</span> <span class="s2">"H"</span> <span class="k">for</span> <span class="n">element</span> <span class="ow">in</span> <span class="n">element_by_name</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>
         <span class="k">if</span> <span class="n">n_heavy</span> <span class="o">&lt;</span> <span class="n">MIN_FRAGMENT_HEAVY_ATOMS</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -1413,15 +1439,14 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_unsplit_group_entries</span><span class="p">(</span><span class="n">sbm</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Return (groups, split_block_set, entry_lookup) from a SplitBlockMapping."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">defaultdict</span>
 
-    <span class="n">groups</span> <span class="o">=</span> <span class="n">defaultdict</span><span class="p">(</span><span class="nb">list</span><span class="p">)</span>
-    <span class="n">split_block_set</span> <span class="o">=</span> <span class="n">defaultdict</span><span class="p">(</span><span class="nb">set</span><span class="p">)</span>
+    <span class="n">groups</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">split_block_set</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">sbm</span><span class="o">.</span><span class="n">entries</span><span class="p">:</span>
-        <span class="n">groups</span><span class="p">[(</span><span class="n">e</span><span class="o">.</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">e</span><span class="o">.</span><span class="n">group_ind</span><span class="p">)]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
-        <span class="n">split_block_set</span><span class="p">[</span><span class="n">e</span><span class="o">.</span><span class="n">pose_ind</span><span class="p">]</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">block_ind</span><span class="p">)</span>
+        <span class="n">groups</span><span class="o">.</span><span class="n">setdefault</span><span class="p">((</span><span class="n">e</span><span class="o">.</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">e</span><span class="o">.</span><span class="n">group_ind</span><span class="p">),</span> <span class="nb">list</span><span class="p">())</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
+        <span class="n">split_block_set</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">pose_ind</span><span class="p">,</span> <span class="nb">set</span><span class="p">())</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">block_ind</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">groups</span><span class="p">:</span>
-        <span class="n">groups</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">e</span><span class="p">:</span> <span class="n">e</span><span class="o">.</span><span class="n">block_ind</span><span class="p">)</span>
+        <span class="n">groups</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="nb">list</span><span class="p">())</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">e</span><span class="p">:</span> <span class="n">e</span><span class="o">.</span><span class="n">block_ind</span><span class="p">)</span>
     <span class="n">entry_lookup</span> <span class="o">=</span> <span class="p">{(</span><span class="n">e</span><span class="o">.</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">e</span><span class="o">.</span><span class="n">block_ind</span><span class="p">):</span> <span class="n">e</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">sbm</span><span class="o">.</span><span class="n">entries</span><span class="p">}</span>
     <span class="k">return</span> <span class="n">groups</span><span class="p">,</span> <span class="n">split_block_set</span><span class="p">,</span> <span class="n">entry_lookup</span>
 
@@ -1437,7 +1462,7 @@
             <span class="n">bt</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
             <span class="k">if</span> <span class="n">bt</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
                 <span class="k">continue</span>
-            <span class="k">if</span> <span class="n">b</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span><span class="p">[</span><span class="n">p</span><span class="p">]:</span>
+            <span class="k">if</span> <span class="n">p</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span> <span class="ow">or</span> <span class="n">b</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span><span class="p">[</span><span class="n">p</span><span class="p">]:</span>
                 <span class="n">blocks</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">bt</span><span class="p">,</span> <span class="s2">"orig"</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">e</span> <span class="o">=</span> <span class="n">entry_lookup</span><span class="p">[(</span><span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">)]</span>
@@ -1485,7 +1510,7 @@
         <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">old_max</span><span class="p">):</span>
             <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
                 <span class="k">continue</span>
-            <span class="k">if</span> <span class="n">b</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span><span class="p">[</span><span class="n">p</span><span class="p">]:</span>
+            <span class="k">if</span> <span class="n">p</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span> <span class="ow">or</span> <span class="n">b</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">split_block_set</span><span class="p">[</span><span class="n">p</span><span class="p">]:</span>
                 <span class="n">m</span><span class="p">[</span><span class="n">b</span><span class="p">]</span> <span class="o">=</span> <span class="n">idx</span>
                 <span class="n">idx</span> <span class="o">+=</span> <span class="mi">1</span>
             <span class="k">else</span><span class="p">:</span>
@@ -1541,7 +1566,7 @@
                 <span class="p">):</span>
                     <span class="k">continue</span>
                 <span class="n">pc</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">partner</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
-                <span class="n">npb</span> <span class="o">=</span> <span class="n">m</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">pb</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+                <span class="n">npb</span> <span class="o">=</span> <span class="n">m</span><span class="p">[</span><span class="n">pb</span><span class="p">]</span> <span class="k">if</span> <span class="n">pb</span> <span class="ow">in</span> <span class="n">m</span> <span class="k">else</span> <span class="o">-</span><span class="mi">1</span>
                 <span class="k">if</span> <span class="n">npb</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
                     <span class="n">out</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">new_b</span><span class="p">,</span> <span class="n">c</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
                         <span class="p">[</span><span class="n">npb</span><span class="p">,</span> <span class="n">pc</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
