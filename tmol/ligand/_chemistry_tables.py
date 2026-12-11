@@ -17,6 +17,8 @@ _LEGACY_POLAR_CLASSES = frozenset(
         "OG23",
         "OG2",
         "OG3",
+        "OS2",
+        "OS3",
         "Nam",
         "Ngu1",
         "Ngu2",

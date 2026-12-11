@@ -52,7 +52,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
 
     def __init__(self, param_db: ParameterDatabase, device: torch.device):
         param_resolver = ElecParamResolver.from_database(
-            param_db.scoring.elec, device=device
+            param_db.scoring.elec, device=device, chem_db=param_db.chemical
         )
         super(ElecEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.param_resolver = param_resolver
@@ -68,11 +68,12 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         # cannot tell them apart and the second term silently inherits the
         # first's 1-4 encoding.
         self._block_annotation_key = AnnotationKey.from_sources(
-            self.elec_database, param_db.scoring.genbonded
+            self.elec_database, param_db.scoring.genbonded, param_db.chemical
         )
         self._packed_annotation_key = AnnotationKey.from_sources(
             self.elec_database,
             param_db.scoring.genbonded,
+            param_db.chemical,
             settings=(self.device,),
         )
         self._scoring_global_params = None

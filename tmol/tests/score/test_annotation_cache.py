@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import gc
+import random
 import weakref
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import torch
 
 from tmol.score._annotation_cache import (
     AnnotationKey,
+    _AnnotationLRU,
     _cached_annotation,
     _invalidate_annotation,
     _store_annotation,
@@ -105,6 +107,68 @@ def test_annotation_lru_is_bounded_and_invalidates_mutated_sources():
     _invalidate_annotation(owner, "annotation", keys[1])
     assert _cached_annotation(owner, "annotation", keys[1]) is None
     assert len(owner.annotation) == 1
+
+
+def test_indexed_annotations_match_reference_lru_for_mixed_operations():
+    sources = [Source(str(i)) for i in range(7)]
+    # Include unhashable settings: the index is only a candidate selector.
+    keys = [
+        AnnotationKey.from_sources(source, settings=([setting],))
+        for source in sources
+        for setting in range(3)
+    ]
+    cache = _AnnotationLRU(capacity=5)
+    expected = []
+    rng = random.Random(719)
+    for _ in range(1000):
+        key = rng.choice(keys)
+        operation = rng.choice(("store", "get", "get", "invalidate", "clear"))
+        if operation == "store":
+            value = object()
+            expected = [(k, v) for k, v in expected if not key.matches(k)]
+            expected.append((key, value))
+            expected = expected[-5:]
+            assert cache.store(key, value, (), ()) is value
+        elif operation == "get":
+            # A distinct key object with the same live sources must also hit.
+            query = AnnotationKey(key.sources, key.settings)
+            value = None
+            for i in range(len(expected) - 1, -1, -1):
+                if query.matches(expected[i][0]):
+                    _, value = expected[i]
+                    expected.append(expected.pop(i))
+                    break
+            assert cache.get(query) is value
+        elif operation == "invalidate":
+            expected = [(k, v) for k, v in expected if not key.matches(k)]
+            cache.invalidate(key)
+        else:
+            expected.clear()
+            cache.invalidate()
+        assert len(cache) == len(expected) <= 5
+        assert cache.latest() is (expected[-1][1] if expected else None)
+        assert sum(map(len, cache._by_source.values())) == len(cache)
+
+
+def test_index_candidate_collision_still_checks_live_source_identity():
+    first, second = Source(), Source()
+    key = AnnotationKey.from_sources(first)
+    other = AnnotationKey.from_sources(second)
+    # Simulate an identity-token collision without relying on allocator reuse.
+    object.__setattr__(other, "_source_ids", key._source_ids)
+    cache = _AnnotationLRU(capacity=2)
+    value = object()
+    cache.store(key, value, (), ())
+    assert cache.get(other) is None
+    cache.invalidate(other)
+    assert cache.get(key) is value
+    other_value = object()
+    cache.store(other, other_value, (), ())
+    assert cache.get(key) is value
+    assert cache.get(other) is other_value
+    cache.invalidate(key)
+    assert cache.get(other) is other_value
+    assert len(cache) == len(cache._by_source) == 1
 
 
 def test_cache_hit_restores_owner_attributes_and_does_not_retain_owner():

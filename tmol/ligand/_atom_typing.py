@@ -1162,6 +1162,31 @@ def _modify_polar_c(
 # ---------------------------------------------------------------------------
 
 
+def _split_sulfur_oxygens(
+    assignments: list[AtomTypeAssignment],
+    mol: Chem.Mol,
+) -> list[AtomTypeAssignment]:
+    """Retype OG2/OG3 bonded to sulfur as OS2/OS3.
+
+    Those two types otherwise hold both a sulfonyl oxygen and a phosphoryl one,
+    which differ in the only property the split exists for: a sulfonyl oxygen
+    does not coordinate metals, and a phosphoryl one is among the commonest
+    ligand donors. Every other parameter is shared with the type it came from.
+    """
+    split = {"OG2": "OS2", "OG3": "OS3"}
+    out = []
+    for a in assignments:
+        target = split.get(a.atom_type)
+        if target is not None and any(
+            nbr.GetAtomicNum() == 16
+            for nbr in mol.GetAtomWithIdx(a.index).GetNeighbors()
+        ):
+            out.append(a._replace(atom_type=target))
+        else:
+            out.append(a)
+    return out
+
+
 def _correct_ring_nitrogen(
     assignments: list[AtomTypeAssignment],
     mol: Chem.Mol,
@@ -1528,6 +1553,9 @@ def _assign_tmol_atom_types(
 
     # Pass 5: ring nitrogen corrections
     assignments = _correct_ring_nitrogen(assignments, mol, state)
+
+    # Pass 5b: sulfur's oxygens take their own types
+    assignments = _split_sulfur_oxygens(assignments, mol)
 
     # Pass 6: Rosetta conjugation bond-order output correction
     _correct_conjugated_single_bond_orders(assignments, mol, state)

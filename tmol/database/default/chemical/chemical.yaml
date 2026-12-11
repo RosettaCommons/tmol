@@ -80,7 +80,7 @@ atom_types:
   # tmol splits them so the DNA-specific LK values do not perturb protein scores.
   - { name: Pdna, element: P }
   - { name: OOP , element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # phosphate OP1/OP2
-  - { name: Oet2, element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # phosphate ester O5'/O3'
+  - { name: Oet2, element: O, is_acceptor : true, acceptor_hybridization: sp2 } # phosphate ester O5'/O3'; metals bind the non-bridging OOP instead
   - { name: Oet3, element: O, is_acceptor : true, acceptor_hybridization: sp3, is_donor : true } # ribose ring O4'; should not be a donor, but matching rosetta
   - { name: Obacc   , element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # pyrimidine O2/O4
   - { name: ObaccG, element: O, is_acceptor : true, acceptor_hybridization: sp2, is_metal_donor: true } # guanine O6; hbacc_CXL where Obacc is hbacc_CXA
@@ -115,7 +115,7 @@ atom_types:
   - { name: Nad , element: N, is_donor: true }
   - { name: Nad3, element: N }
   - { name: Nam , element: N, is_donor: true }
-  - { name: Nam2, element: N, is_donor: true }
+  - { name: Nam2, element: N, is_donor: true, is_metal_donor: true, deprotonates_on_metal_binding: true } # sulfonamide N binds as its anion
   - { name: Ngu1, element: N, is_donor: true }
   - { name: Ngu2, element: N, is_donor: true }
   - { name: Nim , element: N, is_acceptor: true, acceptor_hybridization: ring, is_metal_donor: true }
@@ -135,12 +135,16 @@ atom_types:
   - { name: Ont , element: O }
   - { name: OG2 , element: O, is_acceptor: true, acceptor_hybridization: sp2, is_metal_donor: true }
   - { name: OG3 , element: O, is_acceptor: true, acceptor_hybridization: sp3, is_metal_donor: true }
-  - { name: OG31, element: O, is_acceptor: true, acceptor_hybridization: sp3 }
+  # sulfur's oxygens: OG2/OG3 in every parameter, but a sulfonyl oxygen does not
+  #    coordinate metals, while the phosphoryl oxygens sharing those types do
+  - { name: OS2 , element: O, is_acceptor: true, acceptor_hybridization: sp2 }
+  - { name: OS3 , element: O, is_acceptor: true, acceptor_hybridization: sp3 }
+  - { name: OG31, element: O, is_acceptor: true, acceptor_hybridization: sp3, is_metal_donor: true, deprotonates_on_metal_binding: true } # hydroxamate N-OH binds as its anion
   # Sulfur
   - { name: SR  , element: S }
   - { name: Ssl , element: S }
-  - { name: Sth , element: S }
-  - { name: SG2 , element: S }
+  - { name: Sth , element: S, is_metal_donor: true, deprotonates_on_metal_binding: true } # thiol binds as thiolate
+  - { name: SG2 , element: S, is_metal_donor: true } # thiolate or thiocarbonyl S
   - { name: SG3 , element: S }
   - { name: SG5 , element: S }
   # Phosphorus
@@ -148,7 +152,9 @@ atom_types:
   - { name: PG5 , element: P }
   - { name: Phos, element: P }
   # Halogens
-  - { name: F   , element: F, acceptor_hybridization: sp3, is_metal_donor: true }
+  # fluorine bonded to carbon is not a ligand; fluoride, which is, needs its own type
+  - { name: F   , element: F, acceptor_hybridization: sp3 }
+  - { name: Fion, element: F, acceptor_hybridization: sp3, is_metal_donor: true } # fluoride in a metal cluster (MgF3, MF4); F in every other parameter
   - { name: Cl  , element: Cl, acceptor_hybridization: sp3 }
   - { name: Br  , element: Br, acceptor_hybridization: sp3 }
   - { name: I   , element: I, acceptor_hybridization: sp3 }
@@ -163,17 +169,17 @@ atom_types:
   - { name: Ca2p, element: Ca, is_metal: true, oxidation_state: 2 }
   - { name: Na1p, element: Na, is_metal: true, oxidation_state: 1 }
   - { name: K1p , element: K , is_metal: true, oxidation_state: 1 }
-  - { name: Mn2p, element: Mn, is_metal: true, oxidation_state: 2 }
-  - { name: Fe2p, element: Fe, is_metal: true, oxidation_state: 2 }
-  - { name: Fe3p, element: Fe, is_metal: true, oxidation_state: 3 }
-  - { name: Co2p, element: Co, is_metal: true, oxidation_state: 2 }
-  - { name: Co3p, element: Co, is_metal: true, oxidation_state: 3 }
-  - { name: Ni2p, element: Ni, is_metal: true, oxidation_state: 2 }
-  - { name: Cu1p, element: Cu, is_metal: true, oxidation_state: 1 }
-  - { name: Cu2p, element: Cu, is_metal: true, oxidation_state: 2 }
-  - { name: Zn2p, element: Zn, is_metal: true, oxidation_state: 2 }
-  - { name: Cd2p, element: Cd, is_metal: true, oxidation_state: 2 }
-  - { name: Hg2p, element: Hg, is_metal: true, oxidation_state: 2 }
+  - { name: Mn2p, element: Mn, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Fe2p, element: Fe, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Fe3p, element: Fe, is_metal: true, oxidation_state: 3, deprotonates_donors: true }
+  - { name: Co2p, element: Co, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Co3p, element: Co, is_metal: true, oxidation_state: 3, deprotonates_donors: true }
+  - { name: Ni2p, element: Ni, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Cu1p, element: Cu, is_metal: true, oxidation_state: 1, deprotonates_donors: true }
+  - { name: Cu2p, element: Cu, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Zn2p, element: Zn, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Cd2p, element: Cd, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
+  - { name: Hg2p, element: Hg, is_metal: true, oxidation_state: 2, deprotonates_donors: true }
 
 # an input residue read as another's; the name does not survive input. MSE is
 #    selenomethionine, whose selenium has no parameters of its own and is read
@@ -4422,6 +4428,7 @@ residues:
     - { name: HB22,  atom_type: Hapo }
     - { name: HB23,  atom_type: Hapo }
     atom_aliases:
+    - { name: O   , alt_name: O1 }
     - { name: HB11, alt_name: 1HB1 }
     - { name: HB12, alt_name: 2HB1 }
     - { name: HB13, alt_name: 3HB1 }
@@ -4574,7 +4581,8 @@ variants:
     - { name: H2  ,  alt_name: 2H }
 
     modify_atoms:
-    - { name: <N1> ,  atom_type: Nlys }
+    # A neutral NH2 terminus retains a lone pair, like neutral LYS_DEP NZ.
+    - { name: <N1> ,  atom_type: NlysDepro }
     add_connections: []
     add_bonds:
     - [  <N1>,    H1  , SINGLE, false ]
@@ -4667,7 +4675,9 @@ variants:
     add_atoms:
     - { name: HO3' ,  atom_type: Hpol }
     add_atom_aliases: []
-    modify_atoms: []
+    modify_atoms:
+    # the free 3' O3' is a hydroxyl, as the ribose O2' is, not a phosphate ester
+    - { name: <O2> ,  atom_type: OH }
     add_connections: []
     add_bonds:
     - [  <O2>,   HO3', SINGLE, false ]

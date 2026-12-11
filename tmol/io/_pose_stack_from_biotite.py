@@ -545,6 +545,7 @@ def build_context_from_atom_array(
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
+    ligand_params_output: str | None = None,
 ) -> PoseBuildContext:
     """Build the structure-independent construction context.
 
@@ -587,6 +588,10 @@ def build_context_from_atom_array(
         ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;
             "input" and "names" take the input's names where its hydrogens pair
             up parent by parent. Only used when prepare_ligands=True.
+
+        ligand_params_output: Optional path for the reusable prepared parameter
+            bundle. Only used when prepare_ligands=True; input normalization is
+            identical to ordinary context construction.
 
     Returns:
         PoseBuildContext containing canonical ordering, packed block
@@ -636,6 +641,7 @@ def build_context_from_atom_array(
             ph=ligand_ph,
             strict_atom_types=strict_atom_types,
             params_files=ligand_params_files,
+            params_output=ligand_params_output,
             strict_ligands=strict_ligands,
             return_fragment_definitions=True,
             return_cut_partners=True,
@@ -694,6 +700,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     chem_comp_types: dict | None = None,
     ligand_seed: int | None = None,
     ligand_hydrogens: str = "names",
+    ligand_params_output: str | None = None,
     packer_seed: int | None = None,
     return_context: bool = False,
     context: PoseBuildContext | None = None,
@@ -794,6 +801,10 @@ def pose_stack_from_atom_array(  # noqa: C901
             additional-disulfide detection are disabled so topology is fixed.
         **kwargs: Additional arguments passed to pose_stack_from_canonical_form.
 
+        ligand_params_output: Optional path for the reusable prepared parameter
+            bundle. Only used when prepare_ligands=True; input normalization is
+            identical to ordinary context construction.
+
     Returns:
         PoseStack when no optional values requested and return_context is False.
         ``(PoseStack, PoseBuildContext)`` when return_context is True.
@@ -844,6 +855,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             chem_comp_types=chem_comp_types,
             ligand_seed=ligand_seed,
             ligand_hydrogens=ligand_hydrogens,
+            ligand_params_output=ligand_params_output,
         )
     if atom37_coords is None:
         biotite_structure = _with_input_hydrogens(
@@ -2069,6 +2081,10 @@ def _validate_filtered_covalent_partners(
 
     This runs only when a non-water residue is removed. Complete structures
     and ordinary water filtering need no extra bond-table scan.
+
+    An unrecognized residue has no type to name its connection atoms, so the
+    retained side alone decides whether the lost bond was an ordinary polymer
+    link.
     """
     if array.bonds is None:
         return
@@ -2099,41 +2115,43 @@ def _validate_filtered_covalent_partners(
         first_name, second_name = array.res_name[[first, second]]
         first_type = type_indices.get(first_name)
         second_type = type_indices.get(second_name)
+
+        def fills(index, res_type, res_name, role):
+            """Whether this side's bonded atom is its own polymer connection atom.
+
+            A residue discarded for being unrecognized has no type to answer
+            with, and places no constraint.
+            """
+            if res_type is None:
+                return True
+            atom = co.restypes_atom_index_mapping[res_name].get(
+                array.atom_name[index], -1
+            )
+            return atom >= 0 and atom == role[res_type]
+
+        up = connections.up_atom_for_co_restype
+        down = connections.down_atom_for_co_restype
         if (
             second_res == first_res + 1
             and array.chain_id[first] == array.chain_id[second]
-            and first_type is not None
-            and second_type is not None
-        ):
-            first_atom = co.restypes_atom_index_mapping[first_name].get(
-                array.atom_name[first], -1
-            )
-            second_atom = co.restypes_atom_index_mapping[second_name].get(
-                array.atom_name[second], -1
-            )
-            if (
-                first_atom >= 0
-                and second_atom >= 0
-                and (
-                    (
-                        first_atom == connections.up_atom_for_co_restype[first_type]
-                        and second_atom
-                        == connections.down_atom_for_co_restype[second_type]
-                    )
-                    or (
-                        # Reordering an explicitly numbered chain does not turn
-                        # an ordinary gap into a cyclic/crosslinked attachment.
-                        # Require the source sequence direction; a backward link
-                        # in forward residue order still closes a cycle.
-                        first_atom == connections.down_atom_for_co_restype[first_type]
-                        and second_atom
-                        == connections.up_atom_for_co_restype[second_type]
-                        and (array.res_id[first], array.ins_code[first])
-                        > (array.res_id[second], array.ins_code[second])
-                    )
+            and (
+                (
+                    fills(first, first_type, first_name, up)
+                    and fills(second, second_type, second_name, down)
                 )
-            ):
-                continue
+                or (
+                    # Reordering an explicitly numbered chain does not turn
+                    # an ordinary gap into a cyclic/crosslinked attachment.
+                    # Require the source sequence direction; a backward link
+                    # in forward residue order still closes a cycle.
+                    fills(first, first_type, first_name, down)
+                    and fills(second, second_type, second_name, up)
+                    and (array.res_id[first], array.ins_code[first])
+                    > (array.res_id[second], array.ins_code[second])
+                )
+            )
+        ):
+            continue
 
         def label(index):
             return (

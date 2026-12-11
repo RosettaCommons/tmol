@@ -845,7 +845,7 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
     """Flag, per block type, which added H should be placed from geometry.
 
     An autogen ligand mixes two conformers: heavy atoms come from the input
-    structure, H icoors from the OpenBabel one.
+    structure, H icoors from the generated one.
      - At an invertible center the stored dihedral can aim the H at a neighbor.
      - We flag such "inversion centers" here.
     """
@@ -893,19 +893,18 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
             par_heavy = [k for k in adj[par] if not is_h[k]]
             par_n_h = sum(1 for k in adj[par] if is_h[k])
             par_conns = conns_on_atom.get(par, [])
-            if len(par_heavy) + len(par_conns) < 2 or par_n_h != 1:
+            n_heavy = len(par_heavy) + len(par_conns)
+            if not 2 <= n_heavy <= _H_COMPLETION_MAX_NEIGH or par_n_h != 1:
                 continue
             if not getattr(bt, "hydrogens_regenerated", False):
                 # a canonical residue only needs this where a conjugation
                 #    changed the site out from under its icoors
                 if par not in conjugated_atoms:
                     continue
-            par_heavy = par_heavy[:_H_COMPLETION_MAX_NEIGH]
             eligible[j] = True
             parent[j] = par
             n_neigh[j] = len(par_heavy)
             neigh[j, : len(par_heavy)] = par_heavy
-            par_conns = par_conns[:_H_COMPLETION_MAX_NEIGH]
             n_par_conn[j] = len(par_conns)
             par_conn[j, : len(par_conns)] = par_conns
             dist[j] = float(bt.icoors[bt.icoors_index[bt.atoms[j].name]].d)

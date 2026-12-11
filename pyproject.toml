@@ -51,7 +51,7 @@ dependencies = [
     "biotite==2.0.0",
     # AtomWorks 3.1 requires exactly Biotite 2.0.0 at import time.
     # Upgrade this pair together after validating structure/ligand I/O.
-    "atomworks>=3.1.0",
+    "atomworks>=3.1.2",
     # Structure and ligand chemistry
     "rdkit>=2024.3.5",
 ]
@@ -59,9 +59,7 @@ dependencies = [
 [project.optional-dependencies]
 cu12 = ["tmol-ops-cu12==1.0.0"]
 cu13 = ["tmol-ops-cu13==1.0.0"]
-ligand = ["openbabel-wheel>=3.1.1.23"]
 dev = [
-    "tmol[ligand]",
     # Linters & formatters
     # Keep formatter and linter pins in sync with .pre-commit-config.yaml.
     "black==26.10.1",
@@ -94,7 +92,6 @@ cuda = [
     "nvidia-cuda-cccl>=13",
 ]
 docs = [
-    "tmol[ligand]",  # Ligand preparation in tutorials.
     "sphinx>=8.0,<10",
     "pydata-sphinx-theme>=0.16,<1",
     "myst-parser>=4.0,<6",
@@ -169,11 +166,9 @@ filterwarnings = [
 ext = ".cpp,.hh,.h,.cu,.py,.yaml"
 
 # Coverage settings ------------------------------------------------------------
-# The OpenBabel compatibility layer and the offline fixture-generation script
-# are excluded from coverage measurement. Keep this list in sync with the
+# The offline fixture-generation script is excluded from coverage measurement. Keep this list in sync with the
 # `ignore:` block in codecov.yml.
 [tool.coverage.run]
 omit = [
-    "*/tmol/ligand/_openbabel_compat.py",
     "*/tmol/tests/ligand/_build_pli_ligand_cifs.py",
 ]
