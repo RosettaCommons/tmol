@@ -1480,7 +1480,8 @@ def _resolve_cap_names(profile: PolymerProfile, existing):
 def _declared_if_tied(atom_array, anchor, leaving):
     """Tied leaving candidates narrowed to the one the component definition declares.
 
-    6C8D A:1 LCC: O1P and OXT tie at P; the definition declares OXT as leaving.
+    6C8D A:1 LCC: O1P and OXT tie at P; the input-scoped template identifies
+    OXT as leaving after its graph is matched against the linked copies.
     """
     template = getattr(atom_array, "_custom_ccd_registry", {}).get(
         str(atom_array.res_name[0])
