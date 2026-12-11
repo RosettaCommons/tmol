@@ -17,6 +17,7 @@ from tmol.pose._pose_stack import PoseStack
 from itertools import count
 from dataclasses import dataclass
 import dataclasses
+from tmol.utility import resolve_device
 
 
 @dataclass
@@ -58,7 +59,13 @@ def _empty_dunbrack_attrs() -> "DunbrackBlockAttrs":
 class DunbrackEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(DunbrackEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.global_params = DunbrackParamResolver.from_database(
@@ -210,7 +217,7 @@ class DunbrackEnergyTerm(EnergyTerm):
                 self.pack_data_keyed_on_block_type(
                     packed_block_types.active_block_types,
                     lambda bt: getattr(bt.dunbrack_attrs, field.name),
-                    self.device,
+                    device=self.device,
                 )
                 for field in dataclasses.fields(DunbrackBlockAttrs)
             ]
@@ -228,8 +235,15 @@ class DunbrackEnergyTerm(EnergyTerm):
         return cached
 
     def pack_data_keyed_on_block_type(
-        self, active_block_types, field_getter, device, default_fill=-1
+        self,
+        active_block_types,
+        field_getter,
+        default_fill=-1,
+        *,
+        device=None,
     ):
+        if device is None:
+            device = self.device
         values = [field_getter(bt) for bt in active_block_types]
         arrays = [
             None if value is None else numpy.asarray(value, dtype=numpy.int32)
@@ -248,8 +262,8 @@ class DunbrackEnergyTerm(EnergyTerm):
             return torch.empty(packed.shape, dtype=torch.int32, device=device)
         return torch.tensor(packed, dtype=torch.int32, device=device)
 
-    def setup_poses(self, poses: PoseStack):
-        super(DunbrackEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(DunbrackEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         from tmol.score.dunbrack.potentials._compiled import _dunbrack_pose_scores

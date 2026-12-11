@@ -28,19 +28,19 @@ def make_scorer(term_class, ubq_pdb, disulfide_pdb, database, device):
         [
             pose_stack_from_file(
                 disulfide_pdb,
-                device,
-                no_optH=True,
+                device=device,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             ),
             pose_stack_from_file(
                 ubq_pdb,
-                device,
+                device=device,
                 residue_end=15,
-                no_optH=True,
+                optimize_hydrogens=False,
                 missing_density_distance_threshold=0.0,
             ),
         ],
-        device,
+        device=device,
     )
     term = term_class(param_db=database, device=device)
     for block_type in pose.packed_block_types.active_block_types:

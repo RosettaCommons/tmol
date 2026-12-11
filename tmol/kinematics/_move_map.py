@@ -9,6 +9,7 @@ from tmol.kinematics._datatypes import (
     n_movable_bond_dof_types,
     n_movable_jump_dof_types,
 )
+from tmol.utility import resolve_device
 
 TensorSelection = torch.Tensor | int
 
@@ -79,14 +80,14 @@ class MoveMap:
     move_atom_dof_mask: Tensor[torch.bool][:, :, :, :]
 
     @classmethod
-    def from_pose_stack(cls, ps: PoseStack) -> "MoveMap":
-        """Construct a move map sized for ``ps`` with all movement disabled."""
+    def from_pose_stack(cls, pose_stack: PoseStack) -> "MoveMap":
+        """Construct a move map sized for ``pose_stack`` with all movement disabled."""
         return cls(
-            ps.n_poses,
-            ps.max_n_blocks,
-            ps.packed_block_types.max_n_torsions,
-            ps.max_n_block_atoms,
-            ps.device,
+            pose_stack.n_poses,
+            pose_stack.max_n_blocks,
+            pose_stack.packed_block_types.max_n_torsions,
+            pose_stack.max_n_block_atoms,
+            device=pose_stack.device,
         )
 
     def set_move_all_jump_dofs_for_jump(
@@ -309,10 +310,10 @@ class MoveMap:
         max_n_blocks: int,
         max_n_named_torsions: int,
         max_n_atoms_per_block: int,
+        *,
         device: torch.device | None = None,
     ) -> None:
-        if device is None:
-            device = torch.device("cpu")
+        device = resolve_device(device)
 
         self.move_all_jumps = False
         self.move_all_root_jumps = False

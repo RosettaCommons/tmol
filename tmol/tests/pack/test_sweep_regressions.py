@@ -19,6 +19,6 @@ def test_sweep_entry_builds_with_opth(fixture, torch_device):
         data_path("sweep_regressions", f"{fixture}.cif.zst")
     )
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, prepare_ligands=True, no_optH=False
+        structure, device=torch_device, prepare_ligands=True, optimize_hydrogens=True
     )
     assert torch.isfinite(pose_stack.coords).all()

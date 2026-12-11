@@ -347,6 +347,7 @@ class TermRotamerScoringModule(TermScoringModule):
                     indices,
                     scores[subterm, :],
                     size=(self.n_poses, self.n_rots, self.n_rots),
+                    device=scores.device,
                 )
                 for subterm in range(scores.size(0))
             ]

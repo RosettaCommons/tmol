@@ -57,7 +57,9 @@ def test_annotate_residue_type(default_database):
         RefinedResidueType,
     )
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     sampler.annotate_residue_type(tyr_restype)
 
     assert hasattr(tyr_restype, "dun_sampler_cache")
@@ -96,10 +98,10 @@ def test_sampler_resolves_unindexed_cuda(default_database, torch_device):
         pytest.skip("Requires CUDA")
 
     sampler = create_dunbrack_sampler_from_database(
-        default_database, torch.device("cuda")
+        default_database, device=torch.device("cuda")
     )
     concrete_sampler = create_dunbrack_sampler_from_database(
-        default_database, torch_device
+        default_database, device=torch_device
     )
     keyword_resolver = DunbrackParamResolver.from_database(
         dun_database=default_database.scoring.dun,
@@ -124,12 +126,14 @@ def test_annotate_packed_block_types(default_database, torch_device):
         default_database.chemical, all_restypes
     )
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     for restype in all_restypes:
         sampler.annotate_residue_type(restype)
 
     pbt = PackedBlockTypes.from_restype_list(
-        default_database.chemical, restype_set, all_restypes, torch_device
+        default_database.chemical, restype_set, all_restypes, device=torch_device
     )
     sampler.annotate_packed_block_types(pbt)
 
@@ -657,7 +661,9 @@ def test_sample_chi_for_rotamers(default_database, torch_device):
 
 
 def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
-    dun_sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    dun_sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
 
     p1 = no_termini_pose_stack_from_pdb(
         ubq_pdb, torch_device, residue_start=5, residue_end=11
@@ -665,7 +671,7 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
     p2 = no_termini_pose_stack_from_pdb(
         ubq_pdb, torch_device, residue_start=1, residue_end=8
     )
-    pose_stack = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    pose_stack = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     pbt = pose_stack.packed_block_types
 
     palette = PackerPalette()
@@ -910,26 +916,28 @@ def test_chi_sampler_smoke(ubq_pdb, default_database):
     torch_device = torch.device("cpu")
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=5,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=7,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch_device)
+    poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     palette = PackerPalette()
     task = PackerTask(poses, palette)
     task.restrict_to_repacking()
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     task.add_conformer_sampler(sampler)
     task = SetPackerTask.from_packer_task(task)
 
@@ -943,18 +951,20 @@ def test_chi_sampler_build_lots_of_rotamers(ubq_pdb, default_database, torch_dev
     n_poses = 10
     p = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p] * n_poses, torch_device)
+    poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(poses, palette)
     task.restrict_to_repacking()
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     task.add_conformer_sampler(sampler)
     task = SetPackerTask.from_packer_task(task)
 

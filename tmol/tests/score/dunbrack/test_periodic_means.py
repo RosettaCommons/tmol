@@ -19,14 +19,14 @@ def test_mean_full_turns_preserve_energies_and_gradients(
 ):
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=12,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    original = DunbrackEnergyTerm(default_database, torch_device)
-    shifted = DunbrackEnergyTerm(default_database, torch_device)
+    original = DunbrackEnergyTerm(default_database, device=torch_device)
+    shifted = DunbrackEnergyTerm(default_database, device=torch_device)
     index = [field.name for field in attr.fields(ScoringDunbrackDatabaseView)].index(
         "rotameric_mean_tables"
     )

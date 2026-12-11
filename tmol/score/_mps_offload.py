@@ -293,6 +293,7 @@ class OffloadedRotamerScoringModule:
             indices,
             values,
             size=self.shape,
+            device=values.device,
             is_coalesced=False,
             check_invariants=False,
         )

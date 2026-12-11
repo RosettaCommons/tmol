@@ -54,7 +54,7 @@ def test_build_and_score_ubq_benchmark(benchmark, torch_device, ubq_pdb):
 
     # warmup
     ps = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(ps)
     sc = scorer(ps.coords)
     assert len(sc.shape) == 1
@@ -168,7 +168,7 @@ def test_build_and_score_pertuzumab_benchmark(
 
     # warmup
     ps = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(ps)
     sc = scorer(ps.coords)
     assert len(sc.shape) == 1

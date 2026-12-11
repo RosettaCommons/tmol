@@ -44,8 +44,10 @@ def test_block_annotation_tracks_ownership_and_elements(default_database):
     from tmol.tests.score.genbonded.test_generic_type_references import _lysine
 
     bt = _lysine(default_database, {"CE": "CS2"})
-    base = GenBondedEnergyTerm(default_database, torch.device("cpu"))
-    generic = GenBondedEnergyTerm(_database(default_database, 1.0), torch.device("cpu"))
+    base = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
+    generic = GenBondedEnergyTerm(
+        _database(default_database, 1.0), device=torch.device("cpu")
+    )
     base.setup_block_type(bt)
     assert len(bt.genbonded_intra_subgraphs) == 0
     generic.setup_block_type(bt)
@@ -62,7 +64,7 @@ def test_block_annotation_tracks_ownership_and_elements(default_database):
             ),
         ),
     )
-    term = GenBondedEnergyTerm(wrong_elements, torch.device("cpu"))
+    term = GenBondedEnergyTerm(wrong_elements, device=torch.device("cpu"))
     for _ in range(2):
         with pytest.raises(ValueError, match="invalid genbonded_type"):
             term.setup_block_type(bt)
@@ -83,7 +85,7 @@ def test_database_tables_are_shared_bounded_and_do_not_retain_owner(
     refs = [weakref.ref(d.scoring.genbonded) for d in databases]
     modules = []
     for database in databases:
-        term = GenBondedEnergyTerm(database, torch_device)
+        term = GenBondedEnergyTerm(database, device=torch_device)
         _setup(term, pose)
         first = term.setup_packed_block_types(pose.packed_block_types)[-4:]
         _setup(term, other)
@@ -111,7 +113,7 @@ def test_rotamer_database_scaling_and_module_snapshot(default_database, torch_de
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(default_database, torch_device)
+        create_dunbrack_sampler_from_database(default_database, device=torch_device)
     )
     pose, rotamers = build_rotamers(
         pose, SetPackerTask.from_packer_task(task), default_database.chemical
@@ -119,7 +121,9 @@ def test_rotamer_database_scaling_and_module_snapshot(default_database, torch_de
     assert int(rotamers.n_rots_for_block.min()) > 1
     modules = []
     for factor in (1.0, 2.0):
-        term = GenBondedEnergyTerm(_database(default_database, factor), torch_device)
+        term = GenBondedEnergyTerm(
+            _database(default_database, factor), device=torch_device
+        )
         _setup(term, pose)
         modules.append(term.render_rotamer_scoring_module(pose, rotamers))
     coords = rotamers.coords.double().clone().requires_grad_(True)
@@ -146,7 +150,7 @@ def test_database_scaling_on_reused_pose(
     pose = extended_pose_stack_from_sequences(["KK", "KKK"], device=torch_device)
     factors = (2.0, 1.0) if reverse else (1.0, 2.0)
     terms = [
-        GenBondedEnergyTerm(_database(default_database, f), torch_device)
+        GenBondedEnergyTerm(_database(default_database, f), device=torch_device)
         for f in factors
     ]
     modules = []

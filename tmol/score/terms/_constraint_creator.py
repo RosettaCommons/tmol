@@ -15,7 +15,7 @@ class ConstraintTermCreator(TermCreator):
         import tmol.score.constraint._constraint_energy_term
 
         return tmol.score.constraint._constraint_energy_term.ConstraintEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

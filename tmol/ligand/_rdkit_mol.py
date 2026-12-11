@@ -243,7 +243,7 @@ def _rdkit_mol_from_ligand_atom_array(
         atom_array: The ligand sub-array (heavy + optional hydrogen atoms).
         res_name: Residue code, used only for log/error messages.
         keep_hydrogens: When True, retain explicit hydrogens from the input
-            (used for ``skip_protonation`` — preserve mol2/CIF protonation).
+            (used for ``protonate=False`` — preserve mol2/CIF protonation).
         repair_chemistry: When True, apply last-resort chemistry normalizations
             that rewrite source bond orders to make an otherwise-unrepresentable
             input build.

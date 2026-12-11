@@ -48,7 +48,7 @@ four-atom torsions.
 
 `pose_stack_from_atom_array()` automatically rebuilds the missing heavy atoms
 of incomplete side chains by packing them. By default it also optimizes
-supported hydrogen positions and NHQ flips. Pass `no_optH=True` to preserve
+supported hydrogen positions and NHQ flips. Pass `optimize_hydrogens=False` to preserve
 finite supplied protein hydrogens and build only missing atoms.
 
 For standard residues and the default parameter database, TMol automatically
@@ -59,7 +59,7 @@ structures share prepared ligand definitions, explicitly reuse a
 ```python
 pose_stack = pose_stack_from_atom_array(
     structure,
-    device,
+    device=device,
     prepare_ligands=True,
 )
 ```
@@ -117,7 +117,7 @@ torsion_relaxed = fast_relax(pose_stack, sfxn, minimizer=KinematicRelaxMinimizer
 move_map = MoveMap.from_pose_stack(pose_stack)  # nothing moves until enabled
 move_map.move_all_named_torsions = True
 torsions_only = fast_relax(
-    pose_stack, sfxn, minimizer=KinematicRelaxMinimizer(move_map)
+    pose_stack, sfxn, minimizer=KinematicRelaxMinimizer(move_map=move_map)
 )
 ```
 

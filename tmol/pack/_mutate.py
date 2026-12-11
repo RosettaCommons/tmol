@@ -28,7 +28,7 @@ def _mutate_blocks(
     current conformation. The input PoseStack itself is not modified.
     """
     if score_function is None:
-        score_function = beta2016_score_function(pose_stack.device)
+        score_function = beta2016_score_function(device=pose_stack.device)
     if param_db is None:
         param_db = getattr(score_function, "_param_db", None)
 
@@ -47,7 +47,7 @@ def _mutate_blocks(
         single_mask[pose_index, block] = True
         task.restrict_absent_name3s({name3}, single_mask)
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(param_db, pose_stack.device)
+        create_dunbrack_sampler_from_database(param_db, device=pose_stack.device)
     )
     task.add_conformer_sampler(FixedAAChiSampler())
     task.add_conformer_sampler(IncludeCurrentSampler())
@@ -62,8 +62,8 @@ def mutate_residue(
     new_identity: str,
     score_function: ScoreFunction | None = None,
     *,
-    param_db: ParameterDatabase | None = None,
     seed: int | None = None,
+    param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
     """Change one block's residue identity via the packer.
 
@@ -98,8 +98,8 @@ def mutate_to_sequence(
     sequence: str,
     score_function: ScoreFunction | None = None,
     *,
-    param_db: ParameterDatabase | None = None,
     seed: int | None = None,
+    param_db: ParameterDatabase | None = None,
 ) -> PoseStack:
     """Mutate every real block of one pose whose identity doesn't match ``sequence``.
 

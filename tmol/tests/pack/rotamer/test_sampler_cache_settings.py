@@ -14,7 +14,7 @@ def test_changing_budget_rebuilds_both_annotation_levels(
 ):
     pbt = _default_packed_block_types(torch_device)
     sampler = (
-        NaChiRotamerSampler.from_database(default_database, torch_device)
+        NaChiRotamerSampler.from_database(default_database, device=torch_device)
         if kind == "na"
         else OptHSampler()
     )
@@ -46,14 +46,14 @@ def test_changing_flip_setting_updates_buildable_types(torch_device):
     assert len(indices) == 1
     for flip in (False, True, False, True):
         sampler = OptHSampler(flip_NHQ=flip)
-        assert bool(sampler.defines_rotamers_for_bts(pbt, indices)[0]) == flip
+        assert bool(sampler.defines_rotamers_for_block_types(pbt, indices)[0]) == flip
 
 
 def test_na_element_assignments_are_part_of_annotation_identity(
     default_database, torch_device
 ):
     pbt = _default_packed_block_types(torch_device)
-    sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
     initial = sampler.annotate_packed_block_types(pbt)
     assert bool(torch.any(initial["ring"] >= 0))
     # Changing the ring oxygen's element removes the identifiable heterocycle.

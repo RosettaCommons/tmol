@@ -13,6 +13,7 @@ from tmol.score.ljlk._params import LJLKParamResolver
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
@@ -20,7 +21,13 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     global_params: LJLKGlobalParams
     tile_size: int = 32
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         ljlk_param_resolver = LJLKParamResolver.from_database(
             param_db.chemical, param_db.scoring.ljlk, device=device
         )
@@ -175,8 +182,8 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(LJLKEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(LJLKEnergyTerm, self).setup_poses(pose_stack)
 
     def get_pose_score_term_function(self):
         from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores

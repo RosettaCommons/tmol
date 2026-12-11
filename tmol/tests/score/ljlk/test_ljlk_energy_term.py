@@ -40,7 +40,7 @@ def test_water_box_nonbonded_score(
     water_box_pdb, default_database, torch_device, term_class, gold
 ):
     pose = pose_stack_from_pdb_and_resnums(water_box_pdb, torch_device, [(0, 31)])
-    term = term_class(default_database, torch_device)
+    term = term_class(default_database, device=torch_device)
     for block_type in pose.packed_block_types.active_block_types:
         term.setup_block_type(block_type)
     term.setup_packed_block_types(pose.packed_block_types)
@@ -60,7 +60,7 @@ def test_annotate_heavy_ats_in_tile(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
 
     for rt in fresh_default_restype_set.residue_types:

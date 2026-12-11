@@ -38,8 +38,9 @@ class PoseStack:
         chain_id64: 64-bit chain-index copy.
         pdb_info: Source labels, occupancy, and B-factor metadata.
         constraint_set: Optional geometric constraints.
-        device: Device holding all pose tensors.
         split_block_mapping: Optional mapping back to pre-split residue blocks.
+        device: Device holding all pose tensors; ``None`` uses the device of
+            ``coords``.
     """
 
     packed_block_types: PackedBlockTypes
@@ -66,12 +67,14 @@ class PoseStack:
     pdb_info: PDBInfo
     constraint_set: ConstraintSet | None
 
-    device: torch.device
     split_block_mapping: "SplitBlockMapping | None" = None
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
 
     #################### INIT #####################
 
     def __attrs_post_init__(self) -> None:
+        if self.device is None:
+            self.device = self.coords.device
         n_poses = self.block_coord_offset.size(0)
         n_blocks = self.block_coord_offset.size(1)
 

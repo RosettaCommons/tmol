@@ -35,7 +35,7 @@ def _set_task(poses, sampler):
 def _sample(pdb_lines, default_database, torch_device, **kwargs):
     poses = _pose_stack(pdb_lines, torch_device)
     sampler = NaChiRotamerSampler.from_database(
-        default_database, torch_device, **kwargs
+        default_database, device=torch_device, **kwargs
     )
     n_rots, gbt_for_rot, _, chi = sampler.sample_chi_for_poses(
         poses, _set_task(poses, sampler)
@@ -45,13 +45,13 @@ def _sample(pdb_lines, default_database, torch_device, **kwargs):
 
 def test_na_sampler_builds_for_nucleotides_only(default_database, torch_device):
     sampler = NaChiRotamerSampler.from_database(
-        default_database, torch.device(torch_device.type)
+        default_database, device=torch.device(torch_device.type)
     )
     assert sampler.device == torch_device
     assert sampler.params.chi_means.device == torch_device
     pbt = _default_packed_block_types(torch_device)
     for bt in pbt.active_block_types:
-        assert sampler.defines_rotamers_for_rt(bt) == (
+        assert sampler.defines_rotamers_for_residue_type(bt) == (
             bt.name3 in BASE_FOR_NAME3
         ), bt.name
 
@@ -148,7 +148,7 @@ def test_na_sampler_measures_only_enabled_na_puckers(
 ):
     """Protein blocks in a mixed complex must not enter the sugar-pucker kernel."""
     poses = _pose_stack(protein_dna_pdb, torch_device)
-    sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
     task = _set_task(poses, sampler)
     sampler.annotate_packed_block_types(poses.packed_block_types)
     sampler_index = task.conformer_sampler_index[id(sampler)]
@@ -184,7 +184,7 @@ def test_na_sampler_measures_only_enabled_na_puckers(
 def test_na_build_rotamers(fixture, request, default_database, torch_device):
     """Rotamers build to real coordinates through the whole packer path."""
     poses = _pose_stack(request.getfixturevalue(fixture), torch_device)
-    sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
 
     palette = PackerPalette()
     task = PackerTask(poses, palette)
@@ -216,7 +216,7 @@ def test_na_mutation_rotamers_preserve_sugar_coordinates(
     task = PackerTask(poses, PackerPalette())
     task.restrict_to_repacking(~mutation_mask)
     task.restrict_absent_name3s({"DA"}, mutation_mask)
-    sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
     task.add_conformer_sampler(sampler)
     task = SetPackerTask.from_packer_task(task)
 
@@ -258,7 +258,7 @@ def test_na_sampler_ignores_sampling_work_for_non_nucleotides(
     import copy
     import tmol.pack.rotamer._na_chi_sampler as implementation
 
-    sampler = NaChiRotamerSampler.from_database(default_database, torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
     pbt = _default_packed_block_types(torch_device)
     # TYR has real proton sampling, but is owned by a different sampler.
     source = next(bt for bt in pbt.active_block_types if bt.name == "TYR")

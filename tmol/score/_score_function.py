@@ -481,6 +481,7 @@ def _try_coalesce_cpu_rotamer_layouts(
         indices[largest][:, order],
         combined_values,
         size=(n_poses, n_rots, n_rots),
+        device=combined_values.device,
         is_coalesced=True,
         check_invariants=False,
     )
@@ -500,7 +501,12 @@ class ScoreFunction:
             unindexed CUDA device resolves to the current CUDA device.
     """
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
         device = resolve_device(device)
         self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
 
@@ -539,49 +545,51 @@ class ScoreFunction:
 
         self.term_options = {}
 
-    def set_weight(self, st: ScoreType, weight: float) -> None:
+    def set_weight(self, score_type: ScoreType, weight: float) -> None:
         """Set the weight for one score type.
 
-        The energy term that implements ``st`` is created lazily when the
+        The energy term that implements ``score_type`` is created lazily when the
         requested weight is nonzero.
 
         Args:
-            st: Score type to update.
+            score_type: Score type to update.
             weight: New scalar weight.
         """
         # Do not construct an energy term merely to assign it a zero weight.
         # FastRelax updates its (usually disabled) constraint weight at every
         # schedule step; constructing that term adds a device-to-host sync to
         # every subsequent score evaluation even though it contributes zero.
-        if weight == 0 and not self.score_type_covered_by_contained_term(st):
-            self._weights[st.value] = weight
+        if weight == 0 and not self.score_type_covered_by_contained_term(score_type):
+            self._weights[score_type.value] = weight
             self._weights_tensor_out_of_date = True
             return
-        if not self.score_type_covered_by_contained_term(st):
-            self.retrieve_term_for_score_type(st)
-        if weight == 0 and self.term_for_st_has_no_other_non_zero_weights(st):
-            self.remove_term_for_score_type(st)
-        self._weights[st.value] = weight
+        if not self.score_type_covered_by_contained_term(score_type):
+            self.retrieve_term_for_score_type(score_type)
+        if weight == 0 and self.term_for_score_type_has_no_other_non_zero_weights(
+            score_type
+        ):
+            self.remove_term_for_score_type(score_type)
+        self._weights[score_type.value] = weight
         self._weights_tensor_out_of_date = True
 
-    def get_weight(self, st: ScoreType) -> torch.Tensor:
-        """Return the scalar weight for ``st`` on the score-function device."""
-        return self._weights[st.value]
+    def get_weight(self, score_type: ScoreType) -> torch.Tensor:
+        """Return the scalar weight for ``score_type`` on the score-function device."""
+        return self._weights[score_type.value]
 
-    def score_type_covered_by_contained_term(self, st: ScoreType) -> bool:
-        """Return whether a constructed energy term implements ``st``."""
+    def score_type_covered_by_contained_term(self, score_type: ScoreType) -> bool:
+        """Return whether a constructed energy term implements ``score_type``."""
         # `_all_terms` is a lazily refreshed sorted cache; consulting it while
         # weights are being populated can miss a term already present in the
         # unordered source lists and construct duplicate term objects.
-        return self._term_for_st[st.value] is not None
+        return self._term_for_st[score_type.value] is not None
 
-    def retrieve_term_for_score_type(self, st: ScoreType):
+    def retrieve_term_for_score_type(self, score_type: ScoreType):
         term = ScoreTermFactory.create_term_for_score_type(
-            st, self._param_db, self._device
+            score_type, self._param_db, device=self._device
         )
         # sanity check: if the ScoreTermFactory returns the wrong term,
         # we want to know
-        assert st in term.score_types()
+        assert score_type in term.score_types()
         for tst in term.score_types():
             self._term_for_st[tst.value] = term
         self._all_terms_unordered.append(term)
@@ -598,18 +606,18 @@ class ScoreFunction:
             self._multi_body_terms_unordered.append(term)
             self._multi_body_terms_out_of_date = True
 
-    def term_for_st_has_no_other_non_zero_weights(self, st: ScoreType):
-        term = self._term_for_st[st.value]
+    def term_for_score_type_has_no_other_non_zero_weights(self, score_type: ScoreType):
+        term = self._term_for_st[score_type.value]
         for st2 in term.score_types():
-            if st2 == st:
+            if st2 == score_type:
                 continue
             if self._weights[st2.value] != 0:
                 return False
         return True
 
-    def remove_term_for_score_type(self, st: ScoreType):
-        """Remove the term containing ``st`` once all its weights are zero."""
-        term = self._term_for_st[st.value]
+    def remove_term_for_score_type(self, score_type: ScoreType):
+        """Remove the term containing ``score_type`` once all its weights are zero."""
+        term = self._term_for_st[score_type.value]
         if term is None:
             return
 
@@ -822,7 +830,7 @@ class ScoreFunction:
         score_types = tuple(st for t in plan.gpu_terms for st in t.score_types())
         twin = self._mps_twins.get(score_types)
         if twin is None:
-            twin = ScoreFunction(self._param_db, torch.device("mps"))
+            twin = ScoreFunction(self._param_db, device=torch.device("mps"))
             twin._source_options_version = None
             self._mps_twins[score_types] = twin
         for st in score_types:
@@ -945,7 +953,13 @@ class ScoreFunction:
         return self._weights_tensor
 
     @classmethod
-    def from_sfxn_file(cls, path, param_db, device):
+    def from_sfxn_file(
+        cls,
+        path,
+        param_db,
+        *,
+        device=None,
+    ):
         """Create a ScoreFunction from a YAML weights file.
 
         Args:
@@ -953,7 +967,8 @@ class ScoreFunction:
                 score type names (as in ``ScoreType``) to their weights, as well
                 as any other options to configure the score function.
             param_db: ParameterDatabase instance.
-            device: Target torch device.
+            device: Target torch device. ``None`` uses PyTorch's default
+                device.
 
         Returns:
             Configured ScoreFunction with all weights from the file applied.
@@ -988,7 +1003,7 @@ class ScoreFunction:
                     SFXN_FORMAT_VERSION,
                 )
 
-        sfxn = cls(param_db, device)
+        sfxn = cls(param_db, device=device)
         for name, weight in data["weights"].items():
             sfxn.set_weight(getattr(ScoreType, name), weight)
         if "options" in data:
@@ -2759,6 +2774,7 @@ class RotamerScoringModule:
                 torch.zeros((3, 0), dtype=torch.int32, device=coords.device),
                 torch.zeros(0, dtype=torch.float32, device=coords.device),
                 size=(0, 0, 0),
+                device=coords.device,
                 is_coalesced=True,
                 check_invariants=False,
             )
@@ -2777,6 +2793,7 @@ class RotamerScoringModule:
             combined_indices,
             combined_values,
             size=(n_poses, n_rots, n_rots),
+            device=combined_values.device,
             is_coalesced=False,
             check_invariants=False,
         )

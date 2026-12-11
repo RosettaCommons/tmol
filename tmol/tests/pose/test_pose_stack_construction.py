@@ -15,9 +15,9 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
     inputs = [
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_end=n_res,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for device, n_res in [(torch_device, 3), (torch.device("cpu"), 2)]
@@ -26,12 +26,12 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
         atoms = torch.tensor([[[0, 0, 0], [0, 1, 0]]], dtype=torch.int32)
         params = torch.tensor([[1.5, 0.1]], dtype=torch.float32)
         pose.constraint_set = ConstraintSet.create_empty(
-            pose.device, 1
+            device=pose.device, n_poses=1
         ).add_constraints(
             ConstraintEnergyTerm.harmonic, atoms.to(pose.device), params.to(pose.device)
         )
 
-    combined = PoseStackBuilder.from_poses(inputs, target)
+    combined = PoseStackBuilder.from_poses(inputs, device=target)
     assert combined.device == target
     assert combined.packed_block_types.device == target
     assert combined.packed_block_types.n_atoms.device == target
@@ -60,19 +60,21 @@ def test_concatenate_pose_stacks_moves_metadata(ubq_pdb, torch_device, target_on
 def test_concatenate_pose_stacks_ctor(ubq_pdb, default_database, torch_device):
     p1 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=40,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     p2 = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=60,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([p1, p2], torch.device(torch_device.type))
+    poses = PoseStackBuilder.from_poses(
+        [p1, p2], device=torch.device(torch_device.type)
+    )
     assert poses.block_type_ind.shape == (2, 60)
     assert poses.coords.shape == (2, 962, 3)  # fd 959->961 for nterm
     max_n_conn = poses.packed_block_types.max_n_conn

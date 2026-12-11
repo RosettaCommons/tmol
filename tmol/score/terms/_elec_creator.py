@@ -14,7 +14,7 @@ class ElecTermCreator(TermCreator):
     def create_term(cls, param_db: ParameterDatabase, device: torch.device):
         import tmol.score.elec._elec_energy_term
 
-        return tmol.score.elec._elec_energy_term.ElecEnergyTerm(param_db, device)
+        return tmol.score.elec._elec_energy_term.ElecEnergyTerm(param_db, device=device)
 
     @classmethod
     def score_types(cls):

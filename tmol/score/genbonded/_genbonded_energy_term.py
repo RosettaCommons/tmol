@@ -49,6 +49,7 @@ from tmol.score.common._hash_util import _make_hashtable_keys_values, _add_to_ha
 from tmol.score.na_torsion._params import _scored_torsion_bonds
 from tmol.score.backbone_torsion._params import _omega_connection
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
+from tmol.utility import resolve_device
 
 # Maximum hierarchy depth for any atom type (concrete -> class -> X).
 MAX_HIER_DEPTH = 5
@@ -96,7 +97,13 @@ _PACKED_FIELDS = (
 class GenBondedEnergyTerm(AtomTypeDependentTerm):
     device: torch.device
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(GenBondedEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.gen_database = param_db.scoring.genbonded
 
@@ -709,8 +716,8 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
     # Pose setup
     # ------------------------------------------------------------------
 
-    def setup_poses(self, poses: PoseStack):
-        super(GenBondedEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(GenBondedEnergyTerm, self).setup_poses(pose_stack)
 
     # ------------------------------------------------------------------
     # Scoring

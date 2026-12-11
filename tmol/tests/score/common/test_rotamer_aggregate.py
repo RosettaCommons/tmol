@@ -19,20 +19,20 @@ def test_cpu_aggregate_rotamer_scores_match_serial(ubq_pdb, default_database):
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_end=n,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for n in (12, 17, 25)
     ]
-    pose = PoseStackBuilder.from_poses(poses, device)
+    pose = PoseStackBuilder.from_poses(poses, device=device)
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(IncludeCurrentSampler())
     task.add_conformer_sampler(FixedAAChiSampler())
     task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(default_database, device)
+        create_dunbrack_sampler_from_database(default_database, device=device)
     )
     task = SetPackerTask.from_packer_task(task)
     pose, rotamers = build_rotamers(pose, task, pose.packed_block_types.chem_db)

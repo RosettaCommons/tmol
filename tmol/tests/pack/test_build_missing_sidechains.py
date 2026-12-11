@@ -19,18 +19,20 @@ def test_build_missing_sidechains_jagged_pose_stack(ubq_pdb, torch_device, dun_s
     )
     block_has_missing_atoms[0, 40:60] = True
     block_has_missing_atoms[2, 10:20] = True
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     _build_missing_sidechains(
         pose_stack=pn,
         sfxn=sfxn,
         dunbrack_sampler=dun_sampler,
-        no_optH=False,
+        optimize_hydrogens=True,
         block_has_missing_atoms=block_has_missing_atoms,
         flip_NHQ=False,
     )
 
 
-def test_build_missing_sidechains_no_optH(ubq_pdb, torch_device, dun_sampler):
+def test_build_missing_sidechains_without_optimize_hydrogens(
+    ubq_pdb, torch_device, dun_sampler
+):
     res_50 = [(0, 50)]
     res_30 = [(20, 50)]
     p1 = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device)
@@ -43,14 +45,14 @@ def test_build_missing_sidechains_no_optH(ubq_pdb, torch_device, dun_sampler):
     )
     block_has_missing_atoms[0, 40:60] = True
     block_has_missing_atoms[2, 10:20] = True
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     # A fully frozen middle pose must remain safe across repeated anneals.
     for _ in range(2):
         _build_missing_sidechains(
             pose_stack=pn,
             sfxn=sfxn,
             dunbrack_sampler=dun_sampler,
-            no_optH=True,
+            optimize_hydrogens=False,
             block_has_missing_atoms=block_has_missing_atoms,
         )
 
@@ -66,7 +68,7 @@ def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
     )
 
     class UnexpectedNASampler:
-        def defines_rotamers_for_bts(self, *_args, **_kwargs):
+        def defines_rotamers_for_block_types(self, *_args, **_kwargs):
             raise AssertionError(
                 "NA sampler should not run for a complete protein pose"
             )
@@ -78,9 +80,9 @@ def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
     )
     result = _build_missing_sidechains(
         pose_stack=pose_stack,
-        sfxn=beta2016_score_function(torch_device),
+        sfxn=beta2016_score_function(device=torch_device),
         dunbrack_sampler=dun_sampler,
-        no_optH=True,
+        optimize_hydrogens=False,
         block_has_missing_atoms=block_has_missing_atoms,
         na_sampler=UnexpectedNASampler(),
     )
@@ -109,15 +111,15 @@ def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
     monkeypatch.setattr(build_missing_sidechains_module, "pack_rotamers", capture_task)
     _build_missing_sidechains(
         pose_stack=pose_stack,
-        sfxn=beta2016_score_function(torch_device),
+        sfxn=beta2016_score_function(device=torch_device),
         dunbrack_sampler=dun_sampler,
-        no_optH=False,
+        optimize_hydrogens=True,
         block_has_missing_atoms=missing,
         flip_NHQ=False,
     )
 
     real = pose_stack.block_type_ind64 >= 0
-    supported = real & OptHSampler(flip_NHQ=False).defines_rotamers_for_bts(
+    supported = real & OptHSampler(flip_NHQ=False).defines_rotamers_for_block_types(
         pose_stack.packed_block_types,
         pose_stack.block_type_ind64.clamp_min(0),
     )

@@ -70,7 +70,10 @@ def test_patched_residue_ideal_coords(default_database):
 
 def test_patched_pdb(ubq_pdb, torch_device):
     ps = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     pbt_abt = ps.packed_block_types.active_block_types
 

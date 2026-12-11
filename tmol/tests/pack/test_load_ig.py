@@ -36,7 +36,10 @@ def test_load_ig(ubq_ig):
 
 def construct_faux_rotamer_set_and_sparse_energies_table_from_ig(ig, pdb_fname, device):
     pose_stack = pose_stack_from_file(
-        pdb_fname, device, no_optH=True, missing_density_distance_threshold=0.0
+        pdb_fname,
+        device=device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     oneb, twob = ig
 
@@ -128,7 +131,10 @@ def construct_stacked_faux_rotamer_set_and_sparse_energies_table_from_ig(  # noq
     ig, pdb_fname, device
 ):
     pose_stack = pose_stack_from_file(
-        pdb_fname, device, no_optH=True, missing_density_distance_threshold=0.0
+        pdb_fname,
+        device=device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     oneb, twob = ig
     n_res = len(oneb)

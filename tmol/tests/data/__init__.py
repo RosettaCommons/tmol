@@ -355,10 +355,10 @@ def no_termini_pose_stack_from_pdb(pdb, torch_device, residue_start, residue_end
     res_not_connected[0, n_res - 1, 1] = True
     return pose_stack_from_file(
         pdb,
-        torch_device,
+        device=torch_device,
         residue_start=residue_start,
         residue_end=residue_end,
         res_not_connected=res_not_connected,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )

@@ -99,14 +99,14 @@ def calculate_block_pair_ddg(
     mask: Tensor[torch.bool][:, :] | Tensor[torch.int64][:],
     mask2: Tensor[torch.bool][:, :] | None = None,
     sfxn: ScoreFunction | None = None,
+    max_workspace_bytes: int | None = None,
+    param_db: ParameterDatabase | None = None,
+    *,
     sum_terms: bool = True,
     minimize: bool = True,
     pack: bool = False,
-    database: ParameterDatabase | None = None,
-    return_pose_stack: bool = False,
-    *,
     memory_efficient: bool = False,
-    max_workspace_bytes: int | None = None,
+    return_pose_stack: bool = False,
 ) -> torch.Tensor | tuple[torch.Tensor, PoseStack]:
     """Score interactions between two block sets in each pose.
 
@@ -120,7 +120,7 @@ def calculate_block_pair_ddg(
         sum_terms: Sum score terms into one value per pose.
         minimize: Minimize selected and nearby side-chain atoms before scoring.
         pack: Repack selected and adjacent blocks before minimization.
-        database: Parameter database used to construct the Dunbrack sampler.
+        param_db: Parameter database used to construct the Dunbrack sampler.
         return_pose_stack: Return the packed/minimized poses with their scores.
         memory_efficient: Use a lower-memory Boolean-mask reduction. Its floating-
             point summation order may differ from the default path.
@@ -144,7 +144,7 @@ def calculate_block_pair_ddg(
         mask.scatter_(1, single_block_indices[:, None], True)
 
     if sfxn is None:
-        sfxn = beta2016_score_function(torch_device)
+        sfxn = beta2016_score_function(device=torch_device)
 
     if pack:
         # Compute block-level centroids and furthest-atom distances.
@@ -170,12 +170,12 @@ def calculate_block_pair_ddg(
         # Build a PackerTask restricted to repacking only the selected residues.
         palette = PackerPalette()
 
-        if database is None:
-            database = getattr(sfxn, "_param_db", None)
+        if param_db is None:
+            param_db = getattr(sfxn, "_param_db", None)
         task = PackerTask(pose_stack, palette)
         task.add_conformer_sampler(
             ConjugatedSCSampler(
-                SidechainSampler.from_database(database, pose_stack.device)
+                SidechainSampler.from_database(param_db, device=pose_stack.device)
             )
         )
         task.add_conformer_sampler(IncludeCurrentSampler())
@@ -252,11 +252,11 @@ def per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Te
 
 
 def block_energies(
-    score_function: ScoreFunction,
     pose_stack: PoseStack,
-    score_type: ScoreType,
     pose: int,
     blocks: list,
+    score_function: ScoreFunction,
+    score_type: ScoreType,
 ) -> list:
     """Weighted energy of one term involving each block.
 

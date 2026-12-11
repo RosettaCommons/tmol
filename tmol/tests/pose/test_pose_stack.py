@@ -107,15 +107,15 @@ def test_round_trip_irregular_pose_stack_and_split(
     poses = [
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=20 + i,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
         for i in range(n_poses)
     ]
-    pose_stack = PoseStackBuilder.from_poses(poses, torch_device)
+    pose_stack = PoseStackBuilder.from_poses(poses, device=torch_device)
     for i in range(n_poses):
         split_pose_stack = pose_stack.split(i)
         assert split_pose_stack.n_poses == 1
@@ -173,10 +173,10 @@ def test_clone_sharing_topology_aliases_only_immutable_tensors(
     """Coordinates are independently owned; bond topology is shared."""
     pose_stack = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_start=0,
         residue_end=20,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     shared = pose_stack.clone_sharing_topology()

@@ -9,6 +9,7 @@ from tmol.database import ParameterDatabase
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
 
@@ -17,7 +18,13 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(HBondEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.tile_size = HBondEnergyTerm.tile_size
         self.hb_param_db = CompactedHBondDatabase.from_database(
@@ -67,14 +74,14 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
         super(HBondEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
-    def setup_poses(self, poses: PoseStack):
-        super(HBondEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack):
+        super(HBondEnergyTerm, self).setup_poses(pose_stack)
         # Count actual residues once, before scoring or CUDA Graph capture.
         # Padded stack size alone can overestimate work in jagged batches.
-        poses._hbond_allow_split_pairs = (
-            poses.device.type == "cuda"
-            and poses.block_type_ind.numel() >= 4096
-            and int((poses.block_type_ind >= 0).sum()) >= 2048
+        pose_stack._hbond_allow_split_pairs = (
+            pose_stack.device.type == "cuda"
+            and pose_stack.block_type_ind.numel() >= 4096
+            and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
     def pose_score_hbond(self, *args):

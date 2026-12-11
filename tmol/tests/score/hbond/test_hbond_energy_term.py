@@ -29,7 +29,7 @@ def test_smoke(default_database, torch_device):
 
 
 def test_hbond_in_sfxn(default_database, torch_device):
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     sfxn.set_weight(ScoreType.hbond, 1.0)
     assert len(sfxn.all_terms()) == 1
     assert isinstance(sfxn.all_terms()[0], HBondEnergyTerm)
@@ -42,9 +42,9 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
 
     pose = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
     task = PackerTask(pose, PackerPalette())
@@ -143,7 +143,10 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     gold_vals = numpy.array([[-55.6756]], dtype=numpy.float32)
     hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
     p1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     for bt in p1.packed_block_types.active_block_types:
         hbond_energy.setup_block_type(bt)
@@ -231,16 +234,19 @@ def test_compact_specialization_preserves_subsets(
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     full = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
     short = pose_stack_from_file(
         ubq_pdb,
-        torch_device,
+        device=torch_device,
         residue_end=10,
-        no_optH=True,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose = PoseStackBuilder.from_poses([full, short] * 32, torch_device)
+    pose = PoseStackBuilder.from_poses([full, short] * 32, device=torch_device)
     energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
     for bt in pose.packed_block_types.active_block_types:
         energy.setup_block_type(bt)
@@ -285,17 +291,17 @@ def test_an_acceptor_without_a_base_has_finite_gradients(torch_device):
     )
     pose_stack, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_seed=0,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     assert any(
         bt.name.startswith("OXY")
         for bt in pose_stack.packed_block_types.active_block_types
     )
-    sfxn = ScoreFunction(context.parameter_database, torch_device)
+    sfxn = ScoreFunction(context.parameter_database, device=torch_device)
     sfxn.set_weight(ScoreType.hbond, 1.0)
     coords = pose_stack.coords.detach().clone().requires_grad_(True)
     (grad,) = torch.autograd.grad(

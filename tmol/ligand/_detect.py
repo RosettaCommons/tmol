@@ -63,9 +63,10 @@ class NonStandardResidueInfo:
             where ``prepare_single_ligand`` consumes them directly. ``None`` for
             raw CIF/atom-array detections (the unified path re-derives charges
             from the SMILES).
-        skip_protonation: If True, Dimorphite-DL protonation is skipped and
-            explicit hydrogens from the input (mol2) are preserved. Paired with
-            ``partial_charges`` on the mol2 / SMILES-via-mol2 path.
+        protonate: If True (default), the ligand is protonated anew
+            (Dimorphite-DL). False preserves the explicit hydrogens from the
+            input (mol2); paired with ``partial_charges`` on the mol2 /
+            SMILES-via-mol2 path.
         original_single_bonds: Optional set of ``frozenset({name_a, name_b})``
             pairs that the source mol2 records as literal single (order ``'1'``)
             bonds, keyed by disambiguated atom name. ``_build_chi_topology`` uses
@@ -80,9 +81,9 @@ class NonStandardResidueInfo:
     elements: tuple[str, ...]
     coords: np.ndarray = attr.ib(eq=False, hash=False)
     atom_array: struc.AtomArray = attr.ib(eq=False, hash=False)
-    covalently_linked: bool = False
+    covalently_linked: bool = attr.ib(default=False, kw_only=True)
     partial_charges: Optional[dict[str, float]] = None
-    skip_protonation: bool = False
+    protonate: bool = attr.ib(default=True, kw_only=True)
     original_single_bonds: Optional[frozenset[frozenset[str]]] = None
     # source atom-array index per mol2 heavy atom (SMILES-via-mol2 path only)
     source_atom_order: Optional[tuple[int, ...]] = None
@@ -90,7 +91,7 @@ class NonStandardResidueInfo:
     #    alone, None when the source cannot say (a bare SMILES)
     connection_atom_names: Optional[frozenset[str]] = None
     # whether the input file places this residue in a polymer entity
-    in_polymer_entity: Optional[bool] = None
+    in_polymer_entity: Optional[bool] = attr.ib(default=None, kw_only=True)
     # why this residue's chemistry cannot be trusted, or None
     chemistry_problem: Optional[str] = None
     # {own connection atom: {(partner residue name, partner atom name)}}
@@ -741,7 +742,7 @@ def _nonstandard_residue_info_from_mol2_mol(
         atom_array=atom_array,
         covalently_linked=False,
         partial_charges=authoritative_q,
-        skip_protonation=authoritative_q is not None,
+        protonate=authoritative_q is None,
         original_single_bonds=original_single_bonds or None,
         source_atom_order=tuple(
             i for i, element in enumerate(elements) if element != "H"
@@ -792,8 +793,8 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     res_name: str | None = None,
     *,
     ph: float = 7.4,
-    protonate: bool = True,
     seed: int | None = None,
+    protonate: bool = True,
 ) -> NonStandardResidueInfo:
     """Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.
 
@@ -808,7 +809,7 @@ def nonstandard_residue_info_from_smiles_via_mol2(
 
     This never builds a biotite atom-array from an RDKit embedding and never
     recomputes MMFF on a reconstructed graph — the OpenBabel MMFF94 charges
-    flow through untouched (``skip_protonation`` / authoritative charges are
+    flow through untouched (``protonate=False`` / authoritative charges are
     set by the mol2 reader), so fused-ring aromatics keep correct charges.
 
     Args:
