@@ -434,6 +434,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pdb_info</span><span class="w"> </span><span class="kn">import</span> <span class="n">PDBInfo</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
@@ -501,6 +502,37 @@
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
     <span class="n">split_block_mapping</span><span class="p">:</span> <span class="s2">"SplitBlockMapping | None"</span> <span class="o">=</span> <span class="kc">None</span>
 
+<div class="viewcode-block" id="PoseStack.to">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PoseStack.to">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PoseStack"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""This PoseStack on ``device``, or itself if it is there already.</span>
+
+<span class="sd">        PDB info and the split-block mapping are device-independent and shared</span>
+<span class="sd">        with the original.</span>
+<span class="sd">        """</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span>
+            <span class="n">packed_block_types</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">coords</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">block_coord_offset</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">block_coord_offset64</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">inter_residue_connections</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">inter_residue_connections64</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">inter_residue_connections64</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">inter_block_bondsep</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">block_type_ind</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">block_type_ind64</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">chain_id</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">chain_id</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">chain_id64</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">chain_id64</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+            <span class="n">constraint_set</span><span class="o">=</span><span class="p">(</span>
+                <span class="kc">None</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_set</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">constraint_set</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+            <span class="p">),</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span></div>
+
+
     <span class="c1">#################### INIT #####################</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__attrs_post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -526,31 +558,20 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">first_rot_for_block</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rot_offset_for_block</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">first_rot_block_type</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">n_rots_for_pose</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">n_blocks</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">n_rots_for_pose</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+            <span class="p">(</span><span class="mi">1</span><span class="p">,),</span> <span class="n">n_blocks</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span>
         <span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">n_poses</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">rot_offset_for_pose</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_rots_for_pose</span> <span class="o">*</span> <span class="n">pose_inds</span>
         <span class="n">coord_offset_for_pose</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="n">pose_inds</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_rots_for_block</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">rot_coord_offset</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="o">.</span><span class="n">flatten</span><span class="p">()</span>
-            <span class="o">+</span> <span class="n">torch</span><span class="o">.</span><span class="n">repeat_interleave</span><span class="p">(</span><span class="n">coord_offset_for_pose</span><span class="p">,</span> <span class="n">n_blocks</span><span class="p">)</span>
-        <span class="p">)</span>
-
+            <span class="bp">self</span><span class="o">.</span><span class="n">block_coord_offset</span> <span class="o">+</span> <span class="n">coord_offset_for_pose</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">flatten</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">max_n_rots_per_pose</span> <span class="o">=</span> <span class="n">n_blocks</span>
-
-        <span class="n">pose_atom_offsets</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rot_coord_offset</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span>
-            <span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">rot_offset_for_pose</span>
-        <span class="p">)</span>
-        <span class="n">atom_to_pose</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">atom_to_pose</span><span class="p">[</span><span class="n">pose_atom_offsets</span><span class="p">]</span> <span class="o">=</span> <span class="mi">1</span>
-        <span class="n">atom_to_pose</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pose_ind_for_atom</span> <span class="o">=</span> <span class="n">atom_to_pose</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+        <span class="c1"># Coordinates are padded to one width for every pose, including its</span>
+        <span class="c1"># unused atom slots. Flattening keeps each pose's row contiguous.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pose_ind_for_atom</span> <span class="o">=</span> <span class="n">pose_inds</span><span class="o">.</span><span class="n">repeat_interleave</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">)</span>
 
     <span class="c1">#################### PROPERTIES #####################</span>
 
@@ -587,13 +608,9 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">n_ats_per_block</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">][:,</span> <span class="p">:]:</span>
 <span class="w">        </span><span class="sd">"""Return the number of atoms in each block"""</span>
 
-        <span class="n">n_ats_per_block</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-            <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="n">n_ats_per_block</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">[</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
-        <span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">n_ats_per_block</span>
+        <span class="c1"># The padding block type (-1) indexes the final, zero-length entry.</span>
+        <span class="n">lengths</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">lengths</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">]</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">real_atoms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]:</span>
@@ -728,20 +745,17 @@
 <span class="sd">            corresponding real-atom mask shaped ``[pose, residue, residue_atom]``.</span>
 <span class="sd">        """</span>
 
-        <span class="c1"># get the list of real atoms that we will be writing to in the 4D tensor</span>
-        <span class="n">atom_inds</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">local_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">real</span> <span class="o">=</span> <span class="n">local_atom</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_ats_per_block</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="c1"># Map padding to one zero coordinate, including for an empty batch.</span>
+        <span class="n">coords</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
+        <span class="n">atom_index</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">rot_coord_offset</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span> <span class="o">+</span> <span class="n">local_atom</span>
         <span class="p">)</span>
-        <span class="n">real_expanded_pose_ats</span> <span class="o">=</span> <span class="n">atom_inds</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_ats_per_block</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
-
-        <span class="c1"># now perform the actual copy</span>
-        <span class="n">expanded_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-            <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_n_block_atoms</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">expanded_coords</span><span class="p">[</span><span class="n">real_expanded_pose_ats</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span>
-        <span class="k">return</span> <span class="n">expanded_coords</span><span class="p">,</span> <span class="n">real_expanded_pose_ats</span></div>
+        <span class="n">atom_index</span><span class="o">.</span><span class="n">masked_fill_</span><span class="p">(</span><span class="o">~</span><span class="n">real</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+        <span class="n">coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+        <span class="n">expanded</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">atom_index</span><span class="o">.</span><span class="n">flatten</span><span class="p">())</span>
+        <span class="k">return</span> <span class="n">expanded</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">*</span><span class="n">real</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">real</span></div>
 
 
     <span class="nd">@property</span>

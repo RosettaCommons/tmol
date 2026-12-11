@@ -980,6 +980,7 @@
     <span class="n">chem_comp_types</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_hydrogens</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"names"</span><span class="p">,</span>
+    <span class="n">ligand_params_output</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseBuildContext</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build the structure-independent construction context.</span>
 
@@ -1022,6 +1023,10 @@
 <span class="sd">        ligand_hydrogens: "rebuild" names prepared ligands' hydrogens by parent;</span>
 <span class="sd">            "input" and "names" take the input's names where its hydrogens pair</span>
 <span class="sd">            up parent by parent. Only used when prepare_ligands=True.</span>
+
+<span class="sd">        ligand_params_output: Optional path for the reusable prepared parameter</span>
+<span class="sd">            bundle. Only used when prepare_ligands=True; input normalization is</span>
+<span class="sd">            identical to ordinary context construction.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">        PoseBuildContext containing canonical ordering, packed block</span>
@@ -1071,6 +1076,7 @@
             <span class="n">ph</span><span class="o">=</span><span class="n">ligand_ph</span><span class="p">,</span>
             <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
             <span class="n">params_files</span><span class="o">=</span><span class="n">ligand_params_files</span><span class="p">,</span>
+            <span class="n">params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
             <span class="n">strict_ligands</span><span class="o">=</span><span class="n">strict_ligands</span><span class="p">,</span>
             <span class="n">return_fragment_definitions</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
             <span class="n">return_cut_partners</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -1132,6 +1138,7 @@
     <span class="n">chem_comp_types</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ligand_hydrogens</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"names"</span><span class="p">,</span>
+    <span class="n">ligand_params_output</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">packer_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">context</span><span class="p">:</span> <span class="n">PoseBuildContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1232,6 +1239,10 @@
 <span class="sd">            additional-disulfide detection are disabled so topology is fixed.</span>
 <span class="sd">        **kwargs: Additional arguments passed to pose_stack_from_canonical_form.</span>
 
+<span class="sd">        ligand_params_output: Optional path for the reusable prepared parameter</span>
+<span class="sd">            bundle. Only used when prepare_ligands=True; input normalization is</span>
+<span class="sd">            identical to ordinary context construction.</span>
+
 <span class="sd">    Returns:</span>
 <span class="sd">        PoseStack when no optional values requested and return_context is False.</span>
 <span class="sd">        ``(PoseStack, PoseBuildContext)`` when return_context is True.</span>
@@ -1282,6 +1293,7 @@
             <span class="n">chem_comp_types</span><span class="o">=</span><span class="n">chem_comp_types</span><span class="p">,</span>
             <span class="n">ligand_seed</span><span class="o">=</span><span class="n">ligand_seed</span><span class="p">,</span>
             <span class="n">ligand_hydrogens</span><span class="o">=</span><span class="n">ligand_hydrogens</span><span class="p">,</span>
+            <span class="n">ligand_params_output</span><span class="o">=</span><span class="n">ligand_params_output</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">biotite_structure</span> <span class="o">=</span> <span class="n">_with_input_hydrogens</span><span class="p">(</span>
@@ -2511,6 +2523,10 @@
 
 <span class="sd">    This runs only when a non-water residue is removed. Complete structures</span>
 <span class="sd">    and ordinary water filtering need no extra bond-table scan.</span>
+
+<span class="sd">    An unrecognized residue has no type to name its connection atoms, so the</span>
+<span class="sd">    retained side alone decides whether the lost bond was an ordinary polymer</span>
+<span class="sd">    link.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">array</span><span class="o">.</span><span class="n">bonds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span>
@@ -2541,41 +2557,43 @@
         <span class="n">first_name</span><span class="p">,</span> <span class="n">second_name</span> <span class="o">=</span> <span class="n">array</span><span class="o">.</span><span class="n">res_name</span><span class="p">[[</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">]]</span>
         <span class="n">first_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">first_name</span><span class="p">)</span>
         <span class="n">second_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">second_name</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">fills</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">res_type</span><span class="p">,</span> <span class="n">res_name</span><span class="p">,</span> <span class="n">role</span><span class="p">):</span>
+<span class="w">            </span><span class="sd">"""Whether this side's bonded atom is its own polymer connection atom.</span>
+
+<span class="sd">            A residue discarded for being unrecognized has no type to answer</span>
+<span class="sd">            with, and places no constraint.</span>
+<span class="sd">            """</span>
+            <span class="k">if</span> <span class="n">res_type</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">True</span>
+            <span class="n">atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">atom</span> <span class="o">&gt;=</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">atom</span> <span class="o">==</span> <span class="n">role</span><span class="p">[</span><span class="n">res_type</span><span class="p">]</span>
+
+        <span class="n">up</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span>
+        <span class="n">down</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">second_res</span> <span class="o">==</span> <span class="n">first_res</span> <span class="o">+</span> <span class="mi">1</span>
             <span class="ow">and</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">first</span><span class="p">]</span> <span class="o">==</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">second</span><span class="p">]</span>
-            <span class="ow">and</span> <span class="n">first_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="n">second_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="p">):</span>
-            <span class="n">first_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">first_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="n">second_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">second_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">first_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="n">second_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                    <span class="p">)</span>
-                    <span class="ow">or</span> <span class="p">(</span>
-                        <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
-                        <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
-                        <span class="c1"># Require the source sequence direction; a backward link</span>
-                        <span class="c1"># in forward residue order still closes a cycle.</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
-                        <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
-                    <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="p">(</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
                 <span class="p">)</span>
-            <span class="p">):</span>
-                <span class="k">continue</span>
+                <span class="ow">or</span> <span class="p">(</span>
+                    <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
+                    <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
+                    <span class="c1"># Require the source sequence direction; a backward link</span>
+                    <span class="c1"># in forward residue order still closes a cycle.</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
+                    <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">continue</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">label</span><span class="p">(</span><span class="n">index</span><span class="p">):</span>
             <span class="k">return</span> <span class="p">(</span>

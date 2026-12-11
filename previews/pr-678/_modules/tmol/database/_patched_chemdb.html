@@ -1122,6 +1122,10 @@
 <span class="c1">#    newmarked - updated list of modified atoms in new residue</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_do_patch</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">variant</span><span class="p">,</span> <span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">marked</span><span class="p">):</span>  <span class="c1"># noqa: C901</span>
     <span class="n">added</span><span class="p">,</span> <span class="n">modded</span><span class="p">,</span> <span class="n">deleted</span> <span class="o">=</span> <span class="n">_get_modified_atoms</span><span class="p">(</span><span class="n">variant</span><span class="p">)</span>
+    <span class="c1"># Connection-only patches may follow a retyping patch, but must not apply</span>
+    <span class="c1"># twice or replace a connection already supplied by another patch.</span>
+    <span class="k">if</span> <span class="p">{</span><span class="n">c</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">}</span> <span class="o">&amp;</span> <span class="p">{</span><span class="n">c</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">connections</span><span class="p">}:</span>
+        <span class="k">return</span> <span class="p">[],</span> <span class="p">[]</span>
     <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">modded</span><span class="p">)</span> <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="n">deleted</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="p">(</span>
         <span class="s2">"Patch "</span> <span class="o">+</span> <span class="n">variant</span><span class="o">.</span><span class="n">name</span> <span class="o">+</span> <span class="s2">" does not modify any atoms!"</span>
     <span class="p">)</span>
@@ -1153,13 +1157,20 @@
             <span class="k">if</span> <span class="n">j</span> <span class="ow">in</span> <span class="n">deleted</span> <span class="ow">and</span> <span class="n">i</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">deleted</span><span class="p">:</span>
                 <span class="n">modded</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">i</span><span class="p">)</span>
 
+        <span class="c1"># A non-kinematic connection does not overwrite an earlier atom retyping</span>
+        <span class="c1"># (e.g. the neutral NH2 terminus). It may attach after that patch too.</span>
+        <span class="n">connection_only</span> <span class="o">=</span> <span class="n">_only_adds_connections</span><span class="p">(</span><span class="n">variant</span><span class="p">)</span>
+        <span class="n">nonkinematic_only</span> <span class="o">=</span> <span class="n">connection_only</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
+            <span class="ow">not</span> <span class="n">connection</span><span class="o">.</span><span class="n">kinematic</span> <span class="k">for</span> <span class="n">connection</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span>
+        <span class="p">)</span>
         <span class="c1"># 0. check if we've already modified any of these atoms; a patch only adding</span>
         <span class="c1">#    connections may attach to an atom another created (1YJO) or anchored (2G8F)</span>
         <span class="n">blocking</span> <span class="o">=</span> <span class="p">{</span>
             <span class="n">x</span><span class="o">.</span><span class="n">lstrip</span><span class="p">(</span><span class="n">CREATED</span> <span class="o">+</span> <span class="n">ANCHORED</span><span class="p">)</span>
             <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">newmark</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
-                <span class="n">x</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="n">CREATED</span><span class="p">,</span> <span class="n">ANCHORED</span><span class="p">))</span> <span class="ow">and</span> <span class="n">_only_adds_connections</span><span class="p">(</span><span class="n">variant</span><span class="p">)</span>
+                <span class="n">nonkinematic_only</span>
+                <span class="ow">or</span> <span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="n">CREATED</span><span class="p">,</span> <span class="n">ANCHORED</span><span class="p">))</span> <span class="ow">and</span> <span class="n">connection_only</span><span class="p">)</span>
             <span class="p">)</span>
         <span class="p">}</span>
         <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">modded</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">blocking</span><span class="p">:</span>
@@ -1265,12 +1276,12 @@
         <span class="n">newres</span><span class="o">.</span><span class="n">chi_samples</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">newres</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">,</span> <span class="o">*</span><span class="n">variant</span><span class="o">.</span><span class="n">add_chi_samples</span><span class="p">)</span>
 
         <span class="c1"># 6. update modified atoms</span>
-        <span class="c1"># a) directly modified/added; an atom whose type, placement or</span>
-        <span class="c1">#    connections the patch changed, as against one it only anchored</span>
+        <span class="c1"># a) directly modified/added; an atom whose placement or connections the</span>
+        <span class="c1">#    patch changed, as against one it only anchored or retyped: a retyped</span>
+        <span class="c1">#    atom may still take a connection (2G8F's 3' O3' hydroxyl binds Mg)</span>
         <span class="n">changed</span> <span class="o">=</span> <span class="p">{</span>
             <span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span>
             <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="p">(</span>
-                <span class="o">*</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">modify_atoms</span><span class="p">),</span>
                 <span class="o">*</span><span class="p">(</span><span class="n">i</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">icoors</span><span class="p">),</span>
                 <span class="o">*</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">),</span>
             <span class="p">)</span>

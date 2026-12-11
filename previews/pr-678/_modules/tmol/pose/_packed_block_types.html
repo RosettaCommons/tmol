@@ -536,6 +536,22 @@
 
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
+<div class="viewcode-block" id="PackedBlockTypes.to">
+<a class="viewcode-back" href="../../../api/top_level.html#tmol.PackedBlockTypes.to">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PackedBlockTypes"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""This PackedBlockTypes on ``device``, repacked if it is not there already.</span>
+
+<span class="sd">        Repacking drops score-term annotations; terms re-attach their own on</span>
+<span class="sd">        first use.</span>
+<span class="sd">        """</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">restype_set</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">device</span>
+        <span class="p">)</span></div>
+
+
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">n_types</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>

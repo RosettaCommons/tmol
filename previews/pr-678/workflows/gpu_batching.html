@@ -413,6 +413,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ligand_docking.html">Ligand docking</a></li>
 <li class="toctree-l2"><a class="reference internal" href="nucleic_acids.html">Nucleic acids</a></li>
 <li class="toctree-l2"><a class="reference internal" href="extending_tmol.html">Extending TMol</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/benchmarking.html">Benchmarking</a></li>
@@ -504,6 +505,17 @@ parameter database and target <code class="docutils literal notranslate"><span c
 member. Group similarly sized structures when practical, and use a score
 function built from the same parameter database as poses with custom residue or
 ligand types.</p>
+<p>When repeated training batches alternate among ligand parameter databases,
+Python annotation setup can dominate scoring time. Set
+<code class="docutils literal notranslate"><span class="pre">TMOL_ANNOTATION_CACHE_SIZE=32</span></code> before importing TMol to retain more annotation
+configurations per shared residue type. The default remains two; values must
+be positive integers. Invalid settings log a warning and use the default, since
+this performance hint does not change scoring behavior. Entries use weak database
+identity and remain bounded,
+so equal but distinct databases cannot reuse each other’s annotations. Larger
+caches consume more host/device memory: measure the working set and total
+preparation/scoring latency, including heterogeneous batches, before selecting
+a capacity.</p>
 <section id="time-cuda-work-correctly">
 <h2>Time CUDA work correctly<a class="headerlink" href="#time-cuda-work-correctly" title="Link to this heading">#</a></h2>
 <p>CUDA launches are asynchronous. Warm up the rendered module, synchronize on both

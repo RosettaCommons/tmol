@@ -413,6 +413,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ligand_docking.html">Ligand docking</a></li>
 <li class="toctree-l2"><a class="reference internal" href="nucleic_acids.html">Nucleic acids</a></li>
 <li class="toctree-l2"><a class="reference internal" href="extending_tmol.html">Extending TMol</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/benchmarking.html">Benchmarking</a></li>
@@ -559,6 +560,16 @@ been registered. By default, pose construction packs hydrogens with OptH; pass
 <code class="docutils literal notranslate"><span class="pre">no_optH=True</span></code> to keep finite input hydrogen coordinates instead. See
 <a class="reference internal" href="../terminology.html"><span class="doc">Terminology and modeling choices</span></a> for how preparation
 changes atoms.</p>
+<section id="reuse-prepared-ligand-parameters">
+<h3>Reuse prepared ligand parameters<a class="headerlink" href="#reuse-prepared-ligand-parameters" title="Link to this heading">#</a></h3>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">ligand_params_output=&quot;prepared.tmol&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> to
+save the parameter bundle through the same normalization path used to build
+the context. This option is available on <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array()</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tmol.io.build_context_from_atom_array()</span></code>. A later construction can load it with
+<code class="docutils literal notranslate"><span class="pre">ligand_params_files=[&quot;prepared.tmol&quot;]</span></code>. Keep the input chemistry, preparation
+options, seed, and TMol database version consistent between preparation and
+reuse; a parameter bundle does not certify a changed molecular graph.</p>
+</section>
 </section>
 <section id="inspect-the-built-structure">
 <h2>Inspect the built structure<a class="headerlink" href="#inspect-the-built-structure" title="Link to this heading">#</a></h2>
@@ -735,7 +746,10 @@ ligand bond, noncanonical residue, or preparation decision.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-six-functions">The six functions</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#read-a-structure">Read a structure</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#read-a-structure">Read a structure</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reuse-prepared-ligand-parameters">Reuse prepared ligand parameters</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inspect-the-built-structure">Inspect the built structure</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#write">Write</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#before-scoring">Before scoring</a></li>
