@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
+import logging
 import os
 import threading
 import weakref
@@ -16,15 +17,30 @@ from tmol.utility.weak_identity_cache import (
 
 # Training can alternate among many ligand databases on shared canonical types.
 # Keep the small interactive default, with an explicit bounded training override.
-_ANNOTATION_CACHE_SIZE = int(
-    (
-        os.environ["TMOL_ANNOTATION_CACHE_SIZE"]
-        if "TMOL_ANNOTATION_CACHE_SIZE" in os.environ
-        else "2"
+_DEFAULT_ANNOTATION_CACHE_SIZE = 2
+
+
+def _annotation_cache_size() -> int:
+    """Read the performance hint; report invalid values and use the documented preset."""
+    raw = os.environ.get("TMOL_ANNOTATION_CACHE_SIZE")
+    if raw is None:
+        return _DEFAULT_ANNOTATION_CACHE_SIZE
+    try:
+        size = int(raw)
+    except ValueError:
+        size = 0
+    if size > 0:
+        return size
+    logging.getLogger(__name__).warning(
+        "Ignoring TMOL_ANNOTATION_CACHE_SIZE=%r: expected a positive integer; "
+        "using %d",
+        raw,
+        _DEFAULT_ANNOTATION_CACHE_SIZE,
     )
-)
-if _ANNOTATION_CACHE_SIZE < 1:
-    raise ValueError("TMOL_ANNOTATION_CACHE_SIZE must be a positive integer")
+    return _DEFAULT_ANNOTATION_CACHE_SIZE
+
+
+_ANNOTATION_CACHE_SIZE = _annotation_cache_size()
 
 
 def _normalize_setting(value):
