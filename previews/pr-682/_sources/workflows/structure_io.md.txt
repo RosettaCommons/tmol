@@ -70,6 +70,13 @@ Atom37 constructors reject this nondifferentiable rebuild by default; explicitly
 set `backprop_compatible_rebuild=False` to allow it. Terminal-chi oxygens with
 observed siblings can instead be rebuilt differentiably without packing.
 
+Missing hydrogens already declared by a three-atom, connection-free molecular
+type (for example water or nitroxyl) are rebuilt from its live observed anchors
+and surrounding coordinates when no internal-coordinate frame is available.
+Supplied coordinates remain unchanged. This reconstructs the selected chemical
+type; it does not add hydrogens to a different graph or infer protonation.
+An unanchored component remains unresolved and normal missing-atom checks apply.
+
 ### Reuse prepared ligand parameters
 
 Pass `ligand_params_output="prepared.tmol"` with `prepare_ligands=True` to

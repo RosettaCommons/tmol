@@ -1248,7 +1248,11 @@
 <div class="viewcode-block" id="build_rotamers">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.build_rotamers">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">build_rotamers</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+    <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span><span class="p">,</span>
+    <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">_annotation_plan</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">RotamerSet</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Build coordinates and indexing for every task-allowed conformer.</span>
 
@@ -1297,7 +1301,10 @@
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
 
     <span class="c1"># Step 2</span>
-    <span class="n">_annotate_everything</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">pbt</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">_annotation_plan</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_annotate_everything</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">pbt</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">_annotation_plan</span><span class="o">.</span><span class="n">_restore_annotations</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">)</span>
 
     <span class="c1"># Step 3</span>
     <span class="c1"># the "global block type" (gbt) is the list of all considered block types</span>

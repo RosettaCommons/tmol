@@ -452,10 +452,13 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.pack._pack_rotamers</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
@@ -478,13 +481,16 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._conjugated_groups</span><span class="w"> </span><span class="kn">import</span> <span class="n">_write_group_members</span>
 
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._prepared_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">PreparedOptHTask</span>
+
 
 <div class="viewcode-block" id="pack_rotamers">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack_rotamers">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">pack_rotamers</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span>
-    <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">,</span>
+    <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span> <span class="o">|</span> <span class="n">PreparedOptHTask</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">anneal_device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">n_anneal_trajectories</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span><span class="p">,</span>
@@ -499,7 +505,8 @@
 <span class="sd">    Args:</span>
 <span class="sd">        pose_stack: Poses whose task-enabled blocks will be packed.</span>
 <span class="sd">        sfxn: Score function used to rank rotamer assignments.</span>
-<span class="sd">        task: Allowed block types, conformers, and packing positions.</span>
+<span class="sd">        task: Allowed block types, conformers, and packing positions, or a</span>
+<span class="sd">            ``PreparedOptHTask`` for repeated coordinate-only OptH calls.</span>
 <span class="sd">        verbose: Print synchronized stage timings when true.</span>
 <span class="sd">        seed: Seed for this call only, leaving torch's global random state unchanged.</span>
 <span class="sd">        anneal_device: Run annealing on this device instead of the pose</span>
@@ -538,8 +545,14 @@
                 <span class="n">n_anneal_trajectories</span><span class="o">=</span><span class="n">n_anneal_trajectories</span><span class="p">,</span>
             <span class="p">)</span>
 
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._prepared_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">PreparedOptHTask</span>
+
+    <span class="n">prepared_task</span> <span class="o">=</span> <span class="n">task</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">PreparedOptHTask</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+    <span class="n">bound_task</span> <span class="o">=</span> <span class="n">prepared_task</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span> <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
     <span class="n">max_poses_per_chunk</span> <span class="o">=</span> <span class="n">_max_poses_per_packing_chunk</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">&gt;</span> <span class="n">max_poses_per_chunk</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">task</span> <span class="o">=</span> <span class="n">prepared_task</span><span class="o">.</span><span class="n">_unprepared_task</span>
         <span class="n">packed_chunks</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">for</span> <span class="n">first_pose</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_poses_per_chunk</span><span class="p">):</span>
             <span class="n">last_pose</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">first_pose</span> <span class="o">+</span> <span class="n">max_poses_per_chunk</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">)</span>
@@ -565,10 +578,14 @@
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">start_time</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
 
-    <span class="n">task</span> <span class="o">=</span> <span class="n">SetPackerTask</span><span class="o">.</span><span class="n">from_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+    <span class="n">task</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">bound_task</span> <span class="k">if</span> <span class="n">bound_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">SetPackerTask</span><span class="o">.</span><span class="n">from_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
 
-    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span> <span class="o">=</span> <span class="n">build_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">chem_db</span><span class="p">)</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span> <span class="o">=</span> <span class="n">build_rotamers</span><span class="p">(</span>
+        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">_annotation_plan</span><span class="o">=</span><span class="n">prepared_task</span>
+    <span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">end_time1</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
@@ -1340,8 +1357,18 @@
     <span class="p">)</span>
     <span class="k">del</span> <span class="n">chunk_topology</span>
 
-    <span class="c1"># Pass three adds terms in canonical order. Native accumulation is</span>
-    <span class="c1"># additive, preserving duplicate coordinates and CSR transpose symmetry.</span>
+    <span class="c1"># Float32 atomic sums can change with scheduling and perturb nearly tied</span>
+    <span class="c1"># OptH assignments. Accumulate the existing float32 terms in float64 on</span>
+    <span class="c1"># CUDA, then round once for the unchanged float32 annealer. The scratch</span>
+    <span class="c1"># remains bounded by the graph and one streamed term layout.</span>
+    <span class="n">accumulation_dtype</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">torch</span><span class="o">.</span><span class="n">float64</span> <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">15</span><span class="p">):</span>
+        <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">accumulation_dtype</span><span class="p">)</span>
+
+    <span class="c1"># Pass three adds terms in canonical order, preserving duplicate entries</span>
+    <span class="c1"># and CSR transpose symmetry.</span>
     <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span> <span class="ow">in</span> <span class="n">rotamer_scoring_module</span><span class="o">.</span><span class="n">_iter_weighted_sparse_entries</span><span class="p">(</span>
         <span class="n">coords</span><span class="p">,</span> <span class="n">retain_shared_dispatch</span><span class="o">=</span><span class="kc">False</span>
     <span class="p">):</span>
@@ -1362,9 +1389,11 @@
             <span class="n">base</span><span class="p">[</span><span class="mi">10</span><span class="p">],</span>
             <span class="n">base</span><span class="p">[</span><span class="mi">15</span><span class="p">],</span>
             <span class="n">indices</span><span class="p">,</span>
-            <span class="n">values</span><span class="p">,</span>
+            <span class="n">values</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">accumulation_dtype</span><span class="p">),</span>
         <span class="p">)</span>
         <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span>
+    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">15</span><span class="p">):</span>
+        <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">index</span><span class="p">]</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
     <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">base</span><span class="p">)</span>
 </pre></div>
 

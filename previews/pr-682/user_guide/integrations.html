@@ -434,6 +434,7 @@
 <li class="toctree-l2"><a class="reference internal" href="cpu_threading.html">CPU threading</a></li>
 <li class="toctree-l2"><a class="reference internal" href="scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../workflows/prepared_opth.html">Reusing OptH preparation</a></li>
 <li class="toctree-l2"><a class="reference internal" href="optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ligands.html">Ligand Preparation</a></li>
@@ -590,29 +591,34 @@ templates use specific names for torsions and hydrogen construction frames:</p>
 </tbody>
 </table>
 </div>
-<p>For such model outputs, normalize these equivalent labels to the native
-template convention <strong>before building missing hydrogens</strong>. The tensor
-constructors map the names supplied by the caller; they do not automatically
-infer a VAL/LEU branch permutation from geometry. Inputs that already follow
-the template naming convention need no additional permutation.</p>
-<p>A caller can compare the signed triple product of the three
-center-to-substituent vectors with the corresponding template sign. Use
-<code class="docutils literal notranslate"><span class="pre">(CB,</span> <span class="pre">CA,</span> <span class="pre">CG1,</span> <span class="pre">CG2)</span></code> for VAL and <code class="docutils literal notranslate"><span class="pre">(CG,</span> <span class="pre">CB,</span> <span class="pre">CD1,</span> <span class="pre">CD2)</span></code> for LEU, with the first
-atom as the center. Exchange the two methyl labels when their orientation
-disagrees with the template. Determine this discrete permutation from detached
-coordinates, then apply it with a differentiable gather to the live prediction
-tensor. Preserve the mapping so coordinate gradients return to the original
-model slots. This is a scoring-view permutation, not a coordinate relaxation
-or a repair of backbone stereochemistry. It applies only when the branches are
-chemically equivalent; isotope labels, modifications or different connectivity
-require their own chemistry policy.</p>
-<p>Keep numerical ambiguity separate from geometry quality. TMol does not require
-an absolute normalized triple-product cutoff of <code class="docutils literal notranslate"><span class="pre">0.05</span></code>. A distorted but
-numerically resolved orientation can still determine the label permutation;
-an exactly planar center, coincident defining atoms, or non-finite coordinates
-cannot. Use sufficient precision and an explicit numerical-uncertainty policy
-for the orientation test. If an application also rejects poor geometry, expose
-that as a separate application policy rather than a TMol naming requirement.</p>
+<p>TMol automatically normalizes these equivalent labels to the selected native
+template convention <strong>before building missing hydrogens</strong>. This applies to
+AtomArray/file inputs, tensor-only Atom37 inputs, and prepared builders on every
+replay. Supplied methyl hydrogens and per-atom occupancy/B-factor values move
+with their parent methyl. The input tensors and arrays are unchanged.</p>
+<p>TMol compares <code class="docutils literal notranslate"><span class="pre">(CB,</span> <span class="pre">CA,</span> <span class="pre">CG1,</span> <span class="pre">CG2)</span></code> for VAL and <code class="docutils literal notranslate"><span class="pre">(CG,</span> <span class="pre">CB,</span> <span class="pre">CD1,</span> <span class="pre">CD2)</span></code> for LEU
+with ideal template coordinates indexed by <strong>icoor name</strong>. The orientation
+decision uses detached float64 coordinates; a gather on the live tensor routes
+gradients back to the original model slots. Returned source atom mappings and
+post-OptH coordinate restoration include the permutation. Prepared builders
+cache only topology: the naming decision is recalculated for each frame.</p>
+<p>Only equivalent native methyl neighborhoods qualify. Different atom types,
+connectivity, charge/H states, or isotope labels exclude a branch. Tensor-only
+inputs take their chemistry from the selected residue types; represent modified
+chemistry explicitly rather than labelling it as ordinary VAL/LEU. Missing
+branch-defining atoms retain the usual missing-atom behavior. Other residue
+symmetries and backbone stereochemistry are unchanged.</p>
+<p>Distorted but numerically resolved predictions remain admissible: there is no
+<code class="docutils literal notranslate"><span class="pre">0.05</span></code> geometry-quality cutoff for inputs. Nonfinite/coincident defining atoms
+or orientation unresolved within <code class="docutils literal notranslate"><span class="pre">64</span> <span class="pre">*</span> <span class="pre">float64</span> <span class="pre">epsilon</span></code> raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.
+The native ideal template has a separate sanity check.</p>
+<p>Integrations that bind a packed pose directly, bypassing pose construction,
+can use the same public implementation: <code class="docutils literal notranslate"><span class="pre">build_methyl_branch_plan()</span></code> qualifies
+native/source graphs, <code class="docutils literal notranslate"><span class="pre">prepare_methyl_branch_indices()</span></code> caches topology-only
+indices, and <code class="docutils literal notranslate"><span class="pre">normalize_methyl_branches()</span></code> returns live heavy coordinates and a
+destination-to-source row permutation. Apply that result to both hydrogen
+completion and live-heavy restoration. <code class="docutils literal notranslate"><span class="pre">METHYL_NAMING_PROTOCOL</span></code> identifies the
+numerical policy; cache qualification must also bind the installed TMol sources.</p>
 </section>
 </section>
 <section id="one-tensor-path-for-any-chemistry">

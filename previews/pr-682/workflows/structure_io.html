@@ -434,6 +434,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/cpu_threading.html">CPU threading</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="prepared_opth.html">Reusing OptH preparation</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
@@ -589,6 +590,12 @@ sidechain follows the selected rotamer, including any supplied sidechain atoms.
 Atom37 constructors reject this nondifferentiable rebuild by default; explicitly
 set <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=False</span></code> to allow it. Terminal-chi oxygens with
 observed siblings can instead be rebuilt differentiably without packing.</p>
+<p>Missing hydrogens already declared by a three-atom, connection-free molecular
+type (for example water or nitroxyl) are rebuilt from its live observed anchors
+and surrounding coordinates when no internal-coordinate frame is available.
+Supplied coordinates remain unchanged. This reconstructs the selected chemical
+type; it does not add hydrogens to a different graph or infer protonation.
+An unanchored component remains unresolved and normal missing-atom checks apply.</p>
 <section id="reuse-prepared-ligand-parameters">
 <h3>Reuse prepared ligand parameters<a class="headerlink" href="#reuse-prepared-ligand-parameters" title="Link to this heading">#</a></h3>
 <p>Pass <code class="docutils literal notranslate"><span class="pre">ligand_params_output=&quot;prepared.tmol&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True</span></code> to
