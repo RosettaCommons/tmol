@@ -100,6 +100,8 @@ def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
     }
     with pytest.raises(ValueError, match="unsupported annotation attribute"):
         PreparedOptHTask(pose, flip_NHQ=False, state=bad_attr)
+    with pytest.raises(ValueError, match="annotations are malformed"):
+        PreparedOptHTask(pose, flip_NHQ=False, state={**state, "annotations": None})
 
 
 def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):

@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import contextlib
 import copy
 import os
 import time
+from typing import TYPE_CHECKING
 
 import attr
 import torch
@@ -24,11 +27,14 @@ from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.utility._device import _synchronize_device
 from tmol.pack.rotamer._conjugated_groups import _write_group_members
 
+if TYPE_CHECKING:
+    from tmol.pack._prepared_opth import PreparedOptHTask
+
 
 def pack_rotamers(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
-    task: PackerTask,
+    task: PackerTask | PreparedOptHTask,
     verbose: bool = False,
     seed: int | None = None,
     anneal_device: torch.device | str | None = None,
@@ -116,7 +122,7 @@ def pack_rotamers(
     pbt = pose_stack.packed_block_types
 
     pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pbt.chem_db, annotation_plan=prepared_task
+        pose_stack, task, pbt.chem_db, _annotation_plan=prepared_task
     )
     if verbose:
         _synchronize_device(pose_stack.device)

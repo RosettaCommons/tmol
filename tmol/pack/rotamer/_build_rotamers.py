@@ -795,7 +795,7 @@ def build_rotamers(
     task: SetPackerTask,
     chem_db: ChemicalDatabase,
     *,
-    annotation_plan=None,
+    _annotation_plan=None,
 ) -> tuple[PoseStack, RotamerSet]:
     """Build coordinates and indexing for every task-allowed conformer.
 
@@ -840,10 +840,10 @@ def build_rotamers(
     pbt = poses.packed_block_types
 
     # Step 2
-    if annotation_plan is None:
+    if _annotation_plan is None:
         _annotate_everything(chem_db, samplers, pbt)
     else:
-        annotation_plan.restore_annotations(poses, task, chem_db)
+        _annotation_plan._restore_annotations(poses, task, chem_db)
 
     # Step 3
     # the "global block type" (gbt) is the list of all considered block types
