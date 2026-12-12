@@ -982,10 +982,10 @@ residues:
   name3: MGF
   io_equiv_class: MGF
   atoms:
-  - {name: F1, atom_type: F}
+  - {name: F1, atom_type: Fion}
   - {name: MG, atom_type: Mg2p}
-  - {name: F2, atom_type: F}
-  - {name: F3, atom_type: F}
+  - {name: F2, atom_type: Fion}
+  - {name: F3, atom_type: Fion}
   - {name: V1, atom_type: Vrt}
   - {name: V2, atom_type: Vrt}
   atom_aliases: []
@@ -1042,10 +1042,10 @@ residues:
   io_equiv_class: MF4
   atoms:
   - {name: MG, atom_type: Mg2p}
-  - {name: F1, atom_type: F}
-  - {name: F2, atom_type: F}
-  - {name: F3, atom_type: F}
-  - {name: F4, atom_type: F}
+  - {name: F1, atom_type: Fion}
+  - {name: F2, atom_type: Fion}
+  - {name: F3, atom_type: Fion}
+  - {name: F4, atom_type: Fion}
   atom_aliases: []
   bonds:
   - [MG, F1, SINGLE, false]

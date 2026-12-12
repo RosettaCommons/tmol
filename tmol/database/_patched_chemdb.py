@@ -843,12 +843,12 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         newres.chi_samples = (*newres.chi_samples, *variant.add_chi_samples)
 
         # 6. update modified atoms
-        # a) directly modified/added; an atom whose type, placement or
-        #    connections the patch changed, as against one it only anchored
+        # a) directly modified/added; an atom whose placement or connections the
+        #    patch changed, as against one it only anchored or retyped: a retyped
+        #    atom may still take a connection (2G8F's 3' O3' hydroxyl binds Mg)
         changed = {
             namemap.get(x, x)
             for x in (
-                *(a.name for a in variant.modify_atoms),
                 *(i.name for i in variant.icoors),
                 *(c.atom for c in variant.add_connections),
             )

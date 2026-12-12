@@ -61,11 +61,12 @@ def test_disulfide_input_authority_through_scoring(source, torch_device):
     assert torch.isfinite(coords.grad).all()
 
 
-def cysteine_pair(bond, *, chains=("A", "A"), missing=True):
+def cysteine_pair(bond, *, chains=("A", "A"), missing=True, first_name="CYS"):
     array = struc.AtomArray(12)
     array.atom_name = np.tile(["N", "CA", "C", "O", "CB", "SG"], 2)
     array.element = np.tile(["N", "C", "C", "O", "C", "S"], 2)
     array.res_name[:] = "CYS"
+    array.res_name[:6] = first_name
     array.res_id = np.repeat([1, 2], 6)
     array.chain_id = np.repeat(chains, 6)
     array.coord = np.arange(36, dtype=np.float32).reshape(12, 3)
@@ -112,6 +113,25 @@ def test_ordinary_sequential_backbone_gap_remains_supported():
     )
     np.testing.assert_array_equal(kept.res_id, np.full(6, 2))
     assert breaks.shape == (1, 2)
+
+
+def test_unrecognized_residue_may_break_a_sequential_backbone_bond():
+    # The dropped residue has no type to name its connection atoms, so the
+    # retained CYS N decides: an ordinary chain break, not a crosslink.
+    array = cysteine_pair((2, 6), missing=False, first_name="KI2")
+    kept, breaks = _filter_supported_atoms_and_connectivity(
+        array, _canonical_ordering_for_biotite()
+    )
+    np.testing.assert_array_equal(kept.res_id, np.full(6, 2))
+    assert breaks.shape == (1, 2)
+
+
+def test_unrecognized_residue_may_not_break_a_crosslink():
+    array = cysteine_pair((5, 11), missing=False, first_name="KI2")
+    with pytest.raises(ValueError, match="discard.*covalent"):
+        _filter_supported_atoms_and_connectivity(
+            array, _canonical_ordering_for_biotite()
+        )
 
 
 def test_complete_crosslink_keeps_both_residues_and_its_bond():

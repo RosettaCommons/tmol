@@ -643,3 +643,176 @@ def test_build_missing_hydrogens_and_oxygens_gradcheck(ubq_pdb, torch_device):
         atol=1e-2,
         rtol=1e-2,
     )
+
+
+def _ubq_leaf_builder_inputs(torch_device, ubq_pdb):
+    co = _default_canonical_ordering()
+    pbt = _default_packed_block_types(torch_device)
+    cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device)
+    at_is_pres = not_any_nancoord(cf.coords)
+    found_disulfides, res_type_variants = _find_disulfides(co, cf.res_types, cf.coords)
+    _, res_type_variants, _, resolved_atom_is_present = _resolve_his_tautomerization(
+        co, cf.res_types, res_type_variants, cf.coords, at_is_pres
+    )
+    block_types64, inter_residue_connections64, _ = _assign_block_types(
+        co,
+        pbt,
+        resolved_atom_is_present,
+        cf.chain_id,
+        cf.res_types,
+        res_type_variants,
+        found_disulfides,
+    )
+    block_coords, missing_atoms, real_atoms, _, _, _ = (
+        _take_block_type_atoms_from_canonical(
+            pbt,
+            block_types64,
+            cf.coords,
+            at_is_pres,
+            cf.atom_occupancy,
+            cf.atom_b_factor,
+        )
+    )
+    _annotate_packed_block_types_atom_is_leaf_atom(pbt)
+    return (
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        inter_residue_connections64.to(torch.int32),
+    )
+
+
+def test_terminal_chi_siblings_annotation(torch_device):
+    pbt = _default_packed_block_types(torch_device)
+    _annotate_packed_block_types_atom_is_leaf_atom(pbt)
+    expected = {
+        "GLN": ("OE1", "NE2"),
+        "GLU": ("OE1", "OE2"),
+        "ASP": ("OD1", "OD2"),
+        "ASN": ("OD1", "ND2"),
+    }
+    found = {}
+    for bt in pbt.active_block_types:
+        sibling = bt.leaf_atom_ann.terminal_chi_sibling
+        for x in numpy.nonzero(sibling != -1)[0]:
+            found.setdefault(bt.base_name, set()).add(
+                (bt.atoms[x].name, bt.atoms[sibling[x]].name)
+            )
+            # still not a leaf: only buildable when the sibling is present
+            assert not bt.leaf_atom_ann.is_leaf[x]
+    for base_name, pair in expected.items():
+        assert pair in found[base_name]
+    # atoms that are true parents (PHE CD1, ARG's chi4 atom CZ) or have no
+    # sibling (MET CE) are never given one; ARG NH1/NH2 are ordinary leaves
+    # (D-amino acids share the chemistry and so get the annotation as well)
+    assert set(found) == set(expected) | {"D" + name for name in expected}
+
+
+def test_build_missing_terminal_chi_atoms_from_sibling(torch_device, ubq_pdb):
+    (
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        connections,
+    ) = _ubq_leaf_builder_inputs(torch_device, ubq_pdb)
+    sibling = pbt.terminal_chi_sibling[block_types64.clamp_min(0)]
+    to_remove = (sibling >= 0) & real_atoms & (block_types64 >= 0).unsqueeze(-1)
+    assert to_remove.any()
+    missing_atoms = missing_atoms.clone()
+    missing_atoms[to_remove] = True
+    corrupted = block_coords.clone()
+    corrupted[to_remove] = float("nan")
+
+    new_coords, offsets, real_block_atoms, pose_at_is_real, has_missing = (
+        _build_missing_leaf_atoms(
+            pbt, block_types64, real_atoms, corrupted, missing_atoms, connections
+        )
+    )
+    # nothing needs the packer, and nothing is left NaN
+    assert not has_missing.any()
+    assert not torch.isnan(new_coords[pose_at_is_real]).any()
+
+    expected = block_coords[to_remove]
+    built = new_coords[pose_at_is_real][
+        (
+            offsets.unsqueeze(-1).to(torch.int64)
+            + torch.arange(pbt.max_n_atoms, device=torch_device)
+        )[to_remove]
+    ]
+    # Bond lengths and angles come from ideal icoors and the dihedral from the
+    # sibling, so the rebuilt atom matches a real structure to within its own
+    # deviation from ideal geometry.
+    error = torch.linalg.vector_norm(built - expected, dim=-1).cpu().numpy()
+    assert error.mean() < 0.15
+    assert error.max() < 0.5
+
+
+def test_terminal_chi_atom_not_built_when_sibling_missing(torch_device, ubq_pdb):
+    (
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        connections,
+    ) = _ubq_leaf_builder_inputs(torch_device, ubq_pdb)
+    sibling = pbt.terminal_chi_sibling[block_types64.clamp_min(0)]
+    has_sib = (sibling >= 0) & real_atoms & (block_types64 >= 0).unsqueeze(-1)
+    p, b, a = [int(x) for x in torch.nonzero(has_sib)[0].cpu()]
+    missing_atoms = missing_atoms.clone()
+    missing_atoms[p, b, a] = True
+    missing_atoms[p, b, int(sibling[p, b, a])] = True
+    # both the chi-ending atom and its sibling are gone: this must still be
+    # reported as a missing non-leaf atom rather than guessed at
+    _, _, _, _, has_missing = _build_missing_leaf_atoms(
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        connections,
+        fail_on_missing_nonleaf_atoms=False,
+    )
+    assert has_missing[p, b]
+
+
+def test_terminal_chi_atom_gradients_flow_to_sibling_and_parents(torch_device, ubq_pdb):
+    (
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        connections,
+    ) = _ubq_leaf_builder_inputs(torch_device, ubq_pdb)
+    sibling = pbt.terminal_chi_sibling[block_types64.clamp_min(0)]
+    has_sib = (sibling >= 0) & real_atoms & (block_types64 >= 0).unsqueeze(-1)
+    p, b, a = [int(x) for x in torch.nonzero(has_sib)[0].cpu()]
+    sib = int(sibling[p, b, a])
+    missing_atoms = missing_atoms.clone()
+    missing_atoms[p, b, a] = True
+    coords = block_coords.clone()
+    coords[p, b, a] = float("nan")
+    coords.requires_grad_(True)
+
+    new_coords, offsets, _, _, _ = _build_missing_leaf_atoms(
+        pbt, block_types64, real_atoms, coords, missing_atoms, connections
+    )
+    built_ind = int(offsets[p, b]) + a
+    new_coords[p, built_ind].sum().backward()
+    g = coords.grad[p, b]
+    bt = pbt.active_block_types[int(block_types64[p, b])]
+    parent = bt.atom_to_idx[bt.icoors[bt.icoors_index[bt.atoms[a].name]].parent]
+    grandparent = bt.atom_to_idx[
+        bt.icoors[bt.icoors_index[bt.atoms[a].name]].grand_parent
+    ]
+    for anchor in (parent, grandparent, sib):
+        assert torch.linalg.vector_norm(g[anchor]) > 0
+    # and nowhere else in the residue (the old frame used CB)
+    other = torch.ones(pbt.max_n_atoms, dtype=torch.bool, device=g.device)
+    other[[parent, grandparent, sib]] = False
+    assert torch.all(g[other] == 0)

@@ -517,12 +517,23 @@ def test_cpu_fused_shard_planner_preserves_fallbacks(
     assert two_threads._execution_modules[0].classname == "LJLK+Elec"
     assert two_threads._cpu_pair_shards == 2
 
+    # Multithreaded batches fuse too, and score as the separate terms do.
     monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
     pose_batch = PoseStackBuilder.from_poses([pose, pose], torch_device)
     batched = beta2016_score_function(
         torch_device, param_db=default_database
     ).render_whole_pose_scoring_module(pose_batch)
-    assert all(term.classname != "LJLK+Elec" for term in batched._execution_modules)
+    assert batched._execution_modules[0].classname == "LJLK+Elec"
+    batched_coords = pose_batch.coords.detach().clone().requires_grad_(True)
+    separate_coords = pose_batch.coords.detach().clone().requires_grad_(True)
+    batched_score = batched(batched_coords)
+    separate_score = (
+        _separate_unweighted_scores(batched, separate_coords) * batched.weights
+    ).sum(dim=0)
+    (batched_grad,) = torch.autograd.grad(batched_score.sum(), batched_coords)
+    (separate_grad,) = torch.autograd.grad(separate_score.sum(), separate_coords)
+    torch.testing.assert_close(batched_score, separate_score, atol=2e-3, rtol=3e-5)
+    torch.testing.assert_close(batched_grad, separate_grad, atol=5e-5, rtol=5e-5)
 
 
 def test_cpu_sharding_covers_every_pair_list_term(
@@ -668,6 +679,7 @@ def test_compact_block_neighbor_capacity_checks(shape, message):
             empty_int,
             empty_int,
             empty_int,
+            torch.empty((0, 0), dtype=torch.int32),
             6.0,
         )
 
@@ -1793,6 +1805,30 @@ def test_interaction_only_block_pair_scoring_skips_diagonal_terms(
         ),
         full[..., off_diagonal].sum(dim=2),
     )
+    # Repeated pairs contribute repeatedly, and negative indices use the
+    # same indexing and gradient semantics as slicing the full matrix.
+    pairs = torch.tensor(
+        [[0, -1], [0, -1], [3, 1]], dtype=torch.int32, device=torch_device
+    )
+    x = pose_stack.coords.detach().requires_grad_(True)
+    for weighted in (False, True):
+        actual = interaction_scorer.score_interactions(
+            x, pairs, sum_terms=False, apply_weights=weighted
+        )
+        matrix = interaction_scorer(x, sum_terms=False, apply_weights=weighted)
+        expected = matrix[..., pairs[:, 0], pairs[:, 1]].sum(dim=-1)
+        with torch.no_grad():
+            forward_only = interaction_scorer.score_interactions(
+                x, pairs, sum_terms=False, apply_weights=weighted
+            )
+        torch.testing.assert_close(forward_only, expected.detach())
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), x)[0],
+            torch.autograd.grad(expected.sum(), x)[0],
+            rtol=1e-4,
+            atol=1e-4,
+        )
     assert len(interaction_scorer._active_term_modules) < len(
         full_scorer._active_term_modules
     )
@@ -2219,7 +2255,7 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
     gold_score_map = {
         ScoreType.fa_ljatr: n([-1210.854248]),
         ScoreType.fa_ljrep: n([805.994080]),
-        ScoreType.fa_lk: n([809.354553]),
+        ScoreType.fa_lk: n([809.681763]),
         ScoreType.fa_elec: n([-337.304199]),
         ScoreType.hbond: n([-173.997391]),
         ScoreType.cart_lengths: n([157.134415]),
@@ -2234,10 +2270,10 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
         ScoreType.dunbrack_rot: n([198.613831]),
         ScoreType.dunbrack_rotdev: n([553.206238]),
         ScoreType.dunbrack_semirot: n([175.140625]),
-        ScoreType.lk_ball_iso: n([1092.989990]),
+        ScoreType.lk_ball_iso: n([1093.317017]),
         ScoreType.lk_ball: n([401.814789]),
-        ScoreType.lk_bridge: n([2.487589]),
-        ScoreType.lk_bridge_uncpl: n([23.090977]),
+        ScoreType.lk_bridge: n([2.490202]),
+        ScoreType.lk_bridge_uncpl: n([23.222330]),
         ScoreType.ref: n([-55.255344]),
         ScoreType.gen_torsions: n([0.0]),
         ScoreType.na_torsion: n([367.353271]),

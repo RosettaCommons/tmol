@@ -800,3 +800,73 @@ def test_geometric_gap_drops_bond_inferred_from_consecutive_numbering(
         (bonds[:, 1] == 4) & (bonds[:, 3] == 3)
     )
     assert not bool(across.any())
+
+
+def _gly_gln_gly_with_missing_oe1(device):
+    """Gly-Gln-Gly as an AtomArray plus Atom37 coordinates lacking only GLN OE1."""
+    atoms = [
+        (150, "GLY", "N", "N", (24.148, 3.226, -38.132), 0),
+        (150, "GLY", "CA", "C", (25.358, 2.929, -38.869), 1),
+        (150, "GLY", "C", "C", (25.349, 3.550, -40.252), 2),
+        (150, "GLY", "O", "O", (26.407, 3.790, -40.828), 3),
+        (151, "GLN", "N", "N", (24.168, 3.897, -40.736), 0),
+        (151, "GLN", "CA", "C", (23.942, 4.335, -42.120), 1),
+        (151, "GLN", "C", "C", (24.898, 5.482, -42.454), 2),
+        (151, "GLN", "O", "O", (25.628, 5.426, -43.444), 3),
+        (151, "GLN", "CB", "C", (22.499, 4.818, -42.276), 4),
+        (151, "GLN", "CG", "C", (21.669, 4.013, -43.253), 5),
+        (151, "GLN", "CD", "C", (22.148, 4.168, -44.684), 6),
+        (151, "GLN", "OE1", "O", (0.0, 0.0, 0.0), 7),
+        (151, "GLN", "NE2", "N", (21.510, 5.069, -45.424), 8),
+        (152, "GLY", "N", "N", (24.901, 6.515, -41.618), 0),
+        (152, "GLY", "CA", "C", (25.774, 7.657, -41.836), 1),
+        (152, "GLY", "C", "C", (27.245, 7.372, -41.574), 2),
+        (152, "GLY", "O", "O", (28.111, 7.789, -42.339), 3),
+    ]
+    single, double = struc.BondType.SINGLE, struc.BondType.DOUBLE
+    bonds = [
+        (0, 1, single), (1, 2, single), (2, 3, double), (2, 4, single),
+        (4, 5, single), (5, 6, single), (6, 7, double), (5, 8, single),
+        (8, 9, single), (9, 10, single), (10, 11, double), (10, 12, single),
+        (6, 13, single), (13, 14, single), (14, 15, single), (15, 16, double),
+    ]  # fmt: skip
+    array = struc.AtomArray(len(atoms))
+    array.coord = np.asarray([a[4] for a in atoms], dtype=np.float32)
+    array.res_id = np.asarray([a[0] for a in atoms], dtype=np.int32)
+    array.res_name = np.asarray([a[1] for a in atoms])
+    array.atom_name = np.asarray([a[2] for a in atoms])
+    array.element = np.asarray([a[3] for a in atoms])
+    array.chain_id = np.asarray(["A"] * len(atoms))
+    array.hetero = np.zeros(len(atoms), dtype=bool)
+    array.bonds = struc.BondList(
+        len(atoms), np.asarray([(a, b, int(k)) for a, b, k in bonds], dtype=np.uint32)
+    )
+    token = {150: 0, 151: 1, 152: 2}
+    array.set_annotation("token_id", np.asarray([token[a[0]] for a in atoms]))
+    array.set_annotation("atom37_slot", np.asarray([a[5] for a in atoms]))
+    coords = torch.full((1, 3, 37, 3), float("nan"), dtype=torch.float32)
+    for res_id, _, name, _, xyz, slot in atoms:
+        if (res_id, name) != (151, "OE1"):
+            coords[0, token[res_id], slot] = torch.tensor(xyz)
+    return array, coords.to(device)
+
+
+def test_missing_gln_oe1_is_built_from_ne2_when_replayed(torch_device):
+    """The cached replay path builds a missing OE1 from NE2, as the direct one does."""
+    structure, atom37 = _gly_gln_gly_with_missing_oe1(torch_device)
+    context = build_context_from_atom_array(structure, torch_device)
+    direct = pose_stack_from_atom37_and_topology(
+        atom37, structure, context, no_optH=True
+    )
+    builder = prepare_atom37_pose_builder(structure, context)
+    first = builder(atom37, opt_h=False)  # builds and caches the topology
+    replayed = builder(atom37, opt_h=False)  # replays through the cache
+
+    for pose in (direct, first, replayed):
+        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
+        offset = int(pose.block_coord_offset[0, 1])
+        xyz = {a.name: pose.coords[0, offset + i] for i, a in enumerate(bt.atoms)}
+        # a normal amide: C-O bond, and OE1 on the NE2 side of the CG-CD axis
+        assert 1.15 < float((xyz["CD"] - xyz["OE1"]).norm()) < 1.35
+        assert float((xyz["OE1"] - xyz["NE2"]).norm()) < 2.5
+    torch.testing.assert_close(replayed.coords, direct.coords)
