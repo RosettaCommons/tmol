@@ -835,8 +835,8 @@
     <span class="k">return</span> <span class="nb">frozenset</span><span class="p">(</span>
         <span class="nb">frozenset</span><span class="p">(</span>
             <span class="p">(</span>
-                <span class="p">(</span><span class="n">atom_ids</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">if</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">atom_ids</span> <span class="k">else</span> <span class="n">a</span><span class="p">),</span>
-                <span class="p">(</span><span class="n">atom_ids</span><span class="p">[</span><span class="n">b</span><span class="p">]</span> <span class="k">if</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">atom_ids</span> <span class="k">else</span> <span class="n">b</span><span class="p">),</span>
+                <span class="n">atom_ids</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">a</span><span class="p">),</span>
+                <span class="n">atom_ids</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span>
             <span class="p">)</span>
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">pairs</span>
@@ -1019,7 +1019,7 @@
     <span class="n">rows</span> <span class="o">=</span> <span class="n">_mol2_atom_rows</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="n">declared</span> <span class="o">=</span> <span class="n">_mol2_formal_charges</span><span class="p">(</span><span class="n">mol2_block</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">atom</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">mol</span><span class="o">.</span><span class="n">GetAtoms</span><span class="p">(),</span> <span class="n">rows</span><span class="p">):</span>
-        <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">((</span><span class="n">declared</span><span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="mi">0</span><span class="p">])]</span> <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="ow">in</span> <span class="n">declared</span> <span class="k">else</span> <span class="mi">0</span><span class="p">))</span>
+        <span class="n">atom</span><span class="o">.</span><span class="n">SetFormalCharge</span><span class="p">(</span><span class="n">declared</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="mi">0</span><span class="p">))</span>
     <span class="n">types</span> <span class="o">=</span> <span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]</span>
     <span class="n">table</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">GetPeriodicTable</span><span class="p">()</span>
     <span class="n">oxyacid</span> <span class="o">=</span> <span class="p">{</span>
@@ -1449,11 +1449,7 @@
             <span class="k">continue</span>
         <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">res_name</span><span class="p">)</span>
 
-        <span class="n">connections</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">connection_atoms_by_name</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span>
-            <span class="k">if</span> <span class="n">res_name</span> <span class="ow">in</span> <span class="n">connection_atoms_by_name</span>
-            <span class="k">else</span> <span class="p">()</span>
-        <span class="p">)</span>
+        <span class="n">connections</span> <span class="o">=</span> <span class="n">connection_atoms_by_name</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="p">())</span>
         <span class="n">sub</span> <span class="o">=</span> <span class="n">_representative_instance</span><span class="p">(</span>
             <span class="n">atom_array</span><span class="p">,</span> <span class="n">residue_starts</span><span class="p">,</span> <span class="n">start</span><span class="p">,</span> <span class="n">connections</span><span class="p">,</span> <span class="n">heavy_counts</span>
         <span class="p">)</span>
@@ -1483,22 +1479,14 @@
                 <span class="n">atom_array</span><span class="o">=</span><span class="n">sub</span><span class="p">,</span>
                 <span class="n">covalently_linked</span><span class="o">=</span><span class="n">covalently_linked</span><span class="p">,</span>
                 <span class="n">connection_atom_names</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="n">connection_atoms_by_name</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span>
-                        <span class="k">if</span> <span class="n">res_name</span> <span class="ow">in</span> <span class="n">connection_atoms_by_name</span>
-                        <span class="k">else</span> <span class="p">()</span>
-                    <span class="p">)</span>
+                    <span class="n">connection_atoms_by_name</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="p">())</span>
                 <span class="p">),</span>
                 <span class="n">in_polymer_entity</span><span class="o">=</span><span class="p">(</span>
                     <span class="kc">None</span> <span class="k">if</span> <span class="n">polymer_names</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">res_name</span> <span class="ow">in</span> <span class="n">polymer_names</span>
                 <span class="p">),</span>
                 <span class="n">connection_partners</span><span class="o">=</span><span class="p">{</span>
                     <span class="n">atom</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">far_side</span><span class="p">)</span>
-                    <span class="k">for</span> <span class="n">atom</span><span class="p">,</span> <span class="n">far_side</span> <span class="ow">in</span> <span class="p">(</span>
-                        <span class="n">partners_by_name</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span>
-                        <span class="k">if</span> <span class="n">res_name</span> <span class="ow">in</span> <span class="n">partners_by_name</span>
-                        <span class="k">else</span> <span class="p">{}</span>
-                    <span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                    <span class="k">for</span> <span class="n">atom</span><span class="p">,</span> <span class="n">far_side</span> <span class="ow">in</span> <span class="n">partners_by_name</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
                 <span class="p">},</span>
                 <span class="n">chemistry_problem</span><span class="o">=</span><span class="p">(</span>
                     <span class="n">_isolated_atom_charge_problem</span><span class="p">(</span>

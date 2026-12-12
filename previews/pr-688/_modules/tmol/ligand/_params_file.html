@@ -818,7 +818,7 @@
 
     <span class="n">preps</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">residues</span><span class="p">:</span>
-        <span class="n">charges</span> <span class="o">=</span> <span class="n">charges_by_res</span><span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">rt</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">charges_by_res</span> <span class="k">else</span> <span class="p">{}</span>
+        <span class="n">charges</span> <span class="o">=</span> <span class="n">charges_by_res</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="p">{})</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">charges</span><span class="p">:</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
                 <span class="s2">"</span><span class="si">%s</span><span class="s2">: no elec charges in </span><span class="si">%s</span><span class="s2"> -- all partial charges will be 0.0"</span><span class="p">,</span>
@@ -829,9 +829,7 @@
             <span class="n">LigandPreparation</span><span class="p">(</span>
                 <span class="n">residue_type</span><span class="o">=</span><span class="n">rt</span><span class="p">,</span>
                 <span class="n">partial_charges</span><span class="o">=</span><span class="n">charges</span><span class="p">,</span>
-                <span class="n">cartbonded_params</span><span class="o">=</span><span class="p">(</span>
-                    <span class="n">cart_by_res</span><span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">rt</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">cart_by_res</span> <span class="k">else</span> <span class="n">_empty_cartres</span><span class="p">()</span>
-                <span class="p">),</span>
+                <span class="n">cartbonded_params</span><span class="o">=</span><span class="n">cart_by_res</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">_empty_cartres</span><span class="p">()),</span>
                 <span class="n">atom_type_elements</span><span class="o">=</span><span class="p">(</span><span class="n">elements</span> <span class="ow">or</span> <span class="kc">None</span><span class="p">)</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">preps</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
                 <span class="n">adds_patches</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">patches</span><span class="p">)</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">preps</span> <span class="k">else</span> <span class="p">(),</span>
                 <span class="n">variant_partial_charges</span><span class="o">=</span><span class="n">variant_charges_by_res</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">),</span>

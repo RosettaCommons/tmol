@@ -1282,45 +1282,22 @@ keeps TMol functions from shadowing the built-ins they may need.</p>
 <h3>CODE001: no default dictionaries<a class="headerlink" href="#code001-no-default-dictionaries" title="Link to this heading">#</a></h3>
 <p><strong>Checked</strong>. Do not import or use <code class="docutils literal notranslate"><span class="pre">collections.defaultdict</span></code> or
 <code class="docutils literal notranslate"><span class="pre">typing.DefaultDict</span></code>, including through an alias. Use an ordinary dictionary.
-Insert entries explicitly while building
-an index or accumulating groups; a lookup must not create a key. Do not recreate
-automatic insertion with a custom <code class="docutils literal notranslate"><span class="pre">__missing__</span></code> implementation.</p>
-</section>
-<section id="code002-no-silent-dictionary-fallback">
-<h3>CODE002: no silent dictionary fallback<a class="headerlink" href="#code002-no-silent-dictionary-fallback" title="Link to this heading">#</a></h3>
-<p><strong>Checked</strong>. Do not use <code class="docutils literal notranslate"><span class="pre">mapping.get(key,</span> <span class="pre">fallback)</span></code> or an alias of that lookup.
-Do not obscure the arguments with <code class="docutils literal notranslate"><span class="pre">*args</span></code> or <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>.
-This also covers environment and configuration mappings. Use <code class="docutils literal notranslate"><span class="pre">mapping[key]</span></code> for
-required values. For optional values, make the missing case explicit with an
-<code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">key</span> <span class="pre">in</span> <span class="pre">mapping</span></code> branch or conditional expression. A single-argument
-<code class="docutils literal notranslate"><span class="pre">mapping.get(key)</span></code> is appropriate only when <code class="docutils literal notranslate"><span class="pre">None</span></code> deliberately represents
-absence; handle that case rather than substituting a hidden fallback.</p>
+Insert entries explicitly while building an index or accumulating groups; a
+lookup must not create a key. Do not recreate automatic insertion with a custom
+<code class="docutils literal notranslate"><span class="pre">__missing__</span></code> implementation.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Required scientific input: absence is an error.</span>
 <span class="n">charge</span> <span class="o">=</span> <span class="n">atom_record</span><span class="p">[</span><span class="s2">"formal_charge"</span><span class="p">]</span>
 
 <span class="c1"># Explicit aggregation: insertion is a write, never a side effect of reading.</span>
 <span class="n">groups</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">residue_name</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">atom</span><span class="p">)</span>
-
-<span class="c1"># Optional annotation: the empty case is visible where it is used.</span>
-<span class="n">labels</span> <span class="o">=</span> <span class="n">record</span><span class="p">[</span><span class="s2">"labels"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"labels"</span> <span class="ow">in</span> <span class="n">record</span> <span class="k">else</span> <span class="p">()</span>
 </pre></div>
 </div>
-<p>Do not use <code class="docutils literal notranslate"><span class="pre">value</span> <span class="pre">or</span> <span class="pre">fallback</span></code> for these lookups either: zero, <code class="docutils literal notranslate"><span class="pre">False</span></code> and an
-empty collection may be valid supplied values. The checker also rejects direct
-<code class="docutils literal notranslate"><span class="pre">mapping.get(key)</span> <span class="pre">or</span> <span class="pre">fallback</span></code> expressions (including lookup aliases) when
-they select a value. Boolean predicates in conditions or <code class="docutils literal notranslate"><span class="pre">bool(...)</span></code> remain
-valid. Review indirect fallbacks through intermediate variables as well.
-Do not add a generic fallback helper
-that merely conceals the same decision. Configuration presets should establish
-defaults once; internal code consumes the resolved configuration (REV6).</p>
 <details>
 <summary>Reasoning</summary>
-<p>An absent chemical annotation or configuration field may indicate a broken
-input contract. Automatically inventing a value can produce plausible but
-incorrect scientific results. <code class="docutils literal notranslate"><span class="pre">defaultdict</span></code> additionally changes the mapping
-on a read; <code class="docutils literal notranslate"><span class="pre">dict.get</span></code> does not, but its fallback can hide the same missing input.
-Explicit absence handling distinguishes required data from a supported empty
-case without forbidding useful grouping dictionaries.</p>
+<p><code class="docutils literal notranslate"><span class="pre">defaultdict</span></code> and custom <code class="docutils literal notranslate"><span class="pre">__missing__</span></code> hooks mutate a dictionary on read and
+silently invent entries for absent keys, which can mask a broken chemical or
+configuration contract. Explicit insertion separates building a mapping from
+reading it without forbidding ordinary grouping dictionaries.</p>
 </details>
 </section>
 </section>
@@ -2173,7 +2150,6 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#code-rules">Code rules</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#code001-no-default-dictionaries">CODE001: no default dictionaries</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#code002-no-silent-dictionary-fallback">CODE002: no silent dictionary fallback</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#provisional-rules">Provisional rules</a><ul class="nav section-nav flex-column">

@@ -3236,9 +3236,7 @@
             <span class="k">return</span> <span class="kc">None</span>
         <span class="n">compatible</span> <span class="o">=</span> <span class="p">[</span>
             <span class="p">(</span><span class="n">producer_cutoff</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">producer_cutoff</span><span class="p">,</span> <span class="n">indices</span> <span class="ow">in</span> <span class="p">(</span>
-                <span class="n">dispatch_by_key</span><span class="p">[</span><span class="n">dispatch_key</span><span class="p">]</span> <span class="k">if</span> <span class="n">dispatch_key</span> <span class="ow">in</span> <span class="n">dispatch_by_key</span> <span class="k">else</span> <span class="p">()</span>
-            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">producer_cutoff</span><span class="p">,</span> <span class="n">indices</span> <span class="ow">in</span> <span class="n">dispatch_by_key</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">dispatch_key</span><span class="p">,</span> <span class="p">())</span>
             <span class="k">if</span> <span class="n">_rotamer_dispatch_cutoff_compatible</span><span class="p">(</span><span class="n">device_type</span><span class="p">,</span> <span class="n">producer_cutoff</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">)</span>
         <span class="p">]</span>
         <span class="k">return</span> <span class="nb">min</span><span class="p">(</span><span class="n">compatible</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">item</span><span class="p">:</span> <span class="n">item</span><span class="p">[</span><span class="mi">0</span><span class="p">])[</span><span class="mi">1</span><span class="p">]</span> <span class="k">if</span> <span class="n">compatible</span> <span class="k">else</span> <span class="kc">None</span>
@@ -3295,11 +3293,7 @@
             <span class="n">layout_index</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span>
                 <span class="p">(</span>
                     <span class="n">index</span>
-                    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="p">(</span>
-                        <span class="n">layouts_by_nnz</span><span class="p">[</span><span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]]</span>
-                        <span class="k">if</span> <span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="ow">in</span> <span class="n">layouts_by_nnz</span>
-                        <span class="k">else</span> <span class="p">()</span>
-                    <span class="p">)</span>
+                    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="n">layouts_by_nnz</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="p">())</span>
                     <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">all_indices</span><span class="p">[</span><span class="n">index</span><span class="p">])</span>
                 <span class="p">),</span>
                 <span class="kc">None</span><span class="p">,</span>

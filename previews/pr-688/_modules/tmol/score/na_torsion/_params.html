@@ -552,11 +552,7 @@
 <span class="sd">    are masked, and what remains of its backbone is scored as usual.</span>
 <span class="sd">    """</span>
     <span class="c1"># a modified nucleotide may borrow a canonical base table</span>
-    <span class="n">base</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">BASE_FOR_NAME3</span><span class="p">[</span><span class="n">block_type</span><span class="o">.</span><span class="n">na_base_reference</span> <span class="ow">or</span> <span class="n">block_type</span><span class="o">.</span><span class="n">name3</span><span class="p">]</span>
-        <span class="k">if</span> <span class="n">block_type</span><span class="o">.</span><span class="n">na_base_reference</span> <span class="ow">or</span> <span class="n">block_type</span><span class="o">.</span><span class="n">name3</span> <span class="ow">in</span> <span class="n">BASE_FOR_NAME3</span>
-        <span class="k">else</span> <span class="o">-</span><span class="mi">1</span>
-    <span class="p">)</span>
+    <span class="n">base</span> <span class="o">=</span> <span class="n">BASE_FOR_NAME3</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">block_type</span><span class="o">.</span><span class="n">na_base_reference</span> <span class="ow">or</span> <span class="n">block_type</span><span class="o">.</span><span class="n">name3</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
     <span class="n">uaids</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">N_TORSION</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
     <span class="n">ring</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="mi">5</span><span class="p">,),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">base</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
@@ -575,11 +571,7 @@
         <span class="c1"># themselves are optional and masked at scoring time.</span>
         <span class="k">if</span> <span class="p">(</span><span class="n">ring</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">()</span> <span class="ow">or</span> <span class="p">(</span><span class="n">uaids</span><span class="p">[</span><span class="n">REQUIRED_TORSIONS</span><span class="p">,</span> <span class="p">:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
             <span class="n">base</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
-    <span class="n">down</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">block_type</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="p">[</span><span class="s2">"down"</span><span class="p">]</span>
-        <span class="k">if</span> <span class="s2">"down"</span> <span class="ow">in</span> <span class="n">block_type</span><span class="o">.</span><span class="n">connection_to_cidx</span>
-        <span class="k">else</span> <span class="o">-</span><span class="mi">1</span>
-    <span class="p">)</span>
+    <span class="n">down</span> <span class="o">=</span> <span class="n">block_type</span><span class="o">.</span><span class="n">connection_to_cidx</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"down"</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
     <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="n">base</span><span class="o">=</span><span class="n">base</span><span class="p">,</span> <span class="n">uaids</span><span class="o">=</span><span class="n">uaids</span><span class="p">,</span> <span class="n">ring</span><span class="o">=</span><span class="n">ring</span><span class="p">,</span> <span class="n">down</span><span class="o">=</span><span class="n">down</span><span class="p">)</span>
 
 

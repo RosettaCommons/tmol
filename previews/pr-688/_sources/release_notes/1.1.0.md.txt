@@ -53,10 +53,9 @@ made consistent; this release changes some existing call signatures.
 - The 413 legacy annotation exemptions have been removed. Checked API rules
   have no baseline or suppression file.
 - Project-owned Python and notebook code must not use `collections.defaultdict`,
-  custom `__missing__`, or `mapping.get(key, fallback)`. Required data uses direct
-  indexing; supported missing values require explicit handling. Direct
-  `mapping.get(key) or fallback` value lookups are also rejected. Configuration
-  presets centralize default choices, and typed records validate task boundaries.
+  `typing.DefaultDict`, or custom `__missing__` hooks. Required data uses direct
+  indexing; configuration presets centralize default choices, and typed records
+  validate task boundaries.
 - Ligand params files reject malformed optional sections such as `elec: false`
   instead of treating them as empty data. Explicit false, zero and empty values
   within valid property records are preserved.
