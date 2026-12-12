@@ -1,7 +1,5 @@
 """Supplement legacy component names only when their chemical identity is known."""
 
-from itertools import islice
-
 import biotite.structure as struc
 import networkx as nx
 import numpy as np
@@ -9,6 +7,8 @@ import numpy as np
 
 def _heavy_graph(atoms, shared_names):
     graph = nx.Graph()
+    leaving = getattr(atoms, "is_leaving_atom", [None] * len(atoms))
+    stereo = getattr(atoms, "stereo", ["N"] * len(atoms))
     for i, (name, element) in enumerate(zip(atoms.atom_name, atoms.element)):
         if element not in ("H", "D"):
             neighbors, _ = atoms.bonds.get_bonds(i)
@@ -16,19 +16,11 @@ def _heavy_graph(atoms, shared_names):
                 i,
                 identity=(str(element), str(name) if name in shared_names else None),
                 charge=int(atoms.charge[i]),
-                leaving=(
-                    bool(atoms.is_leaving_atom[i])
-                    if "is_leaving_atom" in atoms.get_annotation_categories()
-                    else None
-                ),
+                leaving=leaving[i],
                 hydrogens=tuple(
                     sorted(e for e in atoms.element[neighbors] if e in ("H", "D"))
                 ),
-                stereo=(
-                    str(atoms.stereo[i])
-                    if "stereo" in atoms.get_annotation_categories()
-                    else "N"
-                ),
+                stereo=stereo[i],
             )
     for i, j, order in atoms.bonds.as_array():
         if i in graph and j in graph:
@@ -59,35 +51,36 @@ def _unique_component_mapping(template, reference, residues, connections):
         and (a["stereo"] not in ("R", "S") or a["stereo"] == b["stereo"]),
         edge_match=lambda a, b: a == b,
     )
-    groups = get_leaving_atom_groups(reference)
     heavy = set(reference.atom_name[list(target)])
+    leaving = {
+        (anchor, name)
+        for anchor, groups in get_leaving_atom_groups(reference).items()
+        for group in groups
+        for name in group
+        if anchor in heavy and name in heavy
+    }
+    # A heavy atom observed beside a linked anchor cannot be its leaving atom.
+    retained = {
+        (anchor, name)
+        for residue, linked in zip(residues, connections)
+        for anchor in linked
+        for name in residue.atom_name
+    }
     chosen = None
     # Bound work on highly symmetric components; reaching the bound is not
     # evidence that the mapping is unique.
-    for count, mapping in enumerate(islice(matcher.isomorphisms_iter(), 129)):
+    for count, mapping in enumerate(matcher.isomorphisms_iter()):
         if count == 128:
             return None
         names = {
             str(reference.atom_name[j]): str(template.atom_name[i])
             for i, j in mapping.items()
         }
-        compatible = True
-        for anchor, leaving_groups in groups.items():
-            if anchor not in names:
-                continue
-            for group in leaving_groups:
-                leaving = {names[n] for n in group if n in heavy}
-                if not leaving:
-                    continue
-                for residue, linked in zip(residues, connections):
-                    if names[anchor] in linked and not leaving.isdisjoint(
-                        residue.atom_name
-                    ):
-                        compatible = False
-        if compatible:
-            if chosen is not None:
-                return None
-            chosen = mapping
+        if any((names[anchor], names[name]) in retained for anchor, name in leaving):
+            continue
+        if chosen is not None:
+            return None
+        chosen = mapping
     return chosen
 
 
@@ -105,7 +98,7 @@ def _supplement_mixed_name_templates(array, block=None):
 
     bounds = struc.get_residue_starts(array, add_exclusive_stop=True)
     linked = _connection_atoms_by_residue(array, bounds)
-    for code, template in list(array._custom_ccd_registry.items()):
+    for code, template in array._custom_ccd_registry.items():
         has_flags = "is_leaving_atom" in template.get_annotation_categories()
         if has_flags and np.isfinite(template.coord).all():
             continue
@@ -143,17 +136,15 @@ def _supplement_mixed_name_templates(array, block=None):
         ideal = _aligned_reference_coords(template, reference, mapping)
         if ideal is None:
             continue
-        flags = (
-            template.is_leaving_atom.copy()
-            if has_flags
-            else np.zeros(len(template), dtype=bool)
-        )
+        if not has_flags:
+            supplemented.set_annotation(
+                "is_leaving_atom", np.zeros(len(template), dtype=bool)
+            )
         for i, j in mapping.items():
             if not np.isfinite(supplemented.coord[i]).all():
                 supplemented.coord[i] = ideal[j]
             if not has_flags:
-                flags[i] = reference.is_leaving_atom[j]
-        supplemented.set_annotation("is_leaving_atom", flags)
+                supplemented.is_leaving_atom[i] = reference.is_leaving_atom[j]
         array._custom_ccd_registry[code] = supplemented
 
 
