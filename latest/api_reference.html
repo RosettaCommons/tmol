@@ -40,7 +40,7 @@
   <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="_static/documentation_options.js?v=8d563738"></script>
+    <script src="_static/documentation_options.js?v=fc837d61"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -63,7 +63,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -189,13 +189,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -329,6 +346,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -503,6 +527,11 @@ data model and <a class="reference internal" href="api/score_terms.html"><span c
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="api/io.html">Input and Output</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.MethylBranch"><code class="docutils literal notranslate"><span class="pre">MethylBranch</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.PreparedMethylBranchIndices"><code class="docutils literal notranslate"><span class="pre">PreparedMethylBranchIndices</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.build_methyl_branch_plan"><code class="docutils literal notranslate"><span class="pre">build_methyl_branch_plan()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.normalize_methyl_branches"><code class="docutils literal notranslate"><span class="pre">normalize_methyl_branches()</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.prepare_methyl_branch_indices"><code class="docutils literal notranslate"><span class="pre">prepare_methyl_branch_indices()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.atom37_slot_map_for_ordering"><code class="docutils literal notranslate"><span class="pre">atom37_slot_map_for_ordering()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.atomworks_from_pose_stack"><code class="docutils literal notranslate"><span class="pre">atomworks_from_pose_stack()</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/io.html#tmol.io.build_context_from_atom_array"><code class="docutils literal notranslate"><span class="pre">build_context_from_atom_array()</span></code></a></li>

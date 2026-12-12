@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="_static/documentation_options.js?v=8d563738"></script>
+    <script src="_static/documentation_options.js?v=fc837d61"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -324,6 +341,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -527,6 +551,8 @@
 </li>
       <li><a href="api/analysis.html#tmol.ops.build_coord_mask_for_mask_and_interacting_atoms">build_coord_mask_for_mask_and_interacting_atoms() (in module tmol.ops)</a>
 </li>
+      <li><a href="api/io.html#tmol.io.build_methyl_branch_plan">build_methyl_branch_plan() (in module tmol.io)</a>
+</li>
       <li><a href="api/pack.html#tmol.pack.build_rotamers">build_rotamers() (in module tmol.pack)</a>
 </li>
       <li><a href="api/analysis.html#tmol.ops.build_sidechain_coord_mask">build_sidechain_coord_mask() (in module tmol.ops)</a>
@@ -625,26 +651,32 @@
   <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="api/top_level.html#tmol.PackerPalette.default_conformer_samplers">default_conformer_samplers() (tmol.PackerPalette method)</a>
 </li>
-      <li><a href="api/pack.html#tmol.pack.ChiSampler.defines_rotamers_for_rt">defines_rotamers_for_rt() (tmol.pack.ChiSampler method)</a>
+      <li><a href="api/pack.html#tmol.pack.ChiSampler.defines_rotamers_for_residue_type">defines_rotamers_for_residue_type() (tmol.pack.ChiSampler method)</a>
 
       <ul>
-        <li><a href="api/pack.html#tmol.pack.DunbrackChiSampler.defines_rotamers_for_rt">(tmol.pack.DunbrackChiSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.DunbrackChiSampler.defines_rotamers_for_residue_type">(tmol.pack.DunbrackChiSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.FallbackSampler.defines_rotamers_for_rt">(tmol.pack.FallbackSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.FallbackSampler.defines_rotamers_for_residue_type">(tmol.pack.FallbackSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.FixedAAChiSampler.defines_rotamers_for_rt">(tmol.pack.FixedAAChiSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.FixedAAChiSampler.defines_rotamers_for_residue_type">(tmol.pack.FixedAAChiSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.IncludeCurrentSampler.defines_rotamers_for_rt">(tmol.pack.IncludeCurrentSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.IncludeCurrentSampler.defines_rotamers_for_residue_type">(tmol.pack.IncludeCurrentSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.NaChiRotamerSampler.defines_rotamers_for_rt">(tmol.pack.NaChiRotamerSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.NaChiRotamerSampler.defines_rotamers_for_residue_type">(tmol.pack.NaChiRotamerSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.OptHSampler.defines_rotamers_for_rt">(tmol.pack.OptHSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.OptHSampler.defines_rotamers_for_residue_type">(tmol.pack.OptHSampler method)</a>
 </li>
       </ul></li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="api/dock.html#tmol.dock.GASchedule.detect_metal">detect_metal (tmol.dock.GASchedule attribute)</a>
 </li>
+      <li><a href="api/top_level.html#tmol.MoveMap.device">device (tmol.MoveMap property)</a>
+
+      <ul>
+        <li><a href="api/top_level.html#tmol.ScoreFunction.device">(tmol.ScoreFunction property)</a>
+</li>
+      </ul></li>
       <li><a href="api/top_level.html#tmol.PackerTask.disable_packing_by_block_mask">disable_packing_by_block_mask() (tmol.PackerTask method)</a>
 </li>
       <li><a href="api/top_level.html#tmol.PackerTask.disable_sampler_by_block_mask">disable_sampler_by_block_mask() (tmol.PackerTask method)</a>
@@ -721,20 +753,20 @@
 </li>
       <li><a href="api/database.html#tmol.database.scoring.GenBondedDatabase.find_torsion_params">find_torsion_params() (tmol.database.scoring.GenBondedDatabase method)</a>
 </li>
-      <li><a href="api/pack.html#tmol.pack.ChiSampler.first_sc_atoms_for_rt">first_sc_atoms_for_rt() (tmol.pack.ChiSampler method)</a>
+      <li><a href="api/pack.html#tmol.pack.ChiSampler.first_sc_atoms_for_residue_type">first_sc_atoms_for_residue_type() (tmol.pack.ChiSampler method)</a>
 
       <ul>
-        <li><a href="api/pack.html#tmol.pack.DunbrackChiSampler.first_sc_atoms_for_rt">(tmol.pack.DunbrackChiSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.DunbrackChiSampler.first_sc_atoms_for_residue_type">(tmol.pack.DunbrackChiSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.FallbackSampler.first_sc_atoms_for_rt">(tmol.pack.FallbackSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.FallbackSampler.first_sc_atoms_for_residue_type">(tmol.pack.FallbackSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.FixedAAChiSampler.first_sc_atoms_for_rt">(tmol.pack.FixedAAChiSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.FixedAAChiSampler.first_sc_atoms_for_residue_type">(tmol.pack.FixedAAChiSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_rt">(tmol.pack.IncludeCurrentSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_residue_type">(tmol.pack.IncludeCurrentSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.NaChiRotamerSampler.first_sc_atoms_for_rt">(tmol.pack.NaChiRotamerSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.NaChiRotamerSampler.first_sc_atoms_for_residue_type">(tmol.pack.NaChiRotamerSampler method)</a>
 </li>
-        <li><a href="api/pack.html#tmol.pack.OptHSampler.first_sc_atoms_for_rt">(tmol.pack.OptHSampler method)</a>
+        <li><a href="api/pack.html#tmol.pack.OptHSampler.first_sc_atoms_for_residue_type">(tmol.pack.OptHSampler method)</a>
 </li>
       </ul></li>
   </ul></td>
@@ -826,6 +858,8 @@
 <table style="width: 100%" class="indextable genindextable"><tr>
   <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="api/top_level.html#tmol.has_cuda">has_cuda() (in module tmol)</a>
+</li>
+      <li><a href="api/database.html#tmol.database.scoring.CartBondedDatabase.hash">hash (tmol.database.scoring.CartBondedDatabase property)</a>
 </li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
@@ -923,6 +957,8 @@
 </li>
       <li><a href="api/dock.html#tmol.dock.GASchedule.metal_weight">metal_weight (tmol.dock.GASchedule attribute)</a>
 </li>
+      <li><a href="api/io.html#tmol.io.MethylBranch">MethylBranch (class in tmol.io)</a>
+</li>
       <li><a href="api/dock.html#tmol.dock.ExactBackend.minimize">minimize() (tmol.dock.ExactBackend method)</a>
 
       <ul>
@@ -1004,6 +1040,8 @@
 </li>
       <li><a href="api/ligand.html#tmol.ligand.NonStandardResidueInfo">NonStandardResidueInfo (class in tmol.ligand)</a>
 </li>
+      <li><a href="api/io.html#tmol.io.normalize_methyl_branches">normalize_methyl_branches() (in module tmol.io)</a>
+</li>
   </ul></td>
 </tr></table>
 
@@ -1060,12 +1098,12 @@
 </li>
       <li><a href="api/io.html#tmol.io.pose_stack_from_atom37_and_topology">pose_stack_from_atom37_and_topology() (in module tmol.io)</a>
 </li>
-  </ul></td>
-  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="api/top_level.html#tmol.pose_stack_from_atom_array">pose_stack_from_atom_array() (in module tmol)</a>
 </li>
       <li><a href="api/io.html#tmol.io.pose_stack_from_canonical_aa_atom37">pose_stack_from_canonical_aa_atom37() (in module tmol.io)</a>
 </li>
+  </ul></td>
+  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="api/top_level.html#tmol.pose_stack_from_file">pose_stack_from_file() (in module tmol)</a>
 </li>
       <li><a href="api/top_level.html#tmol.PoseStack">PoseStack (class in tmol)</a>
@@ -1086,9 +1124,15 @@
 </li>
       <li><a href="api/ligand.html#tmol.ligand.prepare_ligands">prepare_ligands() (in module tmol.ligand)</a>
 </li>
+      <li><a href="api/io.html#tmol.io.prepare_methyl_branch_indices">prepare_methyl_branch_indices() (in module tmol.io)</a>
+</li>
       <li><a href="api/ligand.html#tmol.ligand.prepare_single_ligand">prepare_single_ligand() (in module tmol.ligand)</a>
 </li>
+      <li><a href="api/io.html#tmol.io.PreparedMethylBranchIndices">PreparedMethylBranchIndices (class in tmol.io)</a>
+</li>
       <li><a href="api/pack.html#tmol.pack.PreparedOptHTask">PreparedOptHTask (class in tmol.pack)</a>
+</li>
+      <li><a href="api/ligand.html#tmol.ligand.NonStandardResidueInfo.protonate">protonate (tmol.ligand.NonStandardResidueInfo attribute)</a>
 </li>
       <li><a href="api/score_terms.html#tmol.score.na_torsion.pucker_weights">pucker_weights() (in module tmol.score.na_torsion)</a>
 </li>
@@ -1281,8 +1325,6 @@
       <li><a href="api/pack.html#tmol.pack.SetPackerTask">SetPackerTask (class in tmol.pack)</a>
 </li>
       <li><a href="api/pack.html#tmol.pack.SidechainSampler">SidechainSampler (class in tmol.pack)</a>
-</li>
-      <li><a href="api/ligand.html#tmol.ligand.NonStandardResidueInfo.skip_protonation">skip_protonation (tmol.ligand.NonStandardResidueInfo attribute)</a>
 </li>
       <li><a href="api/top_level.html#tmol.PDBInfo.sliced">sliced() (tmol.PDBInfo method)</a>
 </li>

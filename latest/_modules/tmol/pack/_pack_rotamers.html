@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -454,7 +478,7 @@
     <span class="n">_chosen_rotamer_for_block</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._build_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_rotamers</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_synchronize_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._conjugated_groups</span><span class="w"> </span><span class="kn">import</span> <span class="n">_write_group_members</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
@@ -467,10 +491,11 @@
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span>
     <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span> <span class="o">|</span> <span class="n">PreparedOptHTask</span><span class="p">,</span>
-    <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">anneal_device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">n_anneal_trajectories</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Optimize side-chain conformers for a pose stack.</span>
 
@@ -498,7 +523,12 @@
 
 <span class="sd">    Returns:</span>
 <span class="sd">        A new pose stack containing the lowest-ranked assignment per pose.</span>
+
+<span class="sd">    Raises:</span>
+<span class="sd">        ValueError: ``pose_stack``, ``sfxn`` and ``task`` are not all on one</span>
+<span class="sd">            device.</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"sfxn"</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">),</span> <span class="p">(</span><span class="s2">"task"</span><span class="p">,</span> <span class="n">task</span><span class="p">))</span>
     <span class="k">if</span> <span class="n">seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">cuda</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
         <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">fork_rng</span><span class="p">(</span><span class="n">devices</span><span class="o">=</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">]</span> <span class="k">if</span> <span class="n">cuda</span> <span class="k">else</span> <span class="p">[]):</span>
@@ -540,7 +570,7 @@
             <span class="p">)</span>
             <span class="n">packed_chunks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">packed_chunk</span><span class="p">)</span>
         <span class="n">combined_pose_stack</span> <span class="o">=</span> <span class="n">PoseStackBuilder</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span>
-            <span class="n">packed_chunks</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+            <span class="n">packed_chunks</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">_in_caller_dtype</span><span class="p">(</span><span class="n">combined_pose_stack</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
 
@@ -729,7 +759,7 @@
     <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">split_block_mapping</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">PoseStackBuilder</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span>
             <span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">i</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">first_pose</span><span class="p">,</span> <span class="n">last_pose</span><span class="p">)],</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="n">chunk_constraint_set</span> <span class="o">=</span> <span class="kc">None</span>
@@ -894,7 +924,10 @@
         <span class="n">n_unique_entries</span> <span class="o">=</span> <span class="n">rotamer_scoring_module</span><span class="o">.</span><span class="n">unique_prefix_nnz</span>
         <span class="k">if</span> <span class="n">n_unique_entries</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">energies</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sparse_coo_tensor</span><span class="p">(</span>
-                <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span><span class="p">,</span> <span class="n">rotamer_scoring_module</span><span class="o">.</span><span class="n">shape</span>
+                <span class="n">energy_indices</span><span class="p">,</span>
+                <span class="n">energy_values</span><span class="p">,</span>
+                <span class="n">rotamer_scoring_module</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">energy_values</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
             <span class="p">)</span><span class="o">.</span><span class="n">coalesce</span><span class="p">()</span>
             <span class="n">energy_indices</span> <span class="o">=</span> <span class="n">energies</span><span class="o">.</span><span class="n">indices</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
             <span class="n">energy_values</span> <span class="o">=</span> <span class="n">energies</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
@@ -1089,8 +1122,9 @@
         <span class="n">block_ind_for_rot</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">=</span> <span class="n">graph_inputs</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">entries</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">entries</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
-    <span class="n">empty_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
-    <span class="n">empty_values</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+    <span class="c1"># Topology setup stays on the host even when entry accumulation uses Metal.</span>
+    <span class="n">empty_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
+    <span class="n">empty_values</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
 
     <span class="c1"># The empty build fixes the kept/fixed rotamer numbering on the host.</span>
     <span class="n">base</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span>

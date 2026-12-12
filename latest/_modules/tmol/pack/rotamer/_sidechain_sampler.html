@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -430,6 +454,14 @@
   <h1>Source code for tmol.pack.rotamer._sidechain_sampler</h1><div class="highlight"><pre>
 <span></span><span class="sd">"""User-facing sampler bundles for ordinary side-chain packing."""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span>
+
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._packer_task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span>
+
+
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._conformer_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConformerSampler</span>
@@ -450,7 +482,7 @@
 
 <span class="sd">    Examples:</span>
 <span class="sd">      &gt;&gt;&gt; task.add_conformer_sampler(</span>
-<span class="sd">      ...     SidechainSampler.from_database(database, pose_stack.device)</span>
+<span class="sd">      ...     SidechainSampler.from_database(param_db, device=pose_stack.device)</span>
 <span class="sd">      ... )</span>
 <span class="sd">    """</span>
 
@@ -459,15 +491,20 @@
 <div class="viewcode-block" id="SidechainSampler.from_database">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.SidechainSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"SidechainSampler"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Bundle the rotamer-library and fixed-chi samplers for ``database``."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"SidechainSampler"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Bundle the rotamer-library and fixed-chi samplers for ``param_db``."""</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
             <span class="n">create_dunbrack_sampler_from_database</span><span class="p">,</span>
         <span class="p">)</span>
 
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="p">(</span>
-                <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">database</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
+                <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
                 <span class="n">FixedAAChiSampler</span><span class="p">(),</span>
             <span class="p">)</span>
         <span class="p">)</span></div>
@@ -475,7 +512,7 @@
 
 <div class="viewcode-block" id="SidechainSampler.expand_into_task">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.SidechainSampler.expand_into_task">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="s2">"PackerTask"</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Register each bundled sampler on ``task``."""</span>
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">samplers</span><span class="p">:</span>
             <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span></div>
@@ -497,7 +534,7 @@
 <span class="sd">    Examples:</span>
 <span class="sd">      &gt;&gt;&gt; task.add_conformer_sampler(</span>
 <span class="sd">      ...     ConjugatedSCSampler(</span>
-<span class="sd">      ...         SidechainSampler.from_database(database, pose_stack.device)</span>
+<span class="sd">      ...         SidechainSampler.from_database(param_db, device=pose_stack.device)</span>
 <span class="sd">      ...     )</span>
 <span class="sd">      ... )</span>
 <span class="sd">    """</span>
@@ -506,7 +543,7 @@
 
 <div class="viewcode-block" id="ConjugatedSCSampler.expand_into_task">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.ConjugatedSCSampler.expand_into_task">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="s2">"PackerTask"</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Register the side-chain bundle, then group conjugated residues."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sidechain</span><span class="o">.</span><span class="n">expand_into_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
         <span class="c1"># Runs after the bundle so the group sampler can find the library.</span>

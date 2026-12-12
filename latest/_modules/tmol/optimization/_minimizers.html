@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -443,7 +467,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._lbfgs_armijo</span><span class="w"> </span><span class="kn">import</span> <span class="n">LBFGS_Armijo</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_synchronize_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span><span class="p">,</span> <span class="n">_synchronize_device</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._sfxn_modules</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -497,14 +521,14 @@
     <span class="n">end_time2</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
 
     <span class="n">kf_network</span> <span class="o">=</span> <span class="n">KinForestSfxnNetwork</span><span class="p">(</span>
-        <span class="n">sfxn</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="n">kin_module</span><span class="p">,</span>
-        <span class="n">minimizer_map</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">,</span>
+        <span class="n">pose_stack</span><span class="o">=</span><span class="n">pose_stack</span><span class="p">,</span>
+        <span class="n">score_function</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
+        <span class="n">kin_module</span><span class="o">=</span><span class="n">kin_module</span><span class="p">,</span>
+        <span class="n">dof_mask</span><span class="o">=</span><span class="n">minimizer_map</span><span class="o">.</span><span class="n">dof_mask</span><span class="p">,</span>
         <span class="n">kin_dtype</span><span class="o">=</span><span class="n">kin_dtype</span><span class="p">,</span>
-        <span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">,</span>
         <span class="n">fold_forest</span><span class="o">=</span><span class="n">ff</span><span class="p">,</span>
         <span class="n">move_map</span><span class="o">=</span><span class="n">mm</span><span class="p">,</span>
+        <span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">,</span>
         <span class="n">movable_blocks</span><span class="o">=</span><span class="n">movable_blocks</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
@@ -613,14 +637,15 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">run_kin_min</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span><span class="p">,</span>
-    <span class="n">ff</span><span class="p">:</span> <span class="n">FoldForest</span><span class="p">,</span>
-    <span class="n">mm</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span>
+    <span class="n">fold_forest</span><span class="p">:</span> <span class="n">FoldForest</span><span class="p">,</span>
+    <span class="n">move_map</span><span class="p">:</span> <span class="n">MoveMap</span><span class="p">,</span>
     <span class="n">optimizer_cls</span><span class="p">:</span> <span class="nb">type</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">]</span> <span class="o">=</span> <span class="n">LBFGS_Armijo</span><span class="p">,</span>
     <span class="n">optimizer_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-    <span class="n">kin_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
-    <span class="n">movable_blocks</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Run minimization on a PoseStack in internal DOF space.</span>
 
@@ -629,8 +654,8 @@
 <span class="sd">    Args:</span>
 <span class="sd">        pose_stack: Structures and coordinates to minimize.</span>
 <span class="sd">        sfxn: Score function defining the objective.</span>
-<span class="sd">        ff: Fold forest defining the kinematic tree.</span>
-<span class="sd">        mm: Internal-coordinate degrees of freedom allowed to move.</span>
+<span class="sd">        fold_forest: Fold forest defining the kinematic tree.</span>
+<span class="sd">        move_map: Internal-coordinate degrees of freedom allowed to move.</span>
 <span class="sd">        optimizer_cls: Closure-based PyTorch optimizer class.</span>
 <span class="sd">        optimizer_kwargs: Optional optimizer constructor arguments.</span>
 <span class="sd">        verbose: Print synchronized setup and minimization timings.</span>
@@ -640,14 +665,18 @@
 
 <span class="sd">    Returns:</span>
 <span class="sd">        A new pose stack containing the minimized coordinates.</span>
+
+<span class="sd">    Raises:</span>
+<span class="sd">        ValueError: ``pose_stack``, ``sfxn`` and ``move_map`` are not all on one</span>
+<span class="sd">            device.</span>
 <span class="sd">    """</span>
     <span class="k">return</span> <span class="n">KinematicMinimizer</span><span class="p">(</span>
         <span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">,</span> <span class="n">kin_dtype</span><span class="o">=</span><span class="n">kin_dtype</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">movable_blocks</span>
     <span class="p">)(</span>
         <span class="n">pose_stack</span><span class="p">,</span>
         <span class="n">sfxn</span><span class="p">,</span>
-        <span class="n">ff</span><span class="p">,</span>
-        <span class="n">mm</span><span class="p">,</span>
+        <span class="n">fold_forest</span><span class="p">,</span>
+        <span class="n">move_map</span><span class="p">,</span>
         <span class="n">optimizer_cls</span><span class="o">=</span><span class="n">optimizer_cls</span><span class="p">,</span>
         <span class="n">optimizer_kwargs</span><span class="o">=</span><span class="n">optimizer_kwargs</span><span class="p">,</span>
         <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
@@ -714,6 +743,11 @@
         <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Minimize one pose stack, reusing compatible rendered state."""</span>
+        <span class="n">_check_same_device</span><span class="p">(</span>
+            <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
+            <span class="p">(</span><span class="s2">"sfxn"</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">),</span>
+            <span class="p">(</span><span class="s2">"move_map"</span><span class="p">,</span> <span class="n">move_map</span><span class="p">),</span>
+        <span class="p">)</span>
 
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">_reset</span><span class="p">(</span>
             <span class="n">sfxn</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">,</span> <span class="n">move_map</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">movable_blocks</span>
@@ -842,6 +876,11 @@
         <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Minimize one pose stack, reusing compatible rendered state."""</span>
+        <span class="n">_check_same_device</span><span class="p">(</span>
+            <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
+            <span class="p">(</span><span class="s2">"sfxn"</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">),</span>
+            <span class="p">(</span><span class="s2">"coord_mask"</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">),</span>
+        <span class="p">)</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._sfxn_modules</span><span class="w"> </span><span class="kn">import</span> <span class="n">CartesianSfxnNetwork</span>
 
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">_reset</span><span class="p">(</span>
@@ -875,6 +914,7 @@
     <span class="n">coord_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">optimizer_cls</span><span class="p">:</span> <span class="nb">type</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">]</span> <span class="o">=</span> <span class="n">LBFGS_Armijo</span><span class="p">,</span>
     <span class="n">optimizer_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
     <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
@@ -893,6 +933,10 @@
 
 <span class="sd">    Returns:</span>
 <span class="sd">        A new pose stack containing the minimized coordinates.</span>
+
+<span class="sd">    Raises:</span>
+<span class="sd">        ValueError: ``pose_stack``, ``sfxn`` and ``coord_mask`` are not all on</span>
+<span class="sd">            one device.</span>
 <span class="sd">    """</span>
     <span class="k">return</span> <span class="n">CartesianMinimizer</span><span class="p">(</span><span class="n">cuda_graph</span><span class="o">=</span><span class="n">cuda_graph</span><span class="p">)(</span>
         <span class="n">pose_stack</span><span class="p">,</span>

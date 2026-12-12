@@ -9,7 +9,7 @@ import torch
 from tmol import beta2016_score_function, pack_rotamers
 from tmol.pack import PreparedOptHTask
 
-score = beta2016_score_function(pose.device)
+score = beta2016_score_function(device=pose.device)
 prepared = PreparedOptHTask(pose, flip_NHQ=False)
 live = copy.copy(pose)
 live.coords = new_coordinates

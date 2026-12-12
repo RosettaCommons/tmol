@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -437,10 +461,18 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEPROTONATED_STATE</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Collection</span><span class="p">,</span> <span class="n">TYPE_CHECKING</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Collection</span><span class="p">,</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Protocol</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._conformer_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConformerSampler</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_SamplerBundle</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Register the bundle's samplers on the task."""</span>
+        <span class="o">...</span>
+
 
 <span class="c1"># Architecture is borrowed from Rosetta3:</span>
 <span class="c1"># PackerTask: a class holding data describing how the</span>
@@ -503,7 +535,7 @@
 <span class="sd">            only where the input already has it.</span>
 <span class="sd">    """</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">noncanonical_design</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">noncanonical_design</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">noncanonical_design</span> <span class="o">=</span> <span class="n">noncanonical_design</span>
 
 <div class="viewcode-block" id="PackerPalette.block_types_from_original">
@@ -530,10 +562,10 @@
         <span class="c1"># the original block type is pre-computed and cached in the PackedBlockTypes</span>
         <span class="c1"># object, so all we will do is take the subset of real block types (ind &gt;= 0)</span>
         <span class="c1"># and read from the cached logic</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pbt"</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"orig"</span><span class="p">,</span> <span class="n">orig</span><span class="p">))</span>
         <span class="n">dppann</span> <span class="o">=</span> <span class="n">_annotate_packed_block_types_for_default_packer_palette</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">noncanonical_design</span>
         <span class="p">)</span>
-        <span class="k">assert</span> <span class="n">orig</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
 
         <span class="n">allowed_block_types_for_block_type</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
             <span class="p">(</span><span class="n">orig</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">orig</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">dppann</span><span class="o">.</span><span class="n">max_n_allowed</span><span class="p">),</span>
@@ -579,6 +611,7 @@
         <span class="c1"># object and then looked up here. For the default PackerPalette, the logic is</span>
         <span class="c1"># simply to allow only those residue types with the same name3 as the original</span>
         <span class="c1"># residue type</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pbt"</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"orig"</span><span class="p">,</span> <span class="n">orig</span><span class="p">))</span>
         <span class="n">dppann</span> <span class="o">=</span> <span class="n">_annotate_packed_block_types_for_default_packer_palette</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">noncanonical_design</span>
         <span class="p">)</span>
@@ -595,7 +628,7 @@
 
 <div class="viewcode-block" id="PackerPalette.default_conformer_samplers">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette.default_conformer_samplers">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">default_conformer_samplers</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">default_conformer_samplers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">ConformerSampler</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""All positions must build one rotamer, even if they are not being optimized.</span>
 
 <span class="sd">        Each block must have coordinates represented in the tensor with the other</span>
@@ -826,26 +859,26 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">PackerTask</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Configure residue identities, conformers, and movable sites for packing."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">systems</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">palette</span><span class="p">:</span> <span class="n">PackerPalette</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">palette</span><span class="p">:</span> <span class="n">PackerPalette</span><span class="p">):</span>
         <span class="c1"># Retained so a sampler bundle can inspect connectivity when it</span>
         <span class="c1"># registers itself; the task already derives its tensors from here.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">systems</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pbt</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">device</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">real_block_pose</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">real_block_block</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">is_real_block</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">per_block_orig_block_type</span> <span class="o">=</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">per_block_orig_block_type</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
         <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_n_considered_block_types</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types_is_orig</span><span class="p">,</span>
         <span class="p">)</span> <span class="o">=</span> <span class="n">palette</span><span class="o">.</span><span class="n">block_types_from_original</span><span class="p">(</span>
-            <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">restrict_to_repacking_masks</span> <span class="o">=</span> <span class="n">palette</span><span class="o">.</span><span class="n">create_restrict_to_repacking_mask</span><span class="p">(</span>
-            <span class="n">systems</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">block_type_ind64</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span>
@@ -859,19 +892,19 @@
             <span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">):</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)</span>
         <span class="p">}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">systems</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">systems</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)),</span>
+            <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">)),</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">systems</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_chi_expansion</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
             <span class="p">(</span>
-                <span class="n">systems</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
-                <span class="n">systems</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">per_block_considered_block_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span>
                 <span class="mi">4</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">systems</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_bump_check</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="c1"># how many conformers a block's (or a conjugated group's) sampled chi</span>
@@ -883,7 +916,7 @@
 
 <div class="viewcode-block" id="PackerTask.set_chi_sample_budget">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.set_chi_sample_budget">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_chi_sample_budget</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_chi_sample_budget</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set expansion/fallback budgets without mutating reusable samplers.</span>
 
 <span class="sd">        Groups count one rotamer per member per conformer, including current.</span>
@@ -913,14 +946,16 @@
 
 <div class="viewcode-block" id="PackerTask.restrict_to_repacking">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.restrict_to_repacking">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">restrict_to_repacking</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">restrict_to_repacking</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Restrict selected blocks to the original residue name.</span>
 
 <span class="sd">        If ``block_mask`` is omitted, restrict every block for backward</span>
 <span class="sd">        compatibility. Otherwise, only ``True`` pose/block entries are changed.</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="n">block_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">assert</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">device</span>
+            <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"block_mask"</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">))</span>
             <span class="k">assert</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
             <span class="n">restriction</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">logical_or</span><span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">restrict_to_repacking_masks</span><span class="p">,</span> <span class="o">~</span><span class="n">block_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
@@ -939,7 +974,7 @@
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">name3s</span><span class="p">:</span> <span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
         <span class="n">block_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">):</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Restrict selected blocks to block types with the given name3s.</span>
 
 <span class="sd">        If ``block_mask`` is omitted, restrict every block for backward compatibility.</span>
@@ -952,7 +987,7 @@
 <span class="sd">                bonded to a metal, which only its own variant can replace).</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="n">block_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">assert</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">device</span>
+            <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"block_mask"</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">))</span>
             <span class="k">assert</span> <span class="n">block_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
             <span class="n">had_choice</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
 
@@ -984,7 +1019,7 @@
 
 <div class="viewcode-block" id="PackerTask.add_conformer_sampler">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.add_conformer_sampler">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">add_conformer_sampler</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">add_conformer_sampler</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">ConformerSampler</span> <span class="o">|</span> <span class="n">_SamplerBundle</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Enable this sampler everywhere, registering its identity once.</span>
 
 <span class="sd">        A sampler bundle -- anything exposing ``expand_into_task`` -- registers</span>
@@ -1013,7 +1048,7 @@
         <span class="k">assert</span> <span class="p">(</span>
             <span class="n">block_type_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_n_considered_block_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">assert</span> <span class="n">block_type_mask</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"block_type_mask"</span><span class="p">,</span> <span class="n">block_type_mask</span><span class="p">))</span>
 
         <span class="n">index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">))</span>
         <span class="k">if</span> <span class="n">index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -1052,9 +1087,10 @@
 <div class="viewcode-block" id="PackerTask.disable_sampler_by_block_mask">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerTask.disable_sampler_by_block_mask">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">disable_sampler_by_block_mask</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
-    <span class="p">):</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">:</span> <span class="n">ConformerSampler</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Stop one sampler building rotamers for the masked blocks."""</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"block_mask"</span><span class="p">,</span> <span class="n">block_mask</span><span class="p">))</span>
         <span class="n">index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">conformer_sampler_index</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="n">sampler</span><span class="p">)]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">logical_and</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">index</span><span class="p">],</span>
@@ -1068,7 +1104,7 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">block_type_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Disable packing at selected pose/block entries."""</span>
-        <span class="k">assert</span> <span class="n">block_type_mask</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"task"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="p">(</span><span class="s2">"block_type_mask"</span><span class="p">,</span> <span class="n">block_type_mask</span><span class="p">))</span>
         <span class="k">assert</span> <span class="n">block_type_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">logical_and</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">,</span> <span class="o">~</span><span class="n">block_type_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
@@ -1083,7 +1119,7 @@
 
 
     <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">bump_check</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">bump_check</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""bump_check eliminates rotamers from consideration if</span>
 <span class="sd">        they have a high interaction energy with "the background,"</span>
 <span class="sd">        which is computed by taking the best energy a rotamer has</span>
@@ -1118,7 +1154,7 @@
 <span class="sd">    """</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_packer_task</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_packer_task</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"SetPackerTask"</span><span class="p">:</span>
         <span class="n">set_task</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">()</span>
         <span class="n">set_task</span><span class="o">.</span><span class="n">pbt</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">pbt</span>
         <span class="n">set_task</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">device</span>

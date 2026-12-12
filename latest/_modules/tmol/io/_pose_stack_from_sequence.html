@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -428,7 +452,9 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.io._pose_stack_from_sequence</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">List</span><span class="p">,</span> <span class="n">Optional</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">List</span><span class="p">,</span> <span class="n">Optional</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
@@ -450,7 +476,7 @@
     <span class="n">_smiles_in_tokens</span><span class="p">,</span>
     <span class="n">_tokenize_sequences</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_create_pose_stack_from_sequences</span><span class="p">(</span>
@@ -468,21 +494,16 @@
 <span class="sd">    (PoseStack, PoseBuildContext) when return_context is set; the context</span>
 <span class="sd">    carries the database extended with any ligands the sequence names.</span>
 <span class="sd">    """</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span> <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">))</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"device"</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"context"</span><span class="p">,</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">context</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="k">if</span> <span class="n">context</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">param_db</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"pass either context= or param_db=, not both"</span><span class="p">)</span>
 
     <span class="n">tokens</span><span class="p">,</span> <span class="n">chain_lengths</span> <span class="o">=</span> <span class="n">_tokenize_sequences</span><span class="p">(</span><span class="n">seqs</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">context</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">context_device</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span>
-        <span class="k">if</span> <span class="n">context_device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">or</span> <span class="p">(</span>
-            <span class="n">context_device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="ow">and</span> <span class="n">context_device</span><span class="o">.</span><span class="n">index</span> <span class="o">!=</span> <span class="n">device</span><span class="o">.</span><span class="n">index</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"context was built for device "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="si">}</span><span class="s2"> but device is </span><span class="si">{</span><span class="n">device</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
         <span class="n">param_db</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">parameter_database</span>
         <span class="n">restype_set</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">restype_set</span>
         <span class="n">ligand_names</span> <span class="o">=</span> <span class="n">context</span><span class="o">.</span><span class="n">ligand_names</span>
@@ -513,7 +534,10 @@
             <span class="n">packed_block_types</span> <span class="o">=</span> <span class="n">_default_packed_block_types</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">packed_block_types</span> <span class="o">=</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-                <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">restype_set</span><span class="p">,</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span>
+                <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span>
+                <span class="n">restype_set</span><span class="p">,</span>
+                <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="p">)</span>
 
     <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">PoseStackBuilder</span><span class="o">.</span><span class="n">from_block_type_names</span><span class="p">(</span>
@@ -562,18 +586,21 @@
 <div class="viewcode-block" id="extended_pose_stack_from_sequences">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.extended_pose_stack_from_sequences">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">extended_pose_stack_from_sequences</span><span class="p">(</span>
-    <span class="n">seqs</span><span class="p">,</span>  <span class="c1"># str | Sequence[str]</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">param_db</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">seqs</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+    <span class="n">context</span><span class="p">:</span> <span class="n">PoseBuildContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
     <span class="n">termini</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-    <span class="n">context</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-<span class="p">):</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Build a PoseStack from sequences with ideal geometry and extended</span>
 <span class="sd">    backbone torsions.</span>
 
-<span class="sd">    See tmol.pose._sequence for the grammar. Returns</span>
-<span class="sd">    (PoseStack, PoseBuildContext) when return_context is set.</span>
+<span class="sd">    See tmol.pose._sequence for the grammar. ``device`` defaults to the</span>
+<span class="sd">    device of ``context`` when one is given, and to PyTorch's default otherwise; an</span>
+<span class="sd">    explicit ``device`` that differs from the context's raises ``ValueError``.</span>
+<span class="sd">    Returns (PoseStack, PoseBuildContext) when return_context is set.</span>
 <span class="sd">    """</span>
     <span class="n">pose_stack</span><span class="p">,</span> <span class="n">build_context</span> <span class="o">=</span> <span class="n">_create_pose_stack_from_sequences</span><span class="p">(</span>
         <span class="n">seqs</span><span class="p">,</span>

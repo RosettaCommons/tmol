@@ -41,7 +41,7 @@
   <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="_static/documentation_options.js?v=8d563738"></script>
+    <script src="_static/documentation_options.js?v=fc837d61"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -66,7 +66,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -192,13 +192,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -332,6 +349,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -527,7 +551,7 @@
         <span class="p">]</span>
     <span class="p">)</span>
 
-<span class="n">repo</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"TMOL_EXAMPLE_SOURCE"</span><span class="p">,</span> <span class="s2">"."</span><span class="p">))</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+<span class="n">repo</span> <span class="o">=</span> <span class="n">Path</span><span class="p">((</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"TMOL_EXAMPLE_SOURCE"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_SOURCE"</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="k">else</span> <span class="s2">"."</span><span class="p">))</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
 <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"OMP_NUM_THREADS"</span><span class="p">,</span> <span class="s2">"2"</span><span class="p">)</span>
 <br/></pre></div>
 </div>
@@ -551,10 +575,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span>
-    <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-        <span class="s2">"TMOL_EXAMPLE_DEVICE"</span><span class="p">,</span>
-        <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"TMOL_EXAMPLE_DEVICE"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"TMOL_EXAMPLE_DEVICE"</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span> <span class="k">else</span> <span class="s2">"cuda"</span> <span class="k">if</span> <span class="n">tmol</span><span class="o">.</span><span class="n">has_cuda</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">()</span> <span class="k">else</span> <span class="s2">"cpu"</span><span class="p">)</span>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"PyTorch:"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">__version__</span><span class="p">,</span> <span class="s2">"device:"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
 
@@ -585,7 +606,7 @@
     <span class="n">ordering</span> <span class="o">=</span> <span class="n">_default_canonical_ordering</span><span class="p">()</span>
     <span class="n">packed_types</span> <span class="o">=</span> <span class="n">_default_packed_block_types</span><span class="p">(</span><span class="n">sequence</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">restype_map</span><span class="p">,</span> <span class="n">atom_map</span><span class="p">,</span> <span class="n">real_atoms</span> <span class="o">=</span> <span class="n">ordering</span><span class="o">.</span><span class="n">create_src_2_tmol_mappings</span><span class="p">(</span>
-        <span class="n">residue_names</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">sequence</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">residue_names</span><span class="p">,</span> <span class="n">atom_names</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">sequence</span><span class="o">.</span><span class="n">device</span>
     <span class="p">)</span>
     <span class="n">restypes</span> <span class="o">=</span> <span class="n">restype_map</span><span class="p">[</span><span class="n">sequence</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">present</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">restypes</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)):</span>
@@ -676,7 +697,7 @@
     <span class="n">canonical</span> <span class="o">=</span> <span class="n">_canonical_form_from_pose_stack</span><span class="p">(</span><span class="n">ordering</span><span class="p">,</span> <span class="n">pose</span><span class="p">)</span>
     <span class="n">ca_slot</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
         <span class="p">[</span>
-            <span class="n">ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"CA"</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+            <span class="p">(</span><span class="n">ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">name</span><span class="p">][</span><span class="s2">"CA"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"CA"</span> <span class="ow">in</span> <span class="n">ordering</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">else</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
             <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">ordering</span><span class="o">.</span><span class="n">restype_io_equiv_classes</span>
         <span class="p">],</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
@@ -687,7 +708,7 @@
     <span class="p">]</span>
     <span class="n">torch</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_close</span><span class="p">(</span><span class="n">observed_ca</span><span class="p">,</span> <span class="n">expected_ca</span><span class="p">[</span><span class="n">batch</span><span class="p">,</span> <span class="n">residue</span><span class="p">],</span> <span class="n">rtol</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
     <span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">pose</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
-    <span class="n">module</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+    <span class="n">module</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
     <span class="n">energy</span> <span class="o">=</span> <span class="n">module</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
     <span class="p">(</span><span class="n">gradient</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">energy</span><span class="p">,</span> <span class="n">input_coords</span><span class="p">)</span>
     <span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">energy</span><span class="p">)</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">gradient</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
@@ -821,7 +842,7 @@
     <span class="n">coordinates</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
     <span class="n">pose</span> <span class="o">=</span> <span class="n">bind</span><span class="p">(</span><span class="n">coordinates</span><span class="p">,</span> <span class="n">observed</span><span class="o">=</span><span class="n">mask</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">score_module</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">score_module</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
+        <span class="n">score_module</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
             <span class="n">pose</span>
         <span class="p">)</span>
         <span class="n">topology</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>

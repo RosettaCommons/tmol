@@ -40,7 +40,7 @@
   <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -63,7 +63,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -189,13 +189,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -329,6 +346,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -520,7 +544,7 @@ a pose is built from it, and a pose is written by way of one.</p>
 </table>
 </div>
 <p>The format is inferred from the file extension, or else from the contents. A
-source may be a path, the file’s text, or a stream; pass <code class="docutils literal notranslate"><span class="pre">format=</span></code> to override
+source may be a path, the file’s text, or a stream; pass <code class="docutils literal notranslate"><span class="pre">file_format=</span></code> to override
 the inference. For differentiable model coordinates, use the Atom37 tensor
 paths described in the <a class="reference internal" href="../model_inputs.html"><span class="doc">model input tutorial</span></a>.</p>
 </section>
@@ -531,7 +555,7 @@ paths described in the <a class="reference internal" href="../model_inputs.html"
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_file</span>
 
 <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"input.cif"</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+<span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"input.cif"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_file()</span></code> reads with <code class="docutils literal notranslate"><span class="pre">atom_array_from_file()</span></code> and builds with
@@ -545,7 +569,7 @@ passes any other keyword arguments to <code class="docutils literal notranslate"
 
 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">context</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">param_db</span><span class="o">=</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">(),</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">return_context</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -558,9 +582,14 @@ parameter database, canonical ordering, and packed block types. Reuse it for
 structures with compatible chemistry.</p>
 <p>Set <code class="docutils literal notranslate"><span class="pre">prepare_ligands=False</span></code> when all required nonstandard chemistry has already
 been registered. By default, pose construction packs hydrogens with OptH; pass
-<code class="docutils literal notranslate"><span class="pre">no_optH=True</span></code> to keep finite input hydrogen coordinates instead. See
+<code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=False</span></code> to keep finite input hydrogen coordinates instead. See
 <a class="reference internal" href="../terminology.html"><span class="doc">Terminology and modeling choices</span></a> for how preparation
 changes atoms.</p>
+<p>When missing heavy atoms require sidechain packing, the whole affected
+sidechain follows the selected rotamer, including any supplied sidechain atoms.
+Atom37 constructors reject this nondifferentiable rebuild by default; explicitly
+set <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=False</span></code> to allow it. Terminal-chi oxygens with
+observed siblings can instead be rebuilt differentiably without packing.</p>
 <p>Missing hydrogens already declared by a three-atom, connection-free molecular
 type (for example water or nitroxyl) are rebuilt from its live observed anchors
 and surrounding coordinates when no internal-coordinate frame is available.
@@ -604,12 +633,12 @@ checks, inspect its <code class="docutils literal notranslate"><span class="pre"
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">file_from_atom_array</span><span class="p">,</span> <span class="n">file_from_pose_stack</span>
 
 <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"output.cif"</span><span class="p">)</span>
-<span class="n">pdb_text</span> <span class="o">=</span> <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s2">"pdb"</span><span class="p">)</span>
+<span class="n">pdb_text</span> <span class="o">=</span> <span class="n">file_from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">file_format</span><span class="o">=</span><span class="s2">"pdb"</span><span class="p">)</span>
 <span class="n">file_from_atom_array</span><span class="p">(</span><span class="n">built</span><span class="p">,</span> <span class="s2">"built.pdb"</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>The format is inferred from the path’s extension. Without a path, the text is
-returned and <code class="docutils literal notranslate"><span class="pre">format=</span></code> is required. A CIF carries its own component chemistry,
+returned and <code class="docutils literal notranslate"><span class="pre">file_format=</span></code> is required. A CIF carries its own component chemistry,
 including that of generated ligands. A PDB round trip is not lossless for every
 ligand bond, noncanonical residue, or preparation decision.</p>
 </section>

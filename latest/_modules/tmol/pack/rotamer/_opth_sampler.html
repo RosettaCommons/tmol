@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -324,6 +341,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../../../../contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -677,16 +701,18 @@
 <span class="sd">    oversamples). Assigning them to different blocks in the same task is fine.</span>
 <span class="sd">    """</span>
 
-    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="c1"># optH samples one residue at a time, so its budget is per residue: no</span>
     <span class="c1">#    grouping, but the same limits the full packer applies</span>
-    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span>
-    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span>
+    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span>
+    <span class="p">)</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="n">DEFAULT_CHI_SAMPLE_LIMIT</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
 <div class="viewcode-block" id="OptHSampler.sampler_name">
 <a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
         <span class="k">return</span> <span class="s2">"OptHSampler"</span></div>
 
 
@@ -845,7 +871,8 @@
         <span class="c1"># filled on the host and uploaded once: a write per element into a</span>
         <span class="c1">#    device tensor costs a kernel launch or a copy each</span>
         <span class="n">opth_sample_for_bt</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
-            <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">block_types</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span>
+            <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">block_types</span><span class="p">],</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">has_proton_chi</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
         <span class="n">n_chi_total</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n_types</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
@@ -925,31 +952,35 @@
         <span class="nb">setattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"opth_sample_cache"</span><span class="p">,</span> <span class="n">cache</span><span class="p">)</span>
         <span class="nb">setattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"_opth_sampler_key"</span><span class="p">,</span> <span class="n">key</span><span class="p">)</span>
 
-<div class="viewcode-block" id="OptHSampler.defines_rotamers_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.defines_rotamers_for_rt">[docs]</a>
+<div class="viewcode-block" id="OptHSampler.defines_rotamers_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="nd">@_validate_args</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-        <span class="n">cache</span> <span class="o">=</span> <span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span>
         <span class="k">return</span> <span class="n">cache</span><span class="o">.</span><span class="n">has_proton_chi</span> <span class="ow">or</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_bts</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">bt_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span><span class="o">.</span><span class="n">opth_sample_for_bt</span><span class="p">[</span><span class="n">bt_inds</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span><span class="o">.</span><span class="n">opth_sample_for_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
-<div class="viewcode-block" id="OptHSampler.first_sc_atoms_for_rt">
-<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.first_sc_atoms_for_rt">[docs]</a>
+<div class="viewcode-block" id="OptHSampler.first_sc_atoms_for_residue_type">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.OptHSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="nd">@_validate_args</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_rt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Roots for the chis optH turns: every proton chi, plus the flipped chi."""</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-        <span class="n">chis</span> <span class="o">=</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">chis</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"chi</span><span class="si">{</span><span class="n">rt</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">chis</span><span class="p">)</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="n">chis</span> <span class="o">=</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">chis</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"chi</span><span class="si">{</span><span class="n">residue_type</span><span class="o">.</span><span class="n">opth_sampler_cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">chis</span><span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_assert_no_dun_opth_conflict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="s2">"SetPackerTask"</span><span class="p">):</span>  <span class="c1"># noqa: F821</span>

@@ -40,7 +40,7 @@
   <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -63,7 +63,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -189,13 +189,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -329,6 +346,13 @@
 <li class="nav-item ">
   <a class="nav-link nav-internal" href="../contributor_guide.html">
     Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../release_notes/1.1.0.html">
+    Release notes
   </a>
 </li>
 
@@ -528,7 +552,7 @@ four-atom torsions.</p>
 <h2>Missing side chains and hydrogens<a class="headerlink" href="#missing-side-chains-and-hydrogens" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom_array()</span></code> automatically rebuilds the missing heavy atoms
 of incomplete side chains by packing them. By default it also optimizes
-supported hydrogen positions and NHQ flips. Pass <code class="docutils literal notranslate"><span class="pre">no_optH=True</span></code> to preserve
+supported hydrogen positions and NHQ flips. Pass <code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=False</span></code> to preserve
 finite supplied protein hydrogens and build only missing atoms.</p>
 <p>For standard residues and the default parameter database, TMol automatically
 reuses the structure-independent construction and packing setup. If many
@@ -536,7 +560,7 @@ structures share prepared ligand definitions, explicitly reuse a
 <code class="docutils literal notranslate"><span class="pre">PoseBuildContext</span></code> as described in the ligand guide.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pose_stack</span> <span class="o">=</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
     <span class="n">structure</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="n">prepare_ligands</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>
@@ -587,7 +611,7 @@ every mainchain and sidechain torsion and every jump; pass one to restrict it:</
 <span class="n">move_map</span> <span class="o">=</span> <span class="n">MoveMap</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>  <span class="c1"># nothing moves until enabled</span>
 <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_named_torsions</span> <span class="o">=</span> <span class="kc">True</span>
 <span class="n">torsions_only</span> <span class="o">=</span> <span class="n">fast_relax</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">minimizer</span><span class="o">=</span><span class="n">KinematicRelaxMinimizer</span><span class="p">(</span><span class="n">move_map</span><span class="p">)</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">minimizer</span><span class="o">=</span><span class="n">KinematicRelaxMinimizer</span><span class="p">(</span><span class="n">move_map</span><span class="o">=</span><span class="n">move_map</span><span class="p">)</span>
 <span class="p">)</span>
 </pre></div>
 </div>

@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -431,7 +455,10 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.database.scoring._cartbonded</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">cattr</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._yaml</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_yaml</span><span class="p">,</span> <span class="n">_existing_paths</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
@@ -525,11 +552,20 @@
 <span class="sd">    """</span>
 
     <span class="n">residue_params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">]</span>
-    <span class="nb">hash</span><span class="p">:</span> <span class="nb">str</span>
-    <span class="n">connection_params</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">ConnectionCartRes</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
+    <span class="n">database_hash</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">connection_params</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">ConnectionCartRes</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="p">(),</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">hash</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Content hash, retained as a read alias for existing scoring code."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">database_hash</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_file</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">generated</span><span class="o">=</span><span class="p">()):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_file</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">generated</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="p">(),</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CartBondedDatabase"</span><span class="p">:</span>
         <span class="n">resparam_dict</span> <span class="o">=</span> <span class="n">_load_yaml</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">extra</span> <span class="ow">in</span> <span class="n">_existing_paths</span><span class="p">(</span><span class="n">generated</span><span class="p">):</span>
             <span class="n">extension</span> <span class="o">=</span> <span class="n">_load_yaml</span><span class="p">(</span><span class="n">extra</span><span class="p">)</span>
@@ -540,22 +576,27 @@
                 <span class="p">)</span>
         <span class="c1"># A serialized cache key is derived data, not part of its own input.</span>
         <span class="n">resparam_dict</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"hash"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">resparam_dict</span><span class="p">[</span><span class="s2">"hash"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
+        <span class="n">resparam_dict</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"database_hash"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">resparam_dict</span><span class="p">[</span><span class="s2">"database_hash"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="n">cattr</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">,</span> <span class="bp">cls</span><span class="p">)</span>
 
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_cartres_dict</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">cartres_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">],</span> <span class="n">connection_params</span><span class="o">=</span><span class="p">()):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_cartres_dict</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">cartres_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CartRes</span><span class="p">],</span>
+        <span class="n">connection_params</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">ConnectionCartRes</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CartBondedDatabase"</span><span class="p">:</span>
         <span class="n">resparam_dict</span> <span class="o">=</span> <span class="n">cattr</span><span class="o">.</span><span class="n">unstructure</span><span class="p">(</span><span class="n">cartres_dict</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">connection_params</span><span class="p">:</span>
             <span class="n">resparam_dict</span> <span class="o">=</span> <span class="p">{</span>
                 <span class="s2">"residue_params"</span><span class="p">:</span> <span class="n">resparam_dict</span><span class="p">,</span>
                 <span class="s2">"connection_params"</span><span class="p">:</span> <span class="n">cattr</span><span class="o">.</span><span class="n">unstructure</span><span class="p">(</span><span class="n">connection_params</span><span class="p">),</span>
             <span class="p">}</span>
-        <span class="nb">hash</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
+        <span class="n">database_hash</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_generate_hash</span><span class="p">(</span><span class="n">resparam_dict</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
             <span class="n">residue_params</span><span class="o">=</span><span class="n">cartres_dict</span><span class="p">,</span>
-            <span class="nb">hash</span><span class="o">=</span><span class="nb">hash</span><span class="p">,</span>
+            <span class="n">database_hash</span><span class="o">=</span><span class="n">database_hash</span><span class="p">,</span>
             <span class="n">connection_params</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">connection_params</span><span class="p">),</span>
         <span class="p">)</span>
 

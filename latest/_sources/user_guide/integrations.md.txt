@@ -18,11 +18,11 @@ from tmol import pose_stack_from_file, beta2016_score_function
 device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose_stack, context = pose_stack_from_file(
     "complex.cif",
-    device,
+    device=device,
     prepare_ligands=True,
     return_context=True,
 )
-sfxn = beta2016_score_function(device, param_db=context.parameter_database)
+sfxn = beta2016_score_function(device=device, param_db=context.parameter_database)
 ```
 
 Use `atom_array_from_file()` to inspect or select the parsed topology before
@@ -75,31 +75,38 @@ templates use specific names for torsions and hydrogen construction frames:
 | VAL | `CG1`, `CG2` | `chi1` uses `CG1`; the `HB` construction frame uses `CG2` |
 | LEU | `CD1`, `CD2` | `chi2` uses `CD1`; the `HG` construction frame uses `CD2` |
 
-For such model outputs, normalize these equivalent labels to the native
-template convention **before building missing hydrogens**. The tensor
-constructors map the names supplied by the caller; they do not automatically
-infer a VAL/LEU branch permutation from geometry. Inputs that already follow
-the template naming convention need no additional permutation.
+TMol automatically normalizes these equivalent labels to the selected native
+template convention **before building missing hydrogens**. This applies to
+AtomArray/file inputs, tensor-only Atom37 inputs, and prepared builders on every
+replay. Supplied methyl hydrogens and per-atom occupancy/B-factor values move
+with their parent methyl. The input tensors and arrays are unchanged.
 
-A caller can compare the signed triple product of the three
-center-to-substituent vectors with the corresponding template sign. Use
-`(CB, CA, CG1, CG2)` for VAL and `(CG, CB, CD1, CD2)` for LEU, with the first
-atom as the center. Exchange the two methyl labels when their orientation
-disagrees with the template. Determine this discrete permutation from detached
-coordinates, then apply it with a differentiable gather to the live prediction
-tensor. Preserve the mapping so coordinate gradients return to the original
-model slots. This is a scoring-view permutation, not a coordinate relaxation
-or a repair of backbone stereochemistry. It applies only when the branches are
-chemically equivalent; isotope labels, modifications or different connectivity
-require their own chemistry policy.
+TMol compares `(CB, CA, CG1, CG2)` for VAL and `(CG, CB, CD1, CD2)` for LEU
+with ideal template coordinates indexed by **icoor name**. The orientation
+decision uses detached float64 coordinates; a gather on the live tensor routes
+gradients back to the original model slots. Returned source atom mappings and
+post-OptH coordinate restoration include the permutation. Prepared builders
+cache only topology: the naming decision is recalculated for each frame.
 
-Keep numerical ambiguity separate from geometry quality. TMol does not require
-an absolute normalized triple-product cutoff of `0.05`. A distorted but
-numerically resolved orientation can still determine the label permutation;
-an exactly planar center, coincident defining atoms, or non-finite coordinates
-cannot. Use sufficient precision and an explicit numerical-uncertainty policy
-for the orientation test. If an application also rejects poor geometry, expose
-that as a separate application policy rather than a TMol naming requirement.
+Only equivalent native methyl neighborhoods qualify. Different atom types,
+connectivity, charge/H states, or isotope labels exclude a branch. Tensor-only
+inputs take their chemistry from the selected residue types; represent modified
+chemistry explicitly rather than labelling it as ordinary VAL/LEU. Missing
+branch-defining atoms retain the usual missing-atom behavior. Other residue
+symmetries and backbone stereochemistry are unchanged.
+
+Distorted but numerically resolved predictions remain admissible: there is no
+`0.05` geometry-quality cutoff for inputs. Nonfinite/coincident defining atoms
+or orientation unresolved within `64 * float64 epsilon` raise `ValueError`.
+The native ideal template has a separate sanity check.
+
+Integrations that bind a packed pose directly, bypassing pose construction,
+can use the same public implementation: `build_methyl_branch_plan()` qualifies
+native/source graphs, `prepare_methyl_branch_indices()` caches topology-only
+indices, and `normalize_methyl_branches()` returns live heavy coordinates and a
+destination-to-source row permutation. Apply that result to both hydrogen
+completion and live-heavy restoration. `METHYL_NAMING_PROTOCOL` identifies the
+numerical policy; cache qualification must also bind the installed TMol sources.
 
 ## One tensor path for any chemistry
 
@@ -111,7 +118,7 @@ way, for canonical and noncanonical chemistry alike:
 from tmol.io import atom37_slot_map_for_ordering, pose_stack_from_atom37
 
 slot_map = atom37_slot_map_for_ordering(
-    context.canonical_ordering, atom_names_by_slot, device
+    context.canonical_ordering, atom_names_by_slot, device=device
 )
 pose_stack = pose_stack_from_atom37(
     atom37_coords,       # [pose, token, slot, xyz], autograd-tracked
@@ -156,7 +163,7 @@ atom_array.set_annotation("atom37_slot", atom37_slots)
 
 context = build_context_from_atom_array(
     atom_array,
-    atom37_coords.device,
+    device=atom37_coords.device,
     prepare_ligands=True,
 )
 pose_builder = prepare_atom37_pose_builder(atom_array, context)
@@ -165,7 +172,7 @@ pose_builder = prepare_atom37_pose_builder(atom_array, context)
 # reused at every diffusion, guidance, or search step.
 pose_stack = pose_builder(atom37_coords)  # [sample, token, 37, xyz], float32
 sfxn = beta2016_score_function(
-    pose_stack.device,
+    device=pose_stack.device,
     param_db=context.parameter_database,
 )
 scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
@@ -176,19 +183,26 @@ score.backward()
 A single call handles one sample or a whole same-topology batch. For repeated
 diffusion or search,
 reuse both `pose_builder` and the scoring module for every compatible topology
-and batch shape. By default (`opt_h=True`) the builder keeps finite supplied
+and batch shape. By default (`optimize_hydrogens=True`) the builder keeps finite supplied
 hydrogens where they are, builds missing atoms, and optimizes the placement of
-the hydrogens it built; ASN/GLN/HIS are never flipped. `opt_h=False` keeps
+the hydrogens it built; ASN/GLN/HIS are never flipped. `optimize_hydrogens=False` keeps
 input hydrogens at their input positions and builds missing ones from ideal
 geometry. For one-off conversion,
 `pose_stack_from_atom37_and_topology(atom37_coords, atom_array, context)` remains
 available.
 
+Missing GLN/GLU OE1 and ASN/ASP OD1 can be rebuilt differentiably when their
+terminal sibling atom is observed. Missing atoms that require sidechain packing
+raise by default. With `backprop_compatible_rebuild=False`, packing rebuilds
+the whole affected sidechain: its observed atoms move with the chosen rotamer
+and lose their input-coordinate gradients, while the input backbone is retained.
+
 A single `AtomArray` may provide topology for a batch of coordinate tensors. An
 `AtomArrayStack` must either have the same number of models as the tensor batch
 or one model that can be broadcast. Finite mapped tensor coordinates replace
-the reference coordinates; unmapped slots (`-1`) and non-finite tensor entries
-retain their reference coordinates. TMol-generated atoms, such
+the reference coordinates; unmapped slots (`-1`) retain their reference
+coordinates. An all-NaN mapped triplet requests reconstruction; partially
+non-finite triplets are rejected. TMol-generated atoms, such
 as hydrogens, are left in their built or optimized positions. Gradients from
 TMol coordinates route back to the mapped Atom37 entries even when hydrogen
 optimization is enabled. Missing, out-of-range, or ambiguous routing annotations

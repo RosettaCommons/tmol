@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -449,6 +473,8 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_form</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalForm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
 
 
 <div class="viewcode-block" id="atom37_slot_map_for_ordering">
@@ -456,7 +482,8 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">atom37_slot_map_for_ordering</span><span class="p">(</span>
     <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span>
     <span class="n">atom_names_by_slot</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Map each residue type's Atom37 slots to canonical atom indices.</span>
 
@@ -481,15 +508,20 @@
 <span class="sd">      where the slot is unused or the atom is not part of that residue type.</span>
 
 <span class="sd">    Examples:</span>
-<span class="sd">      &gt;&gt;&gt; slot_map = atom37_slot_map_for_ordering(co, layout, torch.device("cpu"))</span>
+<span class="sd">      &gt;&gt;&gt; slot_map = atom37_slot_map_for_ordering(</span>
+<span class="sd">      ...     co, layout, device=torch.device("cpu")</span>
+<span class="sd">      ... )</span>
 <span class="sd">      &gt;&gt;&gt; slot_map.shape[1]</span>
 <span class="sd">      37</span>
 <span class="sd">    """</span>
     <span class="n">n_slots</span> <span class="o">=</span> <span class="nb">max</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">names</span><span class="p">)</span> <span class="k">for</span> <span class="n">names</span> <span class="ow">in</span> <span class="n">atom_names_by_slot</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span> <span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="c1"># Fill this small lookup table on the host before transferring it once to</span>
+    <span class="c1"># the requested device, independently of PyTorch's current default device.</span>
     <span class="n">slot_map</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
         <span class="p">(</span><span class="n">canonical_ordering</span><span class="o">.</span><span class="n">n_restype_io_equiv_classes</span><span class="p">,</span> <span class="n">n_slots</span><span class="p">),</span>
         <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
         <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">for</span> <span class="n">restype_index</span><span class="p">,</span> <span class="n">name3</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="o">.</span><span class="n">restype_io_equiv_classes</span><span class="p">):</span>
         <span class="n">names</span> <span class="o">=</span> <span class="n">atom_names_by_slot</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name3</span><span class="p">)</span>
@@ -506,7 +538,7 @@
             <span class="n">canonical_atom</span> <span class="o">=</span> <span class="n">atom_index</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom_name</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">canonical_atom</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="n">slot_map</span><span class="p">[</span><span class="n">restype_index</span><span class="p">,</span> <span class="n">slot</span><span class="p">]</span> <span class="o">=</span> <span class="n">canonical_atom</span>
-    <span class="k">return</span> <span class="n">slot_map</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">slot_map</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">))</span></div>
 
 
 
@@ -519,7 +551,7 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_from_atomworks</span><span class="w"> </span><span class="kn">import</span> <span class="n">ATOMWORKS_ATOM37_NAMES</span>
 
     <span class="k">return</span> <span class="n">atom37_slot_map_for_ordering</span><span class="p">(</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">ATOMWORKS_ATOM37_NAMES</span><span class="p">,</span> <span class="n">device</span>
+        <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">ATOMWORKS_ATOM37_NAMES</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
 
 
@@ -561,7 +593,6 @@
     <span class="n">device</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span>
     <span class="k">if</span> <span class="n">slot_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">slot_map</span> <span class="o">=</span> <span class="n">_default_slot_map</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
-    <span class="n">slot_map</span> <span class="o">=</span> <span class="n">slot_map</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
     <span class="n">n_poses</span><span class="p">,</span> <span class="n">n_tokens</span><span class="p">,</span> <span class="n">n_slots</span> <span class="o">=</span> <span class="n">atom37_coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">3</span><span class="p">]</span>
     <span class="k">if</span> <span class="n">slot_map</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">n_slots</span><span class="p">:</span>
@@ -647,7 +678,7 @@
     <span class="n">cyclic_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">covalent_bonds</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">res_not_connected</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">optimize_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
@@ -671,26 +702,42 @@
 <span class="sd">      cyclic_bonds: Explicit head-to-tail closures.</span>
 <span class="sd">      covalent_bonds: Explicit ``(pose, res1, atom1, res2, atom2)`` links.</span>
 <span class="sd">      res_not_connected: Suppressed polymer connections.</span>
-<span class="sd">      no_optH: True keeps input hydrogens at their input positions and builds</span>
-<span class="sd">        missing ones from ideal geometry. By default the missing ones are then</span>
-<span class="sd">        optimized (no ASN/GLN/HIS flips); input hydrogens keep their</span>
+<span class="sd">      optimize_hydrogens: Optimize the hydrogens the input lacks after</span>
+<span class="sd">        building them from ideal geometry (default; no ASN/GLN/HIS flips).</span>
+<span class="sd">        False keeps input hydrogens at their input positions and leaves the</span>
+<span class="sd">        missing ones at ideal geometry; input hydrogens keep their</span>
 <span class="sd">        coordinates either way. Pass ``optH_minimize=True`` to also minimize</span>
 <span class="sd">        the optimized proton chis.</span>
 <span class="sd">      backprop_compatible_rebuild: Optimize hydrogens differentiably, and</span>
-<span class="sd">        raise ``ValueError`` if a residue is missing heavy atoms, which only</span>
-<span class="sd">        the packer can build, without gradients (default). False packs</span>
-<span class="sd">        instead, without gradients for the atoms it places, and builds</span>
-<span class="sd">        missing heavy atoms.</span>
+<span class="sd">        raise ``ValueError`` if missing atoms require sidechain packing</span>
+<span class="sd">        (default). False allows packing to rebuild the entire affected</span>
+<span class="sd">        sidechain, including observed atoms, without input-coordinate</span>
+<span class="sd">        gradients. The input backbone is retained. Terminal-chi oxygens with</span>
+<span class="sd">        observed siblings can be rebuilt differentiably in either mode.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">      A pose whose coordinates carry gradients back to ``atom37_coords``.</span>
 
+<span class="sd">    Raises:</span>
+<span class="sd">      ValueError: The tensors and ``context`` are not all on one device.</span>
+
 <span class="sd">    Examples:</span>
-<span class="sd">      &gt;&gt;&gt; context = build_context_from_atom_array(array, device)</span>
+<span class="sd">      &gt;&gt;&gt; context = build_context_from_atom_array(array, device=device)</span>
 <span class="sd">      &gt;&gt;&gt; pose = pose_stack_from_atom37(coords, res_types, chain_id, context)</span>
 <span class="sd">      &gt;&gt;&gt; pose.coords.requires_grad</span>
 <span class="sd">      True</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"res_types"</span><span class="p">,</span> <span class="n">res_types</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"chain_id"</span><span class="p">,</span> <span class="n">chain_id</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"context"</span><span class="p">,</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"slot_map"</span><span class="p">,</span> <span class="n">slot_map</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"disulfides"</span><span class="p">,</span> <span class="n">disulfides</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"cyclic_bonds"</span><span class="p">,</span> <span class="n">cyclic_bonds</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"covalent_bonds"</span><span class="p">,</span> <span class="n">covalent_bonds</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"res_not_connected"</span><span class="p">,</span> <span class="n">res_not_connected</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="c1"># Imported here because the module defining the shared constructor is</span>
     <span class="c1"># loaded after this one.</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_from_biotite</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -711,7 +758,7 @@
     <span class="k">return</span> <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">(</span>
         <span class="n">canonical_form</span><span class="p">,</span>
         <span class="n">context</span><span class="p">,</span>
-        <span class="n">no_optH</span><span class="o">=</span><span class="n">no_optH</span><span class="p">,</span>
+        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">backprop_compatible_rebuild</span><span class="o">=</span><span class="n">backprop_compatible_rebuild</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
         <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>

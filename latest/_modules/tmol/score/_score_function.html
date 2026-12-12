@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -431,7 +455,9 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.score._score_function</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">concurrent.futures</span><span class="w"> </span><span class="kn">import</span> <span class="n">ThreadPoolExecutor</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_term</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTerm</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">concurrent.futures</span><span class="w"> </span><span class="kn">import</span> <span class="n">ThreadPoolExecutor</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">ctypes</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
@@ -466,6 +492,7 @@
     <span class="n">to_mps</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
 
 <span class="c1"># force registration of the terms with the ScoreTermFactory</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.terms</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>  <span class="c1"># noqa: F401, F403</span>
@@ -920,6 +947,7 @@
         <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">),</span>
         <span class="n">is_coalesced</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
         <span class="n">check_invariants</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">combined_values</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
 
 
@@ -939,7 +967,12 @@
 <span class="sd">            unindexed CUDA device resolves to the current CUDA device.</span>
 <span class="sd">    """</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">):</span>
         <span class="n">device</span> <span class="o">=</span> <span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">n_score_types</span><span class="o">.</span><span class="n">value</span><span class="p">,),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
@@ -978,58 +1011,65 @@
 
         <span class="bp">self</span><span class="o">.</span><span class="n">term_options</span> <span class="o">=</span> <span class="p">{}</span>
 
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">device</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Device holding the weights and every scorer rendered from this function."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device</span>
+
 <div class="viewcode-block" id="ScoreFunction.set_weight">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.set_weight">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">,</span> <span class="n">weight</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">,</span> <span class="n">weight</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set the weight for one score type.</span>
 
-<span class="sd">        The energy term that implements ``st`` is created lazily when the</span>
+<span class="sd">        The energy term that implements ``score_type`` is created lazily when the</span>
 <span class="sd">        requested weight is nonzero.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">            st: Score type to update.</span>
+<span class="sd">            score_type: Score type to update.</span>
 <span class="sd">            weight: New scalar weight.</span>
 <span class="sd">        """</span>
         <span class="c1"># Do not construct an energy term merely to assign it a zero weight.</span>
         <span class="c1"># FastRelax updates its (usually disabled) constraint weight at every</span>
         <span class="c1"># schedule step; constructing that term adds a device-to-host sync to</span>
         <span class="c1"># every subsequent score evaluation even though it contributes zero.</span>
-        <span class="k">if</span> <span class="n">weight</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">score_type_covered_by_contained_term</span><span class="p">(</span><span class="n">st</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
+        <span class="k">if</span> <span class="n">weight</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">score_type_covered_by_contained_term</span><span class="p">(</span><span class="n">score_type</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="k">return</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">score_type_covered_by_contained_term</span><span class="p">(</span><span class="n">st</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">retrieve_term_for_score_type</span><span class="p">(</span><span class="n">st</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">weight</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_for_st_has_no_other_non_zero_weights</span><span class="p">(</span><span class="n">st</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">remove_term_for_score_type</span><span class="p">(</span><span class="n">st</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">score_type_covered_by_contained_term</span><span class="p">(</span><span class="n">score_type</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">retrieve_term_for_score_type</span><span class="p">(</span><span class="n">score_type</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">weight</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">term_for_score_type_has_no_other_non_zero_weights</span><span class="p">(</span>
+            <span class="n">score_type</span>
+        <span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">remove_term_for_score_type</span><span class="p">(</span><span class="n">score_type</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">weight</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights_tensor_out_of_date</span> <span class="o">=</span> <span class="kc">True</span></div>
 
 
 <div class="viewcode-block" id="ScoreFunction.get_weight">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.get_weight">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return the scalar weight for ``st`` on the score-function device."""</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span></div>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return the scalar weight for ``score_type`` on the score-function device."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span></div>
 
 
 <div class="viewcode-block" id="ScoreFunction.score_type_covered_by_contained_term">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.score_type_covered_by_contained_term">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">score_type_covered_by_contained_term</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return whether a constructed energy term implements ``st``."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">score_type_covered_by_contained_term</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return whether a constructed energy term implements ``score_type``."""</span>
         <span class="c1"># `_all_terms` is a lazily refreshed sorted cache; consulting it while</span>
         <span class="c1"># weights are being populated can miss a term already present in the</span>
         <span class="c1"># unordered source lists and construct duplicate term objects.</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span></div>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">retrieve_term_for_score_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">retrieve_term_for_score_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">term</span> <span class="o">=</span> <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">create_term_for_score_type</span><span class="p">(</span>
-            <span class="n">st</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device</span>
+            <span class="n">score_type</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span>
         <span class="p">)</span>
         <span class="c1"># sanity check: if the ScoreTermFactory returns the wrong term,</span>
         <span class="c1"># we want to know</span>
-        <span class="k">assert</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">()</span>
+        <span class="k">assert</span> <span class="n">score_type</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">tst</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">():</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">tst</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">=</span> <span class="n">term</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_all_terms_unordered</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
@@ -1046,10 +1086,12 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_multi_body_terms_unordered</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_multi_body_terms_out_of_date</span> <span class="o">=</span> <span class="kc">True</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">term_for_st_has_no_other_non_zero_weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">):</span>
-        <span class="n">term</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">term_for_score_type_has_no_other_non_zero_weights</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="n">term</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
         <span class="k">for</span> <span class="n">st2</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">score_types</span><span class="p">():</span>
-            <span class="k">if</span> <span class="n">st2</span> <span class="o">==</span> <span class="n">st</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">st2</span> <span class="o">==</span> <span class="n">score_type</span><span class="p">:</span>
                 <span class="k">continue</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">st2</span><span class="o">.</span><span class="n">value</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
                 <span class="k">return</span> <span class="kc">False</span>
@@ -1057,9 +1099,9 @@
 
 <div class="viewcode-block" id="ScoreFunction.remove_term_for_score_type">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.remove_term_for_score_type">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">remove_term_for_score_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">st</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Remove the term containing ``st`` once all its weights are zero."""</span>
-        <span class="n">term</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">st</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">remove_term_for_score_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">score_type</span><span class="p">:</span> <span class="n">ScoreType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Remove the term containing ``score_type`` once all its weights are zero."""</span>
+        <span class="n">term</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_term_for_st</span><span class="p">[</span><span class="n">score_type</span><span class="o">.</span><span class="n">value</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">term</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span>
 
@@ -1083,7 +1125,7 @@
 
 <div class="viewcode-block" id="ScoreFunction.all_terms">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.all_terms">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">all_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">all_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Grant read access to the list of terms.</span>
 
 <span class="sd">        Do not modify this list directly</span>
@@ -1112,7 +1154,7 @@
 
 <div class="viewcode-block" id="ScoreFunction.one_body_terms">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.one_body_terms">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">one_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">one_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return the active one-body energy terms in score-type order."""</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_one_body_terms_out_of_date</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_one_body_terms</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_sorted_terms</span><span class="p">(</span>
@@ -1125,7 +1167,7 @@
 
 <div class="viewcode-block" id="ScoreFunction.two_body_terms">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.two_body_terms">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">two_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">two_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return the active two-body energy terms in score-type order."""</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_two_body_terms_out_of_date</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_two_body_terms</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_sorted_terms</span><span class="p">(</span>
@@ -1138,7 +1180,7 @@
 
 <div class="viewcode-block" id="ScoreFunction.multi_body_terms">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.multi_body_terms">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">multi_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">multi_body_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return the active multi-body energy terms in score-type order."""</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_multi_body_terms_out_of_date</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_multi_body_terms</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_sorted_terms</span><span class="p">(</span>
@@ -1248,8 +1290,8 @@
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
-        <span class="n">interaction_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">movable_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">interaction_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"BlockPairScoringModule"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Render a callable that retains scores for every residue-block pair.</span>
 
@@ -1367,7 +1409,7 @@
         <span class="n">score_types</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">st</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">plan</span><span class="o">.</span><span class="n">gpu_terms</span> <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">t</span><span class="o">.</span><span class="n">score_types</span><span class="p">())</span>
         <span class="n">twin</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twins</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">score_types</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">twin</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">twin</span> <span class="o">=</span> <span class="n">ScoreFunction</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">))</span>
+            <span class="n">twin</span> <span class="o">=</span> <span class="n">ScoreFunction</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">))</span>
             <span class="n">twin</span><span class="o">.</span><span class="n">_source_options_version</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_mps_twins</span><span class="p">[</span><span class="n">score_types</span><span class="p">]</span> <span class="o">=</span> <span class="n">twin</span>
         <span class="k">for</span> <span class="n">st</span> <span class="ow">in</span> <span class="n">score_types</span><span class="p">:</span>
@@ -1393,7 +1435,12 @@
 
 <span class="sd">        Args:</span>
 <span class="sd">            pose_stack: Poses whose topology will be scored.</span>
+
+<span class="sd">        Raises:</span>
+<span class="sd">            ValueError: ``pose_stack`` is on a different device than the score</span>
+<span class="sd">                function.</span>
 <span class="sd">        """</span>
+        <span class="n">_check_same_device</span><span class="p">((</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span> <span class="p">(</span><span class="s2">"score function"</span><span class="p">,</span> <span class="bp">self</span><span class="p">))</span>
         <span class="c1"># set_options must be first, since some of the logic that follows it</span>
         <span class="c1"># may depend on the options</span>
         <span class="n">terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">all_terms</span><span class="p">()</span>
@@ -1455,7 +1502,7 @@
 
 <div class="viewcode-block" id="ScoreFunction.set_option">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.set_option">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">set_option</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_option</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Set an option for all energy terms.</span>
 
 <span class="sd">        Options are passed to each energy term's set_options method</span>
@@ -1504,7 +1551,13 @@
 <div class="viewcode-block" id="ScoreFunction.from_sfxn_file">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.ScoreFunction.from_sfxn_file">[docs]</a>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_sfxn_file</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ScoreFunction"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Create a ScoreFunction from a YAML weights file.</span>
 
 <span class="sd">        Args:</span>
@@ -1512,7 +1565,8 @@
 <span class="sd">                score type names (as in ``ScoreType``) to their weights, as well</span>
 <span class="sd">                as any other options to configure the score function.</span>
 <span class="sd">            param_db: ParameterDatabase instance.</span>
-<span class="sd">            device: Target torch device.</span>
+<span class="sd">            device: Target torch device. ``None`` uses PyTorch's default</span>
+<span class="sd">                device.</span>
 
 <span class="sd">        Returns:</span>
 <span class="sd">            Configured ScoreFunction with all weights from the file applied.</span>
@@ -1547,7 +1601,7 @@
                     <span class="n">SFXN_FORMAT_VERSION</span><span class="p">,</span>
                 <span class="p">)</span>
 
-        <span class="n">sfxn</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+        <span class="n">sfxn</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">weight</span> <span class="ow">in</span> <span class="n">data</span><span class="p">[</span><span class="s2">"weights"</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
             <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">ScoreType</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="n">weight</span><span class="p">)</span>
         <span class="k">if</span> <span class="s2">"options"</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
@@ -1556,7 +1610,9 @@
 
 
     <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">get_sorted_terms</span><span class="p">(</span><span class="n">term_list</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_sorted_terms</span><span class="p">(</span>
+        <span class="n">term_list</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">EnergyTerm</span><span class="p">],</span> <span class="nb">list</span><span class="p">[</span><span class="n">ScoreType</span><span class="p">]]:</span>
         <span class="n">sorted_term_list</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="n">sorted_score_type_list</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="n">term_covered</span> <span class="o">=</span> <span class="p">[</span><span class="kc">False</span><span class="p">]</span> <span class="o">*</span> <span class="n">ScoreType</span><span class="o">.</span><span class="n">n_score_types</span><span class="o">.</span><span class="n">value</span>
@@ -3536,6 +3592,7 @@
                 <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span>
                 <span class="n">is_coalesced</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
                 <span class="n">check_invariants</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">assert</span> <span class="n">n_rots</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
 
@@ -3554,6 +3611,7 @@
             <span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">),</span>
             <span class="n">is_coalesced</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
             <span class="n">check_invariants</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">combined_values</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
 </pre></div>
 

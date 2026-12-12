@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -437,6 +461,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._packer_task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">PackerPalette</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._pack_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">pack_rotamers</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._fixed_aa_chi_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="n">FixedAAChiSampler</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._include_current_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="n">IncludeCurrentSampler</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -458,7 +483,7 @@
 <span class="sd">    current conformation. The input PoseStack itself is not modified.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">score_function</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">score_function</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">score_function</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">param_db</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">param_db</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="s2">"_param_db"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
 
@@ -477,7 +502,7 @@
         <span class="n">single_mask</span><span class="p">[</span><span class="n">pose_index</span><span class="p">,</span> <span class="n">block</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="n">task</span><span class="o">.</span><span class="n">restrict_absent_name3s</span><span class="p">({</span><span class="n">name3</span><span class="p">},</span> <span class="n">single_mask</span><span class="p">)</span>
     <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span>
-        <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">create_dunbrack_sampler_from_database</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">FixedAAChiSampler</span><span class="p">())</span>
     <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">())</span>
@@ -494,8 +519,8 @@
     <span class="n">new_identity</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">score_function</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Change one block's residue identity via the packer.</span>
 
@@ -519,6 +544,10 @@
 <span class="sd">    Returns:</span>
 <span class="sd">        A new PoseStack with the requested block mutated.</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"score_function"</span><span class="p">,</span> <span class="n">score_function</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">_mutate_blocks</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose_index</span><span class="p">,</span> <span class="p">{</span><span class="n">block</span><span class="p">:</span> <span class="n">new_identity</span><span class="p">},</span> <span class="n">score_function</span><span class="p">,</span> <span class="n">param_db</span><span class="p">,</span> <span class="n">seed</span>
     <span class="p">)</span></div>
@@ -533,8 +562,8 @@
     <span class="n">sequence</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">score_function</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Mutate every real block of one pose whose identity doesn't match ``sequence``.</span>
 
@@ -557,6 +586,10 @@
 <span class="sd">    Returns:</span>
 <span class="sd">        A new PoseStack with every differing position mutated to match.</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"pose_stack"</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"score_function"</span><span class="p">,</span> <span class="n">score_function</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
     <span class="n">block_type_ind</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">pose_index</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
     <span class="n">real_blocks</span> <span class="o">=</span> <span class="p">[</span><span class="n">block</span> <span class="k">for</span> <span class="n">block</span><span class="p">,</span> <span class="n">index</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">block_type_ind</span><span class="p">)</span> <span class="k">if</span> <span class="n">index</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">]</span>

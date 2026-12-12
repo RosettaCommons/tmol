@@ -39,7 +39,7 @@
   <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
 <link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
-    <script src="../../../_static/documentation_options.js?v=8d563738"></script>
+    <script src="../../../_static/documentation_options.js?v=fc837d61"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script>let toggleHintShow = 'show code';</script>
@@ -60,7 +60,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.0.0" />
+  <meta name="docsearch:version" content="1.1.0" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -186,13 +186,30 @@
   </a>
 </li>
 
-
-<li class="nav-item ">
-  <a class="nav-link nav-internal" href="../../../contributor_guide.html">
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../contributor_guide.html">
     Contributing
   </a>
 </li>
 
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
   </ul>
 </nav></div>
       
@@ -327,6 +344,13 @@
   </a>
 </li>
 
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../release_notes/1.1.0.html">
+    Release notes
+  </a>
+</li>
+
   </ul>
 </nav></div>
           
@@ -441,6 +465,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility._device</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_same_device</span>
 
 <span class="c1"># Use AtomWorks' protein token order and atom slots as the source of truth.</span>
 <span class="c1"># This module therefore has a runtime AtomWorks dependency. Copy the public</span>
@@ -470,7 +495,8 @@
     <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">residue_type</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">chain_iid</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-    <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">optimize_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
@@ -499,16 +525,18 @@
 <span class="sd">        padding.</span>
 <span class="sd">    chain_iid : Tensor[int64], shape [batch, n_res]</span>
 <span class="sd">        Chain identifiers (integer IDs, not string labels).</span>
-<span class="sd">    no_optH : bool</span>
-<span class="sd">        True keeps input hydrogens at their input positions and builds missing</span>
-<span class="sd">        ones from ideal geometry. By default (False) the missing ones are then</span>
-<span class="sd">        optimized, differentiably and without ASN/GLN/HIS flips; finite input</span>
+<span class="sd">    optimize_hydrogens : bool</span>
+<span class="sd">        By default (True) hydrogens missing from the input are built from</span>
+<span class="sd">        ideal geometry and then optimized, differentiably and without</span>
+<span class="sd">        ASN/GLN/HIS flips. False keeps input hydrogens at their input</span>
+<span class="sd">        positions and leaves the missing ones at ideal geometry; finite input</span>
 <span class="sd">        coordinates are kept either way.</span>
 <span class="sd">    backprop_compatible_rebuild : bool</span>
-<span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if a</span>
-<span class="sd">        residue is missing heavy atoms, which only the packer can build,</span>
-<span class="sd">        without gradients (default). False packs instead, without gradients</span>
-<span class="sd">        for the atoms it places, and builds missing heavy atoms.</span>
+<span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if missing</span>
+<span class="sd">        atoms require sidechain packing (default). False allows packing to</span>
+<span class="sd">        rebuild entire affected sidechains, including observed atoms, without</span>
+<span class="sd">        input-coordinate gradients; the input backbone is retained. Terminal-chi</span>
+<span class="sd">        oxygens with observed siblings are rebuilt differentiably in either mode.</span>
 <span class="sd">    **kwargs</span>
 <span class="sd">        Additional arguments passed to</span>
 <span class="sd">        ``_pose_stack_from_canonical_form_and_context``, such as</span>
@@ -524,6 +552,9 @@
 <span class="sd">        If any ``residue_type`` value is outside 1..20 (protein-only) and not</span>
 <span class="sd">        0 (padding).</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"coords"</span><span class="p">,</span> <span class="n">coords</span><span class="p">),</span> <span class="p">(</span><span class="s2">"residue_type"</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">),</span> <span class="p">(</span><span class="s2">"chain_iid"</span><span class="p">,</span> <span class="n">chain_iid</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_from_biotite</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
         <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">,</span>
     <span class="p">)</span>
@@ -535,7 +566,7 @@
     <span class="k">return</span> <span class="n">_pose_stack_from_canonical_form_and_context</span><span class="p">(</span>
         <span class="n">cf</span><span class="p">,</span>
         <span class="n">_build_context_for_atomworks</span><span class="p">(</span><span class="n">cf</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
-        <span class="n">no_optH</span><span class="o">=</span><span class="n">no_optH</span><span class="p">,</span>
+        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">backprop_compatible_rebuild</span><span class="o">=</span><span class="n">backprop_compatible_rebuild</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">coords</span><span class="p">,</span>
         <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
@@ -550,7 +581,8 @@
     <span class="n">atom37_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">biotite_structure</span><span class="p">:</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArray</span> <span class="o">|</span> <span class="n">biotite</span><span class="o">.</span><span class="n">structure</span><span class="o">.</span><span class="n">AtomArrayStack</span><span class="p">,</span>
     <span class="n">context</span><span class="p">:</span> <span class="n">PoseBuildContext</span><span class="p">,</span>
-    <span class="n">no_optH</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">optimize_hydrogens</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">backprop_compatible_rebuild</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
@@ -598,17 +630,19 @@
 <span class="sd">        Reference topology carrying ``token_id`` and ``atom37_slot`` annotations.</span>
 <span class="sd">    context : PoseBuildContext</span>
 <span class="sd">        Structure-independent context from :func:`build_context_from_atom_array`.</span>
-<span class="sd">    no_optH : bool</span>
-<span class="sd">        True keeps input hydrogens at their input positions and builds missing</span>
-<span class="sd">        ones from ideal geometry. By default (False) the missing ones are then</span>
-<span class="sd">        optimized, without ASN/GLN/HIS flips; finite input hydrogens keep</span>
-<span class="sd">        their coordinates either way. Pass ``optH_minimize=True`` to also</span>
+<span class="sd">    optimize_hydrogens : bool</span>
+<span class="sd">        By default (True) hydrogens missing from the input are built from</span>
+<span class="sd">        ideal geometry and then optimized, without ASN/GLN/HIS flips. False</span>
+<span class="sd">        keeps input hydrogens at their input positions and leaves the missing</span>
+<span class="sd">        ones at ideal geometry; finite input hydrogens keep their coordinates</span>
+<span class="sd">        either way. Pass ``optH_minimize=True`` to also</span>
 <span class="sd">        minimize the optimized proton chis.</span>
 <span class="sd">    backprop_compatible_rebuild : bool</span>
-<span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if a</span>
-<span class="sd">        residue is missing heavy atoms, which only the packer can build,</span>
-<span class="sd">        without gradients (default). False packs instead, without gradients</span>
-<span class="sd">        for the atoms it places, and builds missing heavy atoms.</span>
+<span class="sd">        Optimize hydrogens differentiably, and raise ``ValueError`` if missing</span>
+<span class="sd">        atoms require sidechain packing (default). False allows packing to</span>
+<span class="sd">        rebuild entire affected sidechains, including observed atoms, without</span>
+<span class="sd">        input-coordinate gradients; the input backbone is retained. Terminal-chi</span>
+<span class="sd">        oxygens with observed siblings are rebuilt differentiably in either mode.</span>
 <span class="sd">    **kwargs</span>
 <span class="sd">        Additional arguments forwarded to ``pose_stack_from_atom_array``.</span>
 
@@ -617,15 +651,19 @@
 <span class="sd">    PoseStack</span>
 <span class="sd">        Whose ``coords`` carry gradients back to ``atom37_coords``.</span>
 <span class="sd">    """</span>
+    <span class="n">_check_same_device</span><span class="p">(</span>
+        <span class="p">(</span><span class="s2">"atom37_coords"</span><span class="p">,</span> <span class="n">atom37_coords</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"context"</span><span class="p">,</span> <span class="n">context</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+    <span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_from_biotite</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_atom_array</span>
 
     <span class="k">return</span> <span class="n">pose_stack_from_atom_array</span><span class="p">(</span>
         <span class="n">biotite_structure</span><span class="p">,</span>
-        <span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">atom37_coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="n">context</span><span class="o">=</span><span class="n">context</span><span class="p">,</span>
         <span class="n">missing_density_distance_threshold</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
         <span class="n">atom37_coords</span><span class="o">=</span><span class="n">atom37_coords</span><span class="p">,</span>
-        <span class="n">no_optH</span><span class="o">=</span><span class="n">no_optH</span><span class="p">,</span>
+        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">backprop_compatible_rebuild</span><span class="o">=</span><span class="n">backprop_compatible_rebuild</span><span class="p">,</span>
         <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
     <span class="p">)</span></div>
@@ -806,7 +844,7 @@
 <span class="sd">    by the atomworks UNIFIED_ATOM37_ENCODING."""</span>
     <span class="n">restype_set</span> <span class="o">=</span> <span class="n">_restype_set_for_atomworks</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">PackedBlockTypes</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span>
-        <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">restype_set</span><span class="p">,</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span>
+        <span class="n">restype_set</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">restype_set</span><span class="p">,</span> <span class="n">restype_set</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
     <span class="p">)</span>
 
 
