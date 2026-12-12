@@ -64,6 +64,13 @@ been registered. By default, pose construction packs hydrogens with OptH; pass
 {doc}`Terminology and modeling choices </terminology>` for how preparation
 changes atoms.
 
+Missing hydrogens already declared by a three-atom, connection-free molecular
+type (for example water or nitroxyl) are rebuilt from its live observed anchors
+and surrounding coordinates when no internal-coordinate frame is available.
+Supplied coordinates remain unchanged. This reconstructs the selected chemical
+type; it does not add hydrogens to a different graph or infer protonation.
+An unanchored component remains unresolved and normal missing-atom checks apply.
+
 ### Reuse prepared ligand parameters
 
 Pass `ligand_params_output="prepared.tmol"` with `prepare_ligands=True` to

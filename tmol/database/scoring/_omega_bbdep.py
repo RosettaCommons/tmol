@@ -46,7 +46,7 @@ class OmegaBBDepDatabase:
                 (OmegaBBDepTables, f"{_OLD}.OmegaBBDepTables"),
             ]
         ):
-            db = torch.load(fname, mmap=True, weights_only=True)
+            db = torch.load(fname, map_location="cpu", mmap=True, weights_only=True)
         return attr.evolve(db, uniq_id=db.content_id())
 
     def content_id(self) -> str:
