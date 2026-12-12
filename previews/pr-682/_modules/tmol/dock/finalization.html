@@ -556,7 +556,7 @@
         <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span>
             <span class="p">(</span>
                 <span class="nb">float</span><span class="p">(</span><span class="n">step</span><span class="p">[</span><span class="s2">"fa_rep_min_frac"</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">((</span><span class="n">step</span><span class="p">[</span><span class="s2">"min_rtol"</span><span class="p">]</span> <span class="k">if</span> <span class="s2">"min_rtol"</span> <span class="ow">in</span> <span class="n">step</span> <span class="k">else</span> <span class="mf">1e-5</span><span class="p">)),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">step</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"min_rtol"</span><span class="p">,</span> <span class="mf">1e-5</span><span class="p">)),</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">max_iter</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">steps</span>

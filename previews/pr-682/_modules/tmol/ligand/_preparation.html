@@ -641,7 +641,7 @@
             <span class="n">rt</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">cart</span> <span class="o">=</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">cartbonded</span><span class="o">.</span><span class="n">residue_params</span>
-        <span class="n">bonded</span> <span class="o">=</span> <span class="n">cart</span><span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">rt</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">cart</span> <span class="k">else</span> <span class="n">cart</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">base_name</span><span class="p">)</span>
+        <span class="n">bonded</span> <span class="o">=</span> <span class="n">cart</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">cart</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">base_name</span><span class="p">))</span>
         <span class="n">preparations</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
             <span class="n">LigandPreparation</span><span class="p">(</span>
                 <span class="n">residue_type</span><span class="o">=</span><span class="n">rt</span><span class="p">,</span>
@@ -775,10 +775,7 @@
         <span class="k">for</span> <span class="n">h</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">hydrogens_of</span><span class="p">[</span><span class="n">p</span><span class="p">]),</span> <span class="n">names</span><span class="p">)</span>
     <span class="p">}</span>
     <span class="k">return</span> <span class="p">[</span>
-        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span>
-            <span class="n">atom_name</span><span class="o">=</span><span class="p">(</span><span class="n">renamed</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">]</span> <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">index</span> <span class="ow">in</span> <span class="n">renamed</span> <span class="k">else</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span>
+        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span><span class="n">atom_name</span><span class="o">=</span><span class="n">renamed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">))</span> <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span>
     <span class="p">]</span>
 
 
@@ -821,10 +818,7 @@
         <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="p">(</span><span class="n">_</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">indices</span><span class="p">),</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">source_names</span><span class="p">[</span><span class="n">parent</span><span class="p">]))</span>
     <span class="p">}</span>
     <span class="k">return</span> <span class="p">[</span>
-        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span>
-            <span class="n">atom_name</span><span class="o">=</span><span class="p">(</span><span class="n">renamed</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">]</span> <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">index</span> <span class="ow">in</span> <span class="n">renamed</span> <span class="k">else</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span>
+        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span><span class="n">atom_name</span><span class="o">=</span><span class="n">renamed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">))</span> <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span>
     <span class="p">]</span>
 
 
@@ -864,13 +858,7 @@
             <span class="n">pipeline_to_cif</span><span class="p">[</span><span class="n">pipeline_idx</span><span class="p">]</span> <span class="o">=</span> <span class="n">names</span><span class="p">[</span><span class="n">cif_idx</span><span class="p">]</span>
 
     <span class="k">return</span> <span class="p">[</span>
-        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span>
-            <span class="n">atom_name</span><span class="o">=</span><span class="p">(</span>
-                <span class="n">pipeline_to_cif</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">]</span>
-                <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">index</span> <span class="ow">in</span> <span class="n">pipeline_to_cif</span>
-                <span class="k">else</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
+        <span class="n">at</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span><span class="n">atom_name</span><span class="o">=</span><span class="n">pipeline_to_cif</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">at</span><span class="o">.</span><span class="n">atom_name</span><span class="p">))</span>
         <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">atom_types</span>
     <span class="p">]</span>
 
@@ -1147,11 +1135,7 @@
     <span class="k">if</span> <span class="n">backbone_renames_to_canonical</span><span class="p">:</span>
         <span class="n">atom_array</span> <span class="o">=</span> <span class="n">atom_array</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">):</span>
-            <span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">backbone_renames_to_canonical</span><span class="p">[</span><span class="nb">str</span><span class="p">(</span><span class="n">name</span><span class="p">)]</span>
-                <span class="k">if</span> <span class="nb">str</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="ow">in</span> <span class="n">backbone_renames_to_canonical</span>
-                <span class="k">else</span> <span class="n">name</span>
-            <span class="p">)</span>
+            <span class="n">atom_array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">backbone_renames_to_canonical</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">name</span><span class="p">),</span> <span class="n">name</span><span class="p">)</span>
         <span class="n">atom_aliases</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
             <span class="n">AtomAlias</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">canonical</span><span class="p">,</span> <span class="n">alt_name</span><span class="o">=</span><span class="n">actual</span><span class="p">)</span>
             <span class="k">for</span> <span class="n">actual</span><span class="p">,</span> <span class="n">canonical</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">backbone_renames_to_canonical</span><span class="o">.</span><span class="n">items</span><span class="p">())</span>
@@ -1210,12 +1194,8 @@
     <span class="p">)</span>
     <span class="n">default_elements</span> <span class="o">=</span> <span class="p">{</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">at</span><span class="o">.</span><span class="n">element</span> <span class="k">for</span> <span class="n">at</span> <span class="ow">in</span> <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="o">.</span><span class="n">atom_types</span><span class="p">}</span>
     <span class="n">elements</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="p">(</span>
-            <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">or</span> <span class="p">{})[</span><span class="n">a</span><span class="o">.</span><span class="n">atom_type</span><span class="p">]</span>
-            <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">atom_type</span> <span class="ow">in</span> <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">or</span> <span class="p">{})</span>
-            <span class="k">else</span> <span class="p">(</span>
-                <span class="n">default_elements</span><span class="p">[</span><span class="n">a</span><span class="o">.</span><span class="n">atom_type</span><span class="p">]</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">atom_type</span> <span class="ow">in</span> <span class="n">default_elements</span> <span class="k">else</span> <span class="s2">""</span>
-            <span class="p">)</span>
+        <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+            <span class="n">a</span><span class="o">.</span><span class="n">atom_type</span><span class="p">,</span> <span class="n">default_elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">atom_type</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">atoms</span>
     <span class="p">}</span>
@@ -1256,9 +1236,9 @@
         <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">profile</span><span class="p">,</span> <span class="n">elements</span><span class="p">,</span> <span class="n">cap_names</span>
     <span class="p">)</span>
     <span class="n">charges</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="p">(</span><span class="n">renamed</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">renamed</span> <span class="k">else</span> <span class="n">name</span><span class="p">):</span> <span class="n">charge</span>
+        <span class="n">renamed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span> <span class="n">charge</span>
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">charge</span> <span class="ow">in</span> <span class="n">prep</span><span class="o">.</span><span class="n">partial_charges</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="k">if</span> <span class="p">(</span><span class="n">renamed</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">renamed</span> <span class="k">else</span> <span class="n">name</span><span class="p">)</span> <span class="ow">in</span> <span class="n">kept</span>
+        <span class="k">if</span> <span class="n">renamed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="ow">in</span> <span class="n">kept</span>
     <span class="p">}</span>
     <span class="c1"># measure cartbonded off the polymer residue's own icoors, so the backbone</span>
     <span class="c1">#    terms follow the transplanted geometry rather than the conformer's</span>
@@ -1591,7 +1571,7 @@
     <span class="n">partners</span> <span class="o">=</span> <span class="n">lig</span><span class="o">.</span><span class="n">connection_partners</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">partners</span><span class="p">:</span>
         <span class="k">return</span> <span class="nb">frozenset</span><span class="p">()</span>
-    <span class="n">own</span> <span class="o">=</span> <span class="n">polymer_ports</span><span class="p">[</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">]</span> <span class="k">if</span> <span class="n">lig</span><span class="o">.</span><span class="n">res_name</span> <span class="ow">in</span> <span class="n">polymer_ports</span> <span class="k">else</span> <span class="p">{}</span>
+    <span class="n">own</span> <span class="o">=</span> <span class="n">polymer_ports</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span> <span class="p">{})</span>
     <span class="n">conjugations</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
     <span class="k">for</span> <span class="n">atom</span><span class="p">,</span> <span class="n">far_side</span> <span class="ow">in</span> <span class="n">partners</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
         <span class="n">links</span> <span class="o">=</span> <span class="p">[</span>
@@ -1916,17 +1896,9 @@
             <span class="n">connections</span> <span class="o">=</span> <span class="p">{</span><span class="n">conn</span><span class="o">.</span><span class="n">atom</span><span class="p">:</span> <span class="n">conn</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">conn</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">connections</span><span class="p">}</span>
             <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">partners</span><span class="p">):</span>
                 <span class="n">count</span> <span class="o">=</span> <span class="n">hydrogen_counts</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">))</span>
-                <span class="n">leaving</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">heavy_leaving</span><span class="p">[(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)]</span>
-                    <span class="k">if</span> <span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)</span> <span class="ow">in</span> <span class="n">heavy_leaving</span>
-                    <span class="k">else</span> <span class="p">()</span>
-                <span class="p">)</span>
+                <span class="n">leaving</span> <span class="o">=</span> <span class="n">heavy_leaving</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">),</span> <span class="p">())</span>
                 <span class="n">distance</span> <span class="o">=</span> <span class="n">lengths</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">))</span>
-                <span class="n">order</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">bond_types</span><span class="p">[(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)]</span>
-                    <span class="k">if</span> <span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)</span> <span class="ow">in</span> <span class="n">bond_types</span>
-                    <span class="k">else</span> <span class="s2">"SINGLE"</span>
-                <span class="p">)</span>
+                <span class="n">order</span> <span class="o">=</span> <span class="n">bond_types</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">),</span> <span class="s2">"SINGLE"</span><span class="p">)</span>
                 <span class="n">geometry</span> <span class="o">=</span> <span class="n">open_geometries</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">res_name</span><span class="p">,</span> <span class="n">atom</span><span class="p">))</span>
                 <span class="n">terminal_type</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span>
                     <span class="p">(</span>
@@ -2638,10 +2610,8 @@
                 <span class="c1">#    with every atom and hydrogen its copies may resolve</span>
                 <span class="n">source</span> <span class="o">=</span> <span class="n">lig</span>
                 <span class="n">bonded_out</span> <span class="o">=</span> <span class="p">(</span><span class="n">lig</span><span class="o">.</span><span class="n">connection_atom_names</span> <span class="ow">or</span> <span class="nb">frozenset</span><span class="p">())</span> <span class="o">|</span> <span class="p">(</span>
-                    <span class="p">(</span><span class="n">coordinating_atoms</span> <span class="ow">or</span> <span class="p">{})[</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">]</span>
-                    <span class="k">if</span> <span class="n">lig</span><span class="o">.</span><span class="n">res_name</span> <span class="ow">in</span> <span class="p">(</span><span class="n">coordinating_atoms</span> <span class="ow">or</span> <span class="p">{})</span>
-                    <span class="k">else</span> <span class="nb">frozenset</span><span class="p">()</span>
-                <span class="p">)</span>
+                    <span class="n">coordinating_atoms</span> <span class="ow">or</span> <span class="p">{}</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span> <span class="nb">frozenset</span><span class="p">())</span>
                 <span class="k">if</span> <span class="p">(</span>
                     <span class="n">_covalently_bonded_copy</span><span class="p">(</span><span class="n">lig</span><span class="p">,</span> <span class="n">atom_array</span><span class="p">)</span>
                     <span class="ow">or</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">lig</span><span class="o">.</span><span class="n">atom_array</span><span class="o">.</span><span class="n">coord</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
@@ -2745,22 +2715,8 @@
                 <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span>
                 <span class="n">bond_lengths</span><span class="p">,</span>
                 <span class="p">{</span><span class="n">atom</span><span class="p">:</span> <span class="n">hydrogen_counts</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">))</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">},</span>
-                <span class="p">{</span>
-                    <span class="n">atom</span><span class="p">:</span> <span class="p">(</span>
-                        <span class="n">bond_types</span><span class="p">[(</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)]</span>
-                        <span class="k">if</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)</span> <span class="ow">in</span> <span class="n">bond_types</span>
-                        <span class="k">else</span> <span class="s2">"SINGLE"</span>
-                    <span class="p">)</span>
-                    <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span>
-                <span class="p">},</span>
-                <span class="p">{</span>
-                    <span class="n">atom</span><span class="p">:</span> <span class="p">(</span>
-                        <span class="n">heavy_leaving</span><span class="p">[(</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)]</span>
-                        <span class="k">if</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">)</span> <span class="ow">in</span> <span class="n">heavy_leaving</span>
-                        <span class="k">else</span> <span class="p">()</span>
-                    <span class="p">)</span>
-                    <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span>
-                <span class="p">},</span>
+                <span class="p">{</span><span class="n">atom</span><span class="p">:</span> <span class="n">bond_types</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">),</span> <span class="s2">"SINGLE"</span><span class="p">)</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">},</span>
+                <span class="p">{</span><span class="n">atom</span><span class="p">:</span> <span class="n">heavy_leaving</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">),</span> <span class="p">())</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">},</span>
                 <span class="p">{</span><span class="n">atom</span><span class="p">:</span> <span class="n">open_geometries</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">atom</span><span class="p">))</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">},</span>
             <span class="p">)</span>
         <span class="n">preparations</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">prepared_by_name</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>

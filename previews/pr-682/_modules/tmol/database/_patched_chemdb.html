@@ -566,9 +566,7 @@
             <span class="k">return</span> <span class="n">namemap</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">namemap</span> <span class="k">else</span> <span class="n">name</span>
 
         <span class="n">icoor_i</span> <span class="o">=</span> <span class="n">Icoor</span><span class="p">(</span>
-            <span class="n">name</span><span class="o">=</span><span class="p">(</span>
-                <span class="n">namemap</span><span class="p">[</span><span class="n">target_i</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">target_i</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">namemap</span> <span class="k">else</span> <span class="n">target_i</span><span class="o">.</span><span class="n">name</span>
-            <span class="p">),</span>
+            <span class="n">name</span><span class="o">=</span><span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">target_i</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">target_i</span><span class="o">.</span><span class="n">name</span><span class="p">),</span>
             <span class="n">phi</span><span class="o">=</span><span class="n">inherited</span><span class="p">(</span><span class="s2">"phi"</span><span class="p">),</span>
             <span class="n">theta</span><span class="o">=</span><span class="n">inherited</span><span class="p">(</span><span class="s2">"theta"</span><span class="p">),</span>
             <span class="n">d</span><span class="o">=</span><span class="n">inherited</span><span class="p">(</span><span class="s2">"d"</span><span class="p">),</span>
@@ -767,9 +765,7 @@
                 <span class="k">continue</span>
             <span class="k">for</span> <span class="n">j</span><span class="p">,</span> <span class="n">at2</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">res</span><span class="o">.</span><span class="n">atoms</span><span class="p">[(</span><span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="p">:]):</span>
                 <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="n">at2</span><span class="o">.</span><span class="n">name</span><span class="p">:</span>
-                    <span class="n">duplicated</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                        <span class="n">duplicated</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="k">if</span> <span class="n">at</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">duplicated</span> <span class="k">else</span> <span class="nb">int</span><span class="p">()</span>
-                    <span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+                    <span class="n">duplicated</span><span class="p">[</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">duplicated</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">at</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
 
         <span class="n">err_msg</span> <span class="o">=</span> <span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
             <span class="p">[</span>
@@ -1109,20 +1105,11 @@
     <span class="p">}</span>
     <span class="k">for</span> <span class="n">torsion</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_torsions</span><span class="p">:</span>
         <span class="k">for</span> <span class="n">ref</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torsion</span><span class="o">.</span><span class="n">a</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">c</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">d</span><span class="p">):</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">ref</span><span class="o">.</span><span class="n">atom</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="ow">and</span> <span class="p">(</span><span class="n">namemap</span><span class="p">[</span><span class="n">ref</span><span class="o">.</span><span class="n">atom</span><span class="p">]</span> <span class="k">if</span> <span class="n">ref</span><span class="o">.</span><span class="n">atom</span> <span class="ow">in</span> <span class="n">namemap</span> <span class="k">else</span> <span class="n">ref</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span>
-                <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
-            <span class="p">):</span>
+            <span class="k">if</span> <span class="n">ref</span><span class="o">.</span><span class="n">atom</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ref</span><span class="o">.</span><span class="n">atom</span><span class="p">,</span> <span class="n">ref</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">:</span>
                 <span class="k">return</span> <span class="kc">False</span>
             <span class="k">if</span> <span class="p">(</span>
                 <span class="n">ref</span><span class="o">.</span><span class="n">connection</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="n">namemap</span><span class="p">[</span><span class="n">ref</span><span class="o">.</span><span class="n">connection</span><span class="p">]</span>
-                    <span class="k">if</span> <span class="n">ref</span><span class="o">.</span><span class="n">connection</span> <span class="ow">in</span> <span class="n">namemap</span>
-                    <span class="k">else</span> <span class="n">ref</span><span class="o">.</span><span class="n">connection</span>
-                <span class="p">)</span>
-                <span class="ow">not</span> <span class="ow">in</span> <span class="n">connections</span>
+                <span class="ow">and</span> <span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ref</span><span class="o">.</span><span class="n">connection</span><span class="p">,</span> <span class="n">ref</span><span class="o">.</span><span class="n">connection</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">connections</span>
             <span class="p">):</span>
                 <span class="k">return</span> <span class="kc">False</span>
     <span class="k">for</span> <span class="n">torsion</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">torsions</span><span class="p">:</span>
@@ -1259,7 +1246,7 @@
             <span class="o">*</span><span class="p">(</span>
                 <span class="n">a</span>
                 <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_atom_aliases</span>
-                <span class="k">if</span> <span class="p">(</span><span class="n">claimed</span><span class="p">[</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">]</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">alt_name</span> <span class="ow">in</span> <span class="n">claimed</span> <span class="k">else</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">)</span> <span class="o">==</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span>
+                <span class="k">if</span> <span class="n">claimed</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">alt_name</span><span class="p">,</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">)</span> <span class="o">==</span> <span class="n">a</span><span class="o">.</span><span class="n">name</span>
             <span class="p">),</span>
         <span class="p">)</span>
 
@@ -1301,9 +1288,7 @@
         <span class="n">newtorsions</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">for</span> <span class="n">torsion</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_torsions</span><span class="p">:</span>
             <span class="n">ats</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="n">x</span><span class="p">:</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
-                    <span class="n">a</span><span class="p">,</span> <span class="n">atom</span><span class="o">=</span><span class="p">(</span><span class="n">namemap</span><span class="p">[</span><span class="n">a</span><span class="o">.</span><span class="n">atom</span><span class="p">]</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">atom</span> <span class="ow">in</span> <span class="n">namemap</span> <span class="k">else</span> <span class="n">a</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span>
-                <span class="p">)</span>
+                <span class="n">x</span><span class="p">:</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">atom</span><span class="o">=</span><span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">atom</span><span class="p">,</span> <span class="n">a</span><span class="o">.</span><span class="n">atom</span><span class="p">))</span>
                 <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">a</span> <span class="ow">in</span> <span class="p">(</span>
                     <span class="p">(</span><span class="s2">"a"</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">a</span><span class="p">),</span>
                     <span class="p">(</span><span class="s2">"b"</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">b</span><span class="p">),</span>
@@ -1320,7 +1305,7 @@
         <span class="c1">#    patch changed, as against one it only anchored or retyped: a retyped</span>
         <span class="c1">#    atom may still take a connection (2G8F's 3' O3' hydroxyl binds Mg)</span>
         <span class="n">changed</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="p">(</span><span class="n">namemap</span><span class="p">[</span><span class="n">x</span><span class="p">]</span> <span class="k">if</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">namemap</span> <span class="k">else</span> <span class="n">x</span><span class="p">)</span>
+            <span class="n">namemap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span>
             <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="p">(</span>
                 <span class="o">*</span><span class="p">(</span><span class="n">i</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">icoors</span><span class="p">),</span>
                 <span class="o">*</span><span class="p">(</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">),</span>

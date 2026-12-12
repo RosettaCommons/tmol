@@ -562,11 +562,7 @@
         <span class="c1">#    acid falls back to the l form it mirrors rather than to zero</span>
         <span class="n">ref_weight</span> <span class="o">=</span> <span class="n">src</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">block_type</span><span class="o">.</span><span class="n">base_name</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">ref_weight</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">ref_weight</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">src</span><span class="p">[</span><span class="n">_l_base_name</span><span class="p">(</span><span class="n">block_type</span><span class="p">)]</span>
-                <span class="k">if</span> <span class="n">_l_base_name</span><span class="p">(</span><span class="n">block_type</span><span class="p">)</span> <span class="ow">in</span> <span class="n">src</span>
-                <span class="k">else</span> <span class="mf">0.0</span>
-            <span class="p">)</span>
+            <span class="n">ref_weight</span> <span class="o">=</span> <span class="n">src</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">_l_base_name</span><span class="p">(</span><span class="n">block_type</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
 
         <span class="nb">setattr</span><span class="p">(</span><span class="n">block_type</span><span class="p">,</span> <span class="s2">"ref_weight"</span><span class="p">,</span> <span class="n">ref_weight</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_store_annotation</span><span class="p">(</span>

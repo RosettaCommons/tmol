@@ -627,9 +627,7 @@
         <span class="k">for</span> <span class="n">improper_root</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">improper_roots</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">improper_root</span> <span class="ow">in</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">:</span>
                 <span class="n">atom3</span> <span class="o">=</span> <span class="n">block_type</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">improper_root</span><span class="p">]</span>
-                <span class="k">for</span> <span class="n">atom1</span><span class="p">,</span> <span class="n">atom2</span><span class="p">,</span> <span class="n">atom4</span> <span class="ow">in</span> <span class="n">permutations</span><span class="p">(</span>
-                    <span class="p">(</span><span class="n">bondmap</span><span class="p">[</span><span class="n">atom3</span><span class="p">]</span> <span class="k">if</span> <span class="n">atom3</span> <span class="ow">in</span> <span class="n">bondmap</span> <span class="k">else</span> <span class="p">()),</span> <span class="mi">3</span>
-                <span class="p">):</span>
+                <span class="k">for</span> <span class="n">atom1</span><span class="p">,</span> <span class="n">atom2</span><span class="p">,</span> <span class="n">atom4</span> <span class="ow">in</span> <span class="n">permutations</span><span class="p">(</span><span class="n">bondmap</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom3</span><span class="p">,</span> <span class="p">()),</span> <span class="mi">3</span><span class="p">):</span>
                     <span class="n">improper</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">atom1</span><span class="p">,</span> <span class="n">atom2</span><span class="p">,</span> <span class="n">atom3</span><span class="p">,</span> <span class="n">atom4</span><span class="p">))</span>
 
         <span class="k">return</span> <span class="p">(</span>
@@ -812,11 +810,7 @@
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_lookup_param_index</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">param_key_to_index</span><span class="p">):</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">param_key_to_index</span><span class="p">[</span><span class="n">CartBondedEnergyTerm</span><span class="o">.</span><span class="n">_padded_param_key</span><span class="p">(</span><span class="n">key</span><span class="p">)]</span>
-            <span class="k">if</span> <span class="n">CartBondedEnergyTerm</span><span class="o">.</span><span class="n">_padded_param_key</span><span class="p">(</span><span class="n">key</span><span class="p">)</span> <span class="ow">in</span> <span class="n">param_key_to_index</span>
-            <span class="k">else</span> <span class="o">-</span><span class="mi">1</span>
-        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">param_key_to_index</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">CartBondedEnergyTerm</span><span class="o">.</span><span class="n">_padded_param_key</span><span class="p">(</span><span class="n">key</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_precompute_subgraph_param_indices</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1093,7 +1087,7 @@
                     <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">:</span>
                         <span class="n">choices</span> <span class="o">=</span> <span class="p">[</span>
                             <span class="p">(</span>
-                                <span class="p">(</span><span class="n">names</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span> <span class="k">if</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">names</span> <span class="k">else</span> <span class="p">())</span>
+                                <span class="n">names</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">atom</span><span class="p">,</span> <span class="p">())</span>
                                 <span class="k">if</span> <span class="n">atom</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="n">prefix</span><span class="p">)</span>
                                 <span class="k">else</span> <span class="p">(</span><span class="n">atom</span><span class="p">,)</span>
                             <span class="p">)</span>

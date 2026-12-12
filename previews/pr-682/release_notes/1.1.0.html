@@ -525,10 +525,9 @@ uses <code class="docutils literal notranslate"><span class="pre">grids.on(dtype
 <li><p>The 413 legacy annotation exemptions have been removed. Checked API rules
 have no baseline or suppression file.</p></li>
 <li><p>Project-owned Python and notebook code must not use <code class="docutils literal notranslate"><span class="pre">collections.defaultdict</span></code>,
-custom <code class="docutils literal notranslate"><span class="pre">__missing__</span></code>, or <code class="docutils literal notranslate"><span class="pre">mapping.get(key,</span> <span class="pre">fallback)</span></code>. Required data uses direct
-indexing; supported missing values require explicit handling. Direct
-<code class="docutils literal notranslate"><span class="pre">mapping.get(key)</span> <span class="pre">or</span> <span class="pre">fallback</span></code> value lookups are also rejected. Configuration
-presets centralize default choices, and typed records validate task boundaries.</p></li>
+<code class="docutils literal notranslate"><span class="pre">typing.DefaultDict</span></code>, or custom <code class="docutils literal notranslate"><span class="pre">__missing__</span></code> hooks. Required data uses direct
+indexing; configuration presets centralize default choices, and typed records
+validate task boundaries.</p></li>
 <li><p>Ligand params files reject malformed optional sections such as <code class="docutils literal notranslate"><span class="pre">elec:</span> <span class="pre">false</span></code>
 instead of treating them as empty data. Explicit false, zero and empty values
 within valid property records are preserved.</p></li>
