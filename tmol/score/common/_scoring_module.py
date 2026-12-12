@@ -1,3 +1,4 @@
+from collections.abc import Callable, Sequence
 import torch
 
 # from tmol.score.hbond.potentials import hbond_pose_scores
@@ -178,6 +179,37 @@ class TermPoseScoringModule(TermScoringModule):
 
 
 class TermWholePoseScoringModule(TermPoseScoringModule):
+    @classmethod
+    def _from_tensors(
+        cls,
+        classname: str,
+        common_parameters: Sequence[torch.Tensor | int],
+        term_parameters: Sequence[torch.Tensor | int | float | bool | None],
+        term_score_poses: Callable,
+        block_type_n_atoms: torch.Tensor,
+        block_neighbor_cutoff: float | None,
+        score_only_in_no_grad: bool,
+    ) -> "TermWholePoseScoringModule":
+        """Bind already prepared arguments without constructing a PoseStack."""
+        module = cls.__new__(cls)
+        TermScoringModule.__init__(module, classname, term_parameters, term_score_poses)
+        module.common_parameters = []
+        module.add_parameters(module.common_parameters, common_parameters)
+        module.n_poses, module.max_n_blocks = common_parameters[3].shape
+        module.block_neighbor_cutoff = block_neighbor_cutoff
+        module.score_only_in_no_grad = score_only_in_no_grad
+        module._neighbor_block_type_n_atoms = block_type_n_atoms
+        module.register_buffer(
+            "_empty_block_neighbors",
+            torch.empty((0,), dtype=torch.int32, device=block_type_n_atoms.device),
+        )
+        module.register_buffer(
+            "_empty_movable_blocks",
+            torch.empty((0, 0), dtype=torch.int32, device=block_type_n_atoms.device),
+        )
+        module._build_static_tails(False)
+        return module
+
     def __init__(
         self,
         classname,
@@ -263,6 +295,35 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
 
 
 class TermRotamerScoringModule(TermScoringModule):
+    @classmethod
+    def _from_tensors(
+        cls,
+        classname: str,
+        common_parameters: Sequence[torch.Tensor | int],
+        term_parameters: Sequence[torch.Tensor | int | float | bool | None],
+        term_score_poses: Callable,
+        block_neighbor_cutoff: float | None,
+        accepts_shared_dispatch: bool,
+        rotamer_dispatch_key: str | None,
+        packing_score_iterator: Callable | None,
+    ) -> "TermRotamerScoringModule":
+        module = cls.__new__(cls)
+        TermScoringModule.__init__(module, classname, term_parameters, term_score_poses)
+        module.common_parameters = []
+        module.add_parameters(module.common_parameters, common_parameters)
+        module.n_poses = common_parameters[7].shape[0]
+        module.n_rots = common_parameters[0].shape[0]
+        module.block_neighbor_cutoff = block_neighbor_cutoff
+        module.accepts_shared_dispatch = accepts_shared_dispatch
+        module.rotamer_dispatch_key = rotamer_dispatch_key
+        module.packing_score_iterator = packing_score_iterator
+        module.register_buffer(
+            "_empty_dispatch_indices",
+            torch.empty((0, 0), dtype=torch.int32, device=common_parameters[0].device),
+        )
+        module._build_static_tails(True)
+        return module
+
     def __init__(
         self,
         classname,

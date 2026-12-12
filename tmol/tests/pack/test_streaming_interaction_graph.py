@@ -484,6 +484,57 @@ def test_cuda_streaming_accumulates_small_terms_before_final_rounding():
 
 
 @requires_cuda
+@pytest.mark.parametrize("budget", [1, 32 * 2**20])
+@pytest.mark.parametrize("use_static_base", [False, True])
+def test_streaming_page_reuse_is_bounded_and_coordinate_local(budget, use_static_base):
+    from tmol.pack._pack_rotamers import _prepare_static_interaction_graph_base
+
+    device = torch.device("cuda")
+    metadata = graph_metadata([[2, 2, 1]], device)
+    indices, values = score_entries(metadata, [(0, 0, 1)], duplicate=True)
+
+    class ReusingScorer:
+        def __init__(self):
+            self.calls = []
+
+        def _iter_weighted_sparse_entries(self, coords, *, topology_only, **kwargs):
+            self.calls.append(topology_only)
+            # Reuse a producer-owned buffer to test that retained pages own data.
+            buffer = torch.empty_like(values)
+            for term in range(3):
+                buffer.copy_(values * coords[0] * (term + 1))
+                yield term, indices, buffer
+
+    static_base = (
+        _prepare_static_interaction_graph_base(32, (1, *metadata), device)
+        if use_static_base
+        else None
+    )
+    candidate = ReusingScorer()
+    for coordinate in (1.0, 2.0):
+        coords = torch.tensor([coordinate], device=device)
+        reference = _build_streaming_interaction_graph(
+            ReusingScorer(), coords, 32, (1, *metadata), False
+        )
+        candidate.calls.clear()
+        actual = _build_streaming_interaction_graph(
+            candidate,
+            coords,
+            32,
+            (1, *metadata),
+            False,
+            max_cached_entry_bytes=budget,
+            _static_base=static_base,
+        )
+        for got, want in zip(actual, reference, strict=True):
+            if torch.is_tensor(want):
+                torch.testing.assert_close(got, want, rtol=0, atol=0)
+            else:
+                assert got == want
+        assert candidate.calls == ([False] if budget > 1 else [False, True, False])
+
+
+@requires_cuda
 def test_cuda_annealer_reuses_order_workspace():
     """The two sequential quench order tables must not coexist in memory."""
     device = torch.device("cuda")

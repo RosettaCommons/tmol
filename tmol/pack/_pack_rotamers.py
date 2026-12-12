@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from dataclasses import dataclass
 import os
 import time
 from typing import TYPE_CHECKING
@@ -406,6 +407,53 @@ def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
     return scores.to(pose_device), assignments.to(pose_device)
 
 
+@dataclass(frozen=True)
+class _StaticInteractionGraphBase:
+    """Topology-only interaction-graph numbering for fixed no-bump packing."""
+
+    max_n_rotamers_per_pose: int
+    base_prefix: tuple[torch.Tensor, ...]
+    zero_bg_bg_shape: tuple[int, ...]
+    zero_energy1b_shape: tuple[int, ...]
+    orig_block_to_molten: torch.Tensor
+    block_adjacency_shape: tuple[int, int, int]
+
+
+@torch.no_grad()
+def _prepare_static_interaction_graph_base(
+    chunk_size: int, graph_inputs: tuple, device: torch.device
+) -> _StaticInteractionGraphBase:
+    from tmol.pack.compiled._compiled import (
+        _build_interaction_graph,
+        _initialize_interaction_graph_topology,
+    )
+
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=device)
+    empty_values = torch.empty(0, dtype=torch.float32, device=device)
+    base = _build_interaction_graph(
+        False,
+        chunk_size,
+        *graph_inputs,
+        empty_indices,
+        empty_values,
+        -1,
+        False,
+    )
+    block_adjacency, orig_block_to_molten = _initialize_interaction_graph_topology(
+        graph_inputs[3],
+        base[4],
+        empty_values,
+    )
+    return _StaticInteractionGraphBase(
+        max_n_rotamers_per_pose=int(base[0].item()),
+        base_prefix=tuple(base[:9]),
+        zero_bg_bg_shape=tuple(base[9].shape),
+        zero_energy1b_shape=tuple(base[10].shape),
+        orig_block_to_molten=orig_block_to_molten,
+        block_adjacency_shape=tuple(block_adjacency.shape),  # type: ignore[arg-type]
+    )
+
+
 def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
     """Select the non-differentiable bounded-memory CUDA packing path."""
     return (
@@ -415,7 +463,17 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
     )
 
 
-def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=False):
+def _calculate_packer_energies(
+    pose_stack,
+    sfxn,
+    rotamer_set,
+    task,
+    verbose=False,
+    *,
+    rotamer_scoring_module=None,
+    max_cached_entry_bytes=0,
+    _static_base: _StaticInteractionGraphBase | None = None,
+):
     from tmol.pack.compiled._compiled import _build_interaction_graph
     from tmol.pack.rotamer._conjugated_groups import (
         _collapse_group_energies,
@@ -423,7 +481,10 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
     )
 
     pbt = pose_stack.packed_block_types
-    rotamer_scoring_module = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
+    if rotamer_scoring_module is None:
+        rotamer_scoring_module = sfxn.render_rotamer_scoring_module(
+            pose_stack, rotamer_set
+        )
     stream_interaction_graph = _should_stream_interaction_graph(
         pose_stack, rotamer_set, task
     )
@@ -553,6 +614,8 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
             chunk_size,
             graph_inputs,
             verbose,
+            max_cached_entry_bytes=max_cached_entry_bytes,
+            _static_base=_static_base,
         )
     elif device_entries is not None:
         graph_result = _build_device_interaction_graph(
@@ -601,8 +664,13 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
             rotamer_for_nonmolten_block,
         )
 
+    max_n_rotamers_per_pose = (
+        _static_base.max_n_rotamers_per_pose
+        if _static_base is not None and collapse is None
+        else max_n_bump_checked_rotamers_per_pose_tensor.item()
+    )
     packer_energy_tables = PackerEnergyTables(
-        max_n_rotamers_per_pose=max_n_bump_checked_rotamers_per_pose_tensor.item(),
+        max_n_rotamers_per_pose=max_n_rotamers_per_pose,
         pose_n_res=n_molten_blocks_per_pose,
         pose_n_rotamers=n_bc_rots_per_pose,
         pose_rotamer_offset=bc_rot_offset_for_pose,
@@ -777,57 +845,123 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
     return tuple(base)
 
 
-@torch.no_grad()
-def _build_streaming_interaction_graph(
+def _streaming_entry_source(
     rotamer_scoring_module,
-    coords,
-    chunk_size,
-    graph_inputs,
-    verbose,
+    coords: torch.Tensor,
+    max_cached_entry_bytes: int,
 ):
-    """Build a CUDA interaction graph with three bounded score passes.
+    from tmol.score._score_function import RotamerScoringModule
 
-    The graph is inference-only. Running the passes under ``no_grad`` keeps
-    each bounded page from retaining autograd state for the whole candidate
-    set, which otherwise accumulates across FastRelax packing stages.
-    """
+    if type(max_cached_entry_bytes) is not int or max_cached_entry_bytes < 0:
+        raise ValueError("The sparse entry cache budget must be a nonnegative integer")
+    dispatch_kwargs = (
+        {"max_dispatch_cache_bytes": max_cached_entry_bytes}
+        if max_cached_entry_bytes > 0
+        and isinstance(rotamer_scoring_module, RotamerScoringModule)
+        else {}
+    )
+    cached: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+    attempted = False
+
+    def entries(*, topology_only: bool):
+        nonlocal cached, attempted
+        if cached is not None:
+            yield from cached
+            return
+        retain = max_cached_entry_bytes > 0 and not attempted
+        attempted = True
+        pages: list[tuple[torch.Tensor, torch.Tensor]] = []
+        size = 0
+        for (
+            _name,
+            indices,
+            values,
+        ) in rotamer_scoring_module._iter_weighted_sparse_entries(
+            coords,
+            retain_shared_dispatch=False,
+            topology_only=topology_only and not retain,
+            **dispatch_kwargs,
+        ):
+            if retain:
+                size += indices.nbytes + values.nbytes
+                if size <= max_cached_entry_bytes:
+                    if indices.shape[1] > 0:
+                        # Producers may yield views or recycle their own buffers.
+                        pages.append((indices.clone(), values.clone()))
+                else:
+                    for buffered_indices, buffered_values in pages:
+                        yield buffered_indices, buffered_values
+                    pages.clear()
+                    retain = False
+                    if indices.shape[1] > 0:
+                        yield indices, values
+            elif indices.shape[1] > 0:
+                yield indices, values
+            del indices, values
+        if retain:
+            if not pages:
+                cached = []
+            elif len(pages) == 1:
+                cached = list(pages)
+            else:
+                cached = [
+                    (
+                        torch.cat([p[0] for p in pages], dim=1),
+                        torch.cat([p[1] for p in pages]),
+                    )
+                ]
+            pages.clear()
+            yield from cached
+
+    return entries
+
+
+def _initialize_streaming_graph_base(
+    chunk_size: int,
+    graph_inputs: tuple,
+    empty_indices: torch.Tensor,
+    empty_values: torch.Tensor,
+    accumulation_dtype: torch.dtype,
+    verbose: bool,
+    static_base: _StaticInteractionGraphBase | None,
+):
     from tmol.pack.compiled._compiled import (
-        _accumulate_interaction_graph_entries,
         _build_interaction_graph,
-        _finalize_interaction_graph_chunk_topology,
-        _finalize_interaction_graph_topology,
         _initialize_interaction_graph_topology,
-        _note_interaction_graph_chunk_topology,
-        _note_interaction_graph_topology,
     )
 
-    (
-        max_n_block_types,
-        n_rots_for_pose,
-        rot_offset_for_pose,
-        n_rots_for_block,
-        rot_offset_for_block,
-        pose_for_rot,
-        block_type_ind_for_rot,
-        block_ind_for_rot,
-    ) = graph_inputs
-    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=coords.device)
-    empty_values = torch.empty(0, dtype=torch.float32, device=coords.device)
+    device = empty_values.device
+    if static_base is not None:
+        base: list = [
+            *static_base.base_prefix,
+            torch.zeros(
+                static_base.zero_bg_bg_shape,
+                dtype=accumulation_dtype,
+                device=device,
+            ),
+            torch.zeros(
+                static_base.zero_energy1b_shape,
+                dtype=accumulation_dtype,
+                device=device,
+            ),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]
+        block_adjacency = torch.zeros(
+            static_base.block_adjacency_shape,
+            dtype=torch.int32,
+            device=device,
+        )
+        return base, block_adjacency, static_base.orig_block_to_molten
 
-    # Empty no-bump construction establishes the canonical kept/fixed rotamer
-    # numbering without retaining any score layout.
     base = list(
         _build_interaction_graph(
             False,
             chunk_size,
-            max_n_block_types,
-            n_rots_for_pose,
-            rot_offset_for_pose,
-            n_rots_for_block,
-            rot_offset_for_block,
-            pose_for_rot,
-            block_type_ind_for_rot,
-            block_ind_for_rot,
+            *graph_inputs,
             empty_indices,
             empty_values,
             # The table is empty: this call establishes the kept/fixed rotamer
@@ -838,24 +972,81 @@ def _build_streaming_interaction_graph(
         )
     )
     block_adjacency, orig_block_to_molten = _initialize_interaction_graph_topology(
-        n_rots_for_block,
+        graph_inputs[3],
         base[4],
         empty_values,
+    )
+    for index in (9, 10):
+        base[index] = base[index].to(accumulation_dtype)
+    return base, block_adjacency, orig_block_to_molten
+
+
+@torch.no_grad()
+def _build_streaming_interaction_graph(
+    rotamer_scoring_module,
+    coords,
+    chunk_size,
+    graph_inputs,
+    verbose,
+    *,
+    max_cached_entry_bytes=0,
+    _static_base: _StaticInteractionGraphBase | None = None,
+):
+    """Build a CUDA interaction graph with three bounded score passes.
+
+    The graph is inference-only. Running the passes under ``no_grad`` keeps
+    each bounded page from retaining autograd state for the whole candidate
+    set, which otherwise accumulates across FastRelax packing stages. An
+    explicit byte budget permits reusing score pages between these passes.
+    Those pages are local to this call: they never survive a coordinate change.
+    """
+    from tmol.pack.compiled._compiled import (
+        _accumulate_interaction_graph_entries,
+        _finalize_interaction_graph_chunk_topology,
+        _finalize_interaction_graph_topology,
+        _note_interaction_graph_chunk_topology,
+        _note_interaction_graph_topology,
+    )
+
+    (
+        _max_n_block_types,
+        _n_rots_for_pose,
+        _rot_offset_for_pose,
+        n_rots_for_block,
+        rot_offset_for_block,
+        _pose_for_rot,
+        _block_type_ind_for_rot,
+        block_ind_for_rot,
+    ) = graph_inputs
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=coords.device)
+    empty_values = torch.empty(0, dtype=torch.float32, device=coords.device)
+    entries = _streaming_entry_source(
+        rotamer_scoring_module, coords, max_cached_entry_bytes
+    )
+    accumulation_dtype = (
+        torch.float64 if coords.device.type == "cuda" else torch.float32
+    )
+    base, block_adjacency, orig_block_to_molten = _initialize_streaming_graph_base(
+        chunk_size,
+        graph_inputs,
+        empty_indices,
+        empty_values,
+        accumulation_dtype,
+        verbose,
+        _static_base,
     )
 
     # Pass one records block topology only. Chunk support is allocated after
     # the sparse block graph is known, avoiding a global n_chunks**2 bitset.
-    for _, indices, values in rotamer_scoring_module._iter_weighted_sparse_entries(
-        coords, retain_shared_dispatch=False, topology_only=True
-    ):
+    for indices, _values in entries(topology_only=True):
         (block_adjacency,) = _note_interaction_graph_topology(
             block_ind_for_rot,
             orig_block_to_molten,
             block_adjacency,
             indices,
-            values,
+            empty_values,
         )
-        del indices, values
+        del indices, _values
 
     chunk_topology = list(
         _finalize_interaction_graph_topology(
@@ -868,9 +1059,7 @@ def _build_streaming_interaction_graph(
     del block_adjacency
 
     # Pass two records chunk support inside each observed block edge.
-    for _, indices, values in rotamer_scoring_module._iter_weighted_sparse_entries(
-        coords, retain_shared_dispatch=False, topology_only=True
-    ):
+    for indices, _values in entries(topology_only=True):
         (chunk_topology[4],) = _note_interaction_graph_chunk_topology(
             chunk_size,
             n_rots_for_block,
@@ -883,9 +1072,9 @@ def _build_streaming_interaction_graph(
             chunk_topology[3],
             chunk_topology[4],
             indices,
-            values,
+            empty_values,
         )
-        del indices, values
+        del indices, _values
 
     base[11], base[12], base[13] = chunk_topology[:3]
     base[14], base[15] = _finalize_interaction_graph_chunk_topology(
@@ -904,17 +1093,11 @@ def _build_streaming_interaction_graph(
     # OptH assignments. Accumulate the existing float32 terms in float64 on
     # CUDA, then round once for the unchanged float32 annealer. The scratch
     # remains bounded by the graph and one streamed term layout.
-    accumulation_dtype = (
-        torch.float64 if coords.device.type == "cuda" else torch.float32
-    )
-    for index in (9, 10, 15):
-        base[index] = base[index].to(accumulation_dtype)
+    base[15] = base[15].to(accumulation_dtype)
 
     # Pass three adds terms in canonical order, preserving duplicate entries
     # and CSR transpose symmetry.
-    for _, indices, values in rotamer_scoring_module._iter_weighted_sparse_entries(
-        coords, retain_shared_dispatch=False
-    ):
+    for indices, values in entries(topology_only=False):
         base[9], base[10], base[15] = _accumulate_interaction_graph_entries(
             chunk_size,
             n_rots_for_block,

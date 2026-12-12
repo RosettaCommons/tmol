@@ -1292,6 +1292,8 @@ def _global_score_hooks():
 
 
 def _can_capture_score_term(term):
+    from tmol.score._tensor_score_terms import _tensor_hbond
+
     # Custom wrappers and hooks may transform native energies. Preserve their
     # complete autograd graph instead of assuming its derivative is unchanged.
     return not _score_module_has_custom_call(term) and (
@@ -1300,6 +1302,7 @@ def _can_capture_score_term(term):
             type(term) is TermWholePoseScoringModule
             and (
                 isinstance(term.term_score_poses, torch._ops.OpOverloadPacket)
+                or term.term_score_poses is _tensor_hbond
                 # HBond's prepass runs without autograd; the native score
                 # already includes its coordinate derivatives.
                 or (
@@ -2571,7 +2574,9 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
                 min(_PACK_ROTAMER_BLOCK_PAIR_WINDOW, n_candidates - begin),
             )
 
-    def iter_packing_entries(self, coords, score_weights, *, topology_only):
+    def iter_packing_entries(
+        self, coords, score_weights, *, topology_only, dispatches=None
+    ):
         """Yield bounded canonical dispatch windows for packing."""
         from tmol.score.ljlk.potentials._compiled import (
             _ljlk_elec_weighted_rotamer_scores,
@@ -2581,7 +2586,10 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
             score_weights = score_weights.to(dtype=coords.dtype)
         native_args = self._native_arguments(coords)
         empty_values = score_weights.new_empty(0)
-        for dispatch_indices in self.iter_packing_dispatches(coords):
+        dispatch_source = (
+            self.iter_packing_dispatches(coords) if dispatches is None else dispatches
+        )
+        for dispatch_indices in dispatch_source:
             for begin in range(
                 0, dispatch_indices.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
             ):
@@ -2804,12 +2812,171 @@ class RotamerScoringModule:
                 )
         return indices.to(torch.int32)
 
+    def _can_share_packing_dispatch(
+        self, term, coords: torch.Tensor, use_fused: bool
+    ) -> bool:
+        return bool(
+            use_fused
+            and coords.device.type == "cuda"
+            and getattr(term, "accepts_shared_dispatch", False)
+            and getattr(term, "rotamer_dispatch_key", None)
+            == self._fused_ljlk_elec.rotamer_dispatch_key
+            and getattr(term, "block_neighbor_cutoff", None) is not None
+            and _rotamer_dispatch_cutoff_compatible(
+                coords.device.type,
+                self._fused_ljlk_elec.block_neighbor_cutoff,
+                getattr(term, "block_neighbor_cutoff", None),
+            )
+        )
+
+    @staticmethod
+    def _iter_fused_term_entries_with_cache(
+        term,
+        coords: torch.Tensor,
+        score_weights: torch.Tensor,
+        *,
+        topology_only: bool,
+        max_dispatch_cache_bytes: int,
+        cache_out: list,
+    ):
+        dispatches = None
+        collected: list[torch.Tensor] = []
+        keep = False
+        if max_dispatch_cache_bytes > 0 and coords.device.type == "cuda":
+            dispatch_bytes = 0
+            keep = True
+
+            def _capture_dispatches():
+                nonlocal dispatch_bytes, keep
+                for item in term.iter_packing_dispatches(coords):
+                    if keep:
+                        dispatch_bytes += item.nbytes
+                        if dispatch_bytes <= max_dispatch_cache_bytes:
+                            collected.append(item)
+                        else:
+                            collected.clear()
+                            keep = False
+                    yield item
+
+            dispatches = _capture_dispatches()
+        for indices, weighted_values in term.iter_packing_entries(
+            coords,
+            score_weights,
+            topology_only=topology_only,
+            dispatches=dispatches,
+        ):
+            yield term, indices, weighted_values
+            del indices, weighted_values
+        if keep:
+            cache_out.append(collected)
+
+    def _iter_dispatched_term_windows(
+        self,
+        term,
+        coords: torch.Tensor,
+        weights: torch.Tensor,
+        dispatches,
+        *,
+        topology_only: bool,
+    ):
+        empty_values = weights.new_empty(0)
+        for dispatch in dispatches:
+            dispatch_windows = (
+                (
+                    dispatch[:, begin : begin + _PACK_FUSED_ROTAMER_SCORE_WINDOW]
+                    for begin in range(
+                        0, dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
+                    )
+                )
+                if dispatch is not None
+                else (None,)
+            )
+            for dispatch_window in dispatch_windows:
+                scores, indices = (
+                    term.forward(coords, dispatch_window)
+                    if dispatch_window is not None
+                    else term.forward(coords)
+                )
+                indices = self._native_sparse_indices(indices)
+                if topology_only:
+                    del scores
+                    yield term, indices, empty_values
+                    del indices, dispatch_window
+                    continue
+                weighted_values = _weighted_score_sum(weights, scores)
+                del scores
+                yield term, indices, weighted_values
+                del indices, weighted_values, dispatch_window
+            del dispatch_windows, dispatch
+
+    def _iter_streaming_sparse_entries(
+        self,
+        coords: torch.Tensor,
+        execution_terms,
+        *,
+        use_fused: bool,
+        topology_only: bool,
+        max_dispatch_cache_bytes: int,
+    ):
+        cached_box: list[list[torch.Tensor]] = []
+        weights_offset = 0
+        for term, score_weights, already_weighted in execution_terms:
+            weights_offset += term.n_score_types
+            if already_weighted:
+                assert score_weights is not None
+                yield from self._iter_fused_term_entries_with_cache(
+                    term,
+                    coords,
+                    score_weights,
+                    topology_only=topology_only,
+                    max_dispatch_cache_bytes=max_dispatch_cache_bytes,
+                    cache_out=cached_box,
+                )
+                continue
+
+            weights = self.weights[
+                weights_offset - term.n_score_types : weights_offset, 0, 0, 0
+            ]
+            if term.packing_score_iterator is not None:
+                empty_values = weights.new_empty(0)
+                for scores, indices in term.iter_packing_entries(
+                    coords, topology_only=topology_only
+                ):
+                    indices = self._native_sparse_indices(indices)
+                    if topology_only:
+                        del scores
+                        yield term, indices, empty_values
+                        del indices
+                        continue
+                    weighted_values = _weighted_score_sum(weights, scores)
+                    del scores
+                    yield term, indices, weighted_values
+                    del indices, weighted_values
+                continue
+
+            can_share = self._can_share_packing_dispatch(term, coords, use_fused)
+            if topology_only and can_share:
+                continue
+            dispatches = (
+                (
+                    cached_box[0]
+                    if cached_box
+                    else self._fused_ljlk_elec.iter_packing_dispatches(coords)
+                )
+                if can_share
+                else (None,)
+            )
+            yield from self._iter_dispatched_term_windows(
+                term, coords, weights, dispatches, topology_only=topology_only
+            )
+
     def _iter_weighted_sparse_entries(
         self,
         coords: torch.Tensor,
         *,
         retain_shared_dispatch: bool = True,
         topology_only: bool = False,
+        max_dispatch_cache_bytes: int = 0,
     ):
         """Yield one weighted sparse score-term layout at a time.
 
@@ -2825,96 +2992,13 @@ class RotamerScoringModule:
         use_fused = self._use_fused_ljlk_elec(coords)
         execution_terms = self._execution_terms(use_fused)
         if not retain_shared_dispatch:
-            weights_offset = 0
-            for term, score_weights, already_weighted in execution_terms:
-                weights_offset += term.n_score_types
-                if already_weighted:
-                    assert score_weights is not None
-                    for indices, weighted_values in term.iter_packing_entries(
-                        coords,
-                        score_weights,
-                        topology_only=topology_only,
-                    ):
-                        yield term, indices, weighted_values
-                        del indices, weighted_values
-                    continue
-
-                weights = self.weights[
-                    weights_offset - term.n_score_types : weights_offset, 0, 0, 0
-                ]
-                empty_values = weights.new_empty(0)
-                if term.packing_score_iterator is not None:
-                    for scores, indices in term.iter_packing_entries(
-                        coords, topology_only=topology_only
-                    ):
-                        indices = self._native_sparse_indices(indices)
-                        if topology_only:
-                            del scores
-                            yield term, indices, empty_values
-                            del indices
-                            continue
-                        weighted_values = _weighted_score_sum(weights, scores)
-                        del scores
-                        yield term, indices, weighted_values
-                        del indices, weighted_values
-                    continue
-
-                can_share_packing_dispatch = (
-                    use_fused
-                    and coords.device.type == "cuda"
-                    and getattr(term, "accepts_shared_dispatch", False)
-                    and getattr(term, "rotamer_dispatch_key", None)
-                    == self._fused_ljlk_elec.rotamer_dispatch_key
-                    and getattr(term, "block_neighbor_cutoff", None) is not None
-                    and _rotamer_dispatch_cutoff_compatible(
-                        coords.device.type,
-                        self._fused_ljlk_elec.block_neighbor_cutoff,
-                        getattr(term, "block_neighbor_cutoff", None),
-                    )
-                )
-                if topology_only and can_share_packing_dispatch:
-                    # The fused producer already contributes this entire layout.
-                    # Rebuilding it or scoring its consumer adds no graph edges.
-                    continue
-                dispatches = (
-                    self._fused_ljlk_elec.iter_packing_dispatches(coords)
-                    if can_share_packing_dispatch
-                    else (None,)
-                )
-                for dispatch in dispatches:
-                    dispatch_windows = (
-                        (
-                            dispatch[
-                                :, begin : begin + _PACK_FUSED_ROTAMER_SCORE_WINDOW
-                            ]
-                            for begin in range(
-                                0,
-                                dispatch.shape[1],
-                                _PACK_FUSED_ROTAMER_SCORE_WINDOW,
-                            )
-                        )
-                        if dispatch is not None
-                        else (None,)
-                    )
-                    for dispatch_window in dispatch_windows:
-                        scores, indices = (
-                            term.forward(coords, dispatch_window)
-                            if dispatch_window is not None
-                            else term.forward(coords)
-                        )
-                        indices = self._native_sparse_indices(indices)
-                        if topology_only:
-                            # The topology passes consume indices only; do not
-                            # retain a score table for the whole rotamer set.
-                            del scores
-                            yield term, indices, empty_values
-                            del indices, dispatch_window
-                            continue
-                        weighted_values = _weighted_score_sum(weights, scores)
-                        del scores
-                        yield term, indices, weighted_values
-                        del indices, weighted_values, dispatch_window
-                    del dispatch_windows, dispatch
+            yield from self._iter_streaming_sparse_entries(
+                coords,
+                execution_terms,
+                use_fused=use_fused,
+                topology_only=topology_only,
+                max_dispatch_cache_bytes=max_dispatch_cache_bytes,
+            )
             return
 
         term_results = self._sequential_term_results(
