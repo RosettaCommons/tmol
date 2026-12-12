@@ -16,6 +16,7 @@ structure is generated for it.
 
 import collections
 import logging
+from tmol.ligand._rdkit_backend import mmff94_charges
 from tmol.ligand._polymer_builder import _adjacency
 
 import math
@@ -386,10 +387,11 @@ def _terminal_chemistry(
         return None
     mol = Chem.AddHs(mol)
     _sanitize_tolerant(mol)
-    types = _assign_tmol_atom_types(mol)
-    charges = _mmff94_charges(mol, mol.GetNumAtoms())
+    # charges first: typing rewrites bond orders in place
+    charges = mmff94_charges(mol)
     if charges is None:
         return None
+    types = _assign_tmol_atom_types(mol)
 
     by_index = {t.index: t for t in types}
     site = next(
@@ -504,45 +506,6 @@ def _terminal_heavy_atoms(
             }
         )
     return out
-
-
-def _mmff94_charges(mol, n_atoms):
-    """Per-atom MMFF94 charges, indexed as ``mol`` indexes its atoms.
-
-    MMFF94 charges are bond-charge increments, so no conformer is needed. The
-    molecule crosses to OpenBabel as a mol block rather than as a SMILES: a
-    SMILES is reordered on the way, and the charges would then be read off the
-    wrong atoms.
-
-    The EEM fallback the free-ligand path allows is not taken here: it is a
-    different model, and a polymer residue that needs it should say so.
-    """
-    from rdkit import Chem
-    from rdkit.Chem import AllChem
-
-    from tmol.ligand._openbabel_compat import (
-        _OPENBABEL_FORCEFIELD_LOCK,
-        _import_openbabel,
-    )
-
-    openbabel, pybel = _import_openbabel()
-
-    try:
-        block = Chem.Mol(mol)
-        if block.GetNumConformers() == 0:
-            AllChem.Compute2DCoords(block)
-        # kekulization is not needed for bond-charge increments, and a
-        #    residue that cannot be kekulized must not lose its charges
-        obmol = pybel.readstring("mol", Chem.MolToMolBlock(block, kekulize=False))
-        with _OPENBABEL_FORCEFIELD_LOCK:
-            model = openbabel.OBChargeModel.FindType("mmff94")
-            if model is None or not model.ComputeCharges(obmol.OBMol):
-                return None
-    except Exception as err:  # noqa: BLE001 - report and fall back to a copy
-        logger.warning("MMFF94 charges unavailable: %s", err)
-        return None
-    charges = [a.partialcharge for a in obmol.atoms]
-    return charges if len(charges) == n_atoms else None
 
 
 def _fallback_chemistry(residue_type, base_charges, template, connection_atom, chemdb):
