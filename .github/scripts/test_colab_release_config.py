@@ -54,9 +54,10 @@ def test_colab_uses_a_released_version_and_current_tutorials():
         notebook = notebook_path.read_text(encoding="utf-8")
         assert "install_tutorial_source" not in notebook
         assert (
-            f"/RosettaCommons/tmol/blob/{module.TUTORIAL_REF}/docs/tutorial/{notebook_path.name}"
+            f"/RosettaCommons/tmol/blob/master/docs/tutorial/{notebook_path.name}"
             in notebook
         )
+        assert "master/docs/tutorial/notebook_setup.py" in notebook
         assert "kdidi/sphinx-docs-refactor" not in notebook
 
 
@@ -99,7 +100,7 @@ def test_colab_selects_cuda_major_and_preserves_torch(
     )
     module.setup_colab([])
     assert len(calls) == 1
-    assert calls[0][0][0] == f"tmol[{extra},ligand]=={module.TMOL_RELEASE}"
+    assert calls[0][0][0] == f"tmol[{extra}]=={module.TMOL_RELEASE}"
     assert calls[0][1] == torch_version
 
 
