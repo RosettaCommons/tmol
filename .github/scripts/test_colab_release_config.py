@@ -50,6 +50,10 @@ def test_colab_uses_a_released_version_and_current_tutorials():
     assert "git+https://github.com/RosettaCommons/tmol.git" not in source
     assert "CMAKE_CUDA_ARCHITECTURES" not in source
     assert "_tmol_tutorial_visualize.py" not in source
+    smoke_source = (ROOT / ".github/scripts/smoke_tutorial_notebooks.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'TUTORIAL_REF = "master"' in smoke_source
     for notebook_path in sorted((ROOT / "docs/tutorial").glob("[0-9][0-9]_*.ipynb")):
         notebook = notebook_path.read_text(encoding="utf-8")
         assert "install_tutorial_source" not in notebook
