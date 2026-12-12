@@ -25,8 +25,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../../../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../../../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../../../_static/togglebutton.css?v=9c3e77be" />
@@ -34,10 +34,10 @@
     <link rel="stylesheet" type="text/css" href="../../../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../../../_static/documentation_options.js?v=8d563738"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
@@ -448,6 +448,11 @@
 <span class="n">_DEFAULT_INTERACTION_DISTANCE_WORKSPACE_BYTES</span> <span class="o">=</span> <span class="mi">256</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_cross_block_mask</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">other_mask</span><span class="p">):</span>
+    <span class="n">forward</span> <span class="o">=</span> <span class="n">mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">other_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">2</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">forward</span> <span class="o">|</span> <span class="n">forward</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_sum_cross_block_scores</span><span class="p">(</span>
     <span class="n">block_pair_scores</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">][:,</span> <span class="p">:,</span> <span class="p">:,</span> <span class="p">:],</span>
     <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:],</span>
@@ -466,14 +471,20 @@
 <span class="sd">    Returns:</span>
 <span class="sd">        Per-term, per-pose sums shaped ``[n_terms, n_poses]``.</span>
 <span class="sd">    """</span>
-    <span class="n">cross_mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">other_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span> <span class="o">|</span> <span class="p">(</span>
-        <span class="n">other_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-    <span class="p">)</span>
+    <span class="n">cross_mask</span> <span class="o">=</span> <span class="n">_cross_block_mask</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">other_mask</span><span class="p">)</span>
     <span class="n">n_terms</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="n">block_pair_scores</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
 
     <span class="k">if</span> <span class="ow">not</span> <span class="n">memory_efficient</span><span class="p">:</span>
-        <span class="n">expanded_mask</span> <span class="o">=</span> <span class="n">cross_mask</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">n_terms</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">block_pair_scores</span><span class="p">[</span><span class="n">expanded_mask</span><span class="p">]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">n_terms</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+        <span class="c1"># Build pair indices once, independently of the number of score terms.</span>
+        <span class="k">if</span> <span class="n">cross_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">block_pair_scores</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">cross_mask</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">selected</span> <span class="o">=</span> <span class="n">block_pair_scores</span><span class="p">[:,</span> <span class="n">cross_mask</span><span class="p">]</span>
+        <span class="n">counts</span> <span class="o">=</span> <span class="n">cross_mask</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+        <span class="k">if</span> <span class="nb">min</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">max</span><span class="p">(</span><span class="n">counts</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
+                <span class="p">[</span><span class="n">part</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span> <span class="k">for</span> <span class="n">part</span> <span class="ow">in</span> <span class="n">selected</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">selected</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_terms</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
 
     <span class="c1"># These reductions avoid the large term-expanded selection above and also</span>
     <span class="c1"># support batches in which poses select different numbers of pairs. Their</span>
@@ -624,21 +635,37 @@
         <span class="p">)</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">run_cart_min</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">)</span>
 
+    <span class="c1"># Expanded masks describe one interface for every pose. Project those</span>
+    <span class="c1"># pairs directly so the scorer can omit inactive term matrices.</span>
+    <span class="n">shared</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="ow">not</span> <span class="n">memory_efficient</span>
+        <span class="ow">and</span> <span class="n">single_block_indices</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">mask</span><span class="o">.</span><span class="n">stride</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+        <span class="ow">and</span> <span class="p">(</span><span class="n">mask2</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">mask2</span><span class="o">.</span><span class="n">stride</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">shared</span><span class="p">:</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">mask</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">mask2</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">mask2</span> <span class="o">=</span> <span class="n">mask2</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
     <span class="n">other_mask</span> <span class="o">=</span> <span class="n">mask2</span> <span class="k">if</span> <span class="n">mask2</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="o">~</span><span class="n">mask</span>
     <span class="n">sets_are_disjoint</span> <span class="o">=</span> <span class="n">mask2</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">((</span><span class="n">mask</span> <span class="o">&amp;</span> <span class="n">other_mask</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
     <span class="n">scorer</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_block_pair_scoring_module</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span> <span class="n">interaction_only</span><span class="o">=</span><span class="n">sets_are_disjoint</span>
     <span class="p">)</span>
-    <span class="n">defer_weights</span> <span class="o">=</span> <span class="n">single_block_indices</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-    <span class="n">block_pair_scores</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="ow">not</span> <span class="n">defer_weights</span>
-    <span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">single_block_indices</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">shared</span><span class="p">:</span>
+        <span class="n">pairs</span> <span class="o">=</span> <span class="n">_cross_block_mask</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">other_mask</span><span class="p">)</span><span class="o">.</span><span class="n">nonzero</span><span class="p">()</span>
+        <span class="n">ddg_scores</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">score_interactions</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">pairs</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span>
+        <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">single_block_indices</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">block_pair_scores</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
         <span class="n">ddg_scores</span> <span class="o">=</span> <span class="n">_sum_cross_block_scores</span><span class="p">(</span>
             <span class="n">block_pair_scores</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="n">other_mask</span><span class="p">,</span> <span class="n">memory_efficient</span><span class="o">=</span><span class="n">memory_efficient</span>
         <span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
+        <span class="n">block_pair_scores</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="kc">False</span>
+        <span class="p">)</span>
         <span class="n">ddg_scores</span> <span class="o">=</span> <span class="n">_sum_single_block_cross_scores</span><span class="p">(</span>
             <span class="n">block_pair_scores</span><span class="p">,</span>
             <span class="n">single_block_indices</span><span class="p">,</span>
@@ -1031,55 +1058,19 @@
 <span class="sd">        Centroids shaped ``[n_poses, n_blocks, 3]`` and maximum distances</span>
 <span class="sd">        shaped ``[n_poses, n_blocks]``. Padding blocks contain NaNs.</span>
 <span class="sd">    """</span>
-    <span class="c1"># Expand coords to [n_poses, n_blocks, max_n_block_atoms, 3]</span>
-    <span class="n">expanded_coords</span><span class="p">,</span> <span class="n">real_expanded_pose_ats</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">expand_coords</span><span class="p">()</span>
-
-    <span class="c1"># Count real atoms per block: [n_poses, n_blocks, 1]</span>
-    <span class="n">n_real_atoms</span> <span class="o">=</span> <span class="n">real_expanded_pose_ats</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">keepdim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="c1"># Compute sum of coordinates for real atoms in each block</span>
-    <span class="n">masked_coords</span> <span class="o">=</span> <span class="n">expanded_coords</span> <span class="o">*</span> <span class="n">real_expanded_pose_ats</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
-    <span class="n">coord_sum</span> <span class="o">=</span> <span class="n">masked_coords</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>  <span class="c1"># [n_poses, n_blocks, 3]</span>
-
-    <span class="c1"># Average (centroid) for each block; avoid division by zero for padding blocks</span>
-    <span class="n">has_atoms</span> <span class="o">=</span> <span class="n">n_real_atoms</span> <span class="o">&gt;</span> <span class="mi">0</span>  <span class="c1"># [n_poses, n_blocks, 1]</span>
-    <span class="n">block_centroids</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
-        <span class="n">has_atoms</span><span class="p">,</span>
-        <span class="n">coord_sum</span> <span class="o">/</span> <span class="n">n_real_atoms</span><span class="o">.</span><span class="n">float</span><span class="p">(),</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span>
-    <span class="p">)</span>
-
-    <span class="c1"># Compute distances from each atom to its block centroid</span>
-    <span class="n">center_coords</span> <span class="o">=</span> <span class="n">expanded_coords</span> <span class="o">-</span> <span class="n">block_centroids</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
-    <span class="n">atom_dists</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">center_coords</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
-    <span class="p">)</span>  <span class="c1"># [n_poses, n_blocks, max_n_block_atoms]</span>
-
-    <span class="c1"># Max distance per block (zero out padding atoms first)</span>
-    <span class="n">atom_dists_masked</span> <span class="o">=</span> <span class="n">atom_dists</span> <span class="o">*</span> <span class="n">real_expanded_pose_ats</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
-    <span class="n">block_max_dist</span> <span class="o">=</span> <span class="n">atom_dists_masked</span><span class="o">.</span><span class="n">amax</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>  <span class="c1"># [n_poses, n_blocks]</span>
-
-    <span class="c1"># Set padding blocks to NaN</span>
-    <span class="n">is_real_block</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>  <span class="c1"># [n_poses, n_blocks]</span>
-    <span class="n">block_furthest_dist</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
-        <span class="n">is_real_block</span> <span class="o">&amp;</span> <span class="n">has_atoms</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span>
-        <span class="n">block_max_dist</span><span class="p">,</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span>
-    <span class="p">)</span>
-
-    <span class="c1"># Also set centroids for padding blocks to NaN</span>
-    <span class="n">block_centroids</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
-        <span class="n">is_real_block</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span>
-        <span class="n">block_centroids</span><span class="p">,</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span>
-    <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">block_centroids</span><span class="p">,</span> <span class="n">block_furthest_dist</span></div>
+    <span class="n">coords</span><span class="p">,</span> <span class="n">real</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">expand_coords</span><span class="p">()</span>
+    <span class="c1"># Expanded padding is zero. An empty block yields 0/0 and hence the</span>
+    <span class="c1"># documented NaN for both its centroid and its radius.</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">promote_types</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+    <span class="n">centers</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span> <span class="o">/</span> <span class="n">real</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">keepdim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
+    <span class="n">distances</span> <span class="o">=</span> <span class="p">(</span><span class="n">coords</span> <span class="o">-</span> <span class="n">centers</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span><span class="o">.</span><span class="n">square</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">sqrt</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">centers</span><span class="p">,</span> <span class="p">(</span><span class="n">distances</span> <span class="o">*</span> <span class="n">real</span><span class="p">)</span><span class="o">.</span><span class="n">amax</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span></div>
 
 
 
 <div class="viewcode-block" id="build_coord_mask_for_mask_and_interacting_atoms">
 <a class="viewcode-back" href="../../../api/analysis.html#tmol.ops.build_coord_mask_for_mask_and_interacting_atoms">[docs]</a>
+<span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">build_coord_mask_for_mask_and_interacting_atoms</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
     <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">][:,</span> <span class="p">:],</span>
@@ -1112,7 +1103,6 @@
     <span class="k">if</span> <span class="n">interaction_distance</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">coord_mask</span>
 
-    <span class="n">sidechain_mask</span> <span class="o">=</span> <span class="n">build_sidechain_coord_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">n_masked_atoms</span> <span class="o">=</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
     <span class="n">max_n_masked_atoms</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">n_masked_atoms</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
     <span class="k">if</span> <span class="n">max_n_masked_atoms</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
@@ -1120,49 +1110,32 @@
 
     <span class="c1"># Pack each pose's selected coordinates into a padded dense tensor so</span>
     <span class="c1"># mutants share distance kernels instead of launching once per pose.</span>
-    <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">coordinate_dim</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
-    <span class="n">masked_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_masked_atoms</span><span class="p">,</span> <span class="n">coordinate_dim</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">masked_coords_are_real</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_masked_atoms</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-    <span class="p">)</span>
-    <span class="n">masked_pose</span><span class="p">,</span> <span class="n">masked_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">,</span> <span class="n">as_tuple</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">first_masked_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">n_masked_atoms</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="o">-</span> <span class="n">n_masked_atoms</span>
-    <span class="n">masked_slot</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">masked_pose</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">masked_slot</span> <span class="o">-=</span> <span class="n">first_masked_atom</span><span class="p">[</span><span class="n">masked_pose</span><span class="p">]</span>
-    <span class="n">masked_coords</span><span class="p">[</span><span class="n">masked_pose</span><span class="p">,</span> <span class="n">masked_slot</span><span class="p">]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span>
-        <span class="n">masked_pose</span><span class="p">,</span> <span class="n">masked_atom</span>
-    <span class="p">]</span>
-    <span class="n">masked_coords_are_real</span><span class="p">[</span><span class="n">masked_pose</span><span class="p">,</span> <span class="n">masked_slot</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span>
+    <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">coordinate_dim</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span>
+    <span class="n">selected</span> <span class="o">=</span> <span class="n">coords</span><span class="p">[</span><span class="n">coord_mask</span><span class="p">]</span>
+    <span class="n">slots</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">max_n_masked_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">valid</span> <span class="o">=</span> <span class="n">slots</span> <span class="o">&lt;</span> <span class="n">n_masked_atoms</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span>
+    <span class="n">starts</span> <span class="o">=</span> <span class="n">n_masked_atoms</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">-</span> <span class="n">n_masked_atoms</span>
+    <span class="c1"># Padding may read the last selected atom. Its distance is masked below.</span>
+    <span class="n">indices</span> <span class="o">=</span> <span class="p">(</span><span class="n">starts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">slots</span><span class="p">)</span><span class="o">.</span><span class="n">clamp_max_</span><span class="p">(</span><span class="n">selected</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">masked_coords</span> <span class="o">=</span> <span class="n">selected</span><span class="p">[</span><span class="n">indices</span><span class="p">]</span>
 
     <span class="c1"># Bound the temporary [chunk, n_atoms, n_masked, 3] difference tensor.</span>
     <span class="n">bytes_per_pose</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">max_n_atoms</span>
-        <span class="o">*</span> <span class="n">max_n_masked_atoms</span>
-        <span class="o">*</span> <span class="p">(</span><span class="n">coordinate_dim</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
-        <span class="o">*</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">element_size</span><span class="p">()</span>
+        <span class="n">max_n_atoms</span> <span class="o">*</span> <span class="n">max_n_masked_atoms</span> <span class="o">*</span> <span class="p">(</span><span class="n">coordinate_dim</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="n">coords</span><span class="o">.</span><span class="n">element_size</span><span class="p">()</span>
     <span class="p">)</span>
     <span class="n">poses_per_chunk</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">max_workspace_bytes</span> <span class="o">//</span> <span class="n">bytes_per_pose</span><span class="p">)</span>
     <span class="n">nearby_atoms</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty_like</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">)</span>
+    <span class="n">cutoff_squared</span> <span class="o">=</span> <span class="n">interaction_distance</span> <span class="o">*</span> <span class="n">interaction_distance</span>
     <span class="k">for</span> <span class="n">first_pose</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">,</span> <span class="n">poses_per_chunk</span><span class="p">):</span>
-        <span class="n">last_pose</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">first_pose</span> <span class="o">+</span> <span class="n">poses_per_chunk</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span>
-        <span class="n">differences</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">first_pose</span><span class="p">:</span><span class="n">last_pose</span><span class="p">,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:]</span>
-            <span class="o">-</span> <span class="n">masked_coords</span><span class="p">[</span><span class="n">first_pose</span><span class="p">:</span><span class="n">last_pose</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:]</span>
+        <span class="n">batch</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="n">first_pose</span><span class="p">,</span> <span class="n">first_pose</span> <span class="o">+</span> <span class="n">poses_per_chunk</span><span class="p">)</span>
+        <span class="n">squared_distances</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">coords</span><span class="p">[</span><span class="n">batch</span><span class="p">,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">-</span> <span class="n">masked_coords</span><span class="p">[</span><span class="n">batch</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span><span class="o">.</span><span class="n">square_</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="n">differences</span><span class="o">.</span><span class="n">square_</span><span class="p">()</span>
-        <span class="n">squared_distances</span> <span class="o">=</span> <span class="n">differences</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
-        <span class="n">squared_distances</span><span class="o">.</span><span class="n">masked_fill_</span><span class="p">(</span>
-            <span class="o">~</span><span class="n">masked_coords_are_real</span><span class="p">[</span><span class="n">first_pose</span><span class="p">:</span><span class="n">last_pose</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:],</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">nearby_atoms</span><span class="p">[</span><span class="n">first_pose</span><span class="p">:</span><span class="n">last_pose</span><span class="p">]</span> <span class="o">=</span> <span class="n">squared_distances</span><span class="o">.</span><span class="n">amin</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">le</span><span class="p">(</span>
-            <span class="n">interaction_distance</span> <span class="o">*</span> <span class="n">interaction_distance</span>
-        <span class="p">)</span>
+        <span class="n">squared_distances</span><span class="o">.</span><span class="n">masked_fill_</span><span class="p">(</span><span class="o">~</span><span class="n">valid</span><span class="p">[</span><span class="n">batch</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">))</span>
+        <span class="n">nearby_atoms</span><span class="p">[</span><span class="n">batch</span><span class="p">]</span> <span class="o">=</span> <span class="n">squared_distances</span><span class="o">.</span><span class="n">amin</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">cutoff_squared</span>
 
-    <span class="k">return</span> <span class="n">coord_mask</span> <span class="o">|</span> <span class="p">(</span><span class="n">nearby_atoms</span> <span class="o">&amp;</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span> <span class="o">&amp;</span> <span class="n">sidechain_mask</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">coord_mask</span> <span class="o">|</span> <span class="p">(</span><span class="n">nearby_atoms</span> <span class="o">&amp;</span> <span class="n">build_sidechain_coord_mask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">))</span></div>
 
 
 
@@ -1341,8 +1314,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../../../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../../../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -1375,7 +1348,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>

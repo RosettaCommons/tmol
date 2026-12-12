@@ -26,8 +26,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/togglebutton.css?v=9c3e77be" />
@@ -35,10 +35,10 @@
     <link rel="stylesheet" type="text/css" href="../_static/page_feedback.css?v=d37b03bb" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="../_static/documentation_options.js?v=8d563738"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
@@ -410,9 +410,11 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/cpu_threading.html">CPU threading</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="prepared_opth.html">Reusing OptH preparation</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ligand_docking.html">Ligand docking</a></li>
 <li class="toctree-l2"><a class="reference internal" href="nucleic_acids.html">Nucleic acids</a></li>
 <li class="toctree-l2"><a class="reference internal" href="extending_tmol.html">Extending TMol</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/benchmarking.html">Benchmarking</a></li>
@@ -517,6 +519,22 @@ block counts; file residue numbers need not match block indices.</p>
 analysis, render
 a block-pair scorer and add <code class="docutils literal notranslate"><span class="pre">matrix[i,</span> <span class="pre">j]</span> <span class="pre">+</span> <span class="pre">matrix[j,</span> <span class="pre">i]</span></code>; one orientation alone
 can miss an interaction.</p>
+<p>When the same disjoint pairs are scored repeatedly on a fixed topology, reuse
+a rendered scorer. For shared block indices across the batch, the following
+returns one weighted value per score term and pose.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">scorer</span> <span class="o">=</span> <span class="n">score_function</span><span class="o">.</span><span class="n">render_block_pair_scoring_module</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">interaction_only</span><span class="o">=</span><span class="kc">True</span>
+<span class="p">)</span>
+<span class="n">cross</span> <span class="o">=</span> <span class="p">(</span><span class="n">partner_a</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">partner_b</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:])</span>
+<span class="n">pairs</span> <span class="o">=</span> <span class="p">(</span><span class="n">cross</span> <span class="o">|</span> <span class="n">cross</span><span class="o">.</span><span class="n">T</span><span class="p">)</span><span class="o">.</span><span class="n">nonzero</span><span class="p">()</span>
+<span class="n">interface_by_term</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">score_interactions</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">pairs</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>Render again when a mutation changes the residue types or atom layout. For
+different partner selections per pose, pass both batched masks to
+<code class="docutils literal notranslate"><span class="pre">calculate_block_pair_ddg</span></code>. If the same selection applies to every pose,
+pass each single-row mask as <code class="docutils literal notranslate"><span class="pre">mask.expand(pose_stack.n_poses,</span> <span class="pre">-1)</span></code>. The
+helper then selects the shared pairs once for the batch.</p>
 </section>
 <section id="batch-explicit-mutations">
 <h2>Batch explicit mutations<a class="headerlink" href="#batch-explicit-mutations" title="Link to this heading">#</a></h2>
@@ -705,8 +723,8 @@ each mutant with its independently repacked WT control.</p>
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -739,7 +757,7 @@ each mutant with its independently repacked WT control.</p>
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
