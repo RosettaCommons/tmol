@@ -13,8 +13,13 @@ for public AtomWorks 3.1.2, and applies the TMol style guide across the public A
 - Refinement retains fixed coordinates through packing and torsion refolding.
   FastRelax compares candidate poses with the original weights and restores
   score-function weights if a step fails.
+- Repeated coordinate-only hydrogen optimization on a fixed pose topology can
+  reuse task and host annotation setup with `tmol.pack.PreparedOptHTask`, and
+  CUDA streaming interaction-graph energies accumulate in float64 before
+  rounding once for annealing.
 
-See the [ligand docking workflow](../workflows/ligand_docking.md).
+See the [ligand docking workflow](../workflows/ligand_docking.md) and
+[prepared OptH](../workflows/prepared_opth.md).
 
 ## Chemistry preparation
 
@@ -32,6 +37,12 @@ See the [ligand docking workflow](../workflows/ligand_docking.md).
   from observed sibling atoms, preserving coordinate gradients. Atom37 replay
   rechecks current atom presence, and repacked sidechains retain complete
   rotamers instead of mixing packed and original sidechain coordinates.
+- Declared missing hydrogens on three-atom, connection-free molecules (such as
+  water or nitroxyl) are reconstructed from live observed anchors when no
+  internal-coordinate frame is available.
+- Equivalent terminal VAL and LEU methyl branches are normalized to TMol's
+  native handedness convention before hydrogen completion and on prepared
+  Atom37 replay, with standalone tensor helpers in `tmol.io`.
 
 See [ligand preparation](../user_guide/ligands.md) and
 [structure I/O](../workflows/structure_io.md).

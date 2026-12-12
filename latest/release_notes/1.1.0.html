@@ -484,8 +484,13 @@ applies custom score weights consistently.</p></li>
 <li><p>Refinement retains fixed coordinates through packing and torsion refolding.
 FastRelax compares candidate poses with the original weights and restores
 score-function weights if a step fails.</p></li>
+<li><p>Repeated coordinate-only hydrogen optimization on a fixed pose topology can
+reuse task and host annotation setup with <code class="docutils literal notranslate"><span class="pre">tmol.pack.PreparedOptHTask</span></code>, and
+CUDA streaming interaction-graph energies accumulate in float64 before
+rounding once for annealing.</p></li>
 </ul>
-<p>See the <a class="reference internal" href="../workflows/ligand_docking.html"><span class="std std-doc">ligand docking workflow</span></a>.</p>
+<p>See the <a class="reference internal" href="../workflows/ligand_docking.html"><span class="std std-doc">ligand docking workflow</span></a> and
+<a class="reference internal" href="../workflows/prepared_opth.html"><span class="std std-doc">prepared OptH</span></a>.</p>
 </section>
 <section id="chemistry-preparation">
 <h2>Chemistry preparation<a class="headerlink" href="#chemistry-preparation" title="Link to this heading">#</a></h2>
@@ -504,6 +509,12 @@ orders raise an error instead of silently becoming single bonds.</p></li>
 from observed sibling atoms, preserving coordinate gradients. Atom37 replay
 rechecks current atom presence, and repacked sidechains retain complete
 rotamers instead of mixing packed and original sidechain coordinates.</p></li>
+<li><p>Declared missing hydrogens on three-atom, connection-free molecules (such as
+water or nitroxyl) are reconstructed from live observed anchors when no
+internal-coordinate frame is available.</p></li>
+<li><p>Equivalent terminal VAL and LEU methyl branches are normalized to TMol’s
+native handedness convention before hydrogen completion and on prepared
+Atom37 replay, with standalone tensor helpers in <code class="docutils literal notranslate"><span class="pre">tmol.io</span></code>.</p></li>
 </ul>
 <p>See <a class="reference internal" href="../user_guide/ligands.html"><span class="std std-doc">ligand preparation</span></a> and
 <a class="reference internal" href="../workflows/structure_io.html"><span class="std std-doc">structure I/O</span></a>.</p>
