@@ -43,8 +43,13 @@ def _cuda_devices(value):
 
 def _record_cuda_readiness(value):
     """Record producer-stream readiness for every CUDA device in a value."""
+    return _record_cuda_devices_readiness(_cuda_devices(value))
+
+
+def _record_cuda_devices_readiness(devices):
+    """Record readiness for an already discovered and validated device set."""
     readiness = []
-    for device in sorted(_cuda_devices(value), key=lambda item: item.index):
+    for device in sorted(devices, key=lambda item: item.index):
         with torch.cuda.device(device):
             event = torch.cuda.Event()
             event.record(torch.cuda.current_stream(device))

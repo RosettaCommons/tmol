@@ -41,7 +41,19 @@ def test_bulk_restore_validates_before_publishing_and_keeps_weak_keys():
 
 
 @requires_cuda
-def test_bulk_restore_device_qualified_and_cross_stream():
+def test_bulk_restore_device_qualified_and_cross_stream(monkeypatch):
+    from tmol.score import _annotation_cache
+    from tmol.utility import weak_identity_cache
+
+    visits = []
+    discover = _annotation_cache._cuda_devices
+
+    def counted(value):
+        visits.append(value)
+        return discover(value)
+
+    monkeypatch.setattr(_annotation_cache, "_cuda_devices", counted)
+    monkeypatch.setattr(weak_identity_cache, "_cuda_devices", counted)
     source = Source()
     cache = _AnnotationLRU()
     producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
@@ -49,6 +61,7 @@ def test_bulk_restore_device_qualified_and_cross_stream():
         value = torch.arange(10000, device="cuda").square()
         snapshot = (((source,), (value.device,), value, (), ()),)
         restore_annotation_caches(((cache, snapshot),), device=value.device)
+    assert len(visits) == 1
     with torch.cuda.stream(consumer):
         actual = (
             cache.get(AnnotationKey.from_sources(source, settings=(value.device,))) + 1
