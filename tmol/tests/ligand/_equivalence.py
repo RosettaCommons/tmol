@@ -162,7 +162,7 @@ def _heavy_atom_name_mapping(  # noqa: C901
             return True
         g_name = ordering[depth]
         label = gen_labels[g_name]
-        for r_name in (by_ref_label[label] if label in by_ref_label else []):
+        for r_name in by_ref_label.get(label, []):
             if r_name in reverse:
                 continue
             if not feasible(g_name, r_name):
@@ -290,7 +290,7 @@ def compare_ligand_preparations(  # noqa: C901
         heavy_name_map = {}
 
     def _map_generated_name(name: str) -> str:
-        return heavy_name_map[name] if name in heavy_name_map else name
+        return heavy_name_map.get(name, name)
 
     # Atom set
     gen_atoms = {

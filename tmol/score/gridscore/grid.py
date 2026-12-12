@@ -284,12 +284,8 @@ class GridSet:
             lk_ball=state["lk_ball"],
             lk_ball_water=state["lk_ball_water"],
             lk_bridge=state["lk_bridge"],
-            lk_ball_enabled=bool(
-                (state["lk_ball_enabled"] if "lk_ball_enabled" in state else False)
-            ),
-            lk_bridge_enabled=bool(
-                (state["lk_bridge_enabled"] if "lk_bridge_enabled" in state else False)
-            ),
+            lk_ball_enabled=bool(state.get("lk_ball_enabled", False)),
+            lk_bridge_enabled=bool(state.get("lk_bridge_enabled", False)),
             lk_ball_weights=state.get("lk_ball_weights"),
             lk_ball_coeffs=state.get("lk_ball_coeffs"),
             lk_ball_water_coeffs=state.get("lk_ball_water_coeffs"),

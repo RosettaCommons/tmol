@@ -127,10 +127,7 @@ def _variant_atoms(canonical_ordering, chemical_db, res_types):
                 donates.setdefault(c, {}).setdefault(v, set()).add(index[a.name])
         for a, b, *_ in res.bonds:
             for h, heavy in ((a, b), (b, a)):
-                if (
-                    element.get(h) == "H"
-                    and (element[heavy] if heavy in element else "H") != "H"
-                ):
+                if element.get(h) == "H" and element.get(heavy, "H") != "H":
                     parent.setdefault(c, dict())[index[h]] = index[heavy]
     return hydrogens, donates, parent, linked
 
@@ -158,25 +155,23 @@ def _with_metal_donor_variants(
             if not bool(has_h[pose, res]):
                 required.setdefault((pose, res), set()).add(atom)
                 strips[(pose, res)] = (
-                    strips[(pose, res)] if (pose, res) in strips else bool()
-                ) or metal in deprotonating
+                    strips.get((pose, res), False) or metal in deprotonating
+                )
     if not required:
         return out
     out = out.clone()
     for (pose, res), atoms in required.items():
         cls = int(res_types[pose, res])
         current = int(out[pose, res])
-        class_donors = donates[cls] if cls in donates else {}
-        class_hydrogens = hydrogens[cls] if cls in hydrogens else {}
+        class_donors = donates.get(cls, {})
+        class_hydrogens = hydrogens.get(cls, {})
         if current in class_donors and atoms <= class_donors[current]:
             continue
         options = sorted(v for v, can in class_donors.items() if atoms <= can)
         if not strips[(pose, res)] and current in class_hydrogens:
             n_current = len(class_hydrogens[current])
             options = [
-                v
-                for v in options
-                if len(class_hydrogens[v] if v in class_hydrogens else ()) >= n_current
+                v for v in options if len(class_hydrogens.get(v, ())) >= n_current
             ]
         if not options:
             logger.warning(

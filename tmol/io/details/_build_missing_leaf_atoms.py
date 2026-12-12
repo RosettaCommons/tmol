@@ -604,11 +604,7 @@ def _uaid_for_at(bt, icoor_at_name):
     if icoor_at_name in bt.connection_to_cidx or icoor_at_name in ("up", "down"):
         return (
             -1,
-            (
-                bt.connection_to_cidx[icoor_at_name]
-                if icoor_at_name in bt.connection_to_cidx
-                else -1
-            ),
+            bt.connection_to_cidx.get(icoor_at_name, -1),
             0,
         )
     return (bt.atom_to_idx[icoor_at_name], -1, -1)
@@ -742,10 +738,7 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
                 fixed_axis = (
                     candidate.parent == bt.icoors[j_icoor_ind].parent
                     and candidate.grand_parent == bt.icoors[j_icoor_ind].grand_parent
-                    and (
-                        bt.atom_to_idx[reference] if reference in bt.atom_to_idx else -1
-                    )
-                    not in torsion_defining_atoms
+                    and bt.atom_to_idx.get(reference, -1) not in torsion_defining_atoms
                 )
                 if not (_icoor_at_is_leaf(bt, reference) or fixed_axis):
                     break
@@ -903,7 +896,7 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
                 continue
             par_heavy = [k for k in adj[par] if not is_h[k]]
             par_n_h = sum(1 for k in adj[par] if is_h[k])
-            par_conns = conns_on_atom[par] if par in conns_on_atom else []
+            par_conns = conns_on_atom.get(par, [])
             n_heavy = len(par_heavy) + len(par_conns)
             if not 2 <= n_heavy <= _H_COMPLETION_MAX_NEIGH or par_n_h != 1:
                 continue

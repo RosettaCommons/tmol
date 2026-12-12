@@ -218,9 +218,7 @@ def _iter_capped_conjugate_models(atom_array, chemical_database):
     references = {}
     for members in nx.connected_components(graph):
         group_links = tuple(
-            link
-            for ri in sorted(members)
-            for link in (links_by_residue[ri] if ri in links_by_residue else ())
+            link for ri in sorted(members) for link in links_by_residue.get(ri, ())
         )
         yield _capped_group(
             atom_array,
@@ -375,11 +373,7 @@ def _restore_template_stereochemistry(
                 missing_name = reference.GetAtomWithIdx(missing[0]).GetProp("atom_name")
                 if not any(
                     missing_name in group and actual.keys().isdisjoint(group)
-                    for group in (
-                        leaving[atom.GetProp("atom_name")]
-                        if atom.GetProp("atom_name") in leaving
-                        else ()
-                    )
+                    for group in leaving.get(atom.GetProp("atom_name"), ())
                 ):
                     continue
                 replacements = [

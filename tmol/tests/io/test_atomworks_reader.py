@@ -530,7 +530,7 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
         missing = ~np.isfinite(nucleotide.coord).all(-1)
         assert set(nucleotide.atom_name[missing]) == {"PG", "O1G", "O2G", "O3G"}
         indices = [
-            bt.atom_to_idx[(aliases[str(name)] if str(name) in aliases else str(name))]
+            bt.atom_to_idx[aliases.get(str(name), str(name))]
             for name in nucleotide.atom_name
         ]
         actual = pose.coords[0, indices].detach().cpu().numpy()

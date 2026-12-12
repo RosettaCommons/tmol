@@ -142,14 +142,14 @@ def _declared_heavy_leaving_groups(atom_array, chemdb):
             heavy, sites = groups[name]
             removed = frozenset(
                 missing
-                for group in (sites[atom] if atom in sites else ())
+                for group in sites.get(atom, ())
                 if group.isdisjoint(present[ri])
                 for missing in group
             )
             absent = _get_absent_substitution_leaving_groups(
                 templates[name], names_coords[starts[ri] : starts[ri + 1]], {atom}
             )
-            removed |= frozenset((absent[atom] if atom in absent else ())) & heavy
+            removed |= frozenset(absent.get(atom, ())) & heavy
         key = (name, atom)
         if result.setdefault(key, removed) != removed:
             raise ValueError(f"Incompatible declared leaving groups at {key}")
@@ -570,8 +570,8 @@ def _conjugation_patches(
             distances.get(atom),
             chi_name,
             (hydrogens or {}).get(atom),
-            ((bond_types or {})[atom] if atom in (bond_types or {}) else "SINGLE"),
-            ((heavy_leaving or {})[atom] if atom in (heavy_leaving or {}) else ()),
+            (bond_types or {}).get(atom, "SINGLE"),
+            (heavy_leaving or {}).get(atom, ()),
             (open_geometries or {}).get(atom),
         )
         if patch is not None:
@@ -705,7 +705,7 @@ def _conjugation_charge_entries(
             atom,
             chemdb,
             (hydrogens or {}).get(atom),
-            ((heavy_leaving or {})[atom] if atom in (heavy_leaving or {}) else ()),
+            (heavy_leaving or {}).get(atom, ()),
         )
         if not leaving:
             continue

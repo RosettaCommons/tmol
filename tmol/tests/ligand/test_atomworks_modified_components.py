@@ -511,7 +511,7 @@ def test_modified_nucleotide_aliases_construct_score_and_minimize(torch_device):
         assert len(residue) > 0
         offset = int(pose.block_coord_offset[0, bi])
         indices = [
-            offset + bt.atom_to_idx[(aliases[str(n)] if str(n) in aliases else str(n))]
+            offset + bt.atom_to_idx[aliases.get(str(n), str(n))]
             for n in residue.atom_name
         ]
         np.testing.assert_array_equal(

@@ -389,12 +389,7 @@ def test_terminal_conjugate_charge_bundle_energy_gradient(tmp_path, torch_device
     preps = [
         (
             replace(
-                p,
-                partial_charges=(
-                    charges[p.residue_type.name]
-                    if p.residue_type.name in charges
-                    else p.partial_charges
-                ),
+                p, partial_charges=charges.get(p.residue_type.name, p.partial_charges)
             )
             if p.residue_type.name in replacement_names
             else p

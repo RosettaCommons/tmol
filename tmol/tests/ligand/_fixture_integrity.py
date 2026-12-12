@@ -45,7 +45,7 @@ class Mol2Summary:
     @property
     def has_hydrogen(self) -> bool:
         """Whether the mol2 contains any hydrogen atoms."""
-        return (self.element_counts["H"] if "H" in self.element_counts else 0) > 0
+        return self.element_counts.get("H", 0) > 0
 
 
 def _element_of(sybyl_type: str) -> str:
@@ -93,9 +93,7 @@ def read_mol2_summary(path: str | Path) -> Mol2Summary:  # noqa: C901
                 name = parts[1]
                 element = _element_of(parts[5])
                 atom_names.append(name)
-                element_counts[element] = (
-                    element_counts[element] if element in element_counts else 0
-                ) + 1
+                element_counts[element] = element_counts.get(element, 0) + 1
                 if element != "H":
                     heavy_names.add(name)
             elif section == "@<TRIPOS>BOND":

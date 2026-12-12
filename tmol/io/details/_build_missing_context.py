@@ -183,7 +183,7 @@ def _plan(geom, known, targets, conn_nodes, ideal_of):
     queue = deque(sorted(placed))
     while queue:
         u = queue.popleft()
-        for v in (neighbors[u] if u in neighbors else ()):
+        for v in neighbors.get(u, ()):
             if v in targets and v not in placed:
                 placed.add(v)
                 parent[v] = u
@@ -238,8 +238,8 @@ def _rotatable(geom, g, p, n):
         return geom.conn_rotatable[g - n]
     if p >= n:
         return False
-    return geom.bond_type.get((g, p)) == int(BondType.SINGLE) and not (
-        geom.in_ring[(g, p)] if (g, p) in geom.in_ring else False
+    return geom.bond_type.get((g, p)) == int(BondType.SINGLE) and not geom.in_ring.get(
+        (g, p), False
     )
 
 
@@ -598,7 +598,7 @@ class _BlockBuild:
         # bonds from the placed atoms, to grow every block outward in step
         depth = {}
         for st in self.steps:
-            depth[st.atom] = (depth[st.refs[2]] if st.refs[2] in depth else 0) + 1
+            depth[st.atom] = depth.get(st.refs[2], 0) + 1
         self.axes = sorted(self.moved_by, key=lambda axis: self.moved_by[axis][0])
         self.axis_depth = {
             axis: depth[self.steps[self.moved_by[axis][0]].atom] for axis in self.axes
@@ -692,11 +692,7 @@ def _place_differentiably(steps, chosen, out, pose, s, known_atoms, node_global)
         return o + o.new_tensor([1.0, 0.0, 0.0] if kind == "perp" else [0.0, 1.0, 0.0])
 
     for step in steps:
-        offset = (
-            (chosen[step.axis] if step.axis in chosen else 0.0)
-            if step.axis is not None
-            else 0.0
-        )
+        offset = chosen.get(step.axis, 0.0) if step.axis is not None else 0.0
         gg, g, p = (resolve(r) for r in step.refs)
         local[step.atom] = _place_torch(
             gg, g, p, step.dist, step.theta, step.phi + offset

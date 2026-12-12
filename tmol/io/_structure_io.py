@@ -289,7 +289,7 @@ def _declare_links_without_valence(block, atom_array):
             rows.append(row)
     columns = list(dict.fromkeys(c for r in rows for c in r))
     block["struct_conn"] = CIFCategory(
-        {c: numpy.array([(r[c] if c in r else "?") for r in rows]) for c in columns}
+        {c: numpy.array([r.get(c, "?") for r in rows]) for c in columns}
     )
 
 
@@ -314,7 +314,7 @@ def _number_label_seq_ids(block):
             count[key[0]] += 1
             label[key] = str(count[key[0]])
     site["label_seq_id"] = numpy.array(
-        [(label[k] if k in label else k[1]) for k in zip(asym, seq, ins)]
+        [label.get(k, k[1]) for k in zip(asym, seq, ins)]
     )
     if "struct_conn" not in block:
         return
@@ -327,9 +327,7 @@ def _number_label_seq_ids(block):
             conn[f"ptnr{p}_label_seq_id"].as_array(str),
             conn[code].as_array(str) if code in conn else [""] * n,
         )
-        conn[f"ptnr{p}_label_seq_id"] = numpy.array(
-            [(label[k] if k in label else k[1]) for k in keys]
-        )
+        conn[f"ptnr{p}_label_seq_id"] = numpy.array([label.get(k, k[1]) for k in keys])
 
 
 _WRITERS = {"pdb": _pdb_text, "cif": _cif_text}

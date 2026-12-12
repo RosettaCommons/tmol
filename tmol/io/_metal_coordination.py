@@ -287,15 +287,7 @@ def redetect_metal_coordination(
     rows = [
         row
         for row in rows
-        if row[2]
-        < (
-            sites_in[
-                (geometries[(row[0], row[1])] if (row[0], row[1]) in geometries else "")
-            ]
-            if (geometries[(row[0], row[1])] if (row[0], row[1]) in geometries else "")
-            in sites_in
-            else 0
-        )
+        if row[2] < sites_in.get(geometries.get((row[0], row[1]), ""), 0)
     ]
     if sorted(rows) == sorted(held):
         return (

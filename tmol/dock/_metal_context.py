@@ -13,7 +13,7 @@ def _max_metal_donor_distance() -> float:
     return max(
         distance
         for ion in _metal_table()["ions"]
-        for distance in (ion["distances"] if "distances" in ion else {}).values()
+        for distance in ion.get("distances", {}).values()
     )
 
 
@@ -147,7 +147,7 @@ def ligand_variant_atom_maps(pose_stack: PoseStack, ligand_block: int) -> dict:
         if set(local) - set(slots):
             continue
         maps[other] = torch.tensor(
-            [(local[name] if name in local else -1) for name in slots],
+            [local.get(name, -1) for name in slots],
             dtype=torch.int64,
             device=pose_stack.device,
         )

@@ -131,7 +131,7 @@ def _load_ligand_coords_from_mol2(
         if len(parts) < 6:
             continue
         raw_name = parts[1]
-        seen[raw_name] = (seen[raw_name] if raw_name in seen else 0) + 1
+        seen[raw_name] = seen.get(raw_name, 0) + 1
         name = _disambiguate_mol2_atom_name(raw_name, seen[raw_name])
         if name in coords_by_name:
             raise ValueError(f"{mol2_path.name}: duplicate mol2 atom name {name}")
@@ -270,11 +270,7 @@ def _with_lewis_structure(ligand: struc.AtomArray) -> None:
     }
     bonds = ligand.bonds.as_array()
     for row, (i, j, _) in enumerate(bonds):
-        bonds[row, 2] = (
-            order[frozenset((int(i), int(j)))]
-            if frozenset((int(i), int(j))) in order
-            else bonds[row, 2]
-        )
+        bonds[row, 2] = order.get(frozenset((int(i), int(j))), bonds[row, 2])
     ligand.bonds = struc.BondList(len(ligand), bonds)
 
 

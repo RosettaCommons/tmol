@@ -51,14 +51,10 @@ def _setup() -> None:
     _setup_done = True
 
     # Respect explicit user / container settings.
-    explicit_home = os.environ.get("CUDA_HOME")
-    # Empty environment strings intentionally mean no configured toolkit.
-    if not explicit_home:
-        explicit_home = os.environ.get("CUDA_PATH")
-    if explicit_home:
+    if os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH"):
         log.debug(
             "CUDA_HOME already set (%s); skipping pip CUDA auto-setup.",
-            explicit_home,
+            os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH"),
         )
         return
 
@@ -74,13 +70,13 @@ def _setup() -> None:
 
     # 2. PATH ----------------------------------------------------------------
     bin_dir = os.path.join(cuda_home, "bin")
-    path = os.environ["PATH"] if "PATH" in os.environ else ""
+    path = os.environ.get("PATH", "")
     if bin_dir not in path.split(os.pathsep):
         os.environ["PATH"] = bin_dir + os.pathsep + path
 
     # 3. LD_LIBRARY_PATH -----------------------------------------------------
     lib_dir = os.path.join(cuda_home, "lib")
-    ld = os.environ["LD_LIBRARY_PATH"] if "LD_LIBRARY_PATH" in os.environ else ""
+    ld = os.environ.get("LD_LIBRARY_PATH", "")
     if lib_dir not in ld.split(os.pathsep):
         os.environ["LD_LIBRARY_PATH"] = lib_dir + (os.pathsep + ld if ld else "")
 

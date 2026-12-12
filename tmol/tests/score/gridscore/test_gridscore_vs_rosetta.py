@@ -22,11 +22,10 @@ from tmol.tests.ligand.test_protein_ligand_ddg import (
 )
 
 ROSETTA_GRID_DUMP = Path(
-    (
-        os.environ["TMOL_ROSETTA_GRID_DUMP"]
-        if "TMOL_ROSETTA_GRID_DUMP" in os.environ
-        else "/home/gzhou/git/rosetta_private/source/tools/"
-        "gridscorer_debug_dump/output/cdk2_genpot.grids"
+    os.environ.get(
+        "TMOL_ROSETTA_GRID_DUMP",
+        "/home/gzhou/git/rosetta_private/source/tools/"
+        "gridscorer_debug_dump/output/cdk2_genpot.grids",
     )
 )
 MAX_ABS_TOLERANCE = 1.0e-3

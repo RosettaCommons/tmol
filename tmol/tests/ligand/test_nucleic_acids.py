@@ -363,9 +363,7 @@ def test_every_variant_carries_charges_for_all_of_its_atoms(stem: str) -> None:
         base_name, *variants = restype.name.split(":")
         variants.append("")  # unpatched last, as the elec resolver does
         for atom in restype.atoms:
-            by_variant = (charges[base_name] if base_name in charges else {}).get(
-                atom.name
-            )
+            by_variant = charges.get(base_name, {}).get(atom.name)
             if not any(v in (by_variant or {}) for v in variants):
                 missing.append(f"{restype.name}/{atom.name}")
     assert missing == []

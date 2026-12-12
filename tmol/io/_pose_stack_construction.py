@@ -522,7 +522,7 @@ def _declared_metal_sites(res_types, metal_sites, metal_coordination):
         else:
             required.setdefault((pose, metal), set()).add((donor, atom))
     declared = {
-        key: (geometry, tuple((filled[key] if key in filled else ())))
+        key: (geometry, tuple(filled.get(key, ())))
         for key, geometry in geometry_for.items()
     }
     return declared, required

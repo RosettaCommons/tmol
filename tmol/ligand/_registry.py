@@ -222,7 +222,7 @@ def _collect_new_atom_types_from_sources(
     result = []
     atom_type_elements = atom_type_elements or {}
     for name in needed:
-        props = hbond_properties[name] if name in hbond_properties else {}
+        props = hbond_properties.get(name, {})
         element = atom_type_elements.get(name)
         if element is None:
             if strict_atom_types:
@@ -239,10 +239,10 @@ def _collect_new_atom_types_from_sources(
             AtomType(
                 name=name,
                 element=element,
-                is_donor=(props["is_donor"] if "is_donor" in props else False),
-                is_acceptor=(props["is_acceptor"] if "is_acceptor" in props else False),
-                is_hydroxyl=(props["is_hydroxyl"] if "is_hydroxyl" in props else False),
-                is_polarh=(props["is_polarh"] if "is_polarh" in props else False),
+                is_donor=props.get("is_donor", False),
+                is_acceptor=props.get("is_acceptor", False),
+                is_hydroxyl=props.get("is_hydroxyl", False),
+                is_polarh=props.get("is_polarh", False),
                 acceptor_hybridization=props.get("acceptor_hybridization"),
             )
         )
@@ -483,7 +483,7 @@ def _additional_cartbonded_params(preparations):
     extra = {}
     for prep in preparations:
         for name, params in (prep.additional_cartbonded_params or {}).items():
-            previous = extra[name] if name in extra else own.get(name)
+            previous = extra.get(name, own.get(name))
             if previous is not None and previous != params:
                 raise ValueError(f"Conflicting bonded parameters: {name}")
             extra[name] = params
@@ -666,7 +666,7 @@ def _inject_additions(param_db, preparations, strict_atom_types):
     )
     for name, delta in extra_charges.items():
         # The initial maps may be owned by reusable frozen preparations.
-        charges[name] = {**(charges[name] if name in charges else {}), **delta}
+        charges[name] = {**charges.get(name, {}), **delta}
     return _inject_residue_params(
         param_db,
         residue_types=[p.residue_type for p in new_preps],

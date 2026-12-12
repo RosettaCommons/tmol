@@ -256,11 +256,7 @@ def reference_bond_keys(
 
     keys: set[tuple[frozenset[str], str, bool]] = set()
     for pair, order, ring in ref.bond_types:
-        label = (
-            BOND_TOKEN_TO_TYPE[str(order).upper()]
-            if str(order).upper() in BOND_TOKEN_TO_TYPE
-            else "SINGLE"
-        )
+        label = BOND_TOKEN_TO_TYPE.get(str(order).upper(), "SINGLE")
         keys.add((pair, label, ring == "RING"))
     return keys
 

@@ -218,23 +218,22 @@ def _fragment_atom_tree(  # noqa: C901
     grandparents: dict[str, tuple[str, str]] = {}
     for name in order:
         par = parent[name]
-        gp = parent[par] if par in parent else par
+        gp = parent.get(par, par)
         if name != root and gp == par:
             alternatives = [
                 n
                 for n in adjacency[par]
-                if n != name
-                and (position[n] if n in position else len(order)) < position[name]
+                if n != name and position.get(n, len(order)) < position[name]
             ]
             if alternatives:
                 gp = alternatives[0]
-        ggp = parent[gp] if gp in parent else gp
+        ggp = parent.get(gp, gp)
         if name != root and ggp in (name, par, gp):
             alternatives = [
                 n
-                for n in (*adjacency[par], *(adjacency[gp] if gp in adjacency else []))
+                for n in (*adjacency[par], *adjacency.get(gp, []))
                 if n not in (name, par, gp)
-                and (position[n] if n in position else len(order)) < position[name]
+                and position.get(n, len(order)) < position[name]
             ]
             if alternatives:
                 ggp = alternatives[0]
@@ -1106,7 +1105,7 @@ def _unsplit_connections(
                 ):
                     continue
                 pc = int(partner[1].item())
-                npb = m[pb] if pb in m else -1
+                npb = m.get(pb, -1)
                 if npb >= 0:
                     out[p, new_b, c] = torch.tensor(
                         [npb, pc], dtype=torch.int64, device=device

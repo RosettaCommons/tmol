@@ -137,14 +137,7 @@ def test_a_metal_whole_number_partial_charge_is_its_formal_charge():
     for i in sorted(hydroxyl_h, reverse=True):
         mol.RemoveAtom(i)
     mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()), assignId=True)
-    charges = [
-        (
-            {8: -1.0, 26: 3.0}[a.GetAtomicNum()]
-            if a.GetAtomicNum() in {8: -1.0, 26: 3.0}
-            else 0.0
-        )
-        for a in mol.GetAtoms()
-    ]
+    charges = [{8: -1.0, 26: 3.0}.get(a.GetAtomicNum(), 0.0) for a in mol.GetAtoms()]
     info = _nonstandard_residue_info_from_mol2_block(
         _write_mol2(mol, charges, "USER_CHARGES")
     )

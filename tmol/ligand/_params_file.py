@@ -361,7 +361,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
 
     preps = []
     for rt in residues:
-        charges = charges_by_res[rt.name] if rt.name in charges_by_res else {}
+        charges = charges_by_res.get(rt.name, {})
         if not charges:
             logger.warning(
                 "%s: no elec charges in %s -- all partial charges will be 0.0",
@@ -372,9 +372,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
             LigandPreparation(
                 residue_type=rt,
                 partial_charges=charges,
-                cartbonded_params=(
-                    cart_by_res[rt.name] if rt.name in cart_by_res else _empty_cartres()
-                ),
+                cartbonded_params=cart_by_res.get(rt.name, _empty_cartres()),
                 atom_type_elements=(elements or None) if not preps else None,
                 adds_patches=tuple(patches) if not preps else (),
                 variant_partial_charges=variant_charges_by_res.get(rt.name),

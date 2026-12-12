@@ -219,7 +219,7 @@ class CanonicalOrdering:
 
     def resolve_name3(self, name3: str) -> str:
         """The residue name to read this input name as."""
-        return self.name3_aliases[name3] if name3 in self.name3_aliases else name3
+        return self.name3_aliases.get(name3, name3)
 
     # placeholder names an input may use when a histidine's tautomer is not
     # yet decided; every histidine class needs them, d as well as l
@@ -776,7 +776,7 @@ def _canonical_form_from_atom_records(  # noqa: C901
         res = residues[model][row.chain, row.resi, row.insert]
         pos = (model, res)
         name = canonical_ordering.resolve_name3(row.resn)
-        res_types[pos] = types[name] if name in types else -1
+        res_types[pos] = types.get(name, -1)
         chain_id[pos] = chains[model][row.chaini]
         chain_labels[pos] = row.chain
         res_labels[pos] = row.resi

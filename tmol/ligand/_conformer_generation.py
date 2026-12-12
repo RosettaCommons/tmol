@@ -228,11 +228,7 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
         r0 = (
             pt.GetRcovalent(elements[i])
             + pt.GetRcovalent(elements[j])
-            - (
-                _BOND_ORDER_SHORTENING[b.GetBondTypeAsDouble()]
-                if b.GetBondTypeAsDouble() in _BOND_ORDER_SHORTENING
-                else 0.0
-            )
+            - _BOND_ORDER_SHORTENING.get(b.GetBondTypeAsDouble(), 0.0)
         )
         bonds.append((i, j, r0))
     angles = []
@@ -246,12 +242,7 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
                 axial, equatorial = (tb[0], tb[4]), tb[1:4]
             else:
                 ordered = sorted(
-                    nb,
-                    key=lambda k: -(
-                        _ELECTRONEGATIVITY[elements[k]]
-                        if elements[k] in _ELECTRONEGATIVITY
-                        else 2.5
-                    ),
+                    nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
                 )
                 axial, equatorial = ordered[:2], ordered[2:]
             angles.append((axial[0], v, axial[1], 180.0))
@@ -263,11 +254,7 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):  # noqa: C901
                     angles.append((equatorial[m], v, equatorial[o], 120.0))
             frozen.update([v] + nb)
         elif len(nb) < 5:
-            th = (
-                _HYB_ANGLE[a.GetHybridization()]
-                if a.GetHybridization() in _HYB_ANGLE
-                else 109.5
-            )
+            th = _HYB_ANGLE.get(a.GetHybridization(), 109.5)
             for m in range(len(nb)):
                 for o in range(m + 1, len(nb)):
                     angles.append((nb[m], v, nb[o], th))
@@ -314,7 +301,7 @@ def _planar_systems(rd: Chem.Mol, bonds):  # noqa: C901
         nbr.setdefault(i, set()).add(j)
         nbr.setdefault(j, set()).add(i)
     sets = [
-        tuple(sorted(set(c) | {b for a in c for b in (nbr[a] if a in nbr else ())}))
+        tuple(sorted(set(c) | {b for a in c for b in nbr.get(a, ())}))
         for c in components
     ]
     return components, sets
@@ -554,9 +541,7 @@ def _bounds_matrix(targets: dict):
         if dists:
             for (i, j), d in dists.items():
                 fix(i, j, d)
-    for a, i, j, d, is_cis in (
-        targets["double_bonds"] if "double_bonds" in targets else ()
-    ):
+    for a, i, j, d, is_cis in targets.get("double_bonds", ()):
         key_a, key_d = (min(a, j), i, max(a, j)), (min(i, d), j, max(i, d))
         if exact[a, d] or key_a not in ang or key_d not in ang:
             continue

@@ -218,11 +218,7 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
             types.setdefault(name, Counter())[atom_type] += 1
         for bond in residue.bonds:
             for atom, other in (bond[:2], bond[1::-1]):
-                if (
-                    atom in mainchain
-                    and element.get((atom_types[other] if other in atom_types else ""))
-                    == "H"
-                ):
+                if atom in mainchain and element.get(atom_types.get(other, "")) == "H":
                     hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
 
     # the carbonyl oxygen: the one atom off the mainchain every residue shares
@@ -253,8 +249,7 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
                 if (
                     other not in mainchain
                     and other != carbonyl
-                    and element.get((atom_types[other] if other in atom_types else ""))
-                    != "H"
+                    and element.get(atom_types.get(other, "")) != "H"
                 ):
                     roots[atom] += 1
     sidechain_root = _commonest(roots)
@@ -374,13 +369,9 @@ def _cap_polymer_profile(atom_array, connection_atom: str, chemdb) -> PolymerPro
     # the carbonyl oxygen makes a poor frame reference, so prefer any other
     #    heavy neighbour; an amide cap has none at all and the stub is placed
     #    against synthetic references instead
-    neighbours = sorted((adj[connection_atom] if connection_atom in adj else ()))
+    neighbours = sorted(adj.get(connection_atom, ()))
     neighbour = next(
-        (
-            n
-            for n in neighbours
-            if n not in (double[connection_atom] if connection_atom in double else ())
-        ),
+        (n for n in neighbours if n not in double.get(connection_atom, ())),
         next(iter(neighbours), None),
     )
     frame = tuple(x for x in (neighbour, connection_atom) if x is not None)
@@ -409,9 +400,7 @@ def _cap_polymer_profile(atom_array, connection_atom: str, chemdb) -> PolymerPro
         carbonyl = next(
             (
                 o
-                for o in sorted(
-                    (double[connection_atom] if connection_atom in double else ())
-                )
+                for o in sorted(double.get(connection_atom, ()))
                 if element.get(o) == "O"
             ),
             None,
@@ -532,7 +521,7 @@ def _can_cap_through(atom_array, atom: str) -> bool:
     """Whether a terminating residue's only bond can be a peptide bond: through a carbon
     only with its C=O/C=S (not 5T4J's PLP C4A aldimine); untyped bonds keep the cap."""
     _adj, double, element = _heavy_adjacency(atom_array)
-    if (element[atom] if atom in element else "").strip().upper() != "C":
+    if element.get(atom, "").strip().upper() != "C":
         return True
     index = numpy.flatnonzero(atom_array.atom_name == atom)
     if (
@@ -541,8 +530,7 @@ def _can_cap_through(atom_array, atom: str) -> bool:
     ):
         return True
     return any(
-        (element[o] if o in element else "").strip().upper() in ("O", "S")
-        for o in (double[atom] if atom in double else ())
+        element.get(o, "").strip().upper() in ("O", "S") for o in double.get(atom, ())
     )
 
 
@@ -551,7 +539,7 @@ def _smallest_ring_size(adj, start: str, end: str) -> Optional[int]:
     queue = deque([(start, [start])])
     while queue:
         current, path = queue.popleft()
-        for neighbour in sorted((adj[current] if current in adj else ())):
+        for neighbour in sorted(adj.get(current, ())):
             if current == start and neighbour == end:
                 continue  # the bond itself is not a way around the ring
             if neighbour == end:
@@ -567,7 +555,7 @@ def _ring_substituent_on_nitrogen(adj, element, n_atom: str, ca_atom: str):
     Returns ``(name, ring_size)``; a ring size outside the proline-like range
     means the residue is not an unmodified alpha backbone.
     """
-    for substituent in sorted((adj[n_atom] if n_atom in adj else ())):
+    for substituent in sorted(adj.get(n_atom, ())):
         if substituent == ca_atom or element.get(substituent) == "H":
             continue
         return substituent, _smallest_ring_size(adj, n_atom, ca_atom)
@@ -603,10 +591,7 @@ def _alpha_backbone_atoms(atom_array, connection_atoms=None):
                 if c_atom == n_atom or element.get(c_atom) != "C":
                     continue
                 # the up connection sits on a carbonyl carbon
-                if not any(
-                    element.get(o) == "O"
-                    for o in (double[c_atom] if c_atom in double else ())
-                ):
+                if not any(element.get(o) == "O" for o in double.get(c_atom, ())):
                     continue
                 if connection_atoms and not set(connection_atoms) <= {n_atom, c_atom}:
                     continue
@@ -680,13 +665,11 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
     for first, second, _order in atom_array.bonds.as_array():
         for owner, neighbour in ((int(first), int(second)), (int(second), int(first))):
             if elements.get(names[neighbour]) not in _HYDROGEN_ELEMENTS:
-                heavy_degree[names[owner]] = (
-                    heavy_degree[names[owner]] if names[owner] in heavy_degree else 0
-                ) + 1
+                heavy_degree[names[owner]] = heavy_degree.get(names[owner], 0) + 1
     if any(
         order != int(struc.BondType.SINGLE)
         and elements.get(other) == "C"
-        and (heavy_degree[other] if other in heavy_degree else 0) <= 1
+        and heavy_degree.get(other, 0) <= 1
         for other, order in heavy_bonds
     ):
         return None
@@ -723,7 +706,7 @@ def _chain_end_candidates(atom_array, known: str) -> Optional[list]:
             c
             for c in sorted(adj)
             if element.get(c) == "C"
-            and any(element.get(o) == "O" for o in (double[c] if c in double else ()))
+            and any(element.get(o) == "O" for o in double.get(c, ()))
             and not any(element.get(n) == "N" for n in adj[c])
         ]
     else:
@@ -831,9 +814,7 @@ def _orient_connections(ends, double, element):
         other = second if nitrogens[0] == first else first
         return nitrogens[0], other
     carbonyls = [
-        e
-        for e in ends
-        if any(element.get(o) == "O" for o in (double[e] if e in double else ()))
+        e for e in ends if any(element.get(o) == "O" for o in double.get(e, ()))
     ]
     if len(carbonyls) == 1:
         other = second if carbonyls[0] == first else first
@@ -964,10 +945,7 @@ def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=No
                     and n not in renames
                     and n not in backbone
                 ),
-                key=lambda n: (
-                    n not in (double[path[0]] if path[0] in double else ()),
-                    n,
-                ),
+                key=lambda n: (n not in double.get(path[0], ()), n),
             )
             available = (
                 backbone - set(profile.mainchain_atoms) - names - set(renames.values())
@@ -994,12 +972,7 @@ def _canonical_alpha_renames(atom_array, connection_atoms=None) -> dict:
     _adj, double, element = _heavy_adjacency(atom_array)
     n_atom, ca_atom, c_atom = found
     o_atom = next(
-        (
-            o
-            for o in sorted((double[c_atom] if c_atom in double else ()))
-            if element.get(o) == "O"
-        ),
-        None,
+        (o for o in sorted(double.get(c_atom, ())) if element.get(o) == "O"), None
     )
     names = {str(n) for n in atom_array.atom_name}
     res_name = str(atom_array.res_name[0]) if len(atom_array) else "residue"
@@ -1142,11 +1115,7 @@ def _noncanonical_junction_substitutions(residue_type, atom_type_index, source=N
     )
     neighbors = {name: {} for name in elements}
     for a, b, order, *_ in residue_type.bonds:
-        order = (
-            source_orders[frozenset((a, b))]
-            if frozenset((a, b)) in source_orders
-            else order
-        )
+        order = source_orders.get(frozenset((a, b)), order)
         neighbors[a][b] = order
         neighbors[b][a] = order
 
@@ -1477,7 +1446,7 @@ def _shortest_path(adjacency, start, end):
         current, path = queue.popleft()
         if current == end:
             return path
-        for neighbour in sorted((adjacency[current] if current in adjacency else ())):
+        for neighbour in sorted(adjacency.get(current, ())):
             if neighbour not in seen:
                 seen.add(neighbour)
                 queue.append((neighbour, path + (neighbour,)))
@@ -1514,8 +1483,7 @@ def _declared_if_tied(atom_array, anchor, leaving):
     )
     if len(leaving) < 2 or template is None:
         return leaving
-    leaving_groups = get_leaving_atom_groups(template)
-    groups = leaving_groups[anchor] if anchor in leaving_groups else ()
+    groups = get_leaving_atom_groups(template).get(anchor, ())
     declared = [n for n in leaving if any(n in group for group in groups)]
     return declared if len(declared) == 1 else leaving
 
@@ -1552,21 +1520,21 @@ def _cap_residue(atom_array, profile: PolymerProfile, *, include_coordinates=Tru
     retained_backbone = {name for name, _ in profile.backbone_types}
     for _connection, anchor in profile.connections:
         carbonyl = elements.get(anchor) == "C" and any(
-            elements.get(n) == "O" for n in (double[anchor] if anchor in double else ())
+            elements.get(n) == "O" for n in double.get(anchor, ())
         )
         if not carbonyl and elements.get(anchor) != "P":
             continue
         if (
             elements.get(anchor) == "P"
-            and len(adj[anchor]) + len((double[anchor] if anchor in double else ())) < 5
+            and len(adj[anchor]) + len(double.get(anchor, ())) < 5
         ):
             continue
         leaving = [
             n
-            for n in (adj[anchor] if anchor in adj else ())
+            for n in adj.get(anchor, ())
             if elements.get(n) == "O"
             and len(adj[n]) == 1
-            and n not in (double[anchor] if anchor in double else ())
+            and n not in double.get(anchor, ())
             and (carbonyl or n not in retained_backbone)
         ]
         leaving = _declared_if_tied(atom_array, anchor, leaving)
@@ -1601,7 +1569,7 @@ def _cap_residue(atom_array, profile: PolymerProfile, *, include_coordinates=Tru
     if include_coordinates:
         pos = {str(n): c for n, c in zip(residue.atom_name, residue.coord)}
         for cap in profile.caps:
-            frame = [pos[(cap_names[r] if r in cap_names else r)] for r in cap.refs]
+            frame = [pos[cap_names.get(r, r)] for r in cap.refs]
             while len(frame) < 3:
                 frame = [_synthetic_reference(*frame[:2])] + frame
             a, b, c = frame
@@ -1631,13 +1599,7 @@ def _cap_residue(atom_array, profile: PolymerProfile, *, include_coordinates=Tru
         [
             (
                 index[cap_names[cap.name]],
-                index[
-                    (
-                        cap_names[cap.bond_to]
-                        if cap.bond_to in cap_names
-                        else cap.bond_to
-                    )
-                ],
+                index[cap_names.get(cap.bond_to, cap.bond_to)],
                 order[cap.bond_order],
             )
             for cap in profile.caps
@@ -1703,7 +1665,7 @@ def _sugar_backbone(residue, mainchain, element):
         for other in sorted(adjacency[atom])
         if other not in ring
         and other not in mainchain
-        and element.get((types[other] if other in types else "")) not in ("H", None)
+        and element.get(types.get(other, "")) not in ("H", None)
     ]
     # a sugar carries substituents of its own -- a 2' hydroxyl, or the methyl
     #    on it -- and they are told from the base by the base being cyclic
@@ -1800,16 +1762,12 @@ def _build_na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
         rings.append(tuple(ring))
         atom_types = {a.name: a.atom_type for a in residue.atoms}
         for name in backbone:
-            if element.get((atom_types[name] if name in atom_types else "")) == "H":
+            if element.get(atom_types.get(name, "")) == "H":
                 continue
             types.setdefault(name, Counter())[atom_types[name]] += 1
         for a, b, *_ in residue.bonds:
             for atom, other in ((a, b), (b, a)):
-                if (
-                    atom in backbone
-                    and element.get((atom_types[other] if other in atom_types else ""))
-                    == "H"
-                ):
+                if atom in backbone and element.get(atom_types.get(other, "")) == "H":
                     hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
     if not backbones:
         return None
@@ -1909,7 +1867,7 @@ def _na_backbone_torsions(residues, backbone, mainchain, element):
             atoms = tuple(spec(a) for a in (torsion.a, torsion.b, torsion.c, torsion.d))
             if torsion.name in seen:
                 continue
-            if any(element.get((types[a] if a in types else "")) == "H" for a in atoms):
+            if any(element.get(types.get(a, "")) == "H" for a in atoms):
                 continue
             if not all(a in backbone or ":" in a for a in atoms):
                 continue
@@ -2149,11 +2107,7 @@ def _element_of(residue_type, name):
     elements = {
         a.name: a.element for a in ParameterDatabase.get_default().chemical.atom_types
     }
-    return (
-        elements[(types[name] if name in types else "")]
-        if (types[name] if name in types else "") in elements
-        else name[0]
-    )
+    return elements.get(types.get(name, ""), name[0])
 
 
 def _superposition(source, target):
@@ -2193,8 +2147,7 @@ def _base_skeleton(residue_type, mainchain, element_of):
     names = sorted(
         n
         for n in types
-        if n not in backbone
-        and (element_of[types[n]] if types[n] in element_of else "") not in ("H", "")
+        if n not in backbone and element_of.get(types[n], "") not in ("H", "")
     )
     if not names:
         return None

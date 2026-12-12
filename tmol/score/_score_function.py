@@ -2725,9 +2725,7 @@ class RotamerScoringModule:
             return None
         compatible = [
             (producer_cutoff, indices)
-            for producer_cutoff, indices in (
-                dispatch_by_key[dispatch_key] if dispatch_key in dispatch_by_key else ()
-            )
+            for producer_cutoff, indices in dispatch_by_key.get(dispatch_key, ())
             if _rotamer_dispatch_cutoff_compatible(device_type, producer_cutoff, cutoff)
         ]
         return min(compatible, key=lambda item: item[0])[1] if compatible else None
@@ -2784,11 +2782,7 @@ class RotamerScoringModule:
             layout_index = next(
                 (
                     index
-                    for index in (
-                        layouts_by_nnz[indices.shape[1]]
-                        if indices.shape[1] in layouts_by_nnz
-                        else ()
-                    )
+                    for index in layouts_by_nnz.get(indices.shape[1], ())
                     if torch.equal(indices, all_indices[index])
                 ),
                 None,

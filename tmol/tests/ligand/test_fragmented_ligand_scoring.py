@@ -1106,11 +1106,7 @@ def test_unsplit_connections_non_fragment_block_connections_preserved(torch_devi
                     assert new_partner == -1
                 else:
                     # Partner remapped via old_to_new
-                    expected = (
-                        old_to_new[p][old_partner]
-                        if old_partner in old_to_new[p]
-                        else -1
-                    )
+                    expected = old_to_new[p].get(old_partner, -1)
                     assert new_partner == expected
 
 

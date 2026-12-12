@@ -747,19 +747,9 @@ keeps TMol functions from shadowing the built-ins they may need.
 
 **Checked**. Do not import or use `collections.defaultdict` or
 `typing.DefaultDict`, including through an alias. Use an ordinary dictionary.
-Insert entries explicitly while building
-an index or accumulating groups; a lookup must not create a key. Do not recreate
-automatic insertion with a custom `__missing__` implementation.
-
-### CODE002: no silent dictionary fallback
-
-**Checked**. Do not use `mapping.get(key, fallback)` or an alias of that lookup.
-Do not obscure the arguments with `*args` or `**kwargs`.
-This also covers environment and configuration mappings. Use `mapping[key]` for
-required values. For optional values, make the missing case explicit with an
-`if key in mapping` branch or conditional expression. A single-argument
-`mapping.get(key)` is appropriate only when `None` deliberately represents
-absence; handle that case rather than substituting a hidden fallback.
+Insert entries explicitly while building an index or accumulating groups; a
+lookup must not create a key. Do not recreate automatic insertion with a custom
+`__missing__` implementation.
 
 ```python
 # Required scientific input: absence is an error.
@@ -767,29 +757,15 @@ charge = atom_record["formal_charge"]
 
 # Explicit aggregation: insertion is a write, never a side effect of reading.
 groups.setdefault(residue_name, []).append(atom)
-
-# Optional annotation: the empty case is visible where it is used.
-labels = record["labels"] if "labels" in record else ()
 ```
-
-Do not use `value or fallback` for these lookups either: zero, `False` and an
-empty collection may be valid supplied values. The checker also rejects direct
-`mapping.get(key) or fallback` expressions (including lookup aliases) when
-they select a value. Boolean predicates in conditions or `bool(...)` remain
-valid. Review indirect fallbacks through intermediate variables as well.
-Do not add a generic fallback helper
-that merely conceals the same decision. Configuration presets should establish
-defaults once; internal code consumes the resolved configuration (REV6).
 
 <details>
 <summary>Reasoning</summary>
 
-An absent chemical annotation or configuration field may indicate a broken
-input contract. Automatically inventing a value can produce plausible but
-incorrect scientific results. `defaultdict` additionally changes the mapping
-on a read; `dict.get` does not, but its fallback can hide the same missing input.
-Explicit absence handling distinguishes required data from a supported empty
-case without forbidding useful grouping dictionaries.
+`defaultdict` and custom `__missing__` hooks mutate a dictionary on read and
+silently invent entries for absent keys, which can mask a broken chemical or
+configuration contract. Explicit insertion separates building a mapping from
+reading it without forbidding ordinary grouping dictionaries.
 
 </details>
 

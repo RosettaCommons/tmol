@@ -40,7 +40,7 @@ def _dropped_atoms(cap_names, adj, hydrogens):
     """Cap atoms plus the hydrogens hanging off them."""
     dropped = set(cap_names.values())
     for cap in list(dropped):
-        for nbr in (adj[cap] if cap in adj else ()):
+        for nbr in adj.get(cap, ()):
             if nbr in hydrogens:
                 dropped.add(nbr)
     return dropped
@@ -54,7 +54,7 @@ def _turnable_bonds(bonds, adj, hydrogens) -> frozenset:
     """
 
     def heavy_degree(name):
-        return sum(1 for n in (adj[name] if name in adj else ()) if n not in hydrogens)
+        return sum(1 for n in adj.get(name, ()) if n not in hydrogens)
 
     turnable = set()
     for bond in bonds:
@@ -80,7 +80,7 @@ def _branch_is_sidechain(root, anchor, adj, turnable, backbone) -> bool:
     queue = deque([root])
     while queue:
         node = queue.popleft()
-        for nbr in (adj[node] if node in adj else ()):
+        for nbr in adj.get(node, ()):
             if nbr in seen or nbr in backbone:
                 continue
             if frozenset((node, nbr)) in turnable:
@@ -109,7 +109,7 @@ def _sidechain_roots(profile, bonds, adj, kept, hydrogens):
     return [
         n
         for root in roots
-        for n in sorted((adj[root] if root in adj else ()))
+        for n in sorted(adj.get(root, ()))
         if n in kept
         and n not in hydrogens
         and n not in mainchain
@@ -128,9 +128,7 @@ def _backbone_hydrogen_names(profile, adj, hydrogens, taken):
     """
     renames = {}
     for parent in profile.renamed_h_parents:
-        attached = sorted(
-            n for n in (adj[parent] if parent in adj else ()) if n in hydrogens
-        )
+        attached = sorted(n for n in adj.get(parent, ()) if n in hydrogens)
         if not attached:
             continue
         suffix = parent[1:]
@@ -166,10 +164,10 @@ def _backbone_atom_types(profile, adj, hydrogens, current):
     if profile.down is not None and profile.amide_n_types is not None:
         n_atom = profile.down[1]
         with_h, substituted = profile.amide_n_types
-        has_h = any(x in hydrogens for x in (adj[n_atom] if n_atom in adj else ()))
+        has_h = any(x in hydrogens for x in adj.get(n_atom, ()))
         types[n_atom] = with_h if has_h else substituted
     for parent, h_type in profile.backbone_h_types:
-        for nbr in (adj[parent] if parent in adj else ()):
+        for nbr in adj.get(parent, ()):
             if nbr in hydrogens:
                 types[nbr] = h_type
     return {name: t for name, t in types.items() if name in current}
@@ -201,7 +199,7 @@ def _sidechain_traversal(profile, adj, roots, kept, hydrogens):
     def children(node, prev, seen):
         return [
             n
-            for n in sorted((adj[node] if node in adj else ()))
+            for n in sorted(adj.get(node, ()))
             if n != prev
             and n in kept
             and n not in hydrogens
@@ -245,7 +243,7 @@ def _closes_backbone_ring(b, c, adj, backbone) -> bool:
     seen, queue = {b}, deque([b])
     while queue:
         node = queue.popleft()
-        for nbr in (adj[node] if node in adj else ()):
+        for nbr in adj.get(node, ()):
             if node == b and nbr == c:
                 continue
             if nbr == c:
@@ -275,19 +273,15 @@ def _ring_closure_chi(profile, adj, index, kept, hydrogens):
         """The sidechain atom walked immediately before this one."""
         before = [
             n
-            for n in (adj[atom] if atom in adj else ())
-            if n in index and index[n] < (index[atom] if atom in index else -1)
+            for n in adj.get(atom, ())
+            if n in index and index[n] < index.get(atom, -1)
         ]
         return max(before, key=lambda n: index[n]) if before else None
 
     for atom in sorted(index, key=lambda n: index[n], reverse=True):
         if atom in hydrogens or atom not in kept:
             continue
-        onto = sorted(
-            n
-            for n in (adj[atom] if atom in adj else ())
-            if n in mainchain and n in kept
-        )
+        onto = sorted(n for n in adj.get(atom, ()) if n in mainchain and n in kept)
         if not onto:
             continue
         c = previous(atom)
@@ -345,14 +339,12 @@ def _chi_torsions(
             continue
         # orient outward from the backbone: dunbrack reads the chi-defining
         #    atom off position 2, so a reversed chi rotates the wrong bond
-        if (index[b] if b in index else -1) > (index[c] if c in index else -1):
+        if index.get(b, -1) > index.get(c, -1):
             atoms = atoms[::-1]
             b, c = atoms[1], atoms[2]
         if atoms[3] in hydrogens and elements.get(atoms[2]) not in ("O", "S"):
             continue
-        outer = max(
-            ((index[b] if b in index else -1), (index[c] if c in index else -1))
-        )
+        outer = max((index.get(b, -1), index.get(c, -1)))
         if outer < 0:
             continue
         candidates.append((outer, atoms, torsion.name))
@@ -487,7 +479,7 @@ def _icoor_order(profile, bonds, adj, kept, hydrogens):
     queue = deque(mainchain)
     while queue:
         current = queue.popleft()
-        for nbr in sorted((adj[current] if current in adj else ())):
+        for nbr in sorted(adj.get(current, ())):
             if nbr not in kept or nbr in placed or nbr in hydrogens or nbr in roots:
                 continue
             placed.add(nbr)
@@ -501,7 +493,7 @@ def _icoor_order(profile, bonds, adj, kept, hydrogens):
     while queue:
         cur = queue.popleft()
         sidechain.append(cur)
-        for nbr in sorted((adj[cur] if cur in adj else ())):
+        for nbr in sorted(adj.get(cur, ())):
             if nbr in kept and nbr not in seen and nbr not in hydrogens:
                 seen.add(nbr)
                 queue.append(nbr)
@@ -511,7 +503,7 @@ def _icoor_order(profile, bonds, adj, kept, hydrogens):
     def hydrogens_on(names):
         out = []
         for heavy in names:
-            for nbr in sorted((adj[heavy] if heavy in adj else ())):
+            for nbr in sorted(adj.get(heavy, ())):
                 if nbr in hydrogens and nbr in kept and nbr not in out:
                     out.append(nbr)
         return out
@@ -546,16 +538,13 @@ def _parents(profile, adj, order, hydrogens=frozenset()):
             continue
         placed = [
             n
-            for n in (adj[name] if name in adj else ())
+            for n in adj.get(name, ())
             if n in position and position[n] < position[name]
         ]
         parent[name] = min(placed, key=lambda n: position[n])
 
     def placed_sibling(name, par, exclude, heavy_only=False):
-        for n in sorted(
-            (adj[par] if par in adj else ()),
-            key=lambda x: (position[x] if x in position else len(order)),
-        ):
+        for n in sorted(adj.get(par, ()), key=lambda x: position.get(x, len(order))):
             if n in exclude or n not in position:
                 continue
             if heavy_only and n in hydrogens:
@@ -573,10 +562,10 @@ def _parents(profile, adj, order, hydrogens=frozenset()):
             ggp = mainchain[2] if len(mainchain) > 2 else gp
             result[name] = (par, gp, ggp)
             continue
-        gp = parent[par] if par in parent else par
+        gp = parent.get(par, par)
         if gp == par or gp == name:
             gp = placed_sibling(name, par, {name, par}) or gp
-        ggp = parent[gp] if gp in parent else gp
+        ggp = parent.get(gp, gp)
         # A hydrogen is measured against a heavy atom on its own parent rather
         #    than up the chain: the torsion it would otherwise use is free to
         #    differ between the conformer the icoors were measured on and the
@@ -631,20 +620,13 @@ def _carboxyl_neighbor(center, adj, elements):
     """
 
     def heavy(name):
-        return [
-            n
-            for n in (adj[name] if name in adj else ())
-            if elements.get(n) not in (None, "H")
-        ]
+        return [n for n in adj.get(name, ()) if elements.get(n) not in (None, "H")]
 
     found = [
         nbr
-        for nbr in (adj[center] if center in adj else ())
+        for nbr in adj.get(center, ())
         if elements.get(nbr) == "C"
-        and any(
-            elements.get(o) == "O" and len(heavy(o)) == 1
-            for o in (adj[nbr] if nbr in adj else ())
-        )
+        and any(elements.get(o) == "O" and len(heavy(o)) == 1 for o in adj.get(nbr, ()))
     ]
     return found[0] if len(found) == 1 else None
 
@@ -671,9 +653,7 @@ def _sidechain_chirality(profile, coords, roots, adj, elements):
     if len(roots) != 1 or len(mainchain) < 3:
         return "achiral"
     root = roots[0]
-    carries = [
-        i for i, a in enumerate(mainchain) if root in (adj[a] if a in adj else ())
-    ]
+    carries = [i for i, a in enumerate(mainchain) if root in adj.get(a, ())]
     if len(carries) != 1 or not 0 < carries[0] < len(mainchain) - 1:
         return "achiral"
     index = carries[0]
@@ -685,7 +665,7 @@ def _sidechain_chirality(profile, coords, roots, adj, elements):
     else:
         rest = [
             n
-            for n in (adj[stereocenter] if stereocenter in adj else ())
+            for n in adj.get(stereocenter, ())
             if n not in (amine, carboxyl) and elements.get(n) not in (None, "H")
         ]
         if len(rest) != 1:
@@ -781,7 +761,7 @@ def _to_polymer_residue_type(
     renames = _backbone_hydrogen_names(profile, adj, hydrogens, kept)
 
     def rename(name):
-        return renames[name] if name in renames else name
+        return renames.get(name, name)
 
     # the stub atoms mark where the neighbouring residues attach
     placed = {name: coords[cap_names[cap]] for name, cap in profile.connection_partners}
@@ -798,9 +778,7 @@ def _to_polymer_residue_type(
     atoms = tuple(
         type(a)(
             name=rename(a.name),
-            atom_type=(
-                retyped[rename(a.name)] if rename(a.name) in retyped else a.atom_type
-            ),
+            atom_type=retyped.get(rename(a.name), a.atom_type),
         )
         for a in restype.atoms
         if a.name not in dropped
@@ -943,8 +921,8 @@ def _add_capped_junction_parameters(
         endpoint = getattr(profile, connection)
         if endpoint is None:
             continue
-        atom = renamed[endpoint[1]] if endpoint[1] in renamed else endpoint[1]
-        if (references[atom] if atom in references else atom) == role:
+        atom = renamed.get(endpoint[1], endpoint[1])
+        if references.get(atom, atom) == role:
             continue
         stub = getattr(profile, connection + "_partner")
         cross = {stub: "+" + partner_role}
@@ -962,14 +940,7 @@ def _add_capped_junction_parameters(
         for field, n_atoms in (("length_parameters", 2), ("angle_parameters", 3)):
             for param in getattr(capped_params, field):
                 names = [getattr(param, f"atm{i}") for i in range(1, n_atoms + 1)]
-                mapped = [
-                    (
-                        cross[name]
-                        if name in cross
-                        else (renamed[name] if name in renamed else name)
-                    )
-                    for name in names
-                ]
+                mapped = [cross.get(name, renamed.get(name, name)) for name in names]
                 if (
                     any(name in cross for name in names)
                     and any(name in kept for name in mapped)
