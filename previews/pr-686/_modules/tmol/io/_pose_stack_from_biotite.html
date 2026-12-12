@@ -609,10 +609,26 @@
             <span class="n">pose_atom</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
         <span class="p">)</span>
         <span class="n">block_type</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
-        <span class="n">is_leaf</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">is_leaf_atom</span><span class="p">[</span>
-            <span class="n">block_type</span><span class="p">,</span> <span class="n">block_atom</span>
-        <span class="p">]</span>
-        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">missing</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">is_leaf</span><span class="p">))</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="n">is_leaf</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">is_leaf_atom</span><span class="p">[</span><span class="n">block_type</span><span class="p">,</span> <span class="n">block_atom</span><span class="p">]</span>
+
+        <span class="c1"># An atom that ends a chi (OE1) is rebuilt from its sibling (NE2), so it</span>
+        <span class="c1"># does not need packing as long as the sibling was supplied.</span>
+        <span class="n">sibling</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">terminal_chi_sibling</span><span class="p">[</span><span class="n">block_type</span><span class="p">,</span> <span class="n">block_atom</span><span class="p">]</span>
+        <span class="n">has_sibling</span> <span class="o">=</span> <span class="n">sibling</span> <span class="o">&gt;=</span> <span class="mi">0</span>
+        <span class="n">present</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">present</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">pose_atom</span><span class="p">]</span> <span class="o">=</span> <span class="o">~</span><span class="n">missing</span>
+        <span class="n">sibling_pose_atom</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span> <span class="o">+</span> <span class="n">sibling</span>
+        <span class="p">)</span>
+        <span class="n">sibling_present</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">has_sibling</span> <span class="o">&amp;</span> <span class="n">present</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">sibling_pose_atom</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)]</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">missing</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">is_leaf</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">sibling_present</span><span class="p">))</span>
 
 
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">slots</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -1404,22 +1420,13 @@
 <span class="sd">    """</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_construction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_pose_stack_from_canonical_form</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack</span><span class="w"> </span><span class="kn">import</span> <span class="n">FixedAAChiSampler</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._bfs_sidechain</span><span class="w"> </span><span class="kn">import</span> <span class="n">_bfs_sidechain_atoms</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._single_residue_kinforest</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">_construct_single_residue_kinforest</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._build_missing_sidechains</span><span class="w"> </span><span class="kn">import</span> <span class="n">_atoms_placed_by_samplers</span>
 
     <span class="c1"># amino-acid side chains a rotamer sampler covers are left for the packer</span>
     <span class="n">samplers</span> <span class="o">=</span> <span class="p">(</span><span class="n">context</span><span class="o">.</span><span class="n">_dunbrack_sampler</span><span class="p">,</span> <span class="n">FixedAAChiSampler</span><span class="p">())</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">packer_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
-        <span class="n">placed</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
-                <span class="n">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-                <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span><span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sc_atoms_for_rt</span><span class="p">(</span><span class="n">rt</span><span class="p">)]</span>
-                <span class="n">placed</span> <span class="o">|=</span> <span class="n">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">roots</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">placed</span>
+        <span class="k">return</span> <span class="n">_atoms_placed_by_samplers</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="c1"># Both searches are geometric, so leaving either on makes the chemistry</span>
@@ -1504,13 +1511,19 @@
             <span class="n">flip_NHQ</span><span class="o">=</span><span class="n">flip_NHQ</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="c1"># finite atom37 inputs, hydrogens included, keep their coordinates</span>
+    <span class="c1"># finite atom37 inputs, hydrogens included, keep their coordinates; a block</span>
+    <span class="c1"># whose side chain the packer rebuilt keeps only its non-rebuilt atoms</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span><span class="n">needs_packing</span> <span class="ow">or</span> <span class="n">optimized</span><span class="p">):</span>
         <span class="n">pose_stack</span> <span class="o">=</span> <span class="n">_restore_canonical_input_coords</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="p">,</span>
             <span class="n">cf</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
             <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"can_atom_mapping"</span><span class="p">],</span>
             <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"ps_atom_mapping"</span><span class="p">],</span>
+            <span class="n">repacked_blocks</span><span class="o">=</span><span class="n">block_has_missing_atoms</span> <span class="k">if</span> <span class="n">has_missing_atoms</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">samplers</span><span class="o">=</span><span class="p">(</span>
+                <span class="o">*</span><span class="n">samplers</span><span class="p">,</span>
+                <span class="n">context</span><span class="o">.</span><span class="n">_na_sampler</span> <span class="k">if</span> <span class="n">has_missing_atoms</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="p">),</span>
         <span class="p">)</span>
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">caller_requested_atom_mapping</span><span class="p">:</span>
         <span class="k">del</span> <span class="n">opt_return_vals</span><span class="p">[</span><span class="s2">"can_atom_mapping"</span><span class="p">]</span>
@@ -1592,6 +1605,8 @@
     <span class="n">canonical_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">canonical_atom_mapping</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">pose_atom_mapping</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">repacked_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span> <span class="o">=</span> <span class="p">(),</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Restore finite canonical inputs after coordinate rebuilding or packing.</span>
 
@@ -1601,6 +1616,13 @@
 <span class="sd">    every finite input atom back to the differentiable canonical tensor. The</span>
 <span class="sd">    atom mapping returned by pose construction makes this a pair of indexed</span>
 <span class="sd">    tensor operations and avoids matching residue or atom names.</span>
+
+<span class="sd">    A block in ``repacked_blocks`` ([n_poses, max_n_blocks]) had its side chain</span>
+<span class="sd">    rebuilt by ``samplers``, and the rebuilt side chain is one rotamer. Input</span>
+<span class="sd">    side-chain atoms of such a block, observed or not, are not restored: mixing</span>
+<span class="sd">    them with the rotamer's atoms would give a side chain that belongs to</span>
+<span class="sd">    neither. Only the atoms the packer itself copies from the input (those</span>
+<span class="sd">    ``_atoms_placed_by_samplers`` does not rebuild) are restored.</span>
 <span class="sd">    """</span>
     <span class="n">canonical_atom_mapping</span> <span class="o">=</span> <span class="n">canonical_atom_mapping</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
     <span class="n">pose_atom_mapping</span> <span class="o">=</span> <span class="n">pose_atom_mapping</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
@@ -1609,8 +1631,16 @@
         <span class="n">canonical_atom_mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span>
         <span class="n">canonical_atom_mapping</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">],</span>
     <span class="p">]</span>
-    <span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
     <span class="n">finite</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">source_coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">repacked_blocks</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">repacked_blocks</span><span class="p">)):</span>
+        <span class="n">finite</span> <span class="o">=</span> <span class="n">finite</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">_atom_is_rebuilt_by_packer</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">canonical_atom_mapping</span><span class="p">,</span>
+            <span class="n">pose_atom_mapping</span><span class="p">,</span>
+            <span class="n">repacked_blocks</span><span class="p">,</span>
+            <span class="n">samplers</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
     <span class="n">coords</span><span class="p">[</span>
         <span class="n">pose_atom_mapping</span><span class="p">[</span><span class="n">finite</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span>
         <span class="n">pose_atom_mapping</span><span class="p">[</span><span class="n">finite</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span>
@@ -1618,6 +1648,36 @@
     <span class="n">result</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">result</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="n">coords</span>
     <span class="k">return</span> <span class="n">result</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_atom_is_rebuilt_by_packer</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+    <span class="n">canonical_atom_mapping</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">pose_atom_mapping</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">repacked_blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""For each mapped input atom: was it rebuilt by the packer?"""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._build_missing_sidechains</span><span class="w"> </span><span class="kn">import</span> <span class="n">_atoms_placed_by_samplers</span>
+
+    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+    <span class="n">pose_ind</span> <span class="o">=</span> <span class="n">pose_atom_mapping</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span>
+    <span class="n">block_ind</span> <span class="o">=</span> <span class="n">canonical_atom_mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span>
+    <span class="n">block_type</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
+    <span class="n">block_atom</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">pose_atom_mapping</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset64</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
+    <span class="p">)</span>
+    <span class="n">repacked</span> <span class="o">=</span> <span class="n">repacked_blocks</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span>
+
+    <span class="n">placed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">bt_ind</span> <span class="ow">in</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">block_type</span><span class="p">[</span><span class="n">repacked</span><span class="p">])</span><span class="o">.</span><span class="n">tolist</span><span class="p">():</span>
+        <span class="n">rt</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">[</span><span class="n">bt_ind</span><span class="p">]</span>
+        <span class="n">placed</span><span class="p">[</span><span class="n">bt_ind</span><span class="p">,</span> <span class="p">:</span> <span class="n">rt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+            <span class="n">_atoms_placed_by_samplers</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">repacked</span> <span class="o">&amp;</span> <span class="n">placed</span><span class="p">[</span><span class="n">block_type</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">block_atom</span><span class="p">]</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_assert_no_ligand_with_missing_atoms</span><span class="p">(</span>
@@ -2463,6 +2523,10 @@
 
 <span class="sd">    This runs only when a non-water residue is removed. Complete structures</span>
 <span class="sd">    and ordinary water filtering need no extra bond-table scan.</span>
+
+<span class="sd">    An unrecognized residue has no type to name its connection atoms, so the</span>
+<span class="sd">    retained side alone decides whether the lost bond was an ordinary polymer</span>
+<span class="sd">    link.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">array</span><span class="o">.</span><span class="n">bonds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span>
@@ -2493,41 +2557,43 @@
         <span class="n">first_name</span><span class="p">,</span> <span class="n">second_name</span> <span class="o">=</span> <span class="n">array</span><span class="o">.</span><span class="n">res_name</span><span class="p">[[</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">]]</span>
         <span class="n">first_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">first_name</span><span class="p">)</span>
         <span class="n">second_type</span> <span class="o">=</span> <span class="n">type_indices</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">second_name</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">fills</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">res_type</span><span class="p">,</span> <span class="n">res_name</span><span class="p">,</span> <span class="n">role</span><span class="p">):</span>
+<span class="w">            </span><span class="sd">"""Whether this side's bonded atom is its own polymer connection atom.</span>
+
+<span class="sd">            A residue discarded for being unrecognized has no type to answer</span>
+<span class="sd">            with, and places no constraint.</span>
+<span class="sd">            """</span>
+            <span class="k">if</span> <span class="n">res_type</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="kc">True</span>
+            <span class="n">atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">res_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">atom</span> <span class="o">&gt;=</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">atom</span> <span class="o">==</span> <span class="n">role</span><span class="p">[</span><span class="n">res_type</span><span class="p">]</span>
+
+        <span class="n">up</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span>
+        <span class="n">down</span> <span class="o">=</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">second_res</span> <span class="o">==</span> <span class="n">first_res</span> <span class="o">+</span> <span class="mi">1</span>
             <span class="ow">and</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">first</span><span class="p">]</span> <span class="o">==</span> <span class="n">array</span><span class="o">.</span><span class="n">chain_id</span><span class="p">[</span><span class="n">second</span><span class="p">]</span>
-            <span class="ow">and</span> <span class="n">first_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="n">second_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="p">):</span>
-            <span class="n">first_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">first_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="n">second_atom</span> <span class="o">=</span> <span class="n">co</span><span class="o">.</span><span class="n">restypes_atom_index_mapping</span><span class="p">[</span><span class="n">second_name</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
-                <span class="n">array</span><span class="o">.</span><span class="n">atom_name</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">first_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="n">second_atom</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-                <span class="ow">and</span> <span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                    <span class="p">)</span>
-                    <span class="ow">or</span> <span class="p">(</span>
-                        <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
-                        <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
-                        <span class="c1"># Require the source sequence direction; a backward link</span>
-                        <span class="c1"># in forward residue order still closes a cycle.</span>
-                        <span class="n">first_atom</span> <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">down_atom_for_co_restype</span><span class="p">[</span><span class="n">first_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="n">second_atom</span>
-                        <span class="o">==</span> <span class="n">connections</span><span class="o">.</span><span class="n">up_atom_for_co_restype</span><span class="p">[</span><span class="n">second_type</span><span class="p">]</span>
-                        <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
-                        <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
-                    <span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="p">(</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
                 <span class="p">)</span>
-            <span class="p">):</span>
-                <span class="k">continue</span>
+                <span class="ow">or</span> <span class="p">(</span>
+                    <span class="c1"># Reordering an explicitly numbered chain does not turn</span>
+                    <span class="c1"># an ordinary gap into a cyclic/crosslinked attachment.</span>
+                    <span class="c1"># Require the source sequence direction; a backward link</span>
+                    <span class="c1"># in forward residue order still closes a cycle.</span>
+                    <span class="n">fills</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">first_type</span><span class="p">,</span> <span class="n">first_name</span><span class="p">,</span> <span class="n">down</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="n">fills</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="n">second_type</span><span class="p">,</span> <span class="n">second_name</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">first</span><span class="p">])</span>
+                    <span class="o">&gt;</span> <span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">res_id</span><span class="p">[</span><span class="n">second</span><span class="p">],</span> <span class="n">array</span><span class="o">.</span><span class="n">ins_code</span><span class="p">[</span><span class="n">second</span><span class="p">])</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">continue</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">label</span><span class="p">(</span><span class="n">index</span><span class="p">):</span>
             <span class="k">return</span> <span class="p">(</span>
