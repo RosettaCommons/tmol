@@ -201,3 +201,20 @@ def test_packing_a_cpu_pose_under_other_default_device(ubq_pdb):
         combined = PoseStackBuilder.from_poses([packed, packed])
     assert packed.coords.device == cpu
     assert combined.coords.device == cpu
+
+
+def test_leaf_atom_annotations_follow_pbt_under_other_default_device(
+    fresh_default_packed_block_types,
+):
+    from tmol.io.details._build_missing_leaf_atoms import (
+        _annotate_packed_block_types_atom_is_leaf_atom,
+    )
+    from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+
+    pbt = fresh_default_packed_block_types
+    with torch.device("meta"):
+        _annotate_packed_block_types_atom_is_leaf_atom(pbt)
+        tables = _methyl_type_tables(pbt)
+    assert pbt.is_leaf_atom.device == pbt.device
+    assert pbt.conformer_atoms.device == pbt.device
+    assert all(table.device == pbt.device for table in tables)

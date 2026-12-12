@@ -196,7 +196,9 @@ def _minimize_proton_chis(pose_stack: PoseStack, sfxn) -> PoseStack:
 def _proton_chi_torsions(pbt):
     """[n_types, max_n_torsions]: which of each block type's torsions are proton chis."""
     if not hasattr(pbt, "opth_proton_chi_torsions"):
-        table = torch.zeros((pbt.n_types, pbt.max_n_torsions), dtype=torch.bool)
+        table = torch.zeros(
+            (pbt.n_types, pbt.max_n_torsions), dtype=torch.bool, device="cpu"
+        )
         for i, bt in enumerate(pbt.active_block_types):
             index = {torsion.name: j for j, torsion in enumerate(bt.torsions)}
             for sample in bt.chi_samples:

@@ -416,12 +416,12 @@ def _get_tmol_2_aw_mappings(device: torch.device):
     n_co_restypes = len(co.restype_io_equiv_classes)
     max_n_canonical_atoms = co.max_n_canonical_atoms
 
-    tmol_2_aw_rtmap = torch.full((n_co_restypes,), 0, dtype=torch.int64)
+    tmol_2_aw_rtmap = torch.full((n_co_restypes,), 0, dtype=torch.int64, device="cpu")
     tmol_2_aw_atmap = torch.full(
-        (n_co_restypes, max_n_canonical_atoms), -1, dtype=torch.int64
+        (n_co_restypes, max_n_canonical_atoms), -1, dtype=torch.int64, device="cpu"
     )
     tmol_at_is_real = torch.zeros(
-        (n_co_restypes, max_n_canonical_atoms), dtype=torch.bool
+        (n_co_restypes, max_n_canonical_atoms), dtype=torch.bool, device="cpu"
     )
 
     for aw_idx, name3 in enumerate(ATOMWORKS_NAME3S):
