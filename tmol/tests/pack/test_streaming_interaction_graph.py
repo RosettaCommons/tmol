@@ -445,6 +445,45 @@ def test_streaming_graph_on_cuda_bounds_memory_by_one_layout():
 
 
 @requires_cuda
+def test_cuda_streaming_accumulates_small_terms_before_final_rounding():
+    """Cancellation must not erase terms that distinguish OptH assignments."""
+    device = torch.device("cuda")
+    metadata = graph_metadata([[2, 2, 1]], device)
+    # Self, two-body, fixed-background, and molten/background contributions.
+    indices = torch.tensor(
+        [[0, 0, 0, 0], [0, 0, 4, 1], [0, 2, 4, 4]],
+        dtype=torch.int32,
+        device=device,
+    ).repeat(1, 32)
+
+    class SyntheticScorer:
+        def _iter_weighted_sparse_entries(self, coords, **kwargs):
+            for term, value in enumerate((1e8, 1.0, -1e8)):
+                yield term, indices, torch.full(
+                    (indices.shape[1],), value, dtype=torch.float32, device=device
+                )
+
+    for _ in range(3):
+        graph = _build_streaming_interaction_graph(
+            SyntheticScorer(), torch.empty(0, device=device), 32, (1, *metadata), False
+        )
+        assert all(graph[i].dtype == torch.float32 for i in (9, 10, 15))
+        torch.testing.assert_close(
+            graph[9], torch.tensor([32.0], device=device), rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            graph[10],
+            torch.tensor([32.0, 32.0, 0.0, 0.0], device=device),
+            rtol=0,
+            atol=0,
+        )
+        nonzero = graph[15][graph[15] != 0]
+        torch.testing.assert_close(
+            nonzero, torch.tensor([32.0, 32.0], device=device), rtol=0, atol=0
+        )
+
+
+@requires_cuda
 def test_cuda_annealer_reuses_order_workspace():
     """The two sequential quench order tables must not coexist in memory."""
     device = torch.device("cuda")

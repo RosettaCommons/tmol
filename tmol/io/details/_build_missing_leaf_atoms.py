@@ -384,15 +384,21 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
             block_type.leaf_atom_ann.terminal_chi_sibling.astype(numpy.int64)
         )
     setattr(pbt, "terminal_chi_sibling", terminal_chi_sibling.to(device=pbt.device))
-    # A construction frame needs three other atoms, possibly across connections.
+    # Three-atom, connection-free molecules cannot supply three distinct icoor
+    # ancestors. Their declared hydrogens can still use the context builder's
+    # live anchors and free-orientation search (e.g. nitroxyl and water).
+    small_components = [
+        bt.n_atoms == 3 and not bt.connections and not bt.properties.polymer.is_polymer
+        for bt in pbt.active_block_types
+    ]
     conformer_types = [
         (
             not bt.properties.polymer.is_polymer
             or not bt.properties.is_canonical
             or bt.properties.polymer.polymer_type == "nucleic_acid"
         )
-        and (bt.n_atoms > 3 or bool(bt.connections))
-        for bt in pbt.active_block_types
+        and (bt.n_atoms > 3 or bool(bt.connections) or small_components[i])
+        for i, bt in enumerate(pbt.active_block_types)
     ]
     pbt.has_conformer_frames = any(conformer_types)
     if pbt.has_conformer_frames:
@@ -403,7 +409,11 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
                 rebuildable[i, : bt.n_atoms] = torch.tensor(
                     [atom.name not in mainchain for atom in bt.atoms]
                 )
-                if bt.properties.is_canonical:
+                if small_components[i]:
+                    # Do not broaden missing-heavy-atom reconstruction. Water
+                    # is canonical, but its hydrogens are not icoor leaves.
+                    rebuildable[i] &= pbt.atom_is_hydrogen[i].cpu().bool()
+                elif bt.properties.is_canonical:
                     rebuildable[i] &= is_leaf_atom[i]
                 # A retained 5′ phosphate can be unresolved after a backbone
                 # gap. Its O5′–C5′–C4′ frame is local to the resolved sugar.

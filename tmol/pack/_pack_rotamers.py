@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import contextlib
 import copy
 import os
 import time
+from typing import TYPE_CHECKING
 
 import attr
 import torch
@@ -24,11 +27,14 @@ from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol.pack.rotamer._conjugated_groups import _write_group_members
 
+if TYPE_CHECKING:
+    from tmol.pack._prepared_opth import PreparedOptHTask
+
 
 def pack_rotamers(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
-    task: PackerTask,
+    task: PackerTask | PreparedOptHTask,
     seed: int | None = None,
     anneal_device: torch.device | str | None = None,
     n_anneal_trajectories: int = DEFAULT_ANNEAL_TRAJECTORIES,
@@ -43,7 +49,8 @@ def pack_rotamers(
     Args:
         pose_stack: Poses whose task-enabled blocks will be packed.
         sfxn: Score function used to rank rotamer assignments.
-        task: Allowed block types, conformers, and packing positions.
+        task: Allowed block types, conformers, and packing positions, or a
+            ``PreparedOptHTask`` for repeated coordinate-only OptH calls.
         verbose: Print synchronized stage timings when true.
         seed: Seed for this call only, leaving torch's global random state unchanged.
         anneal_device: Run annealing on this device instead of the pose
@@ -82,8 +89,14 @@ def pack_rotamers(
                 n_anneal_trajectories=n_anneal_trajectories,
             )
 
+    from tmol.pack._prepared_opth import PreparedOptHTask
+
+    prepared_task = task if isinstance(task, PreparedOptHTask) else None
+    bound_task = prepared_task.bind(pose_stack) if prepared_task is not None else None
     max_poses_per_chunk = _max_poses_per_packing_chunk(pose_stack)
     if pose_stack.n_poses > max_poses_per_chunk:
+        if prepared_task is not None:
+            task = prepared_task._unprepared_task
         packed_chunks = []
         for first_pose in range(0, pose_stack.n_poses, max_poses_per_chunk):
             last_pose = min(first_pose + max_poses_per_chunk, pose_stack.n_poses)
@@ -109,10 +122,14 @@ def pack_rotamers(
         _synchronize_device(pose_stack.device)
     start_time = time.perf_counter()
 
-    task = SetPackerTask.from_packer_task(task)
+    task = (
+        bound_task if bound_task is not None else SetPackerTask.from_packer_task(task)
+    )
     pbt = pose_stack.packed_block_types
 
-    pose_stack, rotamer_set = build_rotamers(pose_stack, task, pbt.chem_db)
+    pose_stack, rotamer_set = build_rotamers(
+        pose_stack, task, pbt.chem_db, _annotation_plan=prepared_task
+    )
     if verbose:
         _synchronize_device(pose_stack.device)
     end_time1 = time.perf_counter()
@@ -883,8 +900,18 @@ def _build_streaming_interaction_graph(
     )
     del chunk_topology
 
-    # Pass three adds terms in canonical order. Native accumulation is
-    # additive, preserving duplicate coordinates and CSR transpose symmetry.
+    # Float32 atomic sums can change with scheduling and perturb nearly tied
+    # OptH assignments. Accumulate the existing float32 terms in float64 on
+    # CUDA, then round once for the unchanged float32 annealer. The scratch
+    # remains bounded by the graph and one streamed term layout.
+    accumulation_dtype = (
+        torch.float64 if coords.device.type == "cuda" else torch.float32
+    )
+    for index in (9, 10, 15):
+        base[index] = base[index].to(accumulation_dtype)
+
+    # Pass three adds terms in canonical order, preserving duplicate entries
+    # and CSR transpose symmetry.
     for _, indices, values in rotamer_scoring_module._iter_weighted_sparse_entries(
         coords, retain_shared_dispatch=False
     ):
@@ -905,7 +932,9 @@ def _build_streaming_interaction_graph(
             base[10],
             base[15],
             indices,
-            values,
+            values.to(accumulation_dtype),
         )
         del indices, values
+    for index in (9, 10, 15):
+        base[index] = base[index].float()
     return tuple(base)

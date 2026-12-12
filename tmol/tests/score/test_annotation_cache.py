@@ -7,6 +7,7 @@ import weakref
 from types import SimpleNamespace
 
 import torch
+import pytest
 
 from tmol.score._annotation_cache import (
     AnnotationKey,
@@ -24,6 +25,88 @@ class Source:
 
     def __eq__(self, other):
         return isinstance(other, Source)
+
+
+def test_host_snapshot_rekeys_sources_restores_bindings_and_lru():
+    import copy
+
+    sources = [Source(str(i)) for i in range(3)]
+    target = Source("target")
+    target.published = torch.arange(3)
+    cache = _AnnotationLRU(capacity=2)
+    for source in sources:
+        cache.store(
+            AnnotationKey.from_sources(source, settings=([1],)),
+            target.published,
+            (("published", target.published),),
+            ((weakref.ref(target), "published", target.published),),
+        )
+    cache.get(AnnotationKey.from_sources(sources[1], settings=([1],)))
+    new_sources, new_target, snapshot = copy.deepcopy(
+        (sources, target, cache.snapshot_host())
+    )
+    restored = _AnnotationLRU(capacity=2)
+    restored.restore_host(snapshot)
+    assert len(restored) == 2
+    assert restored.get(AnnotationKey.from_sources(sources[1], settings=([1],))) is None
+    new_target.published = None
+    owner = SimpleNamespace()
+    value = restored.get(
+        AnnotationKey.from_sources(new_sources[1], settings=([1],)), restore_owner=owner
+    )
+    assert value is new_target.published is owner.published
+    torch.testing.assert_close(value, torch.arange(3))
+    restored.store(AnnotationKey.from_sources(new_sources[0]), "new", (), ())
+    assert (
+        restored.get(AnnotationKey.from_sources(new_sources[2], settings=([1],)))
+        is None
+    )
+    refs = [weakref.ref(source) for source in new_sources]
+    del snapshot, new_sources
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+def test_host_snapshot_omits_expired_sources_and_binding_targets():
+    source, target = Source(), Source()
+    cache = _AnnotationLRU()
+    cache.store(
+        AnnotationKey.from_sources(source), 1, (), ((weakref.ref(target), "value", 1),)
+    )
+    del target
+    gc.collect()
+    assert cache.snapshot_host()[0][-1] == ()
+    del source
+    gc.collect()
+    assert cache.snapshot_host() == ()
+
+
+@requires_cuda
+@pytest.mark.parametrize("location", ["value", "attribute", "binding"])
+def test_host_snapshot_and_restore_reject_cuda_values(location):
+    source = Source()
+    tensor = torch.ones(1, device="cuda")
+    value = tensor if location == "value" else 1
+    attributes = (("published", tensor),) if location == "attribute" else ()
+    bindings = (
+        ((weakref.ref(source), "published", tensor),) if location == "binding" else ()
+    )
+    cache = _AnnotationLRU()
+    cache.store(AnnotationKey.from_sources(source), value, attributes, bindings)
+    with pytest.raises(ValueError, match="Only host"):
+        cache.snapshot_host()
+    with pytest.raises(ValueError, match="Only host"):
+        _AnnotationLRU().restore_host(
+            (
+                (
+                    (source,),
+                    (),
+                    value,
+                    attributes,
+                    tuple((ref(), name, v) for ref, name, v in bindings),
+                ),
+            )
+        )
 
 
 def test_annotation_keys_match_identity_and_expire_without_retaining_sources():
