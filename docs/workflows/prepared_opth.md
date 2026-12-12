@@ -51,3 +51,32 @@ and gradients at several changing input geometries, with baseline repeats.
 CUDA reductions may differ between unchanged repeats; retain failed numerical
 gates rather than silently increasing tolerance. This API does not establish
 that a different hydrogen optimizer or reduced search is scientifically equivalent.
+
+## Application-managed packed scoring tables
+
+An application that already owns a version-bound topology archive can also use
+the experimental `tmol.score._prepared_tables` helpers to snapshot and restore
+static score-function annotations. `snapshot_scoring_tables(score, pose)` records
+the exact parameter database, ordered block types, term classes, options,
+weights and packed annotations. `restore_scoring_tables(score, pose, snapshot)`
+requires those same deserialized owners and settings before allowing a fresh
+score function to reuse them. Rendering still performs pose-specific setup and
+constructs an independent live scorer. A term's normal packed-cache lookup may
+run during rendering; a lookup is not itself table reconstruction.
+
+These helpers do not define a portable archive format. Prepare persistent
+snapshots on CPU and serialize them together with the pose and parameter
+database. The application must move packed tensors and their device-qualified
+cache keys consistently, retain host residue annotations on CPU, verify the
+complete archive and any external tensor blobs, and qualify energies and
+gradients against fresh preparation. The internal
+`restore_annotation_caches()` helper restores a decoded group of fresh caches
+in one validated pass while retaining weak source keys and bounded LRU order.
+Device restoration must explicitly name its destination CUDA device.
+
+In-memory CUDA score snapshots retain producer-stream events. Those events are
+process local and must not enter persistent artifacts. The application owns
+snapshot/table lifetime and must serialize host calls that share annotation
+owners. Immutable tensor storage may be interned across contexts if its exact
+content, dtype, shape and device agree; mutable pose fields, scorer weights,
+predicted coordinates and autograd graphs must remain independently owned.

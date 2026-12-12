@@ -15,8 +15,48 @@ from tmol.score._annotation_cache import (
     _cached_annotation,
     _invalidate_annotation,
     _store_annotation,
+    restore_annotation_caches,
 )
 from tmol.tests._torch import requires_cuda
+
+
+def test_bulk_restore_validates_before_publishing_and_keeps_weak_keys():
+    source = Source()
+    first, second = _AnnotationLRU(), _AnnotationLRU()
+    snapshot = (((source,), (), torch.ones(3), (), ()),)
+    with pytest.raises(ValueError, match="only once"):
+        restore_annotation_caches(((first, snapshot), (first, snapshot)))
+    assert len(first) == 0
+    with pytest.raises(TypeError):
+        restore_annotation_caches(
+            ((first, snapshot), (second, (((1,), (), 0, (), ()),)))
+        )
+    assert len(first) == len(second) == 0
+    restore_annotation_caches(((first, snapshot), (second, snapshot)))
+    assert first.get(AnnotationKey.from_sources(source)) is second.get(
+        AnnotationKey.from_sources(source)
+    )
+    with pytest.raises(ValueError, match="fresh"):
+        restore_annotation_caches(((first, snapshot),))
+
+
+@requires_cuda
+def test_bulk_restore_device_qualified_and_cross_stream():
+    source = Source()
+    cache = _AnnotationLRU()
+    producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
+    with torch.cuda.stream(producer):
+        value = torch.arange(10000, device="cuda").square()
+        snapshot = (((source,), (value.device,), value, (), ()),)
+        restore_annotation_caches(((cache, snapshot),), device=value.device)
+    with torch.cuda.stream(consumer):
+        actual = (
+            cache.get(AnnotationKey.from_sources(source, settings=(value.device,))) + 1
+        )
+    consumer.synchronize()
+    torch.testing.assert_close(actual.cpu(), torch.arange(10000).square() + 1)
+    with pytest.raises(ValueError, match="different CUDA"):
+        restore_annotation_caches(((_AnnotationLRU(), snapshot),), device="cpu")
 
 
 @dataclass
