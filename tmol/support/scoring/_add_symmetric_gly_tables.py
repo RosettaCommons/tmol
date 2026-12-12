@@ -23,6 +23,7 @@ import numpy
 import torch
 
 from tmol.database.scoring import OmegaBBDepDatabase, RamaDatabase
+from tmol.support.scoring._on_cpu import on_cpu
 
 # tables to symmetrize -> name of the symmetric copy
 RAMA_TABLES = {"GLY": "GLY_symm", "GLY_prepro": "GLY_prepro_symm"}
@@ -93,6 +94,7 @@ def _symmetrize_energies(energies: numpy.ndarray) -> numpy.ndarray:
     return (-numpy.log(p) - numpy.log(partition)).astype(numpy.float32)
 
 
+@on_cpu
 def _add_rama_tables(db: RamaDatabase) -> RamaDatabase:
     """Append a symmetrized copy of each glycine rama table."""
     by_id = {t.table_id: t for t in db.rama_tables}
@@ -112,6 +114,7 @@ def _add_rama_tables(db: RamaDatabase) -> RamaDatabase:
     return attr.evolve(db, rama_tables=(*db.rama_tables, *added))
 
 
+@on_cpu
 def _add_omega_tables(db: OmegaBBDepDatabase) -> OmegaBBDepDatabase:
     """Append glycine bbdep-omega tables that are flat and centered on trans.
 

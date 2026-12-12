@@ -101,6 +101,32 @@ def test_joint_state_uses_reported_eem_when_mmff_is_invalid(caplog):
     assert "using EEM for both deprotonation states" in caplog.text
 
 
+def test_eem_deprotonation_is_invariant_to_atom_order(caplog):
+    """Atom storage order must not change the named reference geometry or charges."""
+    import attr
+
+    prep = prepare_single_ligand(
+        nonstandard_residue_info_from_smiles_via_mol2(
+            "SCS", res_name="THL", protonate=False, seed=41
+        )
+    )
+    restype = prep.residue_type
+    atom_types = ParameterDatabase.get_default().chemical.atom_types
+    donors = _deprotonating_donors(restype, atom_types)
+    original = _deprotonated_charges(restype, atom_types, prep.partial_charges, donors)
+    reordered = _deprotonated_charges(
+        attr.evolve(restype, atoms=tuple(reversed(restype.atoms))),
+        atom_types,
+        prep.partial_charges,
+        donors,
+    )
+    assert "using EEM for both deprotonation states" in caplog.text
+    assert original.keys() == reordered.keys()
+    np.testing.assert_allclose(
+        list(original.values()), [reordered[name] for name in original], atol=1e-10
+    )
+
+
 def test_explicit_joint_charges_win(thiol_preparation, monkeypatch):
     prep, _, donors, bound, _ = _case(thiol_preparation, 0, 1)
     if len(donors) < 2:

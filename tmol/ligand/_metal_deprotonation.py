@@ -73,7 +73,10 @@ def _deprotonated_charges(restype, atom_types, base_charges, donors):
         from tmol.chemical import ResidueTypeSet
 
         refined = ResidueTypeSet._refine(restype)
-        coords = dict(zip((a.name for a in refined.atoms), refined.ideal_coords))
+        coords = {
+            atom.name: refined.ideal_coords[refined.icoors_index[atom.name]]
+            for atom in refined.atoms
+        }
         for mol, atom_names in ((neutral, names), (anion, kept)):
             conformer = Chem.Conformer(mol.GetNumAtoms())
             for index, name in enumerate(atom_names):

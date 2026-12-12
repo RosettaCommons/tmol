@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import yaml
 import numpy
 import torch
@@ -143,3 +144,35 @@ def test_dunbrack_table_read(rosetta_database, default_database):
         compare_semirotameric_data(
             default_semi_rotameric[fresh_lib.table_name], fresh_lib
         )
+
+
+@requires_rosetta_database
+def test_converters_build_cpu_tensors_under_other_default_device(
+    rosetta_database, monkeypatch
+):
+    from tmol.tests.database.scoring.test_database_devices import _tensors
+
+    # The rama and omega converters read their lookup yaml relative to the
+    # repository root.
+    monkeypatch.chdir(Path(__file__).parents[3])
+    score_functions = os.path.join(rosetta_database, "scoring/score_functions/")
+    with torch.device("meta"):
+        databases = [
+            _create_dunbrack_rotamer_library(
+                os.path.join(rosetta_database, "rotamer/beta_nov2016/"),
+                os.path.join(rosetta_database, "rotamer/ExtendedOpt1-5/"),
+            ),
+            rewrite_rama_binary._create_rama_database(
+                0.5,
+                os.path.join(score_functions, "rama/fd_beta_nov2016/"),
+                0.61,
+                os.path.join(score_functions, "P_AA_pp/shapovalov/10deg/kappa131/"),
+                os.path.join(score_functions, "P_AA_pp/"),
+            ),
+            rewrite_omega_bbdep_binary._create_omega_db(
+                os.path.join(score_functions, "omega/")
+            ),
+        ]
+    for database in databases:
+        devices = {t.device for t in _tensors(database)}
+        assert devices == {torch.device("cpu")}

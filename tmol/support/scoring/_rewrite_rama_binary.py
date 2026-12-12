@@ -11,6 +11,7 @@ import cattr
 from tmol.numeric._bspline import BSplineInterpolation
 from tmol.database.scoring import RamaDatabase
 from tmol.database.scoring._rama import RamaTables
+from tmol.support.scoring._on_cpu import on_cpu
 
 # A conversion script from rosetta BB probability tables to
 # tmol probability tables.  tmol stores tables which contain
@@ -100,6 +101,7 @@ def _parse_all_tables(rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_dir):
     return (general, prepro)
 
 
+@on_cpu
 def _create_rama_database(rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_dir):
     general, prepro = _parse_all_tables(
         rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_dir
