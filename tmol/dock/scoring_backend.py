@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, replace
-from typing import Optional, Sequence
+from typing import Iterator, Optional, Sequence
 
 import attrs
 import torch
@@ -43,6 +43,7 @@ from tmol.kinematics._move_map import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import _build_kinforest_network, _run_min
 from tmol.pose._pose_stack import PoseStack
+from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose import repeat_pose_stack
 from tmol.pose._inter_block_bondsep import InterBlockBondsep
 from tmol.score import beta2016_score_function
@@ -280,7 +281,7 @@ class ScoringBackend(ABC):
         return pose_stack, self, tuple(self.sidechain_blocks)
 
     @contextmanager
-    def rep_scale(self, scale: float):
+    def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale fa_rep for the duration of the block (the GA packing ramp).
 
         A backend without a repulsive term to soften leaves this a no-op.
@@ -355,12 +356,12 @@ class ExactBackend(ScoringBackend):
     def __init__(
         self,
         ligand_block: int,
-        param_db: Optional[ParameterDatabase] = None,
         *,
         sidechain_blocks: Sequence[int] = (),
         metal_blocks: Sequence[int] = (),
-        complete_block_types=None,
+        complete_block_types: PackedBlockTypes | None = None,
         kin_dtype: Optional[torch.dtype] = None,
+        param_db: Optional[ParameterDatabase] = None,
         value_only_line_search: bool = False,
     ) -> None:
         if kin_dtype not in (None, torch.float32, torch.float64):
@@ -385,14 +386,14 @@ class ExactBackend(ScoringBackend):
     def from_pose_stack(
         cls,
         reference_pose_stack: PoseStack,
-        ligand,
+        ligand: int | str | torch.Tensor,
         param_db: ParameterDatabase,
         *,
         flexible_residues: Sequence[int] | None = None,
-        metal_context: bool = True,
         voxel_spacing: float = 0.25,
         bbox_padding: float = 4.0,
         kin_dtype: Optional[torch.dtype] = None,
+        metal_context: bool = True,
         value_only_line_search: bool = False,
     ) -> "ExactBackend":
         """Build the backend for one ligand of a complex.
@@ -412,7 +413,7 @@ class ExactBackend(ScoringBackend):
         )
         return cls(
             site.ligand_block,
-            param_db,
+            param_db=param_db,
             sidechain_blocks=site.sidechain_blocks,
             metal_blocks=site.metal_blocks,
             complete_block_types=site.complete_block_types,
@@ -435,8 +436,8 @@ class ExactBackend(ScoringBackend):
         sfxn = self._score_functions.get(device)
         if sfxn is None:
             param_db = self.param_db or ParameterDatabase.get_default()
-            beta = beta2016_score_function(device, param_db=param_db)
-            sfxn = ScoreFunction(param_db, device)
+            beta = beta2016_score_function(device=device, param_db=param_db)
+            sfxn = ScoreFunction(param_db, device=device)
             for score_type in beta.all_score_types():
                 weight = float(beta.get_weight(score_type))
                 if weight:
@@ -465,7 +466,7 @@ class ExactBackend(ScoringBackend):
         )
 
     @contextmanager
-    def rep_scale(self, scale: float):
+    def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale fa_rep for the duration of the block, as the grid backend does."""
         previous = self._rep_scale
         self._rep_scale = float(scale)
@@ -1104,20 +1105,20 @@ class GridBackend(ScoringBackend):
         ligand_block: int,
         ligand_atom_types: tuple[str, ...],
         ligand_charges: torch.Tensor,
-        param_db: Optional[ParameterDatabase] = None,
         *,
+        score_function: Optional[ScoreFunction] = None,
         kin_dtype: Optional[torch.dtype] = None,
         live_hbond: Optional[LiveHBondData] = None,
         live_ligand_intra: Optional[LiveLigandIntraData] = None,
         live_lk_ball: Optional[LiveLKBallData] = None,
-        lk_ball_grid: bool = False,
-        score_function: Optional[ScoreFunction] = None,
         sidechain_blocks: tuple[int, ...] = (),
         context_blocks: tuple[int, ...] = (),
         metal_blocks: tuple[int, ...] = (),
-        complete_block_types=None,
+        complete_block_types: PackedBlockTypes | None = None,
         grid_atom_indices: Optional[torch.Tensor] = None,
         movable_n_atoms: Optional[int] = None,
+        param_db: Optional[ParameterDatabase] = None,
+        lk_ball_grid: bool = False,
         cuda_graph: bool = True,
     ) -> None:
         self.grids = grids
@@ -1202,17 +1203,17 @@ class GridBackend(ScoringBackend):
     @staticmethod
     def pocket_grids(
         pose_stack: PoseStack,
-        ligand,
+        ligand: int | str | torch.Tensor,
         param_db: ParameterDatabase,
         *,
+        score_function: Optional[ScoreFunction] = None,
         atom_types: Sequence[str] | None = None,
         flexible_residues: Sequence[int] | None = None,
-        device: str | torch.device | None = None,
         voxel_spacing: float = 0.25,
         bbox_padding: float = 4.0,
-        lk_ball_grid: bool = True,
-        score_function: Optional[ScoreFunction] = None,
         extra_excluded_blocks: Sequence[int] = (),
+        lk_ball_grid: bool = True,
+        device: str | torch.device | None = None,
     ) -> GridSet:
         """Receptor grids of the box around ``ligand``, to share across ligands.
 
@@ -1260,19 +1261,19 @@ class GridBackend(ScoringBackend):
     def from_pose_stack(
         cls,
         reference_pose_stack: PoseStack,
-        ligand,
+        ligand: int | str | torch.Tensor,
         param_db: ParameterDatabase,
         *,
+        score_function: Optional[ScoreFunction] = None,
         flexible_residues: Sequence[int] | None = None,
         grids: GridSet | None = None,
         grid_device: str | torch.device | None = None,
         voxel_spacing: float = 0.25,
         bbox_padding: float = 4.0,
         kin_dtype: Optional[torch.dtype] = None,
+        extra_atom_types: Sequence[str] = (),
         lk_ball_grid: bool = True,
         cuda_graph: bool = True,
-        score_function: Optional[ScoreFunction] = None,
-        extra_atom_types: Sequence[str] = (),
         metal_context: bool = True,
     ) -> "GridBackend":
         """Build the receptor grid and live terms for one ligand of a complex.
@@ -1456,7 +1457,7 @@ class GridBackend(ScoringBackend):
             ligand_block,
             ligand_atom_types,
             ligand_charges,
-            param_db,
+            param_db=param_db,
             kin_dtype=kin_dtype,
             live_hbond=live_hbond,
             live_ligand_intra=live_ligand_intra,
@@ -1483,7 +1484,7 @@ class GridBackend(ScoringBackend):
                 device=device,
                 dtype=dtype,
                 score_function=self.score_function
-                or beta2016_score_function(torch.device(device)),
+                or beta2016_score_function(device=torch.device(device)),
                 live_hbond=self.live_hbond,
                 live_lk_ball=self.live_lk_ball,
                 live_ligand_intra=self.live_ligand_intra,
@@ -1577,7 +1578,7 @@ class GridBackend(ScoringBackend):
 
         shape = (pose_stack.n_poses, pose_stack.max_n_pose_atoms, pose_stack.device)
         if self._metal_stack is None or self._metal_shape != shape:
-            score_function = ScoreFunction(self.param_db, pose_stack.device)
+            score_function = ScoreFunction(self.param_db, device=pose_stack.device)
             score_function.set_weight(ScoreType.metal_coordination, weight)
             # Every block of the compacted pose may move except the metals, and
             # the term is a handful of sites, so it is not worth a mask whose
@@ -1761,7 +1762,7 @@ class GridBackend(ScoringBackend):
         )
 
     @contextmanager
-    def rep_scale(self, scale: float):
+    def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale fa_rep for the duration of the block, as Rosetta packing does.
 
         Rosetta packs each ramp step at a softened repulsive weight and then
@@ -1953,7 +1954,7 @@ class GridBackend(ScoringBackend):
         return scorer.block_pair_energies(coords)
 
     @contextmanager
-    def receptor_terms_only(self):
+    def receptor_terms_only(self) -> Iterator[None]:
         """Score movable atoms against the fixed receptor and nothing else.
 
         Leaves out the movable-movable term, which :meth:`block_pair_energies`

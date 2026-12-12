@@ -16,25 +16,29 @@ class IncludeCurrentSampler(ConformerSampler):
     """Add each packable residue's current conformation to its rotamer set."""
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "IncludeCurrentSampler"
 
-    def annotate_residue_type(self, rt: RefinedResidueType):
+    def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
         pass
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         pass
 
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType):
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         return True
 
-    def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+    def defines_rotamers_for_block_types(
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return torch.ones_like(bt_inds, dtype=torch.bool)
+        return torch.ones_like(block_type_inds, dtype=torch.bool)
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
-        return (rt.default_jump_connection_atom,)
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> Tuple[str, ...]:
+        return (residue_type.default_jump_connection_atom,)
 
     def create_samples_for_poses(
         self,
@@ -85,7 +89,7 @@ class IncludeCurrentSampler(ConformerSampler):
         sampler_gbt_for_rotamer: Tensor[torch.int32][:],
         sample_dict: dict,
         conf_dofs_kto: Tensor[torch.float32][:, 9],
-    ):
+    ) -> None:
         n_rots = sampler_gbt_for_rotamer.shape[0]
         if n_rots == 0:
             return

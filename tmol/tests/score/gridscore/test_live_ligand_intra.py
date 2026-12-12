@@ -99,7 +99,9 @@ def _full_complex_ligand_intra_oracle(
     coords = population.coords.clone()
     coords[pose_indices[:, None], atom_indices] = ligand_coords
     population = attrs.evolve(population, coords=coords)
-    score_function = beta2016_score_function(torch.device("cpu"), param_db=param_db)
+    score_function = beta2016_score_function(
+        device=torch.device("cpu"), param_db=param_db
+    )
     scorer = score_function.render_block_pair_scoring_module(population)
     per_term = scorer(population.coords, sum_terms=False)
     term_order = tuple(
@@ -174,7 +176,7 @@ def test_flexible_intra_whole_pose_matches_block_pair_definition():
     pose = data.ligand_pose_stack
     context = set(data.context_block_indices)
     assert context
-    shared = beta2016_score_function(pose.device, param_db=param_db)
+    shared = beta2016_score_function(device=pose.device, param_db=param_db)
     shared_before = shared.weights_tensor().clone()
 
     # Move the ligand and every sidechain atom past CB; hold backbones and

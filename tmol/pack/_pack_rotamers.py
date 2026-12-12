@@ -24,7 +24,7 @@ from tmol.pack._impose_rotamers import (
     _chosen_rotamer_for_block,
 )
 from tmol.pack.rotamer._build_rotamers import build_rotamers
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol.pack.rotamer._conjugated_groups import _write_group_members
 
 if TYPE_CHECKING:
@@ -35,10 +35,11 @@ def pack_rotamers(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
     task: PackerTask | PreparedOptHTask,
-    verbose: bool = False,
     seed: int | None = None,
     anneal_device: torch.device | str | None = None,
     n_anneal_trajectories: int = DEFAULT_ANNEAL_TRAJECTORIES,
+    *,
+    verbose: bool = False,
 ) -> PoseStack:
     """Optimize side-chain conformers for a pose stack.
 
@@ -66,7 +67,12 @@ def pack_rotamers(
 
     Returns:
         A new pose stack containing the lowest-ranked assignment per pose.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``task`` are not all on one
+            device.
     """
+    _check_same_device(("pose_stack", pose_stack), ("sfxn", sfxn), ("task", task))
     if seed is not None:
         cuda = pose_stack.device.type == "cuda"
         with torch.random.fork_rng(devices=[pose_stack.device] if cuda else []):
@@ -108,7 +114,7 @@ def pack_rotamers(
             )
             packed_chunks.append(packed_chunk)
         combined_pose_stack = PoseStackBuilder.from_poses(
-            packed_chunks, pose_stack.device
+            packed_chunks, device=pose_stack.device
         )
         return _in_caller_dtype(combined_pose_stack, pose_stack)
 
@@ -296,7 +302,7 @@ def _slice_pose_stack_for_packing(
     if pose_stack.split_block_mapping:
         return PoseStackBuilder.from_poses(
             [pose_stack.split(i) for i in range(first_pose, last_pose)],
-            pose_stack.device,
+            device=pose_stack.device,
         )
 
     chunk_constraint_set = None
@@ -461,7 +467,10 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
         n_unique_entries = rotamer_scoring_module.unique_prefix_nnz
         if n_unique_entries is None:
             energies = torch.sparse_coo_tensor(
-                energy_indices, energy_values, rotamer_scoring_module.shape
+                energy_indices,
+                energy_values,
+                rotamer_scoring_module.shape,
+                device=energy_values.device,
             ).coalesce()
             energy_indices = energies.indices().to(torch.int32)
             energy_values = energies.values()
@@ -656,8 +665,9 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
         block_ind_for_rot,
     ) = graph_inputs
     device = entries[0][1].device if entries else torch.device("cpu")
-    empty_indices = torch.empty((3, 0), dtype=torch.int32)
-    empty_values = torch.empty(0, dtype=torch.float32)
+    # Topology setup stays on the host even when entry accumulation uses Metal.
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device="cpu")
+    empty_values = torch.empty(0, dtype=torch.float32, device="cpu")
 
     # The empty build fixes the kept/fixed rotamer numbering on the host.
     base = list(

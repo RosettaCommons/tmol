@@ -112,6 +112,25 @@ def test_grid_serialization_round_trip(tmp_path):
     torch.testing.assert_close(loaded.lk_ball_water_coeffs, grids.lk_ball_water_coeffs)
     torch.testing.assert_close(loaded.lk_bridge_coeffs, grids.lk_bridge_coeffs)
 
+    # Reuse follows the caller's current PyTorch defaults and caches by both.
+    old_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        cpu_copy = grids.on(device="cpu")
+        assert cpu_copy.fa_atr_coeffs.dtype == torch.float32
+        assert cpu_copy is grids.on(device="cpu")
+        assert cpu_copy.atom_type_indices.dtype == torch.int64
+        with torch.device("meta"):
+            assert grids.on().fa_atr_coeffs.device.type == "meta"
+            assert GridSet.load(path).fa_atr.device.type == "meta"
+            assert GridSet.load(path, device="cpu").fa_atr.device.type == "cpu"
+        assert (
+            grids.on(dtype=torch.float64, device="cpu").fa_atr_coeffs.dtype
+            == torch.float64
+        )
+    finally:
+        torch.set_default_dtype(old_dtype)
+
 
 def test_cubic_bspline_round_trip_at_every_node():
     generator = torch.Generator().manual_seed(1977)
@@ -148,10 +167,10 @@ def _load_target_pose(target):
     param_db = ParameterDatabase.get_default()
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif(target),
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=param_db,
         return_context=True,
     )

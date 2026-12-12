@@ -1,3 +1,8 @@
+from tmol.score.hbond._hbond_dependent_term import HBondPackedBlockTypesParams
+from collections.abc import Iterator, Callable, Sequence
+
+from tmol.score._score_types import ScoreType
+
 import torch
 
 from ._hbond_dependent_term import HBondDependentTerm
@@ -9,6 +14,7 @@ from tmol.database import ParameterDatabase
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW = 32 * 1024
 
@@ -17,7 +23,13 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     tile_size: int = 32
     hb_param_db: CompactedHBondDatabase
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(HBondEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.tile_size = HBondEnergyTerm.tile_size
         self.hb_param_db = CompactedHBondDatabase.from_database(
@@ -49,35 +61,35 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         return tables
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "HBond"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._hbond_creator
 
         return tmol.score.terms._hbond_creator.HBondTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> None:
         super(HBondEnergyTerm, self).setup_block_type(block_type)
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         super(HBondEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
-    def setup_poses(self, poses: PoseStack):
-        super(HBondEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(HBondEnergyTerm, self).setup_poses(pose_stack)
         # Count actual residues once, before scoring or CUDA Graph capture.
         # Padded stack size alone can overestimate work in jagged batches.
-        poses._hbond_allow_split_pairs = (
-            poses.device.type == "cuda"
-            and poses.block_type_ind.numel() >= 4096
-            and int((poses.block_type_ind >= 0).sum()) >= 2048
+        pose_stack._hbond_allow_split_pairs = (
+            pose_stack.device.type == "cuda"
+            and pose_stack.block_type_ind.numel() >= 4096
+            and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
-    def pose_score_hbond(self, *args):
+    def pose_score_hbond(self, *args) -> list[torch.Tensor]:
         from tmol.score.hbond.potentials._compiled import _hbond_pose_scores
 
         common_args = args[:-4]
@@ -91,7 +103,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
 
     def _hbond_score_args(
-        self, common_args, pose_stack, hbond_params, block_pair_scoring
+        self, common_args, pose_stack: PoseStack, hbond_params, block_pair_scoring
     ):
         from tmol.score.hbond.potentials._compiled import _gen_hbond_bases
 
@@ -154,7 +166,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
         return score_args
 
-    def rotamer_score_hbond(self, *args):
+    def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
         from tmol.score.hbond.potentials._compiled import (
             _hbond_rotamer_scores,
             _hbond_rotamer_scores_shared,
@@ -176,7 +188,9 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             score_args = (*score_args, shared_dispatch_indices)
         return score_op(*score_args)
 
-    def iter_packing_rotamer_scores(self, *args):
+    def iter_packing_rotamer_scores(
+        self, *args
+    ) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]:
         """Yield canonical H-bond rotamer scores in bounded candidate pages."""
         from tmol.score.hbond.potentials._compiled import (
             _hbond_rotamer_dispatch_page,
@@ -237,30 +251,38 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             del scores, indices
 
     @property
-    def score_only_in_no_grad(self):
+    def score_only_in_no_grad(self) -> bool:
         # CPU compilers can round score-only and derivative paths differently
         # (including float64 on ARM). Preserve tracked-input values there.
         return self.device.type == "cuda"
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self.pose_score_hbond
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self.rotamer_score_hbond
 
-    def get_packing_rotamer_score_term_function(self):
+    def get_packing_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]:
         return self.iter_packing_rotamer_scores
 
-    def get_block_neighbor_cutoff(self):
+    def get_block_neighbor_cutoff(self) -> float:
         return 5.5
 
-    def accepts_shared_rotamer_dispatch(self):
+    def accepts_shared_rotamer_dispatch(self) -> bool:
         return True
 
-    def rotamer_dispatch_key(self):
+    def rotamer_dispatch_key(self) -> str:
         return "sphere_overlap"
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[PoseStack | HBondPackedBlockTypesParams]:
         self.setup_packed_block_types(pose_stack.packed_block_types)
         annotation = HBondDependentTerm.setup_packed_block_types(
             self, pose_stack.packed_block_types

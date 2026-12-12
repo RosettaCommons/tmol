@@ -1,6 +1,6 @@
 """Add, remove or redetect metal-donor bonds on an existing pose stack."""
 
-from typing import Optional
+from typing import Optional, Sequence
 
 import attr
 import numpy
@@ -179,11 +179,11 @@ def _holds_a_metal(pose_stack: PoseStack) -> bool:
 def redetect_metal_coordination(
     pose_stack: PoseStack,
     *,
-    canonical_ordering: Optional[CanonicalOrdering] = None,
     protonated_donors: Optional[Tensor[torch.bool][:, :]] = None,
     tolerance: float = 0.55,
-    drop_existing=False,
-    only_donor_blocks=None,
+    only_donor_blocks: Sequence[int] | None = None,
+    drop_existing: bool | Sequence[int] = False,
+    canonical_ordering: Optional[CanonicalOrdering] = None,
 ) -> PoseStack:
     """A pose stack whose metal sites are redeclared from its own coordinates.
 

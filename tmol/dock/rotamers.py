@@ -125,7 +125,7 @@ def _rotamer_chis(
     pose_stack: PoseStack,
     docking_dofs: LigandDockingDOFs,
     param_db: ParameterDatabase | None = None,
-) -> tuple[list[torch.Tensor], list[int]]:
+) -> tuple[dict[int, torch.Tensor], dict[int, int]]:
     """Measure every built rotamer's docking chis, per flexible residue."""
 
     palette = PackerPalette()
@@ -137,7 +137,7 @@ def _rotamer_chis(
     if param_db is None:
         param_db = ParameterDatabase.get_default()
     samplers = [
-        create_dunbrack_sampler_from_database(param_db, pose_stack.device),
+        create_dunbrack_sampler_from_database(param_db, device=pose_stack.device),
         FixedAAChiSampler(),
         IncludeCurrentSampler(),
     ]
@@ -145,7 +145,9 @@ def _rotamer_chis(
         bt.properties.polymer.backbone_type in ("dna", "rna")
         for bt in pose_stack.packed_block_types.active_block_types
     ):
-        samplers.append(NaChiRotamerSampler.from_database(param_db, pose_stack.device))
+        samplers.append(
+            NaChiRotamerSampler.from_database(param_db, device=pose_stack.device)
+        )
     for sampler in samplers:
         task.add_conformer_sampler(sampler)
     mask = torch.zeros(

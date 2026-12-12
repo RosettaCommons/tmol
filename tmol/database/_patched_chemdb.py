@@ -1,5 +1,6 @@
+from collections.abc import Iterable
+
 from typing import Tuple
-from collections import defaultdict
 
 from tmol.database.chemical import (
     Element,
@@ -301,13 +302,13 @@ def _validate_raw_residue_metal_sites(res, allatoms):
 def _validate_raw_residue_atoms(res, allatoms):
     # No duplicate atom names
     if len(allatoms) != len(res.atoms):
-        duplicated = defaultdict(int)
+        duplicated = {}
         for i, at in enumerate(res.atoms):
             if at.name in duplicated:
                 continue
             for j, at2 in enumerate(res.atoms[(i + 1) :]):
                 if at.name == at2.name:
-                    duplicated[at.name] += 1
+                    duplicated[at.name] = duplicated.get(at.name, 0) + 1
 
         err_msg = "".join(
             [
@@ -923,10 +924,10 @@ class PatchedChemicalDatabase:
     atom_types: Tuple[AtomType, ...]
     residues: Tuple[RawResidueType, ...]
     variants: Tuple[VariantType, ...]
-    name3_aliases: Tuple[Name3Alias, ...] = ()
+    name3_aliases: Tuple[Name3Alias, ...] = attr.ib(default=(), kw_only=True)
 
     @classmethod
-    def from_chem_db(cls, chemdb: ChemicalDatabase):
+    def from_chem_db(cls, chemdb: ChemicalDatabase) -> "PatchedChemicalDatabase":
         G = RestypeGraphBuilder({x.name: x.element for x in chemdb.atom_types})
 
         for variant in chemdb.variants:
@@ -950,7 +951,9 @@ class PatchedChemicalDatabase:
             name3_aliases=chemdb.name3_aliases,
         )
 
-    def with_variants_applied(self, variants):
+    def with_variants_applied(
+        self, variants: Iterable[VariantType]
+    ) -> "PatchedChemicalDatabase":
         """Return a copy with new patches applied to the residues already held.
 
         ``with_added_residues`` patches only what it adds, which is right for a
@@ -979,7 +982,12 @@ class PatchedChemicalDatabase:
             self, residues=(*self.residues, *added), variants=all_variants
         )
 
-    def with_added_residues(self, residues, atom_types=None, variants=None):
+    def with_added_residues(
+        self,
+        residues: Iterable[RawResidueType],
+        atom_types: Iterable[AtomType] | None = None,
+        variants: Iterable[VariantType] | None = None,
+    ) -> "PatchedChemicalDatabase":
         """Return a copy with residues patched and appended.
 
         ``variants`` are extra patches the residues bring with them, scoped to

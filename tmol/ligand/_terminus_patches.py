@@ -14,7 +14,6 @@ atom types, and MMFF94 its charges. None of those need a conformer, so no
 structure is generated for it.
 """
 
-import collections
 import logging
 from tmol.ligand._rdkit_backend import mmff94_charges
 from tmol.ligand._polymer_builder import _adjacency
@@ -298,9 +297,9 @@ def _pattern_binding(chemdb, residue_type, template):
     None where the pattern does not bind exactly one way, since then no single
     atom answers for a placeholder.
     """
-    elements = collections.defaultdict(
-        str, {at.name: at.element for at in chemdb.atom_types}
-    )
+    elements = {a.atom_type: "" for a in residue_type.atoms} | {
+        at.name: at.element for at in chemdb.atom_types
+    }
     patchgraph = read_smiles(
         template.pattern, explicit_hydrogen=True, do_fill_valence=False
     )

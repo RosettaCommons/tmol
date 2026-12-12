@@ -38,13 +38,17 @@ def _atom_mask_for_blocks(pose_stack, blocks):
 @pytest.fixture
 def pose(ubq_pdb, default_database, torch_device):
     return pose_stack_from_file(
-        ubq_pdb, torch_device, residue_start=0, residue_end=20, no_optH=True
+        ubq_pdb,
+        device=torch_device,
+        residue_start=0,
+        residue_end=20,
+        optimize_hydrogens=False,
     )
 
 
 def test_masked_score_matches_whole_pose(pose, torch_device):
     """One movable block: masked score plus offset equals the unmasked score."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     unmasked = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=_movable_block_mask(pose, [5])
@@ -57,7 +61,7 @@ def test_masked_score_matches_whole_pose(pose, torch_device):
 
 def test_masked_score_tracks_movable_motion(pose, torch_device):
     """The offset stays valid as movable atoms move; frozen blocks do not."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     movable = [5]
     unmasked = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(
@@ -71,7 +75,7 @@ def test_masked_score_tracks_movable_motion(pose, torch_device):
 
 
 def test_masked_gradients_match_on_movable_atoms(pose, torch_device):
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     movable = [5]
     atom_mask = _atom_mask_for_blocks(pose, movable)
 
@@ -86,7 +90,7 @@ def test_masked_gradients_match_on_movable_atoms(pose, torch_device):
 
 def test_all_blocks_movable_is_a_no_op(pose, torch_device):
     """A fully movable mask drops no pair, so the offset is zero."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     every_block = range(pose.block_type_ind64.shape[1])
     masked = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=_movable_block_mask(pose, every_block)
@@ -108,7 +112,7 @@ def test_distant_movable_blocks_keep_their_pairs(pose, torch_device):
     sidechain outside any ligand-centered radius. A proximity-based crop would
     drop one; the mask must not.
     """
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     n_blocks = pose.block_type_ind64.shape[1]
     movable = [0, n_blocks - 1]
     masked = sfxn.render_whole_pose_scoring_module(
@@ -124,7 +128,7 @@ def test_distant_movable_blocks_keep_their_pairs(pose, torch_device):
 
 def test_atom_mask_selects_the_same_blocks(pose, torch_device):
     """An atom-shaped mask marks a block movable when any of its atoms move."""
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     movable = [5, 9]
     from_blocks = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=_movable_block_mask(pose, movable)
@@ -138,7 +142,7 @@ def test_atom_mask_selects_the_same_blocks(pose, torch_device):
 @pytest.mark.parametrize("sum_terms", [False, True])
 @pytest.mark.parametrize("apply_weights", [False, True])
 def test_masked_scoring_modes(pose, torch_device, sum_terms, apply_weights):
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     full = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=_movable_block_mask(pose, [5])
@@ -163,7 +167,7 @@ def test_masked_network_reuse_checks_frozen_coordinates(
     from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
     from tmol.score._score_types import ScoreType
 
-    sfxn = beta2016_score_function(pose.device, param_db=default_database)
+    sfxn = beta2016_score_function(device=pose.device, param_db=default_database)
     mask = _atom_mask_for_blocks(pose, [5])
     if kinematic:
         forest = FoldForest.reasonable_fold_forest(pose)
@@ -199,7 +203,7 @@ def test_masked_network_reuse_checks_frozen_coordinates(
 
 def test_graph_module_restores_frozen_energy(pose, torch_device, monkeypatch):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     full = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=_movable_block_mask(pose, [5])
@@ -219,7 +223,7 @@ def test_atom_mask_ignores_padding_in_a_heterogeneous_batch(pose, torch_device):
     from tmol.score._score_function import _normalized_movable_blocks
 
     short = select_blocks(pose, [0, 1, 2])
-    batch = PoseStackBuilder.from_poses([short, pose], torch_device)
+    batch = PoseStackBuilder.from_poses([short, pose], device=torch_device)
     atoms = ~batch.real_atoms
     # Exercise both ends of a block and the boundary to the next block.
     atoms[0, batch.block_coord_offset64[0, 2] - 1] = True
@@ -232,7 +236,7 @@ def test_atom_mask_ignores_padding_in_a_heterogeneous_batch(pose, torch_device):
 def test_frozen_scores_restore_term_lanes_after_reweighting(
     pose, torch_device, default_database
 ):
-    sfxn = beta2016_score_function(torch_device, default_database)
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
     mask = _movable_block_mask(pose, [5])
     full = sfxn.render_whole_pose_scoring_module(pose)
     masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
@@ -260,7 +264,7 @@ def test_frozen_cartesian_reset_rejects_changed_context(pose, torch_device):
     import attrs
     from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
 
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     mask = _atom_mask_for_blocks(pose, [5])
     network = CartesianSfxnNetwork(sfxn, pose, coord_mask=mask)
     moved = pose.coords.clone()
@@ -276,9 +280,9 @@ def test_masked_block_pair_unweighted_entry_points(pose, torch_device):
     from tmol.database import ParameterDatabase
 
     mask = _movable_block_mask(pose, [5])
-    single = ScoreFunction(ParameterDatabase.get_default(), torch_device)
+    single = ScoreFunction(ParameterDatabase.get_default(), device=torch_device)
     single.set_weight(ScoreType.fa_elec, 1.0)
-    for sfxn in (single, beta2016_score_function(torch_device)):
+    for sfxn in (single, beta2016_score_function(device=torch_device)):
         scorer = sfxn.render_block_pair_scoring_module(pose, movable_blocks=mask)
         with torch.no_grad():
             lanes = scorer(pose.coords, sum_terms=False, apply_weights=False)
@@ -291,9 +295,11 @@ def test_masked_block_pair_unweighted_entry_points(pose, torch_device):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph replay")
 def test_masked_cuda_graph_agrees_with_eager(ubq_pdb):
     device = torch.device("cuda")
-    pose = pose_stack_from_file(ubq_pdb, device, residue_end=20, no_optH=True)
+    pose = pose_stack_from_file(
+        ubq_pdb, device=device, residue_end=20, optimize_hydrogens=False
+    )
     mask = _movable_block_mask(pose, [5])
-    sfxn = beta2016_score_function(device)
+    sfxn = beta2016_score_function(device=device)
     eager = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
     graph = sfxn.render_whole_pose_scoring_module(
         pose, movable_blocks=mask, cuda_graph="both"
@@ -317,7 +323,7 @@ def test_kinematic_reset_checks_declared_mask_and_frozen_coordinates(
     from tmol.kinematics._move_map import MoveMap
     from tmol.optimization._minimizers import _build_kinforest_network
 
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     ff = FoldForest.reasonable_fold_forest(pose)
     mm = MoveMap.from_pose_stack(pose)
     mask = _movable_block_mask(pose, [5])

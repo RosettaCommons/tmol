@@ -11,6 +11,7 @@ from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility._device import _check_same_device
 
 # Use AtomWorks' protein token order and atom slots as the source of truth.
 # This module therefore has a runtime AtomWorks dependency. Copy the public
@@ -38,7 +39,8 @@ def pose_stack_from_canonical_aa_atom37(
     coords: torch.Tensor,
     residue_type: torch.Tensor,
     chain_iid: torch.Tensor,
-    no_optH: bool = False,
+    *,
+    optimize_hydrogens: bool = True,
     backprop_compatible_rebuild: bool = True,
     **kwargs,
 ) -> PoseStack:
@@ -67,16 +69,18 @@ def pose_stack_from_canonical_aa_atom37(
         padding.
     chain_iid : Tensor[int64], shape [batch, n_res]
         Chain identifiers (integer IDs, not string labels).
-    no_optH : bool
-        True keeps input hydrogens at their input positions and builds missing
-        ones from ideal geometry. By default (False) the missing ones are then
-        optimized, differentiably and without ASN/GLN/HIS flips; finite input
+    optimize_hydrogens : bool
+        By default (True) hydrogens missing from the input are built from
+        ideal geometry and then optimized, differentiably and without
+        ASN/GLN/HIS flips. False keeps input hydrogens at their input
+        positions and leaves the missing ones at ideal geometry; finite input
         coordinates are kept either way.
     backprop_compatible_rebuild : bool
-        Optimize hydrogens differentiably, and raise ``ValueError`` if a
-        residue is missing heavy atoms, which only the packer can build,
-        without gradients (default). False packs instead, without gradients
-        for the atoms it places, and builds missing heavy atoms.
+        Optimize hydrogens differentiably, and raise ``ValueError`` if missing
+        atoms require sidechain packing (default). False allows packing to
+        rebuild entire affected sidechains, including observed atoms, without
+        input-coordinate gradients; the input backbone is retained. Terminal-chi
+        oxygens with observed siblings are rebuilt differentiably in either mode.
     **kwargs
         Additional arguments passed to
         ``_pose_stack_from_canonical_form_and_context``, such as
@@ -92,6 +96,9 @@ def pose_stack_from_canonical_aa_atom37(
         If any ``residue_type`` value is outside 1..20 (protein-only) and not
         0 (padding).
     """
+    _check_same_device(
+        ("coords", coords), ("residue_type", residue_type), ("chain_iid", chain_iid)
+    )
     from tmol.io._pose_stack_from_biotite import (
         _pose_stack_from_canonical_form_and_context,
     )
@@ -103,7 +110,7 @@ def pose_stack_from_canonical_aa_atom37(
     return _pose_stack_from_canonical_form_and_context(
         cf,
         _build_context_for_atomworks(cf.coords.device),
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=coords,
         **kwargs,
@@ -115,7 +122,8 @@ def pose_stack_from_atom37_and_topology(
     atom37_coords: torch.Tensor,
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     context: PoseBuildContext,
-    no_optH: bool = False,
+    *,
+    optimize_hydrogens: bool = True,
     backprop_compatible_rebuild: bool = True,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
@@ -163,17 +171,19 @@ def pose_stack_from_atom37_and_topology(
         Reference topology carrying ``token_id`` and ``atom37_slot`` annotations.
     context : PoseBuildContext
         Structure-independent context from :func:`build_context_from_atom_array`.
-    no_optH : bool
-        True keeps input hydrogens at their input positions and builds missing
-        ones from ideal geometry. By default (False) the missing ones are then
-        optimized, without ASN/GLN/HIS flips; finite input hydrogens keep
-        their coordinates either way. Pass ``optH_minimize=True`` to also
+    optimize_hydrogens : bool
+        By default (True) hydrogens missing from the input are built from
+        ideal geometry and then optimized, without ASN/GLN/HIS flips. False
+        keeps input hydrogens at their input positions and leaves the missing
+        ones at ideal geometry; finite input hydrogens keep their coordinates
+        either way. Pass ``optH_minimize=True`` to also
         minimize the optimized proton chis.
     backprop_compatible_rebuild : bool
-        Optimize hydrogens differentiably, and raise ``ValueError`` if a
-        residue is missing heavy atoms, which only the packer can build,
-        without gradients (default). False packs instead, without gradients
-        for the atoms it places, and builds missing heavy atoms.
+        Optimize hydrogens differentiably, and raise ``ValueError`` if missing
+        atoms require sidechain packing (default). False allows packing to
+        rebuild entire affected sidechains, including observed atoms, without
+        input-coordinate gradients; the input backbone is retained. Terminal-chi
+        oxygens with observed siblings are rebuilt differentiably in either mode.
     **kwargs
         Additional arguments forwarded to ``pose_stack_from_atom_array``.
 
@@ -182,15 +192,19 @@ def pose_stack_from_atom37_and_topology(
     PoseStack
         Whose ``coords`` carry gradients back to ``atom37_coords``.
     """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("context", context.packed_block_types.device),
+    )
     from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 
     return pose_stack_from_atom_array(
         biotite_structure,
-        atom37_coords.device,
+        device=atom37_coords.device,
         context=context,
         missing_density_distance_threshold=0.0,
         atom37_coords=atom37_coords,
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         **kwargs,
     )
@@ -367,7 +381,7 @@ def _packed_block_types_for_atomworks(device: torch.device) -> PackedBlockTypes:
     by the atomworks UNIFIED_ATOM37_ENCODING."""
     restype_set = _restype_set_for_atomworks()
     return PackedBlockTypes.from_restype_list(
-        restype_set.chem_db, restype_set, restype_set.residue_types, device
+        restype_set.chem_db, restype_set, restype_set.residue_types, device=device
     )
 
 

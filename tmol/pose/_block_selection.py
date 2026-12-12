@@ -160,7 +160,9 @@ def repeat_pose_stack(pose_stack: PoseStack, n_poses: int) -> PoseStack:
         [pose_stack.constraint_set] * n_poses,
         from_multiple_pose_stacks=True,
         n_poses=n_poses,
-        ps_offset=torch.arange(n_poses, dtype=torch.int64),
+        pose_stack_offset=torch.arange(
+            n_poses, dtype=torch.int64, device=pose_stack.device
+        ),
     )
     pdb_info = PDBInfo(
         **{
@@ -240,7 +242,7 @@ def select_poses(pose_stack: PoseStack, poses: torch.Tensor) -> PoseStack:
 
 
 def replace_poses(
-    pose_stack: PoseStack, poses: torch.Tensor, replacement: PoseStack
+    pose_stack: PoseStack, poses: torch.Tensor, replacement_pose_stack: PoseStack
 ) -> PoseStack:
     """``pose_stack`` with the poses at ``poses`` taken from ``replacement``.
 
@@ -248,19 +250,19 @@ def replace_poses(
     separation slots are padded to the wider of the two. Constraints and
     split-block metadata are kept from ``pose_stack``.
     """
-    if replacement.packed_block_types is not pose_stack.packed_block_types:
+    if replacement_pose_stack.packed_block_types is not pose_stack.packed_block_types:
         raise ValueError("replacement poses use other packed block types")
-    if replacement.max_n_blocks != pose_stack.max_n_blocks:
+    if replacement_pose_stack.max_n_blocks != pose_stack.max_n_blocks:
         raise ValueError("replacement poses have another block count")
-    if replacement.n_poses != len(poses):
+    if replacement_pose_stack.n_poses != len(poses):
         raise ValueError("one replacement pose is needed per replaced index")
     poses = poses.to(device=pose_stack.device, dtype=torch.int64)
     host = poses.cpu().numpy()
-    n_atoms = max(pose_stack.max_n_pose_atoms, replacement.max_n_pose_atoms)
+    n_atoms = max(pose_stack.max_n_pose_atoms, replacement_pose_stack.max_n_pose_atoms)
 
     def merged(name: str) -> torch.Tensor:
         value = getattr(pose_stack, name)
-        part = getattr(replacement, name)
+        part = getattr(replacement_pose_stack, name)
         if name == "coords":
             out = value.new_zeros((value.shape[0], n_atoms, 3))
             out[:, : value.shape[1]] = value
@@ -273,7 +275,7 @@ def replace_poses(
 
     def merged_pdb(name: str):
         value = getattr(pose_stack.pdb_info, name)
-        part = getattr(replacement.pdb_info, name)
+        part = getattr(replacement_pose_stack.pdb_info, name)
         if value is None or part is None:
             return value
         if name.startswith("atom_"):
@@ -286,7 +288,10 @@ def replace_poses(
         out[host] = part
         return out
 
-    old, new = pose_stack.inter_block_bondsep, replacement.inter_block_bondsep
+    old, new = (
+        pose_stack.inter_block_bondsep,
+        replacement_pose_stack.inter_block_bondsep,
+    )
     n_conn = max(old.max_n_conn, new.max_n_conn)
     # An empty part widens the slots to the replacement's.
     widen = InterBlockBondsep.empty(

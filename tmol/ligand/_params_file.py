@@ -103,12 +103,35 @@ _CHEMICAL_PROPERTIES_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _mapping_section(value: Any, *, field: str) -> dict[str, Any]:
+    """Validate an optional YAML mapping; omitted/null sections are empty."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"{field} must be a mapping or null, got {type(value).__name__}"
+        )
+    return value
+
+
+def _record_section(value: Any, *, field: str) -> list[dict[str, Any]]:
+    """Validate an optional YAML record list; omitted/null sections are empty."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ValueError(f"{field} must be a list of mappings or null")
+    return value
+
+
 def _fill_properties_defaults(props: dict[str, Any]) -> dict[str, Any]:
     """Fill missing fields in a residue ``properties`` dict with defaults."""
-    polymer = {**_POLYMER_PROPERTIES_DEFAULTS, **(props.get("polymer") or {})}
+    polymer = {
+        **_POLYMER_PROPERTIES_DEFAULTS,
+        **_mapping_section(props.get("polymer"), field="properties.polymer"),
+    }
     protonation = {
         **_PROTONATION_PROPERTIES_DEFAULTS,
-        **(props.get("protonation") or {}),
+        **_mapping_section(props.get("protonation"), field="properties.protonation"),
     }
     return {
         **_CHEMICAL_PROPERTIES_DEFAULTS,
@@ -130,7 +153,9 @@ def _structure_residue(item: dict[str, Any]) -> RawResidueType:
 def _replacement_metadata(chem, elec, cart, residues):
     """Read guarded metadata separately from ordinary additions."""
     residue_names = {r.name for r in residues}
-    replacement_baselines = chem.get("replacement_baselines") or {}
+    replacement_baselines = _mapping_section(
+        chem.get("replacement_baselines"), field="chemical.replacement_baselines"
+    )
     if replacement_baselines:
         if (
             not isinstance(replacement_baselines, dict)
@@ -146,8 +171,14 @@ def _replacement_metadata(chem, elec, cart, residues):
             for v in replacement_baselines.values()
         ):
             raise ValueError("Invalid replacement baseline_sha256")
-    baseline_charges = elec.get("replacement_baseline_charges") or {}
-    baseline_cart = cart.get("replacement_baseline_params") or {}
+    baseline_charges = _mapping_section(
+        elec.get("replacement_baseline_charges"),
+        field="elec.replacement_baseline_charges",
+    )
+    baseline_cart = _mapping_section(
+        cart.get("replacement_baseline_params"),
+        field="cartbonded.replacement_baseline_params",
+    )
     for records in (baseline_charges, baseline_cart):
         if not isinstance(records, dict) or not set(records) <= set(
             replacement_baselines
@@ -156,7 +187,7 @@ def _replacement_metadata(chem, elec, cart, residues):
                 "Replacement baseline parameters must name guarded residues"
             )
     if replacement_baselines and not set(replacement_baselines) <= set(
-        cart.get("residue_params") or {}
+        _mapping_section(cart.get("residue_params"), field="cartbonded.residue_params")
     ):
         raise ValueError("Replacement requires an explicit complete bonded record")
     return replacement_baselines, baseline_charges, baseline_cart
@@ -253,11 +284,11 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
             "'cartbonded:' top-level keys."
         )
 
-    chem = raw.get("chemical") or {}
-    elec = raw.get("elec") or {}
-    cart = raw.get("cartbonded") or {}
+    chem = _mapping_section(raw.get("chemical"), field="chemical")
+    elec = _mapping_section(raw.get("elec"), field="elec")
+    cart = _mapping_section(raw.get("cartbonded"), field="cartbonded")
 
-    res_list = chem.get("residues") or []
+    res_list = _record_section(chem.get("residues"), field="chemical.residues")
     residues = [_structure_residue(item) for item in res_list]
     elements = _element_metadata(chem, residues)
 
@@ -270,7 +301,9 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
         chem, elec, cart, residues
     )
     patches = []
-    for item in chem.get("adds_patches") or []:
+    for item in _record_section(
+        chem.get("adds_patches"), field="chemical.adds_patches"
+    ):
         patch = cattr.structure(_fill_patch_defaults(item), VariantType)
         if not residues:
             raise ValueError("A params bundle with patches must define a residue")
@@ -278,12 +311,16 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
 
     connections = tuple(
         cattr.structure(item, ConnectionCartRes)
-        for item in cart.get("connection_params") or ()
+        for item in _record_section(
+            cart.get("connection_params"), field="cartbonded.connection_params"
+        )
     )
     if connections and not residues:
         raise ValueError("A params bundle with connections must define a residue")
 
-    cb_raw = cart.get("residue_params") or {}
+    cb_raw = _mapping_section(
+        cart.get("residue_params"), field="cartbonded.residue_params"
+    )
     cart_by_res = {
         str(name): cattr.structure(payload, CartRes) for name, payload in cb_raw.items()
     }
@@ -303,7 +340,9 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
 
     charge_rows = (
         cattr.structure(item, PartialCharges)
-        for item in elec.get("atom_charge_parameters") or ()
+        for item in _record_section(
+            elec.get("atom_charge_parameters"), field="elec.atom_charge_parameters"
+        )
     )
     charges_by_res = _charges_from_rows(
         (pc.res, pc.atom, pc.charge) for pc in charge_rows
@@ -336,7 +375,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
                 cartbonded_params=cart_by_res.get(rt.name, _empty_cartres()),
                 atom_type_elements=(elements or None) if not preps else None,
                 adds_patches=tuple(patches) if not preps else (),
-                variant_partial_charges=variant_charges_by_res.get(rt.name) or None,
+                variant_partial_charges=variant_charges_by_res.get(rt.name),
                 connection_params=connections if not preps else (),
                 additional_cartbonded_params=(
                     (additional_cart or None) if not preps else None

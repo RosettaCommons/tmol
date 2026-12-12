@@ -16,9 +16,9 @@ from tmol import (
 
 device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 structure = atom_array_from_file("1ubq.cif")
-pose_stack = pose_stack_from_atom_array(structure, device)
+pose_stack = pose_stack_from_atom_array(structure, device=device)
 
-sfxn = beta2016_score_function(device)
+sfxn = beta2016_score_function(device=device)
 scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
 score = scorer(pose_stack.coords)
 ```
@@ -60,7 +60,7 @@ function must be created from the ligand-extended parameter database:
 from tmol import beta2016_score_function
 
 sfxn = beta2016_score_function(
-    pose_stack.device,
+    device=pose_stack.device,
     param_db=context.parameter_database,
 )
 ```
@@ -94,7 +94,7 @@ ddg = calculate_block_pair_ddg(
     sfxn=sfxn,
     minimize=False,
     pack=False,
-    database=context.parameter_database,
+    param_db=context.parameter_database,
 )
 ```
 

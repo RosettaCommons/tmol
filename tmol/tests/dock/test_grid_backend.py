@@ -231,7 +231,7 @@ def test_ligand_only_grid_ga_matches_full_complex_cdk2_fp64(cpu_grid_case):
             case.ligand_block,
             case.backend.ligand_atom_types,
             case.backend.ligand_charges,
-            case.param_db,
+            param_db=case.param_db,
             kin_dtype=torch.float64,
             live_hbond=case.backend.live_hbond,
             live_ligand_intra=case.backend.live_ligand_intra,
@@ -266,7 +266,7 @@ def test_ligand_only_grid_ga_matches_full_complex_cdk2_fp32(cpu_grid_case):
             ligand_block,
             case.backend.ligand_atom_types,
             case.backend.ligand_charges,
-            case.param_db,
+            param_db=case.param_db,
             kin_dtype=torch.float32,
             live_hbond=case.backend.live_hbond,
             live_ligand_intra=case.backend.live_ligand_intra,
@@ -499,14 +499,14 @@ def test_run_docking_returns_ranked_single_cdk2_output(
         reference, param_db = _load_cdk2_pose_on_device(device)
     ligand_block = _ligand_block(reference)
     if backend_kind == "exact":
-        backend = ExactBackend(ligand_block, param_db, kin_dtype=dtype)
+        backend = ExactBackend(ligand_block, param_db=param_db, kin_dtype=dtype)
     else:
         backend = GridBackend(
             case.backend.grids,
             ligand_block,
             case.backend.ligand_atom_types,
             case.backend.ligand_charges,
-            param_db,
+            param_db=param_db,
             kin_dtype=dtype,
             live_hbond=case.backend.live_hbond,
             live_lk_ball=case.backend.live_lk_ball,
@@ -607,7 +607,9 @@ def test_shared_pocket_grids_match_per_ligand_grids():
         shared.score(fresh), alone.score(reference), rtol=1e-10, atol=1e-10
     )
     # Backends sharing grids share one device copy of them.
-    assert shared._scorer("cpu", torch.float64).grids is pocket.on("cpu", torch.float64)
+    assert shared._scorer("cpu", torch.float64).grids is pocket.on(
+        device="cpu", dtype=torch.float64
+    )
 
     narrow = GridBackend.pocket_grids(reference, block, param_db, atom_types=("CH1",))
     with pytest.raises(ValueError, match="lack the ligand atom types"):
@@ -666,7 +668,7 @@ def test_grid_backend_reuse_after_block_reordering(cpu_grid_case, torch_device):
     pose = select_blocks(case.reference, [0, case.ligand_block, 2])
     chains = torch.arange(3)[None, :]
     pose = attr.evolve(pose, chain_id=chains.int(), chain_id64=chains)
-    pose = PoseStackBuilder.from_poses([pose], torch_device)
+    pose = PoseStackBuilder.from_poses([pose], device=torch_device)
     backend = case.backend.for_ligand_block(1)
     expected = backend.score(pose)
     reordered = select_blocks(pose, [2, 1, 0])
@@ -705,7 +707,7 @@ def test_custom_weights_reach_live_intra_and_unversioned_lk_weights(tmp_path):
     pose, db = _load_cdk2_pose()
     ligand = _ligand_block(pose)
     backend = GridBackend.from_pose_stack(pose, ligand, db, voxel_spacing=0.6)
-    zero = ScoreFunction(db, pose.device)
+    zero = ScoreFunction(db, device=pose.device)
     custom = GridBackend.from_pose_stack(
         pose,
         ligand,

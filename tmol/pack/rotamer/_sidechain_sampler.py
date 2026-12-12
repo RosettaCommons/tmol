@@ -1,5 +1,13 @@
 """User-facing sampler bundles for ordinary side-chain packing."""
 
+import torch
+from tmol.database import ParameterDatabase
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pack._packer_task import PackerTask
+
+
 import attr
 
 from tmol.pack.rotamer._conformer_sampler import ConformerSampler
@@ -18,27 +26,32 @@ class SidechainSampler:
 
     Examples:
       >>> task.add_conformer_sampler(
-      ...     SidechainSampler.from_database(database, pose_stack.device)
+      ...     SidechainSampler.from_database(param_db, device=pose_stack.device)
       ... )
     """
 
     samplers: tuple[ConformerSampler, ...]
 
     @classmethod
-    def from_database(cls, database, device) -> "SidechainSampler":
-        """Bundle the rotamer-library and fixed-chi samplers for ``database``."""
+    def from_database(
+        cls,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ) -> "SidechainSampler":
+        """Bundle the rotamer-library and fixed-chi samplers for ``param_db``."""
         from tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler import (
             create_dunbrack_sampler_from_database,
         )
 
         return cls(
             (
-                create_dunbrack_sampler_from_database(database, device),
+                create_dunbrack_sampler_from_database(param_db, device=device),
                 FixedAAChiSampler(),
             )
         )
 
-    def expand_into_task(self, task) -> None:
+    def expand_into_task(self, task: "PackerTask") -> None:
         """Register each bundled sampler on ``task``."""
         for sampler in self.samplers:
             task.add_conformer_sampler(sampler)
@@ -56,14 +69,14 @@ class ConjugatedSCSampler:
     Examples:
       >>> task.add_conformer_sampler(
       ...     ConjugatedSCSampler(
-      ...         SidechainSampler.from_database(database, pose_stack.device)
+      ...         SidechainSampler.from_database(param_db, device=pose_stack.device)
       ...     )
       ... )
     """
 
     sidechain: SidechainSampler
 
-    def expand_into_task(self, task) -> None:
+    def expand_into_task(self, task: "PackerTask") -> None:
         """Register the side-chain bundle, then group conjugated residues."""
         self.sidechain.expand_into_task(task)
         # Runs after the bundle so the group sampler can find the library.

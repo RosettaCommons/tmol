@@ -108,10 +108,10 @@ def _refinable_atom_mask(reference, ligand_block, sidechain_blocks):
 def _load_target(target: str, device: torch.device):
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif(target),
-        device,
+        device=device,
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
     )
@@ -353,7 +353,7 @@ def test_cdk2_cpu_flexible_finalization_refines_sidechain_and_apo(monkeypatch):
     assert torch.isfinite(final.complex_energies).all()
     assert torch.all(final.complex_energies <= final.pre_refine_energies + 1.0e-8)
 
-    exact_sfxn = beta2016_score_function(reference.device, param_db=param_db)
+    exact_sfxn = beta2016_score_function(device=reference.device, param_db=param_db)
     raw_receptor_energy = _score_pose_stack(
         _receptor_only_pose_stack(reference, ligand_block).split(0), exact_sfxn
     )[0]
@@ -572,9 +572,11 @@ def test_free_state_constraints_do_not_modify_exact_weights(
         for line in ubq_pdb.splitlines()
         if line.startswith("ATOM") and int(line[22:26]) in (1, 2)
     )
-    pose = pose_stack_from_file(pdb, torch.device("cpu"), no_optH=True)
+    pose = pose_stack_from_file(
+        pdb, device=torch.device("cpu"), optimize_hydrogens=False
+    )
     database = ParameterDatabase.get_default() if explicit_database else None
-    exact = beta2016_score_function(pose.device, param_db=database)
+    exact = beta2016_score_function(device=pose.device, param_db=database)
     original_weight = exact.get_weight(ScoreType.constraint).clone()
 
     # Deterministic displacement leaves a nonzero restraint energy to exclude
@@ -603,7 +605,7 @@ def test_refine_repack_offers_rotamers(cdk2_pose_and_db):
     rotamer is the input conformation, so the packer cannot move a sidechain.
     """
     pose_stack, param_db = cdk2_pose_and_db
-    sfxn = ScoreFunction(param_db, pose_stack.device)
+    sfxn = ScoreFunction(param_db, device=pose_stack.device)
     blocks = (3, 4)
 
     def build(repack):
@@ -734,7 +736,7 @@ def test_refinement_restores_fixed_atoms_after_packing(
     ligand = _ligand_block(pose)
     mask = finalization_module._ligand_atom_mask(pose, ligand)
     released = []
-    sfxn = beta2016_score_function(pose.device, param_db=db)
+    sfxn = beta2016_score_function(device=pose.device, param_db=db)
 
     class IdentityMinimizer:
         def __init__(self, *args, **kwargs):
@@ -789,7 +791,7 @@ def test_torsion_repacking_preserves_fixed_receptor(cdk2_pose_and_db):
     atoms = finalization_module._refinement_sidechain_atoms(pose, ligand, blocks)
     mask = finalization_module._ligand_atom_mask(pose, ligand)
     mask.scatter_(1, _mapped_atom_indices(pose, atoms), True)
-    sfxn = beta2016_score_function(pose.device, param_db=db)
+    sfxn = beta2016_score_function(device=pose.device, param_db=db)
     protocol = RefineProtocol(
         steps=({"fa_rep_pack_frac": 1.0, "fa_rep_min_frac": 1.0, "min_rtol": 0.01},),
         max_iter=2,

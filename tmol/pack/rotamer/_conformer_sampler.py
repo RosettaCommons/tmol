@@ -66,7 +66,7 @@ class ConformerSampler:
         raise NotImplementedError()
 
     @_validate_args
-    def annotate_residue_type(self, rt: RefinedResidueType) -> None:
+    def annotate_residue_type(self, residue_type: RefinedResidueType) -> None:
         """Attach optional sampler metadata to one residue type."""
         pass
 
@@ -76,17 +76,21 @@ class ConformerSampler:
         pass
 
     @_validate_args
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType) -> bool:
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
         """Return whether this sampler supports a residue type."""
         raise NotImplementedError()
 
-    def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+    def defines_rotamers_for_block_types(
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         raise NotImplementedError()
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> tuple[str, ...]:
         """Return side-chain roots used to transfer main-chain geometry."""
         raise NotImplementedError()
 

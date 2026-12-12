@@ -12,8 +12,6 @@ scores every torsion about a bond while the named-torsion terms each score one
 dihedral, and the bond is the only level at which "exactly once" is well posed.
 """
 
-import collections
-
 import pytest
 import torch
 
@@ -24,10 +22,10 @@ from tmol.score.na_torsion._params import _scored_torsion_bonds
 
 
 def _adjacency(block_type):
-    adj = collections.defaultdict(set)
+    adj = {}
     for i, j in block_type.bond_indices:
-        adj[int(i)].add(int(j))
-        adj[int(j)].add(int(i))
+        adj.setdefault(int(i), set()).add(int(j))
+        adj.setdefault(int(j), set()).add(int(i))
     return adj
 
 
@@ -59,7 +57,7 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
     rosetta_typed = gen_db.rosetta_typed
     element_for_atom_type = {a.name: a.element for a in param_db.chemical.atom_types}
 
-    claims = collections.defaultdict(set)
+    claims = {}
     names = [a.name for a in block_type.atoms]
     types = [a.atom_type for a in block_type.atoms]
     torsions = _torsions(_adjacency(block_type))
@@ -79,7 +77,7 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
             )
             is not None
         ):
-            claims[frozenset((j, k))].add("genbonded")
+            claims.setdefault(frozenset((j, k)), set()).add("genbonded")
 
     # cartbonded: a residue-specific or wildcard parameter under the atom names
     res_params = set(cartbonded.get_params_for_res(block_type.base_name))
@@ -96,7 +94,7 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
             or wild in wildcard
             or wild[::-1] in wildcard
         ):
-            claims[frozenset((j, k))].add("cartbonded")
+            claims.setdefault(frozenset((j, k)), set()).add("cartbonded")
 
     named = _named_bonds(block_type)
 
@@ -108,15 +106,15 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
         for index in range(1, int(attrs.n_chi) + 1):
             bond = named.get("chi%d" % index)
             if bond is not None:
-                claims[bond].add("dunbrack")
+                claims.setdefault(bond, set()).add("dunbrack")
 
     if block_type.rama_reference is not None:
         for name in ("phi", "psi"):
             if name in named:
-                claims[named[name]].add("backbone_torsion")
+                claims.setdefault(named[name], set()).add("backbone_torsion")
 
     for bond in na_bonds:
-        claims[bond].add("na_torsion")
+        claims.setdefault(bond, set()).add("na_torsion")
 
     return claims
 
@@ -157,9 +155,12 @@ def test_amide_impropers_do_not_follow_omega(ubq_pdb, default_database, torch_de
     from tmol import ScoreType
 
     pose_stack = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
     for score_type in (ScoreType.cart_impropers, ScoreType.omega):
         sfxn.set_weight(score_type, 1.0)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)

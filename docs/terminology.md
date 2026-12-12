@@ -185,7 +185,7 @@ it does not cache conformation energies.
 
 Preparing a ligand may extend the parameter database. Use the returned
 `context.parameter_database` to score that pose. Check termini, protonation,
-disulfides, and built atoms when preparing inputs. `no_optH=True` skips polar
+disulfides, and built atoms when preparing inputs. `optimize_hydrogens=False` skips polar
 hydrogen optimization; it does not freeze those atoms in later optimization.
 
 <span id="rendered-scorers-and-changing-coordinates"></span>

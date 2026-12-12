@@ -164,7 +164,7 @@ def ligand_variant_sites(
             block_type_ind=types.to(torch.int32),
             block_type_ind64=types,
         )
-        term = HBondEnergyTerm(param_db, variant.device)
+        term = HBondEnergyTerm(param_db, device=variant.device)
         for block_type in variant.packed_block_types.active_block_types:
             term.setup_block_type(block_type)
         term.setup_packed_block_types(variant.packed_block_types)
@@ -209,7 +209,7 @@ def build_live_hbond_data(
         chosen = torch.as_tensor(list(movable_atoms), dtype=torch.int64, device=device)
         is_query[chosen] = True
 
-    term = HBondEnergyTerm(param_db, device)
+    term = HBondEnergyTerm(param_db, device=device)
     for block_type in pose_stack.packed_block_types.active_block_types:
         term.setup_block_type(block_type)
     term.setup_packed_block_types(pose_stack.packed_block_types)

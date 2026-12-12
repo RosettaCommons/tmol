@@ -17,6 +17,10 @@ Key differences from CartBondedEnergyTerm:
     for both intra (Python-time lookup) and inter (GPU-time hash lookup).
 """
 
+from collections.abc import Callable, Sequence, Iterator
+from tmol.score._score_types import ScoreType
+
+
 import math
 from itertools import permutations
 
@@ -49,6 +53,7 @@ from tmol.score.common._hash_util import _make_hashtable_keys_values, _add_to_ha
 from tmol.score.na_torsion._params import _scored_torsion_bonds
 from tmol.score.backbone_torsion._params import _omega_connection
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
+from tmol.utility import resolve_device
 
 # Maximum hierarchy depth for any atom type (concrete -> class -> X).
 MAX_HIER_DEPTH = 5
@@ -96,7 +101,13 @@ _PACKED_FIELDS = (
 class GenBondedEnergyTerm(AtomTypeDependentTerm):
     device: torch.device
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(GenBondedEnergyTerm, self).__init__(param_db=param_db, device=device)
         self.gen_database = param_db.scoring.genbonded
 
@@ -119,7 +130,7 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "GenBonded"
 
     def takes_movable_blocks(self) -> bool:
@@ -127,12 +138,12 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
         return True
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._genbonded_creator
 
         return tmol.score.terms._genbonded_creator.GenBondedTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
     @staticmethod
@@ -164,7 +175,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
             e += -2.0 * k4
         return -float(e.min())
 
-    def find_torsion_subgraphs(self, bonds):
+    def find_torsion_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
         """Return list of (i, j, k, l) tuples for all proper torsions in *bonds*.
 
         Atoms are represented as local indices within the block.
@@ -192,7 +205,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
 
         return torsions
 
-    def find_improper_subgraphs(self, bonds):
+    def find_improper_subgraphs(
+        self, bonds: numpy.ndarray
+    ) -> list[tuple[int, int, int, int]]:
         """Return list of (center, n1, n2, n3) tuples for all improper torsions.
 
         An atom is an improper center if it has exactly 3 bonded neighbors.
@@ -233,7 +248,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
                     f"{reference!r} for atom type {atom.atom_type!r}"
                 )
 
-    def resolve_torsion_params(self, block_type: RefinedResidueType, torsions):
+    def resolve_torsion_params(
+        self, block_type: RefinedResidueType, torsions: list[tuple[int, int, int, int]]
+    ) -> tuple[list[tuple[int, int, int, int]], numpy.ndarray]:
         """For each torsion tuple (i,j,k,l), look up its genbonded parameters.
 
         Returns (kept_torsions, params) where::
@@ -311,7 +328,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
 
         return kept, params
 
-    def resolve_improper_params(self, block_type: RefinedResidueType, impropers):
+    def resolve_improper_params(
+        self, block_type: RefinedResidueType, impropers: list[tuple[int, int, int, int]]
+    ) -> tuple[list[tuple[int, int, int, int]], numpy.ndarray]:
         """For each improper tuple (center, n1, n2, n3), look up parameters.
 
         Returns (kept_impropers, params) where:
@@ -384,7 +403,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
     # Block-type setup
     # ------------------------------------------------------------------
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
         super(GenBondedEnergyTerm, self).setup_block_type(block_type)
         previous = _cached_annotation(
             block_type, "_genbonded_annotation", self._block_annotation_key
@@ -472,7 +493,7 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
 
     def setup_packed_block_types(  # noqa: C901
         self, packed_block_types: PackedBlockTypes
-    ):
+    ) -> tuple[torch.Tensor, ...]:
         super(GenBondedEnergyTerm, self).setup_packed_block_types(packed_block_types)
         previous = _cached_annotation(
             packed_block_types,
@@ -713,8 +734,8 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
     # Pose setup
     # ------------------------------------------------------------------
 
-    def setup_poses(self, poses: PoseStack):
-        super(GenBondedEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(GenBondedEnergyTerm, self).setup_poses(pose_stack)
 
     # ------------------------------------------------------------------
     # Scoring
@@ -722,20 +743,26 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm):
 
     score_only_in_no_grad = True
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return genbonded_pose_scores
 
-    def get_packing_rotamer_score_term_function(self):
+    def get_packing_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]:
         from tmol.score.genbonded.potentials._compiled import (
             _iter_packing_rotamer_scores,
         )
 
         return _iter_packing_rotamer_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return genbonded_rotamer_scores
 
-    def get_score_term_attributes(self, pose_stack: PoseStack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
         parameters = self.setup_packed_block_types(pbt)
         return [

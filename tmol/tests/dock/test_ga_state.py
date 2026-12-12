@@ -43,10 +43,10 @@ def test_pool_selection_keeps_topology_and_precision(ubq_pdb, torch_device):
     def population(start, energy):
         pose = pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=start,
             residue_end=start + 1,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
         pose = repeat_pose_stack(pose, 2)
         coords = pose.coords.double() + 0.123456789
@@ -107,7 +107,7 @@ def test_metal_variants_and_selection_preserve_genes():
     metal.res_id[:] = 1
     metal.hetero[:] = True
     pose = pose_stack_from_atom_array(
-        atoms + metal, torch.device("cpu"), param_db=db, no_optH=True
+        atoms + metal, device=torch.device("cpu"), param_db=db, optimize_hydrogens=False
     )
     pose = released_ligand(pose, 0)
     backend = ExactBackend.from_pose_stack(pose, 0, param_db=db)

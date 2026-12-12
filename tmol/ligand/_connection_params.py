@@ -5,7 +5,6 @@ uses the ordinary ligand constants. Targets must not inherit conformer strain.
 The alternate MMFF harmonic source is retained for private diagnostic consumers.
 """
 
-from collections import defaultdict
 import json
 import math
 
@@ -196,34 +195,32 @@ def _connection_record(mol, props, first, second, maps, names, adjacency, ideals
 def _model_members(model, candidates_by_site):
     from tmol.ligand._conjugate_context import _model_attachment_contexts
 
-    source_local, locals_by_residue = {}, defaultdict(list)
+    source_local, locals_by_residue = {}, {}
     for local, source in enumerate(model.source_atom_indices):
         if source >= 0:
             source_local[int(source)] = local
-            locals_by_residue[int(model.source_residue_indices[local])].append(local)
-    sites, links = defaultdict(set), []
+            locals_by_residue.setdefault(
+                int(model.source_residue_indices[local]), list()
+            ).append(local)
+    sites, links = {}, []
     for (a, b, _), names in zip(model.connections, model.connection_names, strict=True):
         pair = []
         for source, name in zip((a, b), names):
             local = source_local[source]
             ri = int(model.source_residue_indices[local])
-            sites[ri].add(name)
+            sites.setdefault(ri, set()).add(name)
             pair.append((ri, name))
         links.append(pair)
-    candidates = {
-        ri: [
-            rt
-            for rt in candidates_by_site.get(
-                (
-                    str(model.atom_array.res_name[locals_by_residue[ri][0]]),
-                    frozenset(n for n in names if n.startswith(CONNECTION_PREFIX)),
-                ),
-                (),
-            )
-            if names <= {c.name for c in rt.connections}
+    candidates = {}
+    for ri, names in sites.items():
+        key = (
+            str(model.atom_array.res_name[locals_by_residue[ri][0]]),
+            frozenset(n for n in names if n.startswith(CONNECTION_PREFIX)),
+        )
+        matching = candidates_by_site.get(key, ())
+        candidates[ri] = [
+            rt for rt in matching if names <= {c.name for c in rt.connections}
         ]
-        for ri, names in sites.items()
-    }
     contexts = _model_attachment_contexts(model)
     for ri, types in candidates.items():
         if any(rt.conjugation_context for rt in types):
@@ -444,14 +441,14 @@ def _generate_conjugate_connection_params(
     if parameter_source not in ("generator-ideals", "mmff94-harmonic"):
         raise ValueError(f"Unknown conjugate parameter source: {parameter_source}")
     chem = parameter_database.chemical
-    candidates, adjacency = defaultdict(list), {}
+    candidates, adjacency = {}, {}
     for rt in chem.residues:
         sites = frozenset(
             c.name for c in rt.connections if c.name.startswith(CONNECTION_PREFIX)
         )
-        candidates[rt.base_name, sites].append(rt)
+        candidates.setdefault((rt.base_name, sites), list()).append(rt)
         if rt.io_equiv_class != rt.base_name:
-            candidates[rt.io_equiv_class, sites].append(rt)
+            candidates.setdefault((rt.io_equiv_class, sites), list()).append(rt)
     if not any(sites for _, sites in candidates):
         return ()
     for alias in chem.name3_aliases:
@@ -459,7 +456,7 @@ def _generate_conjugate_connection_params(
             if base == alias.read_as:
                 candidates.setdefault((alias.name3, sites), types)
     elements = {a.name: a.element for a in chem.atom_types}
-    records, contexts, provenance = {}, {}, defaultdict(set)
+    records, contexts, provenance = {}, {}, {}
     existing = frozenset(
         frozenset(((r.block_type1, r.connection1), (r.block_type2, r.connection2)))
         for r in existing
@@ -493,7 +490,7 @@ def _generate_conjugate_connection_params(
                     f"Conflicting generated connection parameters for {key}"
                 )
             records[key] = record
-            provenance[key].add(smiles)
+            provenance.setdefault(key, set()).add(smiles)
         # Repeated groups need parameterization once per call, without keeping
         # molecules alive or growing a cross-pose/global chemistry cache.
         if len(seen) == 128:

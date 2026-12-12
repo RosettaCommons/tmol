@@ -4,7 +4,7 @@ Candidates are gathered geometry-free; only then is a geometry fitted.
 
 import logging
 import math
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Dict, Optional, Sequence, Tuple
 
 import attr
@@ -87,7 +87,8 @@ def _gather_candidates(
     )
     dist = numpy.linalg.norm(deltas, axis=1)
     ideal = numpy.array(
-        [distances.get(e, distances["O"]) for e in donor_elements], dtype=numpy.float64
+        [distances.get(e, distances["O"]) for e in donor_elements],
+        dtype=numpy.float64,
     )
     excess = dist - ideal
     is_required = numpy.zeros(len(dist), dtype=bool)
@@ -258,15 +259,15 @@ def _build_canonical_metal_tables_impl(
     ion_for_name3 = {ion["name3"]: ion for ion in table["ions"]}
     radii = table["donor_radii"]
 
-    members = defaultdict(list)
+    members = {}
     for res in chemical_db.residues:
-        members[res.io_equiv_class].append(res)
+        members.setdefault(res.io_equiv_class, list()).append(res)
 
     classes = canonical_ordering.restype_io_equiv_classes
     n_atoms = canonical_ordering.max_n_canonical_atoms
     donor_element = numpy.full((len(classes), n_atoms), "", dtype=object)
-    hydrogens_on = defaultdict(set)
-    donor_hydrogen_patterns = defaultdict(set)
+    hydrogens_on = {}
+    donor_hydrogen_patterns = {}
     ion_for_class, metal_atom_index, cluster_for_class = {}, {}, {}
 
     for i, equiv_class in enumerate(classes):
@@ -294,7 +295,7 @@ def _build_canonical_metal_tables_impl(
                 for a in res.atoms
                 if getattr(atom_type.get(a.atom_type), "is_metal_donor", False)
             }
-            attached = defaultdict(set)
+            attached = {}
             for a, b, *_ in res.bonds:
                 for heavy, h in ((a, b), (b, a)):
                     if (
@@ -303,11 +304,13 @@ def _build_canonical_metal_tables_impl(
                         and h in index_of
                         and donor_element[i, index_of[heavy]]
                     ):
-                        hydrogens_on[i, index_of[heavy]].add(index_of[h])
-                        attached[heavy].add(index_of[h])
+                        hydrogens_on.setdefault((i, index_of[heavy]), set()).add(
+                            index_of[h]
+                        )
+                        attached.setdefault(heavy, set()).add(index_of[h])
             for heavy in donates:
-                if heavy in index_of and attached[heavy]:
-                    donor_hydrogen_patterns[i, index_of[heavy]].add(
+                if heavy in index_of and heavy in attached:
+                    donor_hydrogen_patterns.setdefault((i, index_of[heavy]), set()).add(
                         frozenset(attached[heavy])
                     )
         if equiv_class in ion_for_name3:
@@ -821,12 +824,12 @@ def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
     base type of the class where that atom donates (the residue's is chosen later).
     """
     atom_type = {at.name: at for at in chemical_db.atom_types}
-    bases = defaultdict(list)
-    donors_by_base = defaultdict(set)
+    bases = {name: [] for name in canonical_ordering.restype_io_equiv_classes}
+    donors_by_base = {}
     for res in chemical_db.residues:
         if res.name == res.base_name:
-            bases[res.io_equiv_class].append(res)
-        donors_by_base[res.base_name].update(
+            bases.setdefault(res.io_equiv_class, list()).append(res)
+        donors_by_base.setdefault(res.base_name, set()).update(
             a.name for a in res.atoms if atom_type[a.atom_type].is_metal_donor
         )
     classes = canonical_ordering.restype_io_equiv_classes
@@ -884,15 +887,15 @@ def _hydrogens_facing_metals(
     the one that remains from being the one pointing at the metal.
     """
     atom_type = {at.name: at for at in chemical_db.atom_types}
-    bases = defaultdict(list)
+    bases = {name: [] for name in canonical_ordering.restype_io_equiv_classes}
     for res in chemical_db.residues:
         if res.name == res.base_name:
-            bases[res.io_equiv_class].append(res)
+            bases.setdefault(res.io_equiv_class, list()).append(res)
     classes = canonical_ordering.restype_io_equiv_classes
-    metals_of = defaultdict(list)
+    metals_of = {}
     for (pose, metal), got in assignments:
         for res, atom in got.donor_atoms:
-            metals_of[(pose, res, atom)].append(metal)
+            metals_of.setdefault((pose, res, atom), list()).append(metal)
 
     def metal_atoms(res_type):
         return _metal_atom_indices(canonical_ordering, chemical_db, res_type)
@@ -971,7 +974,7 @@ def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:
         chem_db = newest.chem_db.with_variants_applied(extra)
         rts = newest.restype_set.extended(chem_db)
         newest = PackedBlockTypes.from_restype_list(
-            chem_db, rts, rts.residue_types, pbt.device
+            chem_db, rts, rts.residue_types, device=pbt.device
         )
         setattr(newest, "_donor_patch_root", root)
         setattr(root, "_donor_patch_newest", newest)

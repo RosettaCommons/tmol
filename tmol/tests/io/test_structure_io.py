@@ -39,7 +39,7 @@ def test_format_is_inferred_from_the_extension(tmp_path):
 
 
 def test_format_is_inferred_from_the_contents(ubq_pdb):
-    cif = file_from_atom_array(atom_array_from_file(ubq_pdb), format="cif")
+    cif = file_from_atom_array(atom_array_from_file(ubq_pdb), file_format="cif")
     assert _infer_format(ubq_pdb) == "pdb"
     assert _infer_format(io.StringIO(ubq_pdb)) == "pdb"
     assert _infer_format(cif) == "cif"
@@ -68,11 +68,11 @@ def test_contents_read_like_the_file(ubq_pdb, tmp_path):
 def test_only_pdb_and_cif_are_written(ubq_pdb, tmp_path):
     array = atom_array_from_file(ubq_pdb)
     for fmt in ("mol2", "sdf"):
-        with pytest.raises(ValueError, match="format must be one of"):
-            file_from_atom_array(array, format=fmt)
-    with pytest.raises(ValueError, match="format must be one of"):
+        with pytest.raises(ValueError, match="file_format must be one of"):
+            file_from_atom_array(array, file_format=fmt)
+    with pytest.raises(ValueError, match="file_format must be one of"):
         file_from_atom_array(array, tmp_path / "x.sdf")
-    with pytest.raises(ValueError, match="Pass format="):
+    with pytest.raises(ValueError, match="Pass file_format="):
         file_from_atom_array(array)
 
 
@@ -80,15 +80,15 @@ def test_only_pdb_and_cif_are_written(ubq_pdb, tmp_path):
 def test_written_pose_reads_back(fmt, ubq_pdb, pertuzumab_pdb, tmp_path):
     device = torch.device("cpu")
     for pdb in (ubq_pdb, pertuzumab_pdb):
-        ps = pose_stack_from_file(pdb, device, no_optH=True)
+        ps = pose_stack_from_file(pdb, device=device, optimize_hydrogens=False)
         path = file_from_pose_stack(ps, tmp_path / f"out.{fmt}")
-        text = file_from_pose_stack(ps, format=fmt)
+        text = file_from_pose_stack(ps, file_format=fmt)
         # the text route writes the same structure (the header carries a timestamp)
         from_text = atom_array_from_file(text, fmt)
         from_path = atom_array_from_file(path)
         numpy.testing.assert_array_equal(from_text.atom_name, from_path.atom_name)
         numpy.testing.assert_array_equal(from_text.coord, from_path.coord)
-        ps2 = pose_stack_from_file(path, device, no_optH=True)
+        ps2 = pose_stack_from_file(path, device=device, optimize_hydrogens=False)
 
         torch.testing.assert_close(
             ps.inter_residue_connections, ps2.inter_residue_connections
@@ -105,7 +105,7 @@ def test_ligand_hydrogens_mode_is_validated():
     with pytest.raises(ValueError, match="ligand_hydrogens must be one of"):
         pose_stack_from_atom_array(
             atom_array_from_file(MOL2),
-            torch.device("cpu"),
+            device=torch.device("cpu"),
             prepare_ligands=True,
             ligand_hydrogens="trust",
         )
@@ -127,7 +127,7 @@ def test_input_ligand_hydrogens_are_kept_only_on_their_parents():
         return _ligand_hydrogens(
             *pose_stack_from_atom_array(
                 array,
-                device,
+                device=device,
                 prepare_ligands=True,
                 ligand_hydrogens=mode,
                 return_context=True,
@@ -166,7 +166,7 @@ def test_cif_writer_preserves_unrounded_coordinates_and_bonds(ubq_pdb):
     atoms = atom_array_from_file(ubq_pdb)
     atoms.coord += numpy.array([0.000123, -0.000234, 0.000345])
     before = atoms.copy()
-    text = file_from_atom_array(atoms, format="cif")
+    text = file_from_atom_array(atoms, file_format="cif")
     site = CIFFile.read(io.StringIO(text)).block["atom_site"]
     written = numpy.column_stack(
         [site[name].as_array(float) for name in ("Cartn_x", "Cartn_y", "Cartn_z")]

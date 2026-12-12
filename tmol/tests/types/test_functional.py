@@ -14,6 +14,34 @@ from tmol.types._validators import _get_validator
 from tmol.types._converters import _get_converter
 
 
+class _ForwardReturn:
+    @classmethod
+    @_validate_args
+    def build(cls, value: int) -> "_ForwardReturn":
+        return cls() if value else None
+
+
+def test_classmethod_forward_return_is_validated():
+    assert isinstance(_ForwardReturn.build(1), _ForwardReturn)
+    with pytest.raises(TypeError, match="Invalid return value"):
+        _ForwardReturn.build(0)
+    with pytest.raises(TypeError, match="Invalid argument: value"):
+        _ForwardReturn.build("1")
+
+
+def test_nested_sequence_validation_preserves_lists_and_tuples():
+    @_validate_args
+    def accept(value: typing.Sequence[typing.Sequence[str]]) -> None:
+        pass
+
+    accept([["ALA"], ("GLY",)])
+    accept((("ALA", "GLY"),))
+    with pytest.raises(TypeError, match="Invalid argument: value"):
+        accept([[1]])
+    with pytest.raises(TypeError, match="Invalid argument: value"):
+        accept({"ALA"})
+
+
 @contextmanager
 def collect_without_cyclic_gc():
     gc.collect()

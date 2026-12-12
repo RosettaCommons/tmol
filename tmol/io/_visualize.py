@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    import py3Dmol
+    from IPython.display import HTML
     from biotite.structure import AtomArray, AtomArrayStack
     from tmol.pose._pose_stack import PoseStack
 
@@ -50,7 +52,7 @@ def _biotite_to_pdb_string(model: AtomArray | AtomArrayStack) -> str:
     # coordinates and connectivity, so the writer's warnings are noise here.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return file_from_atom_array(model, format="pdb")
+        return file_from_atom_array(model, file_format="pdb")
 
 
 def _pose_stack_to_pdb_string(pose_stack: PoseStack) -> str:
@@ -185,13 +187,13 @@ def view(  # noqa: C901
     style: Literal["cartoon", "stick"] = "cartoon",
     background_color: str = "white",
     cartoon_color: str = "spectrum",
-    show_sidechains: bool = True,
-    show_heteroatoms: bool = True,
-    show_hover: bool = True,
     zoom_to: dict | None = None,
     highlighted: object | None = None,
     highlight_color: str = "#e83e8c",
-):
+    show_sidechains: bool = True,
+    show_heteroatoms: bool = True,
+    show_hover: bool = True,
+) -> py3Dmol.view:
     """Create a draggable py3Dmol viewer for a molecular structure.
 
     ``model`` may be a :class:`PoseStack`, a Biotite ``AtomArray`` or
@@ -265,7 +267,7 @@ def switchable_view(
     notes: Mapping[str, str] | None = None,
     width: int = 720,
     height: int = 420,
-):
+) -> HTML:
     """Return HTML that switches one 3Dmol viewer among labeled structures.
 
     Args:
@@ -326,7 +328,7 @@ def overlay_view(
     default: str = "both",
     width: int = 720,
     height: int = 420,
-):
+) -> HTML:
     """Compare two or more structures, with the option to overlay them all.
 
     A selector shows any one structure alone (as :func:`view` would render
@@ -469,7 +471,7 @@ def selection_gallery(
     width: int = 720,
     height: int = 420,
     highlight_color: str = "#e83e8c",
-):
+) -> HTML:
     """Return one interactive viewer for several labeled AtomArray selections.
 
     Selection values may be boolean atom masks. Query strings are also accepted

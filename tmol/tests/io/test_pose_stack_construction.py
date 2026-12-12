@@ -331,7 +331,7 @@ def test_restore_canonical_input_coords_skips_rebuilt_sidechains(torch_device, u
     )
     samplers = (
         create_dunbrack_sampler_from_database(
-            ParameterDatabase.get_default(), torch_device
+            ParameterDatabase.get_default(), device=torch_device
         ),
         FixedAAChiSampler(),
     )

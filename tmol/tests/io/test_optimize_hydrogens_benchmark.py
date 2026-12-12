@@ -7,9 +7,9 @@ import torch
 from tmol import beta2016_score_function, pose_stack_from_atom_array
 
 _HYDROGENS = {
-    "no_optH": dict(no_optH=True),
-    "pack": dict(no_optH=False, optH_minimize=False),
-    "pack_min": dict(no_optH=False, optH_minimize=True),
+    "build_only": dict(optimize_hydrogens=False),
+    "pack": dict(optimize_hydrogens=True, optH_minimize=False),
+    "pack_min": dict(optimize_hydrogens=True, optH_minimize=True),
 }
 
 
@@ -34,7 +34,7 @@ def test_load_with_optH_benchmark(
 
     def run():
         torch.manual_seed(0)
-        pose = pose_stack_from_atom_array(structure, torch_device, **options)
+        pose = pose_stack_from_atom_array(structure, device=torch_device, **options)
         if torch_device.type == "cuda":
             torch.cuda.synchronize(torch_device)
         return pose
@@ -51,7 +51,7 @@ def test_load_with_optH_benchmark(
 
     assert pose.n_poses == n_poses
     assert torch.isfinite(pose.coords[pose.real_atoms]).all()
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     energy = sfxn.render_whole_pose_scoring_module(pose)(pose.coords.detach())
     benchmark.extra_info["mean_energy"] = float(energy.mean())
     benchmark.extra_info["n_poses"] = n_poses

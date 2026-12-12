@@ -7,6 +7,7 @@ from typing import Any
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.types._functional import _validate_args
+from tmol.utility._device import _check_same_device
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
 from tmol.database.chemical import ChemicalDatabase
 from tmol.kinematics._datatypes import KinForest
@@ -791,23 +792,27 @@ def _correlated_groups_for_samples(task, samples):
 
 
 def build_rotamers(
-    poses: PoseStack,
+    pose_stack: PoseStack,
     task: SetPackerTask,
     chem_db: ChemicalDatabase,
     *,
-    _annotation_plan=None,
+    _annotation_plan: Any = None,
 ) -> tuple[PoseStack, RotamerSet]:
     """Build coordinates and indexing for every task-allowed conformer.
 
     Args:
-        poses: Input poses supplying backbone geometry and current conformers.
+        pose_stack: Input poses supplying backbone geometry and current conformers.
         task: Finalized packing choices and conformer samplers.
         chem_db: Chemical definitions used to annotate residue types.
 
     Returns:
         The input poses and a device-resident rotamer set grouped by pose and
         block.
+
+    Raises:
+        ValueError: ``pose_stack`` and ``task`` are on different devices.
     """
+    _check_same_device(("pose_stack", pose_stack), ("task", task))
     # step 1: replace the existing PBT in the Pose w/ a new one in case
     #     there will possibly be new block types in the repacked Pose;
     #     but since PoseStack should not be altered after construction,
@@ -834,16 +839,16 @@ def build_rotamers(
     samplers = tuple(task.conformer_samplers)
     # Rotamer dofs and coordinates are built in float32 throughout; a pose of
     # another precision is read in float32 and returned to the caller as given.
-    orig_poses = poses
-    if poses.coords.dtype != torch.float32:
-        poses = attr.evolve(poses, coords=poses.coords.to(torch.float32))
-    pbt = poses.packed_block_types
+    orig_pose_stack = pose_stack
+    if pose_stack.coords.dtype != torch.float32:
+        pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
+    pbt = pose_stack.packed_block_types
 
     # Step 2
     if _annotation_plan is None:
         _annotate_everything(chem_db, samplers, pbt)
     else:
-        _annotation_plan._restore_annotations(poses, task, chem_db)
+        _annotation_plan._restore_annotations(pose_stack, task, chem_db)
 
     # Step 3
     # the "global block type" (gbt) is the list of all considered block types
@@ -857,7 +862,7 @@ def build_rotamers(
     conformer_samples = [None] * len(samplers)
     for i, sampler in enumerate(samplers):
         if i not in deferred:
-            conformer_samples[i] = sampler.create_samples_for_poses(poses, task)
+            conformer_samples[i] = sampler.create_samples_for_poses(pose_stack, task)
     if deferred:
         built = None
         for i, sample in enumerate(conformer_samples):
@@ -867,7 +872,7 @@ def build_rotamers(
             built = counts.clone() if built is None else built + counts
         for i in deferred:
             conformer_samples[i] = samplers[i].create_samples_for_poses(
-                poses, task, built_rotamer_counts=built
+                pose_stack, task, built_rotamer_counts=built
             )
 
     correlated_groups = _correlated_groups_for_samples(task, conformer_samples)
@@ -935,7 +940,7 @@ def build_rotamers(
     )
 
     # Step 8 & 9
-    orig_kinforest, orig_dofs_kto = _measure_pose_dofs(poses)
+    orig_kinforest, orig_dofs_kto = _measure_pose_dofs(pose_stack)
 
     # Step 9a
     conf_dofs_kto = torch.zeros(
@@ -952,7 +957,7 @@ def build_rotamers(
 
     for i, sampler in enumerate(samplers):
         sampler.fill_dofs_for_samples(
-            poses,
+            pose_stack,
             task,
             orig_kinforest,
             orig_dofs_kto,
@@ -1014,12 +1019,12 @@ def build_rotamers(
         atom -= (torch.cumsum(sizes, 0) - sizes)[owner]
         rot = copied[owner]
         pose = pose_for_rot[rot]
-        source = poses.block_coord_offset[pose, block_ind_for_rot[rot]] + atom
+        source = pose_stack.block_coord_offset[pose, block_ind_for_rot[rot]] + atom
         destination = n_atoms_offset_for_conformer_torch[rot] + atom
-        rotamer_coords[destination] = poses.coords[pose, source]
+        rotamer_coords[destination] = pose_stack.coords[pose, source]
 
     return (
-        orig_poses,
+        orig_pose_stack,
         RotamerSet(
             max_n_rots_per_pose=torch.max(n_rots_for_pose).item(),
             n_rots_for_pose=n_rots_for_pose,

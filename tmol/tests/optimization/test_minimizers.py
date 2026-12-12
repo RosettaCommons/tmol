@@ -65,7 +65,7 @@ def test_build_kinforest_sfxn_network_smoke(
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
     ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     mm = MoveMap.from_pose_stack(pose_stack)
     mm.move_all_jumps = True
     mm.move_all_named_torsions = True
@@ -81,7 +81,7 @@ def test_run_kin_min_smoke(
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
     ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     mm = MoveMap.from_pose_stack(pose_stack)
     mm.move_all_jumps = True
     mm.move_all_named_torsions = True
@@ -100,7 +100,7 @@ def test_run_cart_min_smoke(
     torch_device,
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
 
     wpsm = sfxn.render_whole_pose_scoring_module(pose_stack)
 
@@ -124,7 +124,7 @@ def test_cartesian_minimizer_reuses_compatible_network(
         jagged_stack_of_465_res_ubqs,
         coords=jagged_stack_of_465_res_ubqs.coords.double(),
     )
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     minimizer = CartesianMinimizer(cuda_graph=torch_device.type == "cuda")
     kwargs = {"max_iter": 3, "gradtol": 0.0, "atol": 0.0, "rtol": 0.0}
 
@@ -149,7 +149,7 @@ def test_run_kin_min_torch_lbfgs(
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
     ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     mm = MoveMap.from_pose_stack(pose_stack)
     mm.move_all_jumps = True
     mm.move_all_named_torsions = True
@@ -177,7 +177,7 @@ def test_kinematic_minimizer_reuses_compatible_network(
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
     ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     mm = MoveMap.from_pose_stack(pose_stack)
     mm.move_all_jumps = True
     mm.move_all_named_torsions = True

@@ -497,13 +497,20 @@ class DunbrackParamResolver(ValidateAttrs):
         ntablerots = [0]
         for rotlib in dun_database.rotameric_libraries:
             rotamers = rotlib.rotameric_data.rotamers
+            # Build on the library's device (the CPU, as loaded), not the
+            # default device, so the index arithmetic never mixes devices.
+            lib_device = rotamers.device
             exponents = [x for x in range(rotamers.shape[1])]
             exponents.reverse()
-            exponents = torch.tensor(exponents, dtype=torch.int32)
+            exponents = torch.tensor(exponents, dtype=torch.int32, device=lib_device)
             prods = torch.pow(3, exponents)
             rotinds = torch.sum((rotamers - 1) * prods, 1)
-            ri2ti = -1 * torch.ones([3 ** rotamers.shape[1]], dtype=torch.int32)
-            ri2ti[rotinds] = torch.arange(rotamers.shape[0], dtype=torch.int32)
+            ri2ti = -1 * torch.ones(
+                [3 ** rotamers.shape[1]], dtype=torch.int32, device=lib_device
+            )
+            ri2ti[rotinds] = torch.arange(
+                rotamers.shape[0], dtype=torch.int32, device=lib_device
+            )
 
             if (
                 len(rotlib.rotameric_data.rotamer_alias.shape) == 2
@@ -563,16 +570,19 @@ class DunbrackParamResolver(ValidateAttrs):
         for rotlib in dun_database.semi_rotameric_libraries:
             rotameric_rotamers = rotlib.rotameric_data.rotamers
             semirotameric_rotamers = rotlib.rotameric_chi_rotamers
+            lib_device = semirotameric_rotamers.device
             exponents = [x for x in range(semirotameric_rotamers.shape[1])]
             exponents.reverse()
-            exponents = torch.tensor(exponents, dtype=torch.int32)
+            exponents = torch.tensor(exponents, dtype=torch.int32, device=lib_device)
             prods = torch.pow(3, exponents)
             rotinds = torch.sum((semirotameric_rotamers - 1) * prods, 1)
             sr_ri2ti = -1 * torch.ones(
-                [3 ** semirotameric_rotamers.shape[1]], dtype=torch.int32
+                [3 ** semirotameric_rotamers.shape[1]],
+                dtype=torch.int32,
+                device=lib_device,
             )
             sr_ri2ti[rotinds] = torch.arange(
-                semirotameric_rotamers.shape[0], dtype=torch.int32
+                semirotameric_rotamers.shape[0], dtype=torch.int32, device=lib_device
             )
             semirotameric_rotind2tableind.extend(list(sr_ri2ti))
 
@@ -583,18 +593,24 @@ class DunbrackParamResolver(ValidateAttrs):
             # b) the rotamers stored in the rotameric_data are in sorted order
 
             r_ri2ti = -1 * torch.ones(
-                [3 ** semirotameric_rotamers.shape[1]], dtype=torch.int32
+                [3 ** semirotameric_rotamers.shape[1]],
+                dtype=torch.int32,
+                device=lib_device,
             )
             n_nonrotameric_chi_rotamers = (
                 rotameric_rotamers.shape[0] / 3 ** semirotameric_rotamers.shape[1]
             )
             r_ri2ti[rotinds] = (
                 n_nonrotameric_chi_rotamers
-                * torch.arange(semirotameric_rotamers.shape[0])
+                * torch.arange(semirotameric_rotamers.shape[0], device=lib_device)
             ).to(dtype=torch.int32)
             rotameric_rotind2tableind.extend(list(r_ri2ti))
 
-            ac_ri2ti = torch.arange(rotameric_rotamers.shape[0], dtype=torch.int32)
+            ac_ri2ti = torch.arange(
+                rotameric_rotamers.shape[0],
+                dtype=torch.int32,
+                device=rotameric_rotamers.device,
+            )
             all_chi_rotind2tableind.extend(list(ac_ri2ti))
 
         rotameric_rotind2tableind = torch.tensor(

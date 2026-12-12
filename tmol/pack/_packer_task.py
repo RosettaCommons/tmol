@@ -7,10 +7,18 @@ from tmol.types._torch import Tensor
 from tmol.database.chemical import DEPROTONATED_STATE
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
-from typing import Collection, TYPE_CHECKING
+from tmol.utility._device import _check_same_device
+from typing import Collection, TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from tmol.pack.rotamer._conformer_sampler import ConformerSampler
+
+
+class _SamplerBundle(Protocol):
+    def expand_into_task(self, task: PackerTask) -> None:
+        """Register the bundle's samplers on the task."""
+        ...
+
 
 # Architecture is borrowed from Rosetta3:
 # PackerTask: a class holding data describing how the
@@ -71,7 +79,7 @@ class PackerPalette:
             only where the input already has it.
     """
 
-    def __init__(self, noncanonical_design: bool = False):
+    def __init__(self, *, noncanonical_design: bool = False):
         self.noncanonical_design = noncanonical_design
 
     def block_types_from_original(
@@ -96,10 +104,10 @@ class PackerPalette:
         # the original block type is pre-computed and cached in the PackedBlockTypes
         # object, so all we will do is take the subset of real block types (ind >= 0)
         # and read from the cached logic
+        _check_same_device(("pbt", pbt.device), ("orig", orig))
         dppann = _annotate_packed_block_types_for_default_packer_palette(
             pbt, self.noncanonical_design
         )
-        assert orig.device == pbt.device
 
         allowed_block_types_for_block_type = torch.full(
             (orig.shape[0], orig.shape[1], dppann.max_n_allowed),
@@ -142,6 +150,7 @@ class PackerPalette:
         # object and then looked up here. For the default PackerPalette, the logic is
         # simply to allow only those residue types with the same name3 as the original
         # residue type
+        _check_same_device(("pbt", pbt.device), ("orig", orig))
         dppann = _annotate_packed_block_types_for_default_packer_palette(
             pbt, self.noncanonical_design
         )
@@ -155,7 +164,7 @@ class PackerPalette:
         rtr_mask_for_orig[is_real_bt] = rtr_mask[orig[is_real_bt]]
         return rtr_mask_for_orig
 
-    def default_conformer_samplers(self):
+    def default_conformer_samplers(self) -> list[ConformerSampler]:
         """All positions must build one rotamer, even if they are not being optimized.
 
         Each block must have coordinates represented in the tensor with the other
@@ -382,26 +391,26 @@ DEFAULT_CHI_SAMPLE_LIMIT = 1000
 class PackerTask:
     """Configure residue identities, conformers, and movable sites for packing."""
 
-    def __init__(self, systems: PoseStack, palette: PackerPalette):
+    def __init__(self, pose_stack: PoseStack, palette: PackerPalette):
         # Retained so a sampler bundle can inspect connectivity when it
         # registers itself; the task already derives its tensors from here.
-        self.pose_stack = systems
-        self.pbt = systems.packed_block_types
-        self.device = systems.device
-        self.is_real_block = systems.block_type_ind64 != -1
+        self.pose_stack = pose_stack
+        self.pbt = pose_stack.packed_block_types
+        self.device = pose_stack.device
+        self.is_real_block = pose_stack.block_type_ind64 != -1
         self.real_block_pose, self.real_block_block = torch.nonzero(
             self.is_real_block, as_tuple=True
         )
-        self.per_block_orig_block_type = systems.block_type_ind64.detach().clone()
+        self.per_block_orig_block_type = pose_stack.block_type_ind64.detach().clone()
         (
             self.per_block_n_considered_block_types,
             self.per_block_considered_block_types,
             self.per_block_considered_block_types_is_orig,
         ) = palette.block_types_from_original(
-            systems.packed_block_types, systems.block_type_ind64
+            pose_stack.packed_block_types, pose_stack.block_type_ind64
         )
         self.restrict_to_repacking_masks = palette.create_restrict_to_repacking_mask(
-            systems.packed_block_types, systems.block_type_ind64
+            pose_stack.packed_block_types, pose_stack.block_type_ind64
         )
         self.per_block_is_block_type_allowed = torch.ones_like(
             self.per_block_considered_block_types, dtype=torch.bool
@@ -415,19 +424,19 @@ class PackerTask:
             id(sampler): i for i, sampler in enumerate(self.conformer_samplers)
         }
         self.per_block_conformer_sampler_allowed = torch.ones(
-            (systems.n_poses, systems.max_n_blocks, len(self.conformer_samplers)),
+            (pose_stack.n_poses, pose_stack.max_n_blocks, len(self.conformer_samplers)),
             dtype=torch.bool,
-            device=systems.device,
+            device=pose_stack.device,
         )
         self.per_block_chi_expansion = torch.zeros(
             (
-                systems.n_poses,
-                systems.max_n_blocks,
+                pose_stack.n_poses,
+                pose_stack.max_n_blocks,
                 self.per_block_considered_block_types.shape[2],
                 4,
             ),
             dtype=torch.int32,
-            device=systems.device,
+            device=pose_stack.device,
         )
         self._bump_check = False
         # how many conformers a block's (or a conjugated group's) sampled chi
@@ -437,7 +446,7 @@ class PackerTask:
         self.chi_sample_limit = DEFAULT_CHI_SAMPLE_LIMIT
         self.chi_sample_budget = None
 
-    def set_chi_sample_budget(self, expanded_limit: int, limit: int):
+    def set_chi_sample_budget(self, expanded_limit: int, limit: int) -> None:
         """Set expansion/fallback budgets without mutating reusable samplers.
 
         Groups count one rotamer per member per conformer, including current.
@@ -464,14 +473,16 @@ class PackerTask:
         self.chi_sample_limit = limit
         self.chi_sample_budget = (expanded_limit, limit)
 
-    def restrict_to_repacking(self, block_mask: Tensor[torch.bool][:, :] | None = None):
+    def restrict_to_repacking(
+        self, block_mask: Tensor[torch.bool][:, :] | None = None
+    ) -> None:
         """Restrict selected blocks to the original residue name.
 
         If ``block_mask`` is omitted, restrict every block for backward
         compatibility. Otherwise, only ``True`` pose/block entries are changed.
         """
         if block_mask is not None:
-            assert block_mask.device == self.per_block_is_block_type_allowed.device
+            _check_same_device(("task", self.device), ("block_mask", block_mask))
             assert block_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
             restriction = torch.logical_or(
                 self.restrict_to_repacking_masks, ~block_mask.unsqueeze(-1)
@@ -487,7 +498,7 @@ class PackerTask:
         self,
         name3s: Collection[str],
         block_mask: Tensor[torch.bool][:, :] | None = None,
-    ):
+    ) -> None:
         """Restrict selected blocks to block types with the given name3s.
 
         If ``block_mask`` is omitted, restrict every block for backward compatibility.
@@ -500,7 +511,7 @@ class PackerTask:
                 bonded to a metal, which only its own variant can replace).
         """
         if block_mask is not None:
-            assert block_mask.device == self.per_block_is_block_type_allowed.device
+            _check_same_device(("task", self.device), ("block_mask", block_mask))
             assert block_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
             had_choice = self.per_block_is_block_type_allowed.any(dim=-1)
 
@@ -529,7 +540,7 @@ class PackerTask:
                 )
         self.per_block_is_block_type_allowed = allowed
 
-    def add_conformer_sampler(self, sampler) -> None:
+    def add_conformer_sampler(self, sampler: ConformerSampler | _SamplerBundle) -> None:
         """Enable this sampler everywhere, registering its identity once.
 
         A sampler bundle -- anything exposing ``expand_into_task`` -- registers
@@ -555,7 +566,7 @@ class PackerTask:
         assert (
             block_type_mask.shape == self.per_block_n_considered_block_types.shape[:2]
         )
-        assert block_type_mask.device == self.per_block_conformer_sampler_allowed.device
+        _check_same_device(("task", self.device), ("block_type_mask", block_type_mask))
 
         index = self.conformer_sampler_index.get(id(sampler))
         if index is not None:
@@ -585,9 +596,10 @@ class PackerTask:
         )
 
     def disable_sampler_by_block_mask(
-        self, sampler, block_mask: Tensor[torch.bool][:, :]
-    ):
+        self, sampler: ConformerSampler, block_mask: Tensor[torch.bool][:, :]
+    ) -> None:
         """Stop one sampler building rotamers for the masked blocks."""
+        _check_same_device(("task", self.device), ("block_mask", block_mask))
         index = self.conformer_sampler_index[id(sampler)]
         self.per_block_conformer_sampler_allowed[:, :, index] = torch.logical_and(
             self.per_block_conformer_sampler_allowed[:, :, index],
@@ -598,7 +610,7 @@ class PackerTask:
         self, block_type_mask: Tensor[torch.bool][:, :]
     ) -> None:
         """Disable packing at selected pose/block entries."""
-        assert block_type_mask.device == self.device
+        _check_same_device(("task", self.device), ("block_type_mask", block_type_mask))
         assert block_type_mask.shape == self.per_block_is_block_type_allowed.shape[:2]
         self.per_block_is_block_type_allowed = torch.logical_and(
             self.per_block_is_block_type_allowed, ~block_type_mask.unsqueeze(-1)
@@ -609,7 +621,7 @@ class PackerTask:
         self._bump_check |= setting
 
     @property
-    def bump_check(self):
+    def bump_check(self) -> bool:
         """bump_check eliminates rotamers from consideration if
         they have a high interaction energy with "the background,"
         which is computed by taking the best energy a rotamer has
@@ -641,7 +653,7 @@ class SetPackerTask:
     """
 
     @classmethod
-    def from_packer_task(cls, task: PackerTask):
+    def from_packer_task(cls, task: PackerTask) -> "SetPackerTask":
         set_task = cls()
         set_task.pbt = task.pbt
         set_task.device = task.device

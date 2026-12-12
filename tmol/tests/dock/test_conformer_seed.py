@@ -86,7 +86,7 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
     )
     result = run_docking(
         reference,
-        ExactBackend(ligand_block, param_db, kin_dtype=torch.float64),
+        ExactBackend(ligand_block, param_db=param_db, kin_dtype=torch.float64),
         schedule=schedule,
         seed=79,
         initialization="conformer",
@@ -96,7 +96,7 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
 
     independent = run_docking(
         reference,
-        ExactBackend(ligand_block, param_db, kin_dtype=torch.float64),
+        ExactBackend(ligand_block, param_db=param_db, kin_dtype=torch.float64),
         schedule=schedule,
         seed=79,
         initialization="conformer",

@@ -1,3 +1,6 @@
+from collections.abc import Mapping
+from tmol.chemical import RefinedResidueType
+
 import attr
 import numpy
 import torch
@@ -53,7 +56,9 @@ CHI = TORSION_IND[CHI_TORSION]
 REQUIRED_TORSIONS: list = []
 
 
-def sugar_ring_atoms(block_type, element_for_atom_type):
+def sugar_ring_atoms(
+    block_type: RefinedResidueType, element_for_atom_type: Mapping[str, str]
+) -> list[int] | None:
     """Ordered sugar ring, derived from the nu torsions rather than named.
 
     nu0 and nu1 each span four consecutive ring atoms offset by one, so

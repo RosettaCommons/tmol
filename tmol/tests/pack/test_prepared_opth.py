@@ -17,8 +17,8 @@ from tmol.pack import PreparedOptHTask
 
 
 def test_prepared_opth_matches_fresh_tasks(ubq_pdb, torch_device):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
-    score = beta2016_score_function(torch_device)
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
+    score = beta2016_score_function(device=torch_device)
     prepared = PreparedOptHTask(pose, flip_NHQ=False)
     for displacement in (0.0, 0.01):
         live = copy.copy(pose)
@@ -29,7 +29,7 @@ def test_prepared_opth_matches_fresh_tasks(ubq_pdb, torch_device):
         sampler = OptHSampler(flip_NHQ=False)
         ordinary = PackerTask(live, PackerPalette())
         types = live.block_type_ind64
-        mask = (types >= 0) & sampler.defines_rotamers_for_bts(
+        mask = (types >= 0) & sampler.defines_rotamers_for_block_types(
             live.packed_block_types, types.clamp_min(0)
         )
         ordinary.restrict_to_repacking()
@@ -62,7 +62,7 @@ def test_prepared_opth_matches_fresh_tasks(ubq_pdb, torch_device):
 
 
 def test_prepared_opth_checks_topology_and_keeps_rng(ubq_pdb, torch_device):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
     rng = torch.random.get_rng_state().clone()
     prepared = PreparedOptHTask(pose, flip_NHQ=False)
     assert torch.equal(rng, torch.random.get_rng_state())
@@ -76,8 +76,8 @@ def test_prepared_opth_checks_topology_and_keeps_rng(ubq_pdb, torch_device):
 
 
 def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
-    score = beta2016_score_function(torch_device)
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
+    score = beta2016_score_function(device=torch_device)
     prepared = PreparedOptHTask(pose, flip_NHQ=False)
     state = prepared.snapshot()
     restored = PreparedOptHTask(pose, flip_NHQ=False, state=state)
@@ -105,7 +105,7 @@ def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
 
 
 def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, no_optH=True)
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
     prepared = PreparedOptHTask(pose, flip_NHQ=False)
     pose.inter_block_bondsep.bondsep.add_(0)
     with pytest.raises(ValueError, match="inter_block_bondsep"):

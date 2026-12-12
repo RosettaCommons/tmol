@@ -61,6 +61,7 @@ class PreparedOptHTask:
         "mc_fingerprints",
     )
 
+    device: torch.device
     enabled: bool
 
     def __init__(
@@ -82,19 +83,16 @@ class PreparedOptHTask:
             self._bondsep.bondsep._version,
         )
         self._shape = tuple(pose_stack.coords.shape)
-        self._device = pose_stack.device
+        self.device = pose_stack.device
         self._sampler = OptHSampler(flip_NHQ=flip_NHQ)
         self._flip_NHQ = flip_NHQ
         if state is not None:
             self._validate_state(pose_stack, state, flip_NHQ)
         task = PackerTask(pose_stack, PackerPalette())
         types = pose_stack.block_type_ind64
-        defines_rotamers = getattr(
-            self._sampler,
-            "defines_rotamers_for_block_types",
-            None,
-        ) or getattr(self._sampler, "defines_rotamers_for_bts")
-        enabled = (types >= 0) & defines_rotamers(self._pbt, types.clamp_min(0))
+        enabled = (types >= 0) & self._sampler.defines_rotamers_for_block_types(
+            self._pbt, types.clamp_min(0)
+        )
         task.restrict_to_repacking()
         task.add_conformer_sampler_by_block_mask(self._sampler, enabled)
         task.disable_packing_by_block_mask((types >= 0) & ~enabled)
@@ -271,7 +269,7 @@ class PreparedOptHTask:
             or self._pbt.chem_db is not self._chem_db
             or pose_stack.inter_block_bondsep is not self._bondsep
             or tuple(pose_stack.coords.shape) != self._shape
-            or pose_stack.device != self._device
+            or pose_stack.device != self.device
         ):
             raise ValueError(
                 "Prepared OptH requires its original topology, coordinate layout and device"

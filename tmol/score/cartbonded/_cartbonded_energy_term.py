@@ -1,3 +1,8 @@
+from collections.abc import Sequence, Callable, Iterator
+from tmol.database.scoring._cartbonded import LengthGroup, AngleGroup, TorsionGroup
+
+from tmol.score._score_types import ScoreType
+
 import logging
 
 import torch
@@ -19,6 +24,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.common._hash_util import _make_hashtable_keys_values, _add_to_hashtable
+from tmol.utility import resolve_device
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +68,13 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
     device: torch.device  # = attr.ib()
     improper_roots: set()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(CartBondedEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         # Find the root of the improper torsions so that we can annotate them in the block types
@@ -94,7 +106,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "CartBonded"
 
     def takes_movable_blocks(self) -> bool:
@@ -102,15 +114,17 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
         return True
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._cartbonded_creator
 
         return tmol.score.terms._cartbonded_creator.CartBondedTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def find_subgraphs(self, bonds, block_type):  # noqa: C901
+    def find_subgraphs(  # noqa: C901
+        self, bonds: numpy.ndarray, block_type: RefinedResidueType
+    ) -> tuple[list[tuple[int, int, int, int]], ...]:
         lengths = []
         angles = []
         torsions = []
@@ -164,7 +178,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
             improper,
         )
 
-    def get_raw_params_for_res(self, res: str):
+    def get_raw_params_for_res(
+        self, res: str
+    ) -> Sequence[LengthGroup | AngleGroup | TorsionGroup]:
         if res in self.cart_database.residue_params:
             return (
                 self.cart_database.residue_params[res].length_parameters
@@ -175,7 +191,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
             )
         return []
 
-    def get_formatted_atoms_and_params(self, raw_params):
+    def get_formatted_atoms_and_params(
+        self, raw_params: LengthGroup | AngleGroup | TorsionGroup
+    ) -> tuple[list[str], list[int | float]]:
         fields = ["atm1", "atm2", "atm3", "atm4"]
         atoms = [
             getattr(raw_params, field) for field in fields if hasattr(raw_params, field)
@@ -186,7 +204,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
         ]
         return atoms, params
 
-    def get_params_for_res(self, res: str):
+    def get_params_for_res(self, res: str) -> dict[tuple[str, ...], list[int | float]]:
         cached = self._params_for_res_cache.get(res)
         if cached is not None:
             return cached
@@ -221,7 +239,9 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
         self._params_for_res_cache[res] = params_by_atom_unique_id
         return params_by_atom_unique_id
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> CartBondedBlockAnnotations:
         super(CartBondedEnergyTerm, self).setup_block_type(block_type)
         cached = _cached_annotation(
             block_type, "_cartbonded_annotation", self._block_annotation_key
@@ -385,7 +405,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
-    ):  # noqa: C901
+    ) -> CartBondedPackedBlockTypesAnnotations:  # noqa: C901
         super(CartBondedEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
         fragment = _cached_annotation(
@@ -607,7 +627,11 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
                 for names in (exact, borrowed):
                     for key, value in rows:
                         choices = [
-                            names.get(atom, ()) if atom.startswith(prefix) else (atom,)
+                            (
+                                names.get(atom, ())
+                                if atom.startswith(prefix)
+                                else (atom,)
+                            )
                             for atom in key
                         ]
                         for mapped in product(*choices):
@@ -640,29 +664,35 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm):
             value,
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(CartBondedEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(CartBondedEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.cartbonded.potentials._compiled import _cartbonded_pose_scores
 
         return _cartbonded_pose_scores
 
-    def get_packing_rotamer_score_term_function(self):
+    def get_packing_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Iterator[tuple[torch.Tensor | None, torch.Tensor]]]:
         from tmol.score.cartbonded.potentials._compiled import (
             _iter_packing_rotamer_scores,
         )
 
         return _iter_packing_rotamer_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.cartbonded.potentials._compiled import (
             _cartbonded_rotamer_scores,
         )
 
         return _cartbonded_rotamer_scores
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
 
         pbt_cb_ann = self.setup_packed_block_types(pbt)

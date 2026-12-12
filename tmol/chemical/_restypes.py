@@ -1,5 +1,4 @@
 import copy
-from collections import defaultdict
 from enum import IntEnum
 
 from frozendict import frozendict
@@ -40,6 +39,15 @@ BOND_TYPE_FROM_STR = {
     "TRIPLE": BondType.TRIPLE,
     "AROMATIC": BondType.AROMATIC,
 }
+
+
+def _bond_type(value):
+    """Resolve a declared symbolic or numeric bond order without inventing one."""
+    try:
+        return BOND_TYPE_FROM_STR[value] if isinstance(value, str) else BondType(value)
+    except (KeyError, ValueError, TypeError) as error:
+        raise ValueError(f"Unsupported declared bond order: {value!r}") from error
+
 
 # As of cattr 24.1.0, more types must be explicitly registered in order to
 # use cattr.structure. We use that here
@@ -132,22 +140,22 @@ class RefinedResidueType(RawResidueType):
     """Residue type augmented with indexed atoms, bonds, and kinematic metadata."""
 
     @property
-    def n_atoms(self):
+    def n_atoms(self) -> int:
         return len(self.atoms)
 
-    atom_names_set: Set[str] = attr.ib()
+    atom_names_set: Set[str] = attr.ib(kw_only=True)
 
     @atom_names_set.default
     def _atom_names_set(self):
         return set([a.name for a in self.atoms])
 
-    atom_to_idx: Mapping[str, AtomIndex] = attr.ib()
+    atom_to_idx: Mapping[str, AtomIndex] = attr.ib(kw_only=True)
 
     @atom_to_idx.default
     def _setup_atom_to_idx(self):
         return frozendict((a.name, i) for i, a in enumerate(self.atoms))
 
-    aliases_map: Mapping[str, str] = attr.ib()
+    aliases_map: Mapping[str, str] = attr.ib(kw_only=True)
 
     @aliases_map.default
     def _setup_atom_aliases_mapping(self):
@@ -161,13 +169,13 @@ class RefinedResidueType(RawResidueType):
             aliases.add(a.alt_name)
         return frozendict((a.alt_name, a.name) for a in self.atom_aliases)
 
-    coord_dtype: numpy.dtype = attr.ib()
+    coord_dtype: numpy.dtype = attr.ib(kw_only=True)
 
     @coord_dtype.default
     def _setup_coord_dtype(self):
         return numpy.dtype([(a.name, float, 3) for a in self.atoms])
 
-    bond_indices: numpy.ndarray = attr.ib()
+    bond_indices: numpy.ndarray = attr.ib(kw_only=True)
 
     @bond_indices.default
     def _setup_bond_indices(self):
@@ -182,7 +190,7 @@ class RefinedResidueType(RawResidueType):
         bond_array.flags.writeable = False
         return bond_array
 
-    bond_to_type: Mapping = attr.ib()
+    bond_to_type: Mapping = attr.ib(kw_only=True)
 
     @bond_to_type.default
     def _setup_bond_to_type(self):
@@ -192,12 +200,12 @@ class RefinedResidueType(RawResidueType):
             ai = self.atom_to_idx.get(a0)
             bi = self.atom_to_idx.get(a1)
             if ai is not None and bi is not None:
-                bt_int = int(BOND_TYPE_FROM_STR.get(btype_str, BondType.SINGLE))
+                bt_int = int(_bond_type(btype_str))
                 bt_map[(ai, bi)] = bt_int
                 bt_map[(bi, ai)] = bt_int
         return frozendict(bt_map)
 
-    bond_to_ringness: Mapping = attr.ib()
+    bond_to_ringness: Mapping = attr.ib(kw_only=True)
 
     @bond_to_ringness.default
     def _setup_bond_to_ringness(self):
@@ -213,24 +221,24 @@ class RefinedResidueType(RawResidueType):
         return frozendict(ring_map)
 
     @property
-    def n_conn(self):
+    def n_conn(self) -> int:
         return len(self.connections)
 
     # The index of the atom for a given inter-residue connection point
-    connection_to_idx: Mapping[str, AtomIndex] = attr.ib()
+    connection_to_idx: Mapping[str, AtomIndex] = attr.ib(kw_only=True)
 
     @connection_to_idx.default
     def _setup_connection_to_idx(self):
         return frozendict((c.name, self.atom_to_idx[c.atom]) for c in self.connections)
 
-    connection_to_cidx: Mapping[Optional[str], ConnectionIndex] = attr.ib()
+    connection_to_cidx: Mapping[Optional[str], ConnectionIndex] = attr.ib(kw_only=True)
 
     @connection_to_cidx.default
     def _setup_connection_to_cidx(self):
         centries = [(None, -1)] + [(c.name, i) for i, c in enumerate(self.connections)]
         return frozendict(centries)
 
-    ordered_connection_atoms: numpy.ndarray = attr.ib()
+    ordered_connection_atoms: numpy.ndarray = attr.ib(kw_only=True)
 
     @ordered_connection_atoms.default
     def _setup_ordered_connections(self):
@@ -238,21 +246,18 @@ class RefinedResidueType(RawResidueType):
             [self.atom_to_idx[c.atom] for c in self.connections], dtype=numpy.int32
         )
 
-    connection_bond_types: numpy.ndarray = attr.ib()
+    connection_bond_types: numpy.ndarray = attr.ib(kw_only=True)
 
     @connection_bond_types.default
     def _setup_connection_bond_types(self):
         arr = numpy.array(
-            [
-                int(BOND_TYPE_FROM_STR.get(c.type, BondType.SINGLE))
-                for c in self.connections
-            ],
+            [int(_bond_type(c.type)) for c in self.connections],
             dtype=numpy.int32,
         )
         arr.flags.writeable = False
         return arr
 
-    connection_bond_in_ring: numpy.ndarray = attr.ib()
+    connection_bond_in_ring: numpy.ndarray = attr.ib(kw_only=True)
 
     @connection_bond_in_ring.default
     def _setup_connection_bond_in_ring(self):
@@ -274,7 +279,7 @@ class RefinedResidueType(RawResidueType):
     # conn-id is >= 0 and represents the index of the connection on *this*
     # block that connects atom_ind1 to its partner when the partner is
     # on a different block and is -1 otherwise.
-    all_bonds: numpy.ndarray = attr.ib()
+    all_bonds: numpy.ndarray = attr.ib(kw_only=True)
 
     # NOTE: this also creates self.atom_all_bond_ranges
     @all_bonds.default
@@ -285,7 +290,7 @@ class RefinedResidueType(RawResidueType):
         self.atom_all_bond_ranges = atom_all_bond_ranges
         return all_bonds
 
-    down_connection_ind: int = attr.ib()
+    down_connection_ind: int = attr.ib(kw_only=True)
 
     @down_connection_ind.default
     def _setup_down_connection_ind(self):
@@ -293,7 +298,7 @@ class RefinedResidueType(RawResidueType):
             return self.connection_to_cidx["down"]
         return -1
 
-    up_connection_ind: int = attr.ib()
+    up_connection_ind: int = attr.ib(kw_only=True)
 
     @up_connection_ind.default
     def _setup_up_connection_ind(self):
@@ -304,7 +309,7 @@ class RefinedResidueType(RawResidueType):
     def _repr_pretty_(self, p, _cycle):
         p.text(f"RefinedResidueType(name={self.name},...)")
 
-    torsion_to_uaids: Mapping[str, Tuple[UnresolvedAtomID]] = attr.ib()
+    torsion_to_uaids: Mapping[str, Tuple[UnresolvedAtomID]] = attr.ib(kw_only=True)
 
     @torsion_to_uaids.default
     def _setup_torsion_to_uaids(self):
@@ -329,7 +334,7 @@ class RefinedResidueType(RawResidueType):
             torsion_to_uaids[tor.name] = ats
         return frozendict(torsion_to_uaids)
 
-    ordered_torsions: numpy.ndarray = attr.ib()
+    ordered_torsions: numpy.ndarray = attr.ib(kw_only=True)
 
     @ordered_torsions.default
     def _setup_ordered_torsions(self):
@@ -342,10 +347,10 @@ class RefinedResidueType(RawResidueType):
         return ordered_torsions
 
     @property
-    def n_torsions(self):
+    def n_torsions(self) -> int:
         return self.ordered_torsions.shape[0]
 
-    is_torsion_mc: numpy.ndarray = attr.ib()
+    is_torsion_mc: numpy.ndarray = attr.ib(kw_only=True)
 
     @is_torsion_mc.default
     def _setup_is_torsion_mc(self):
@@ -377,17 +382,17 @@ class RefinedResidueType(RawResidueType):
 
     # torsions are either "main chain" or they are "side chain"; if a residue is not
     # polymeric, then all of its named torsions are side chain.
-    mc_torsions: numpy.ndarray = attr.ib()
+    mc_torsions: numpy.ndarray = attr.ib(kw_only=True)
 
     @mc_torsions.default
     def _setup_mc_torsions(self):
         return numpy.nonzero(self.is_torsion_mc)[0].astype(numpy.int32)
 
     @property
-    def n_mc_torsions(self):
+    def n_mc_torsions(self) -> int:
         return len(self.mc_torsions)
 
-    sc_torsions: numpy.ndarray = attr.ib()
+    sc_torsions: numpy.ndarray = attr.ib(kw_only=True)
 
     @sc_torsions.default
     def _setup_sc_torsions(self):
@@ -396,10 +401,10 @@ class RefinedResidueType(RawResidueType):
         )
 
     @property
-    def n_sc_torsions(self):
+    def n_sc_torsions(self) -> int:
         return len(self.sc_torsions)
 
-    which_mcsc_torsion: numpy.ndarray = attr.ib()
+    which_mcsc_torsion: numpy.ndarray = attr.ib(kw_only=True)
 
     @which_mcsc_torsion.default
     def _setup_which_mcsc_torsion(self):
@@ -410,7 +415,7 @@ class RefinedResidueType(RawResidueType):
             which_mcsc_torsion[self.sc_torsions[i]] = i
         return which_mcsc_torsion
 
-    path_distance: numpy.ndarray = attr.ib()
+    path_distance: numpy.ndarray = attr.ib(kw_only=True)
 
     @path_distance.default
     def _setup_path_distance(self):
@@ -427,7 +432,7 @@ class RefinedResidueType(RawResidueType):
         path_distance[path_distance == numpy.inf] = MAX_SIG_BOND_SEPARATION
         return path_distance.astype(numpy.int32)
 
-    atom_paths_from_conn: numpy.ndarray = attr.ib()
+    atom_paths_from_conn: numpy.ndarray = attr.ib(kw_only=True)
 
     @atom_paths_from_conn.default
     def _setup_atom_paths_from_conn(self):  # noqa: C901
@@ -448,10 +453,10 @@ class RefinedResidueType(RawResidueType):
         # bonds to follow, built once for every connection; virtual atoms have no
         #    bonded geometry to reach
         virtual = {self.atom_to_idx[name] for name in self.properties.virtual}
-        bondmap = defaultdict(list)
+        bondmap = {i: [] for i in range(-1, self.n_atoms)}
         for bond in self.bond_indices:
             if bond[0] not in virtual and bond[1] not in virtual:
-                bondmap[bond[0]].append(bond[1])
+                bondmap.setdefault(bond[0], list()).append(bond[1])
 
         def get_paths_length_3(connection):
             paths = numpy.full((MAX_PATHS_FROM_CONNECTION, 3), -1, dtype=numpy.int32)
@@ -492,7 +497,7 @@ class RefinedResidueType(RawResidueType):
 
         return atom_paths
 
-    atom_downstream_of_conn: numpy.ndarray = attr.ib()
+    atom_downstream_of_conn: numpy.ndarray = attr.ib(kw_only=True)
 
     @atom_downstream_of_conn.default
     def _setup_atom_downstream_of_conn(self):
@@ -561,16 +566,16 @@ class RefinedResidueType(RawResidueType):
         return atom_downstream_of_conn
 
     @property
-    def n_icoors(self):
+    def n_icoors(self) -> int:
         return len(self.icoors)
 
-    icoors_index: Mapping[str, IcoorIndex] = attr.ib()
+    icoors_index: Mapping[str, IcoorIndex] = attr.ib(kw_only=True)
 
     @icoors_index.default
     def _setup_icoors_index(self):
         return {icoor.name: i for i, icoor in enumerate(self.icoors)}
 
-    at_to_icoor_ind: numpy.ndarray = attr.ib()
+    at_to_icoor_ind: numpy.ndarray = attr.ib(kw_only=True)
 
     @at_to_icoor_ind.default
     def _setup_at_to_icoor_ind(self):
@@ -578,7 +583,7 @@ class RefinedResidueType(RawResidueType):
             [self.icoors_index[at.name] for at in self.atoms], dtype=numpy.int32
         )
 
-    icoors_ancestors: numpy.ndarray = attr.ib()
+    icoors_ancestors: numpy.ndarray = attr.ib(kw_only=True)
 
     @icoors_ancestors.default
     def _setup_icoors_ancestors(self):
@@ -598,7 +603,7 @@ class RefinedResidueType(RawResidueType):
 
         return icoors_ancestors
 
-    icoors_geom: numpy.ndarray = attr.ib()
+    icoors_geom: numpy.ndarray = attr.ib(kw_only=True)
 
     @icoors_geom.default
     def _setup_icoors_geom(self):
@@ -612,16 +617,16 @@ class RefinedResidueType(RawResidueType):
                 )
         return icoors_geom
 
-    ideal_coords: numpy.ndarray = attr.ib()
+    ideal_coords: numpy.ndarray = attr.ib(kw_only=True)
 
     @ideal_coords.default
-    def compute_ideal_coords(self):
+    def compute_ideal_coords(self) -> numpy.ndarray:
         return _build_coords_from_icoors(self.icoors_ancestors, self.icoors_geom)
 
-    default_jump_connection_atom_index: int = attr.ib()
+    default_jump_connection_atom_index: int = attr.ib(kw_only=True)
 
     @default_jump_connection_atom_index.default
-    def get_default_jump_connection_atom_index(self):
+    def get_default_jump_connection_atom_index(self) -> int:
         return self.atom_to_idx[self.default_jump_connection_atom]
 
 
@@ -658,7 +663,7 @@ class ResidueTypeSet:
         return cls.__refined_cache
 
     @classmethod
-    def from_database(cls, chemical_db: PatchedChemicalDatabase):
+    def from_database(cls, chemical_db: PatchedChemicalDatabase) -> "ResidueTypeSet":
         # Load and copy the default cache
         #   -> copy so later mutations do not modify cache
         cache = cls._default_refined_cache()
@@ -698,7 +703,7 @@ class ResidueTypeSet:
     @classmethod
     def from_restype_list(
         cls, chemical_db: PatchedChemicalDatabase, restypes: List[RefinedResidueType]
-    ):
+    ) -> "ResidueTypeSet":
         restype_map = groupby(lambda restype: restype.name3, restypes)
         return cls(
             residue_types=restypes,

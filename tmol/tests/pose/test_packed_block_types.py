@@ -12,7 +12,7 @@ def test_load_packed_residue_types(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
     assert pbt
 
@@ -24,7 +24,7 @@ def test_determine_real_atoms(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
     for i, bt in enumerate(pbt.active_block_types):
         i_nats = bt.n_atoms
@@ -40,7 +40,7 @@ def test_packed_residue_type_atoms_downstream_of_conn(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
 
     max_n_conn = max(len(rt.connections) for rt in rt_list)
@@ -67,7 +67,7 @@ def test_packed_block_types_ordered_torsions(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        torch_device,
+        device=torch_device,
     )
 
     assert pbt.n_torsions.device == torch_device
@@ -97,7 +97,7 @@ def test_packed_block_types_device(
         default_database.chemical,
         fresh_default_restype_set,
         fresh_default_restype_set.residue_types,
-        requested_device,
+        device=requested_device,
     )
 
     assert pbt.atom_is_real.device == torch_device
@@ -129,5 +129,5 @@ def test_residue_types_beyond_the_kernel_connection_capacity_are_refused(
             default_database.chemical,
             fresh_default_restype_set,
             fresh_default_restype_set.residue_types,
-            torch_device,
+            device=torch_device,
         )

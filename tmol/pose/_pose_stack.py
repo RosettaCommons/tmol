@@ -10,6 +10,7 @@ from tmol.pose._pdb_info import PDBInfo
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._constraint_set import ConstraintSet
 from tmol.pose._inter_block_bondsep import InterBlockBondsep
+from tmol.utility._device import _check_same_device
 
 if TYPE_CHECKING:
     from tmol.pose._split_block_mapping import SplitBlockMapping
@@ -67,8 +68,10 @@ class PoseStack:
     pdb_info: PDBInfo
     constraint_set: ConstraintSet | None
 
-    device: torch.device
-    split_block_mapping: "SplitBlockMapping | None" = None
+    split_block_mapping: "SplitBlockMapping | None" = attr.ib(
+        default=None, kw_only=True
+    )
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
 
     def to(self, device: torch.device) -> "PoseStack":
         """This PoseStack on ``device``, or itself if it is there already.
@@ -101,6 +104,9 @@ class PoseStack:
     #################### INIT #####################
 
     def __attrs_post_init__(self) -> None:
+        self.device = _check_same_device(
+            ("device", self.device), ("coords", self.coords)
+        )
         n_poses = self.block_coord_offset.size(0)
         n_blocks = self.block_coord_offset.size(1)
 

@@ -1,3 +1,9 @@
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from biotite.structure import AtomArray
+    from tmol.pose import PackedBlockTypes
+
 import attr
 import numpy
 import torch
@@ -67,14 +73,16 @@ class RotamerSet(ValidateAttrs):
     # Chemical connectivity alone does not imply correlated sampling: OptH
     # samples independent protons on connected blocks. Producers must declare
     # correspondence explicitly, and build_rotamers validates merged ownership.
-    correlated_groups: tuple[CorrelatedBlockGroup, ...] = ()
-    group_for_block: Tensor[torch.int32][:, :] = attr.ib()
+    correlated_groups: tuple[CorrelatedBlockGroup, ...] = attr.ib(
+        default=(), kw_only=True
+    )
+    group_for_block: Tensor[torch.int32][:, :] = attr.ib(kw_only=True)
 
     @group_for_block.default
     def _group_for_block(self):
         return _correlation_indices(self.n_rots_for_block, self.correlated_groups)
 
-    first_rot_block_type: Tensor[torch.int64][:, :] = attr.ib()
+    first_rot_block_type: Tensor[torch.int64][:, :] = attr.ib(kw_only=True)
 
     @first_rot_block_type.default
     def _block_type_for_first_rot_for_block(self):
@@ -89,13 +97,13 @@ class RotamerSet(ValidateAttrs):
         )
         return block_type_for_first_rot_for_block
 
-    max_n_rots_per_pose: int = attr.ib()
+    max_n_rots_per_pose: int = attr.ib(kw_only=True)
 
     @max_n_rots_per_pose.default
     def _max_n_rots_per_pose(self):
         return int(torch.max(self.n_rots_for_pose).cpu().item())
 
-    pose_ind_for_atom: Tensor[torch.int64][:] = attr.ib()
+    pose_ind_for_atom: Tensor[torch.int64][:] = attr.ib(kw_only=True)
 
     @pose_ind_for_atom.default
     def _pose_ind_for_atom(self):
@@ -106,10 +114,10 @@ class RotamerSet(ValidateAttrs):
         return torch.cumsum(pifa, dim=0)
 
     @property
-    def n_rotamers_total(self):
+    def n_rotamers_total(self) -> int:
         return self.block_ind_for_rot.shape[0]
 
-    def to_atom_array(self, pbt):
+    def to_atom_array(self, pbt: "PackedBlockTypes") -> "AtomArray":
         import biotite.structure as struc
         from tmol.chemical._restypes import _get_element_from_atom_name
 

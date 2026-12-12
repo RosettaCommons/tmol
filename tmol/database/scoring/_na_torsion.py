@@ -1,3 +1,5 @@
+import os
+
 from typing import Dict, Tuple
 
 from tmol.database._yaml import _load_yaml
@@ -45,5 +47,5 @@ class NaTorsionDatabase:
     well_energies: Dict[str, NaTorsionWells]
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | os.PathLike[str]) -> "NaTorsionDatabase":
         return cattr.structure(_load_yaml(path), cls)

@@ -17,7 +17,7 @@ from tmol.pack._packer_task import PackerPalette, PackerTask
 from tmol.pack import FixedAAChiSampler, IncludeCurrentSampler, NaChiRotamerSampler
 from tmol.optimization._minimizers import CartesianMinimizer, KinematicMinimizer
 from tmol.types._torch import Tensor
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 
 RelaxScheduleEntry = float | int | dict[str, float]
 PackerTaskOperation = Callable[[PackerTask], None]
@@ -31,8 +31,8 @@ class RelaxMinimizer(Protocol):
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         """Minimize and return the updated poses."""
 
@@ -161,8 +161,8 @@ class CartesianRelaxMinimizer:
         self,
         move_map: CartesianMoveMap | None = None,
         *,
-        cuda_graph: bool | None = None,
         max_iter: int | None = None,
+        cuda_graph: bool | None = None,
     ):
         if move_map is None:
             move_map = CartesianMoveMap()
@@ -185,8 +185,8 @@ class CartesianRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         # The schedule's tolerance and this minimizer's iteration cap are
         # optional; without them the LBFGS defaults stand, as before.
@@ -211,18 +211,18 @@ class KinematicRelaxMinimizer:
     Reuses the rendered scorer while the pose topology is unchanged.
 
     Args:
-        move_map: Torsions and jumps free to move; None frees every mainchain
-            and sidechain torsion and every jump of each minimized pose stack.
         fold_forest: Kinematic tree; None uses
             FoldForest.reasonable_fold_forest of each minimized pose stack.
+        move_map: Torsions and jumps free to move; None frees every mainchain
+            and sidechain torsion and every jump of each minimized pose stack.
         cuda_graph: Capture and replay the CUDA forward/backward scoring path.
             None turns it on for CUDA poses and off on CPU.
     """
 
     def __init__(
         self,
-        move_map: MoveMap | None = None,
         fold_forest: FoldForest | None = None,
+        move_map: MoveMap | None = None,
         *,
         cuda_graph: bool | None = None,
     ):
@@ -246,8 +246,8 @@ class KinematicRelaxMinimizer:
         pose_stack: PoseStack,
         sfxn: ScoreFunction,
         *,
-        verbose: bool = False,
         rtol: float | None = None,
+        verbose: bool = False,
     ) -> PoseStack:
         move_map = self.move_map
         if move_map is None:
@@ -272,6 +272,16 @@ class KinematicRelaxMinimizer:
         )
 
 
+def _move_map_device(minimizer: RelaxMinimizer | None) -> torch.device | None:
+    """Device of a relax minimizer's move map, or None if it holds no tensors."""
+    move_map = getattr(minimizer, "move_map", None)
+    if isinstance(move_map, MoveMap):
+        return move_map.device
+    if isinstance(move_map, CartesianMoveMap) and move_map.coord_mask is not None:
+        return move_map.coord_mask.device
+    return None
+
+
 def default_relax_task_operation(
     pose_stack: PoseStack, sfxn: ScoreFunction
 ) -> PackerTaskOperation:
@@ -281,7 +291,7 @@ def default_relax_task_operation(
     from tmol.pack.rotamer._conjugated_groups import _add_conjugated_group_sampler
 
     samplers = [
-        create_dunbrack_sampler_from_database(sfxn._param_db, torch_device),
+        create_dunbrack_sampler_from_database(sfxn._param_db, device=torch_device),
         FixedAAChiSampler(),
         IncludeCurrentSampler(),
     ]
@@ -289,7 +299,9 @@ def default_relax_task_operation(
         bt.properties.polymer.backbone_type in ("dna", "rna")
         for bt in pose_stack.packed_block_types.active_block_types
     ):
-        samplers.append(NaChiRotamerSampler.from_database(sfxn._param_db, torch_device))
+        samplers.append(
+            NaChiRotamerSampler.from_database(sfxn._param_db, device=torch_device)
+        )
 
     def default_op(task: PackerTask) -> None:
         task.restrict_to_repacking()
@@ -307,9 +319,9 @@ def fast_relax(  # noqa: C901
     minimizer: RelaxMinimizer | None = None,
     packer_palette: PackerPalette | None = None,
     task_operations: Sequence[PackerTaskOperation] | None = None,
+    schedule: Sequence[RelaxScheduleEntry] | None = None,
     num_repeats: int = 2,
     ramp_constraints: bool | None = None,  # default True
-    schedule: Sequence[RelaxScheduleEntry] | None = None,
     release_between_stages: bool = True,
     verbose: bool = False,
 ) -> PoseStack:
@@ -353,7 +365,16 @@ def fast_relax(  # noqa: C901
 
     Returns:
         Best-scoring relaxed poses across all repeats.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and the minimizer's move map are
+            not all on one device.
     """
+    _check_same_device(
+        ("pose_stack", pose_stack),
+        ("sfxn", sfxn),
+        ("minimizer.move_map", _move_map_device(minimizer)),
+    )
     if schedule is None:
         schedule = DEFAULT_RELAX_SCHEDULE
 
@@ -471,7 +492,7 @@ def _relax_pack_min_step(
     if verbose:
         _synchronize_device(pose_stack.device)
     end_time1 = time.perf_counter()
-    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose)
+    packed_pose_stack = pack_rotamers(pose_stack, sfxn, task, verbose=verbose)
 
     sfxn.set_weight(ScoreType.fa_ljrep, fa_rep_min_weight)
     if verbose:

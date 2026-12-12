@@ -11,8 +11,8 @@ from tmol.score import DunbrackEnergyTerm
 def test_host_annotations_use_database_identity_across_devices(
     fresh_default_packed_block_types, default_database, torch_device
 ):
-    cpu = DunbrackEnergyTerm(default_database, torch.device("cpu"))
-    target = DunbrackEnergyTerm(default_database, torch_device)
+    cpu = DunbrackEnergyTerm(default_database, device=torch.device("cpu"))
+    target = DunbrackEnergyTerm(default_database, device=torch_device)
     for block in fresh_default_packed_block_types.active_block_types:
         expected = cpu.setup_block_type(block)
         # Independently compute device-resolver indices before claiming reuse.

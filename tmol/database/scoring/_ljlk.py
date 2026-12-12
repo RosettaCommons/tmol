@@ -1,3 +1,5 @@
+import os
+
 from tmol.database._yaml import _load_yaml
 
 import attr
@@ -42,5 +44,5 @@ class LJLKDatabase:
     atom_type_parameters: Tuple[LJLKAtomTypeParameters, ...]
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | os.PathLike[str]) -> "LJLKDatabase":
         return cattr.structure(_load_yaml(path), cls)

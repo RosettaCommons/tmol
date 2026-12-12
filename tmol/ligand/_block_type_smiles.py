@@ -6,6 +6,11 @@ inter-residue connection becomes a [*] attachment point; metal coordination
 is left out. Stereochemistry comes from 3D coordinates.
 """
 
+from tmol.chemical import RefinedResidueType
+from tmol.database._patched_chemdb import PatchedChemicalDatabase
+from tmol.pose._pose_stack import PoseStack
+
+
 import numpy
 from rdkit import Chem
 
@@ -198,7 +203,11 @@ def _smiles(block_type, chem_db, atom_coords, attachments, hydrogens, atom_map):
 
 
 def smiles_from_block_type(
-    block_type, chem_db, *, hydrogens: bool = False, atom_map: bool = False
+    block_type: RefinedResidueType,
+    chem_db: PatchedChemicalDatabase,
+    *,
+    hydrogens: bool = False,
+    atom_map: bool = False,
 ) -> str:
     """Canonical SMILES of a residue type, with stereochemistry from its ideal
     geometry and a [*] for each connection that is not a metal site.
@@ -230,7 +239,7 @@ def smiles_from_block_type(
 
 
 def smiles_from_pose_stack(
-    pose_stack,
+    pose_stack: PoseStack,
     pose_ind: int,
     block_ind: int,
     *,

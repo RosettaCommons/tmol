@@ -6,6 +6,11 @@ the functions in this module only partition that prepared chemistry.
 """
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pose._pose_stack import PoseStack
+
 
 from collections import deque
 from dataclasses import dataclass, replace
@@ -16,6 +21,7 @@ import biotite.structure as struc
 import numpy as np
 
 from tmol.chemical._ideal_coords import _build_coords_from_icoors
+from tmol.chemical._restypes import _bond_type
 from tmol.database.chemical import Connection, Icoor, RawResidueType
 from tmol.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol.ligand._registry import LigandPreparation
@@ -94,7 +100,7 @@ class FragmentedLigandPoseMapping:
 
 def recombine_fragmented_ligands(
     structure: struc.AtomArray | struc.AtomArrayStack,
-    pose_stack,
+    pose_stack: PoseStack,
 ) -> struc.AtomArray | struc.AtomArrayStack:
     """Restore original residue identities on exported ligand fragments.
 
@@ -153,13 +159,7 @@ def _bond_type_name(bond: tuple) -> str:
     if len(bond) <= 2:
         return "SINGLE"
     value = bond[2]
-    if isinstance(value, str):
-        return value.upper()
-    if hasattr(value, "name"):
-        return str(value.name)
-    return {1: "SINGLE", 2: "DOUBLE", 3: "TRIPLE", 4: "AROMATIC"}.get(
-        int(value), "SINGLE"
-    )
+    return _bond_type(value.upper() if isinstance(value, str) else value).name
 
 
 def _full_ideal_coords(restype: RawResidueType) -> dict[str, np.ndarray]:
@@ -366,7 +366,9 @@ def _validate_scoring_cut_layout(restype: RawResidueType, cut_bonds: Sequence[tu
         a, b = bond[:2]
         for atom_name, neighbor_name in ((a, b), (b, a)):
             atom_type = atom_type_by_name[atom_name]
-            if hbond_properties.get(atom_type, {}).get("is_acceptor", False):
+            if atom_type in hbond_properties and hbond_properties[atom_type].get(
+                "is_acceptor"
+            ):
                 bad_cuts.append(f"{atom_name}-{neighbor_name} ({atom_type})")
 
     if bad_cuts:
@@ -513,15 +515,19 @@ def _build_ligand_fragment_definition(  # noqa: C901
                 f"{restype.name}.{fragment_id}: fragment must be one connected component"
             )
 
-        element_by_name = {
-            atom.name: (
-                source_elements.get(atom.name)
-                or (preparation.atom_type_elements or {}).get(atom.atom_type, "")
-                or ("H" if atom.atom_type.upper().startswith("H") else "")
-            ).upper()
-            for atom in restype.atoms
-            if atom.name in name_set
-        }
+        element_by_name = {}
+        for atom in restype.atoms:
+            if atom.name not in name_set:
+                continue
+            element = source_elements.get(atom.name)
+            # Sources may omit element labels. Prefer the declared atom-type
+            # metadata, then recognize hydrogen from the type name. Unknown
+            # elements count as heavy atoms for the minimum fragment size.
+            if element in (None, "") and preparation.atom_type_elements is not None:
+                element = preparation.atom_type_elements.get(atom.atom_type)
+            if element in (None, ""):
+                element = "H" if atom.atom_type.upper().startswith("H") else ""
+            element_by_name[atom.name] = element.upper()
         n_heavy = sum(element != "H" for element in element_by_name.values())
         if n_heavy < MIN_FRAGMENT_HEAVY_ATOMS:
             raise ValueError(
@@ -920,7 +926,7 @@ def _build_split_block_mapping(
     if missing_orig:
         extended = list(pbt.active_block_types) + list(missing_orig.values())
         new_pbt = PackedBlockTypes.from_restype_list(
-            pbt.chem_db, pbt.restype_set, extended, pose_stack.device
+            pbt.chem_db, pbt.restype_set, extended, device=pose_stack.device
         )
         pose_stack = _attr.evolve(pose_stack, packed_block_types=new_pbt)
         pbt = new_pbt
@@ -972,15 +978,14 @@ def _build_split_block_mapping(
 
 def _unsplit_group_entries(sbm):
     """Return (groups, split_block_set, entry_lookup) from a SplitBlockMapping."""
-    from collections import defaultdict
 
-    groups = defaultdict(list)
-    split_block_set = defaultdict(set)
+    groups = {}
+    split_block_set = {}
     for e in sbm.entries:
-        groups[(e.pose_ind, e.group_ind)].append(e)
-        split_block_set[e.pose_ind].add(e.block_ind)
+        groups.setdefault((e.pose_ind, e.group_ind), list()).append(e)
+        split_block_set.setdefault(e.pose_ind, set()).add(e.block_ind)
     for key in groups:
-        groups[key].sort(key=lambda e: e.block_ind)
+        groups.setdefault(key, list()).sort(key=lambda e: e.block_ind)
     entry_lookup = {(e.pose_ind, e.block_ind): e for e in sbm.entries}
     return groups, split_block_set, entry_lookup
 
@@ -996,7 +1001,7 @@ def _unsplit_per_pose_blocks(pose_stack, split_block_set, entry_lookup):
             bt = int(pose_stack.block_type_ind64[p, b].item())
             if bt < 0:
                 continue
-            if b not in split_block_set[p]:
+            if p not in split_block_set or b not in split_block_set[p]:
                 blocks.append((bt, "orig", b))
             else:
                 e = entry_lookup[(p, b)]
@@ -1044,7 +1049,7 @@ def _unsplit_old_to_new(per_pose_blocks, pose_stack, split_block_set, entry_look
         for b in range(old_max):
             if int(pose_stack.block_type_ind64[p, b].item()) < 0:
                 continue
-            if b not in split_block_set[p]:
+            if p not in split_block_set or b not in split_block_set[p]:
                 m[b] = idx
                 idx += 1
             else:

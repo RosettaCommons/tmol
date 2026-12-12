@@ -83,6 +83,7 @@ exclude_patterns = [
 ]
 
 myst_enable_extensions = [
+    "alert",  # GitHub-style > [!NOTE] blocks, used in the style guide
     "colon_fence",
     "deflist",
     "linkify",
@@ -132,8 +133,10 @@ intersphinx_mapping = {
 intersphinx_timeout = 10
 
 html_theme = "pydata_sphinx_theme"
-html_baseurl = os.environ.get(
-    "TMOL_DOCS_BASE_URL", "https://rosettacommons.github.io/tmol/latest/"
+html_baseurl = (
+    os.environ["TMOL_DOCS_BASE_URL"]
+    if "TMOL_DOCS_BASE_URL" in os.environ
+    else "https://rosettacommons.github.io/tmol/latest/"
 )
 html_static_path = ["_static"]
 templates_path = ["_templates"]
@@ -183,7 +186,9 @@ def _mark_tagged_cells(app: Sphinx, doctree: nodes.document, docname: str) -> No
     tagged = {
         cell.source.strip()
         for cell in nbformat.read(source, as_version=4).cells
-        if cell.cell_type == "code" and "collapse-code" in cell.metadata.get("tags", [])
+        if cell.cell_type == "code"
+        and "collapse-code"
+        in (cell.metadata["tags"] if "tags" in cell.metadata else [])
     }
     for node in doctree.findall(nodes.container):
         if "nbinput" not in node["classes"]:

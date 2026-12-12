@@ -68,7 +68,7 @@ def inputs(smiles, device):
         )
     bt = ResidueTypeSet._refine(raw)
     restypes = ResidueTypeSet.from_restype_list(db.chemical, [bt])
-    pbt = PackedBlockTypes.from_restype_list(db.chemical, restypes, [bt], device)
+    pbt = PackedBlockTypes.from_restype_list(db.chemical, restypes, [bt], device=device)
     coords = torch.tensor(
         [bt.ideal_coords[bt.icoors_index[x.name]] for x in bt.atoms],
         dtype=torch.float32,

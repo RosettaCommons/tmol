@@ -19,12 +19,15 @@ from tmol.io._build_context import PoseBuildContext
 from tmol.io._canonical_form import CanonicalForm
 from tmol.io._canonical_ordering import CanonicalOrdering
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 
 def atom37_slot_map_for_ordering(
     canonical_ordering: CanonicalOrdering,
     atom_names_by_slot: Mapping[str, Sequence[str]],
-    device: torch.device,
+    *,
+    device: torch.device | None = None,
 ) -> torch.Tensor:
     """Map each residue type's Atom37 slots to canonical atom indices.
 
@@ -49,15 +52,20 @@ def atom37_slot_map_for_ordering(
       where the slot is unused or the atom is not part of that residue type.
 
     Examples:
-      >>> slot_map = atom37_slot_map_for_ordering(co, layout, torch.device("cpu"))
+      >>> slot_map = atom37_slot_map_for_ordering(
+      ...     co, layout, device=torch.device("cpu")
+      ... )
       >>> slot_map.shape[1]
       37
     """
     n_slots = max((len(names) for names in atom_names_by_slot.values()), default=0)
+    # Fill this small lookup table on the host before transferring it once to
+    # the requested device, independently of PyTorch's current default device.
     slot_map = torch.full(
         (canonical_ordering.n_restype_io_equiv_classes, n_slots),
         -1,
         dtype=torch.int64,
+        device="cpu",
     )
     for restype_index, name3 in enumerate(canonical_ordering.restype_io_equiv_classes):
         names = atom_names_by_slot.get(name3)
@@ -74,7 +82,7 @@ def atom37_slot_map_for_ordering(
             canonical_atom = atom_index.get(atom_name)
             if canonical_atom is not None:
                 slot_map[restype_index, slot] = canonical_atom
-    return slot_map.to(device=device)
+    return slot_map.to(device=resolve_device(device))
 
 
 def _default_slot_map(
@@ -86,7 +94,7 @@ def _default_slot_map(
     from tmol.io._pose_stack_from_atomworks import ATOMWORKS_ATOM37_NAMES
 
     return atom37_slot_map_for_ordering(
-        canonical_ordering, ATOMWORKS_ATOM37_NAMES, device
+        canonical_ordering, ATOMWORKS_ATOM37_NAMES, device=device
     )
 
 
@@ -128,7 +136,6 @@ def _canonical_form_from_atom37(
     device = atom37_coords.device
     if slot_map is None:
         slot_map = _default_slot_map(canonical_ordering, device)
-    slot_map = slot_map.to(device=device)
 
     n_poses, n_tokens, n_slots = atom37_coords.shape[:3]
     if slot_map.shape[1] < n_slots:
@@ -212,7 +219,7 @@ def pose_stack_from_atom37(
     cyclic_bonds: Optional[torch.Tensor] = None,
     covalent_bonds: Optional[torch.Tensor] = None,
     res_not_connected: Optional[torch.Tensor] = None,
-    no_optH: bool = False,
+    optimize_hydrogens: bool = True,
     backprop_compatible_rebuild: bool = True,
     **kwargs: object,
 ) -> PoseStack:
@@ -236,26 +243,42 @@ def pose_stack_from_atom37(
       cyclic_bonds: Explicit head-to-tail closures.
       covalent_bonds: Explicit ``(pose, res1, atom1, res2, atom2)`` links.
       res_not_connected: Suppressed polymer connections.
-      no_optH: True keeps input hydrogens at their input positions and builds
-        missing ones from ideal geometry. By default the missing ones are then
-        optimized (no ASN/GLN/HIS flips); input hydrogens keep their
+      optimize_hydrogens: Optimize the hydrogens the input lacks after
+        building them from ideal geometry (default; no ASN/GLN/HIS flips).
+        False keeps input hydrogens at their input positions and leaves the
+        missing ones at ideal geometry; input hydrogens keep their
         coordinates either way. Pass ``optH_minimize=True`` to also minimize
         the optimized proton chis.
       backprop_compatible_rebuild: Optimize hydrogens differentiably, and
-        raise ``ValueError`` if a residue is missing heavy atoms, which only
-        the packer can build, without gradients (default). False packs
-        instead, without gradients for the atoms it places, and builds
-        missing heavy atoms.
+        raise ``ValueError`` if missing atoms require sidechain packing
+        (default). False allows packing to rebuild the entire affected
+        sidechain, including observed atoms, without input-coordinate
+        gradients. The input backbone is retained. Terminal-chi oxygens with
+        observed siblings can be rebuilt differentiably in either mode.
 
     Returns:
       A pose whose coordinates carry gradients back to ``atom37_coords``.
 
+    Raises:
+      ValueError: The tensors and ``context`` are not all on one device.
+
     Examples:
-      >>> context = build_context_from_atom_array(array, device)
+      >>> context = build_context_from_atom_array(array, device=device)
       >>> pose = pose_stack_from_atom37(coords, res_types, chain_id, context)
       >>> pose.coords.requires_grad
       True
     """
+    _check_same_device(
+        ("atom37_coords", atom37_coords),
+        ("res_types", res_types),
+        ("chain_id", chain_id),
+        ("context", context.packed_block_types.device),
+        ("slot_map", slot_map),
+        ("disulfides", disulfides),
+        ("cyclic_bonds", cyclic_bonds),
+        ("covalent_bonds", covalent_bonds),
+        ("res_not_connected", res_not_connected),
+    )
     # Imported here because the module defining the shared constructor is
     # loaded after this one.
     from tmol.io._pose_stack_from_biotite import (
@@ -276,7 +299,7 @@ def pose_stack_from_atom37(
     return _pose_stack_from_canonical_form_and_context(
         canonical_form,
         context,
-        no_optH=no_optH,
+        optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=atom37_coords,
         **kwargs,

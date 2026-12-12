@@ -20,7 +20,7 @@ class LKBallTermCreator(TermCreator):
         import tmol.score.lk_ball._lk_ball_energy_term
 
         return tmol.score.lk_ball._lk_ball_energy_term.LKBallEnergyTerm(
-            param_db, device
+            param_db, device=device
         )
 
     @classmethod

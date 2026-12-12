@@ -46,14 +46,14 @@ def _host_and_offloaded(render):
 
 @pytest.fixture
 def ubq_stack(ubq_pdb):
-    one = pose_stack_from_file(ubq_pdb, CPU)
-    return PoseStackBuilder.from_poses([one] * 3, CPU)
+    one = pose_stack_from_file(ubq_pdb, device=CPU)
+    return PoseStackBuilder.from_poses([one] * 3, device=CPU)
 
 
 def test_whole_pose_scores_gradients_and_lanes_match_host(
     offload, default_database, ubq_stack
 ):
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_whole_pose_scoring_module(ubq_stack)
     )
@@ -82,7 +82,7 @@ def test_masked_whole_pose_offloads_and_matches_host(
     mask[0, 10:20] = True
     mask[1, 40:45] = True
     mask[2, :] = True
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_whole_pose_scoring_module(ubq_stack, movable_blocks=mask)
     )
@@ -106,7 +106,7 @@ def test_masked_whole_pose_offloads_and_matches_host(
 def test_in_place_weight_refresh_reaches_both_devices(
     offload, default_database, ubq_stack
 ):
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_whole_pose_scoring_module(ubq_stack)
     )
@@ -127,7 +127,7 @@ def test_float64_coordinates_score_entirely_on_host(
     offload, default_database, ubq_stack
 ):
     # Metal has no float64; such calls must not reach the GPU.
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_whole_pose_scoring_module(ubq_stack)
     )
@@ -138,8 +138,8 @@ def test_float64_coordinates_score_entirely_on_host(
 def test_rotamer_pair_energies_match_host(
     offload, default_database, ubq_pdb, dun_sampler
 ):
-    one = pose_stack_from_file(ubq_pdb, CPU, residue_start=0, residue_end=12)
-    stack = PoseStackBuilder.from_poses([one, one], CPU)
+    one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
+    stack = PoseStackBuilder.from_poses([one, one], device=CPU)
     task = PackerTask(stack, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(IncludeCurrentSampler())
@@ -148,7 +148,7 @@ def test_rotamer_pair_energies_match_host(
     task = SetPackerTask.from_packer_task(task)
     stack, rotamer_set = build_rotamers(stack, task, default_database.chemical)
 
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     host, offloaded = _host_and_offloaded(
         lambda: sfxn.render_rotamer_scoring_module(stack, rotamer_set)
     )
@@ -172,13 +172,13 @@ def test_rotamer_pair_energies_match_host(
 
 def test_offload_can_be_switched_off(default_database, ubq_stack, monkeypatch):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     scorer = sfxn.render_whole_pose_scoring_module(ubq_stack)
     assert not isinstance(scorer, OffloadedWholePoseScoringModule)
 
 
 def test_host_only_score_functions_are_not_split(offload, default_database, ubq_stack):
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     for st in (ScoreType.fa_ljatr, ScoreType.fa_ljrep, ScoreType.fa_lk):
         sfxn.set_weight(st, 0.0)
     sfxn.set_weight(ScoreType.fa_elec, 0.0)
@@ -193,8 +193,8 @@ def test_packer_energy_tables_match_host(
     # prefix straight into the interaction-graph builder.
     from tmol.pack._pack_rotamers import _calculate_packer_energies
 
-    one = pose_stack_from_file(ubq_pdb, CPU, residue_start=0, residue_end=12)
-    stack = PoseStackBuilder.from_poses([one, one], CPU)
+    one = pose_stack_from_file(ubq_pdb, device=CPU, residue_start=0, residue_end=12)
+    stack = PoseStackBuilder.from_poses([one, one], device=CPU)
     task = PackerTask(stack, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(IncludeCurrentSampler())
@@ -202,7 +202,7 @@ def test_packer_energy_tables_match_host(
     task.add_conformer_sampler(FixedAAChiSampler())
     task = SetPackerTask.from_packer_task(task)
     stack, rotamer_set = build_rotamers(stack, task, default_database.chemical)
-    sfxn = beta2016_score_function(CPU, default_database)
+    sfxn = beta2016_score_function(device=CPU, param_db=default_database)
 
     tables = {}
     for flag in ("0", "1"):

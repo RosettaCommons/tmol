@@ -51,12 +51,12 @@ def _intra_score_function(
     Rosetta ``GridScorer.cc:338-343`` defines the full one-body terms.
     """
 
-    beta = score_function or beta2016_score_function(device, param_db=param_db)
+    beta = score_function or beta2016_score_function(device=device, param_db=param_db)
     if whole_movable:
         # Metal coordination is excluded: docking declares and scores the
         # ligand's bonds through the backend, and counting them here too would
         # double every site the search forms.
-        whole = ScoreFunction(param_db, device)
+        whole = ScoreFunction(param_db, device=device)
         whole.set_options(dict(beta.term_options))
         for score_type in beta.all_score_types():
             weight = float(beta.get_weight(score_type))
@@ -65,7 +65,7 @@ def _intra_score_function(
             if weight:
                 whole.set_weight(score_type, weight)
         return whole
-    result = ScoreFunction(param_db, device)
+    result = ScoreFunction(param_db, device=device)
     result.set_options(dict(beta.term_options))
     score_types = _LJLK_ELEC_SCORE_TYPES + (ScoreType.gen_torsions,)
     if include_cart_bonded:
@@ -346,7 +346,7 @@ class _WholeMovableScorer:
         # repulsive ramp rewrites them in place; data.score_function may be
         # the memoized beta2016 every other scorer shares, so score with a
         # private copy.
-        sfxn = ScoreFunction(data.param_db, device)
+        sfxn = ScoreFunction(data.param_db, device=device)
         sfxn.set_options(dict(data.score_function.term_options))
         for score_type in data.score_function.all_score_types():
             sfxn.set_weight(

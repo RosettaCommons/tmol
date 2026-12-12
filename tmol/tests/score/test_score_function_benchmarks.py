@@ -33,11 +33,16 @@ def dont_test_res_centric_score_benchmark_setup(
 ):
     n_poses = int(n_poses)
     pose_stack1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
 
-    pose_stack_n = PoseStackBuilder.from_poses([pose_stack1] * n_poses, torch_device)
-    sfxn = ScoreFunction(default_database, torch_device)
+    pose_stack_n = PoseStackBuilder.from_poses(
+        [pose_stack1] * n_poses, device=torch_device
+    )
+    sfxn = ScoreFunction(default_database, device=torch_device)
 
     for st in energy_term.score_types():
         sfxn.set_weight(st, 1.0)
@@ -89,11 +94,16 @@ def test_res_centric_score_benchmark(
 ):
     n_poses = int(n_poses)
     pose_stack1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
-    pose_stack_n = PoseStackBuilder.from_poses([pose_stack1] * n_poses, torch_device)
+    pose_stack_n = PoseStackBuilder.from_poses(
+        [pose_stack1] * n_poses, device=torch_device
+    )
 
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
 
     for st in energy_term.score_types():
         sfxn.set_weight(st, 1.0)
@@ -161,11 +171,16 @@ def test_combined_res_centric_score_benchmark(
 ):
     n_poses = int(n_poses)
     pose_stack1 = pose_stack_from_file(
-        ubq_pdb, torch_device, no_optH=True, missing_density_distance_threshold=0.0
+        ubq_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
     )
-    pose_stack_n = PoseStackBuilder.from_poses([pose_stack1] * n_poses, torch_device)
+    pose_stack_n = PoseStackBuilder.from_poses(
+        [pose_stack1] * n_poses, device=torch_device
+    )
 
-    sfxn = ScoreFunction(default_database, torch_device)
+    sfxn = ScoreFunction(default_database, device=torch_device)
 
     for energy_term in energy_terms:
         for st in energy_term.score_types():
@@ -234,7 +249,7 @@ def test_render_module(
 
     @benchmark
     def setup():
-        sfxn = beta2016_score_function(torch_device)
+        sfxn = beta2016_score_function(device=torch_device)
         _ = sfxn.render_whole_pose_scoring_module(pose_stack)
 
     setup
@@ -251,7 +266,7 @@ def test_full(benchmark, systems_bysize, system_size, torch_device):
     pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
     pose_stack.coords.requires_grad_(True)
 
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
 
     @benchmark

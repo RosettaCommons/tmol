@@ -13,7 +13,7 @@ def _single_pose(ubq_40_60_pose_stack):
 def test_repeat_pose_stack_matches_builder(ubq_40_60_pose_stack):
     single = _single_pose(ubq_40_60_pose_stack)
     repeated = repeat_pose_stack(single, 3)
-    expected = PoseStackBuilder.from_poses([single] * 3, single.device)
+    expected = PoseStackBuilder.from_poses([single] * 3, device=single.device)
     assert repeated.n_poses == 3
     for name in (
         "coords",

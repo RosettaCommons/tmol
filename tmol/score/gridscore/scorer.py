@@ -120,17 +120,18 @@ class GridScorer:
         ligand_atom_types: Sequence[str],
         ligand_charges: torch.Tensor,
         *,
-        device: torch.device | str,
-        dtype: torch.dtype,
         score_function: ScoreFunction | None = None,
         live_hbond: LiveHBondData | None = None,
         live_lk_ball: LiveLKBallData | None = None,
         live_ligand_intra: LiveLigandIntraData | None = None,
-        lk_ball_grid: bool = False,
         grid_atoms: torch.Tensor | None = None,
+        lk_ball_grid: bool = False,
+        dtype: torch.dtype | None = None,
+        device: torch.device | str | None = None,
     ) -> None:
         device = torch.empty(0, device=device).device
-        self.grids = grids.on(device, dtype)
+        dtype = torch.get_default_dtype() if dtype is None else dtype
+        self.grids = grids.on(device=device, dtype=dtype)
         self.live_hbond = live_hbond and live_hbond.to(device, dtype)
         self.live_lk_ball = live_lk_ball and live_lk_ball.to(device, dtype)
         self.live_ligand_intra = live_ligand_intra and live_ligand_intra.to(
@@ -169,7 +170,7 @@ class GridScorer:
             self.grids.lk_ball_coeffs if gridded_lk else self.grids.fa_atr_coeffs[:0]
         )
 
-        sfxn = score_function or beta2016_score_function(device)
+        sfxn = score_function or beta2016_score_function(device=device)
 
         def weights(score_types):
             return torch.stack([sfxn.get_weight(t) for t in score_types]).to(

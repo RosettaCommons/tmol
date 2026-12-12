@@ -311,7 +311,7 @@ def build_live_lk_ball_data(
         chosen = torch.as_tensor(list(movable_atoms), dtype=torch.int64, device=device)
         is_query[chosen] = True
 
-    term = LKBallEnergyTerm(param_db, device)
+    term = LKBallEnergyTerm(param_db, device=device)
     for block_type in pose_stack.packed_block_types.active_block_types:
         term.setup_block_type(block_type)
     term.setup_packed_block_types(pose_stack.packed_block_types)

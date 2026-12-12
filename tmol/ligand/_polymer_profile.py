@@ -10,7 +10,7 @@ type must declare.
 import functools
 import logging
 import math
-from collections import Counter, defaultdict, deque
+from collections import Counter, deque
 from typing import Optional, Tuple
 
 import attr
@@ -210,33 +210,28 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
     up_atom, _ = by_name["up"]
 
     # atom types, and the hydrogen types, as the canonical residues assign them
-    types = defaultdict(Counter)
-    hydrogen_types = defaultdict(Counter)
+    types = {}
+    hydrogen_types = {}
     for residue in residues:
         atom_types = {a.name: a.atom_type for a in residue.atoms}
         for name, atom_type in atom_types.items():
-            types[name][atom_type] += 1
+            types.setdefault(name, Counter())[atom_type] += 1
         for bond in residue.bonds:
             for atom, other in (bond[:2], bond[1::-1]):
                 if atom in mainchain and element.get(atom_types.get(other, "")) == "H":
-                    hydrogen_types[atom][atom_types[other]] += 1
+                    hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
 
     # the carbonyl oxygen: the one atom off the mainchain every residue shares
     off_mainchain = Counter()
     for residue in residues:
-        adjacency = defaultdict(set)
+        atom_types = {atom.name: atom.atom_type for atom in residue.atoms}
+        adjacency = {}
         for a, b, *_ in residue.bonds:
-            adjacency[a].add(b)
-            adjacency[b].add(a)
+            adjacency.setdefault(a, set()).add(b)
+            adjacency.setdefault(b, set()).add(a)
         for atom in mainchain:
             for other in adjacency[atom]:
-                if (
-                    other not in mainchain
-                    and element.get(
-                        {x.name: x.atom_type for x in residue.atoms}.get(other, "")
-                    )
-                    == "O"
-                ):
+                if other not in mainchain and element.get(atom_types[other]) == "O":
                     off_mainchain[other] += 1
     carbonyl = _commonest(off_mainchain)
 
@@ -245,10 +240,10 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
     roots = Counter()
     for residue in residues:
         atom_types = {a.name: a.atom_type for a in residue.atoms}
-        adjacency = defaultdict(set)
+        adjacency = {}
         for a, b, *_ in residue.bonds:
-            adjacency[a].add(b)
-            adjacency[b].add(a)
+            adjacency.setdefault(a, set()).add(b)
+            adjacency.setdefault(b, set()).add(a)
         for atom in mainchain:
             for other in adjacency[atom]:
                 if (
@@ -1651,10 +1646,10 @@ def _sugar_backbone(residue, mainchain, element):
     the bond from the sugar to the base, so what counts as backbone is decided
     by the topology rather than by a list of names.
     """
-    adjacency = defaultdict(set)
+    adjacency = {}
     for a, b, *_ in residue.bonds:
-        adjacency[a].add(b)
-        adjacency[b].add(a)
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
     types = {a.name: a.atom_type for a in residue.atoms}
     if not set(mainchain) <= types.keys():
         return None
@@ -1754,8 +1749,8 @@ def _build_na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
     # the backbone the canonical residues agree on, and the types they give it
     backbones, rings = [], []
     anchor_counts = Counter()
-    types = defaultdict(Counter)
-    hydrogen_types = defaultdict(Counter)
+    types = {}
+    hydrogen_types = {}
     for residue in residues:
         found = _sugar_backbone(residue, mainchain, element)
         if found is None:
@@ -1769,11 +1764,11 @@ def _build_na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
         for name in backbone:
             if element.get(atom_types.get(name, "")) == "H":
                 continue
-            types[name][atom_types[name]] += 1
+            types.setdefault(name, Counter())[atom_types[name]] += 1
         for a, b, *_ in residue.bonds:
             for atom, other in ((a, b), (b, a)):
                 if atom in backbone and element.get(atom_types.get(other, "")) == "H":
-                    hydrogen_types[atom][atom_types[other]] += 1
+                    hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
     if not backbones:
         return None
     shared = set.intersection(*backbones)
@@ -2074,12 +2069,12 @@ def _localized_bonds(residue_type, existing_orders=None):
     and the rest single, which is how a structure file carries it.
     """
     existing_orders = existing_orders or {}
-    delocalized = defaultdict(list)
+    delocalized = {}
     localized = []
     for a, b, bond_order, *_ in residue_type.bonds:
         if bond_order == "AROMATIC":
-            delocalized[a].append((a, b))
-            delocalized[b].append((a, b))
+            delocalized.setdefault(a, list()).append((a, b))
+            delocalized.setdefault(b, list()).append((a, b))
         else:
             localized.append((a, b, 2 if bond_order == "DOUBLE" else 1))
 

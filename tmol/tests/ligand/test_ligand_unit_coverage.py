@@ -349,7 +349,7 @@ class TestDetectHelpers:
 
         assert info.atom_array.charge.sum() == 1
         assert sum(info.partial_charges.values()) == pytest.approx(0)
-        assert info.skip_protonation
+        assert not info.protonate
 
     @pytest.mark.parametrize(
         "charge_model",
@@ -478,7 +478,7 @@ class TestDetectHelpers:
         import tmol.ligand._detect as detect
         import tmol.ligand._preparation as preparation
 
-        info = SimpleNamespace(skip_protonation=prepared_input)
+        info = SimpleNamespace(protonate=not prepared_input)
         monkeypatch.setattr(
             detect, "nonstandard_residue_info_from_mol2", lambda *_a, **_k: info
         )

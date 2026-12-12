@@ -24,7 +24,10 @@ def test_ring_adjacent_torsions_preserve_geometry(torch_device, n_poses, ligand)
     info = nonstandard_residue_info_from_mol2(path, res_name="LG1")
     database, _ = prepare_ligand_from_mol2(path, res_name="LG1", mode="keep")
     pose = pose_stack_from_atom_array(
-        info.atom_array, torch_device, param_db=database, no_optH=True
+        info.atom_array,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
     )
     pose.coords = pose.coords.double()
     pose = repeat_pose_stack(pose, n_poses)

@@ -1,6 +1,6 @@
 """Preserve terminal chemistry stated by atoms, independently of gap geometry."""
 
-from collections import Counter, defaultdict
+from collections import Counter
 
 import biotite.structure as struc
 import numpy as np
@@ -23,7 +23,7 @@ def _connection_hydrogen_capacities(database):
         for c in r.connections
         if c.name in ("up", "down")
     }
-    capacity = defaultdict(int)
+    capacity = {}
     for residue in database.residues:
         hydrogens = {
             a.name for a in residue.atoms if element[a.atom_type] in ("H", "D")
@@ -37,7 +37,11 @@ def _connection_hydrogen_capacities(database):
         for atom in residue.atoms:
             key = residue.io_equiv_class, atom.name
             if key in connections:
-                capacity[key] = max(capacity[key], counts[atom.name])
+                capacity[key] = (
+                    max(capacity[key], counts[atom.name])
+                    if key in capacity
+                    else counts[atom.name]
+                )
     return capacity
 
 
@@ -82,37 +86,46 @@ def _terminal_chemistry(database, co):
 
         co = CanonicalOrdering.from_chemdb(database)
     element = {a.name: a.element for a in database.atom_types}
-    neighbors, aliases, ports = defaultdict(set), defaultdict(set), {}
-    elements = defaultdict(set)
+    neighbors, aliases, ports = {}, {}, {}
+    elements = {}
     equivalence = {}
     for residue in database.residues:
         component = residue.io_equiv_class
         equivalence[residue.base_name] = component
         names = {a.name: element[a.atom_type] for a in residue.atoms}
         for name, kind in names.items():
-            elements[component, name].add(kind)
+            elements.setdefault((component, name), set()).add(kind)
         for alias in residue.atom_aliases:
-            aliases[component, alias.name].add(alias.alt_name)
+            aliases.setdefault((component, alias.name), set()).add(alias.alt_name)
         for a, b, *_ in residue.bonds:
-            neighbors[component, a].add(b)
-            neighbors[component, b].add(a)
+            neighbors.setdefault((component, a), set()).add(b)
+            neighbors.setdefault((component, b), set()).add(a)
         for connection in residue.connections:
             if connection.name in ("down", "up"):
                 ports[component, 1 if connection.name == "down" else 2] = (
                     connection.atom
                 )
-    end_atoms = defaultdict(int)
+    end_atoms = {key: 0 for key in elements}
     for (base, patch), atoms in co.termini_only_atoms.items():
         side = int(patch in co.down_termini_patches) + 2 * int(
             patch in co.up_termini_patches
         )
         for atom in atoms:
-            end_atoms[equivalence[base], atom] |= side
+            end_atoms[equivalence[base], atom] = (
+                end_atoms.get((equivalence[base], atom), 0) | side
+            )
     for (component, name), alternatives in aliases.items():
         for alias in alternatives:
-            neighbors[component, alias].update(neighbors[component, name])
-            elements[component, alias].update(elements[component, name])
-            end_atoms[component, alias] |= end_atoms[component, name]
+            if (component, name) in neighbors:
+                neighbors.setdefault((component, alias), set()).update(
+                    neighbors[component, name]
+                )
+            elements.setdefault((component, alias), set()).update(
+                elements[component, name]
+            )
+            end_atoms[component, alias] = (
+                end_atoms.get((component, alias), 0) | end_atoms[component, name]
+            )
     residue_aliases = {alias.name3: alias.read_as for alias in database.name3_aliases}
     return neighbors, end_atoms, ports, residue_aliases, elements
 

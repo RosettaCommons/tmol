@@ -19,8 +19,8 @@ import torch
 from tmol import file_from_pose_stack, pose_stack_from_file, beta2016_score_function
 
 device = torch.device("cpu")
-pose = pose_stack_from_file("1ubq.pdb", device)
-sfxn = beta2016_score_function(device)
+pose = pose_stack_from_file("1ubq.pdb", device=device)
+sfxn = beta2016_score_function(device=device)
 scorer = sfxn.render_whole_pose_scoring_module(pose)
 ```
 
@@ -79,7 +79,7 @@ from tmol.pack import (
 task = PackerTask(pose, PackerPalette())
 task.restrict_to_repacking()
 task.add_conformer_sampler(
-    create_dunbrack_sampler_from_database(ParameterDatabase.get_default(), device)
+    create_dunbrack_sampler_from_database(ParameterDatabase.get_default(), device=device)
 )
 task.add_conformer_sampler(FixedAAChiSampler())
 task.add_conformer_sampler(IncludeCurrentSampler())
@@ -117,7 +117,7 @@ torsion and jump, or give it a configured `MoveMap`; see
 ```python
 from tmol import PoseStackBuilder
 
-batch = PoseStackBuilder.from_poses([pose, minimized], device)
+batch = PoseStackBuilder.from_poses([pose, minimized], device=device)
 batch_scorer = sfxn.render_whole_pose_scoring_module(batch)
 with torch.no_grad():
     scores = batch_scorer(batch.coords)
@@ -139,12 +139,12 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array
 structure = atom_array_from_file("complex.cif")
 complex_pose, context = pose_stack_from_atom_array(
     structure,
-    device,
+    device=device,
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,
 )
-complex_sfxn = beta2016_score_function(device, param_db=context.parameter_database)
+complex_sfxn = beta2016_score_function(device=device, param_db=context.parameter_database)
 complex_scorer = complex_sfxn.render_whole_pose_scoring_module(complex_pose)
 print(complex_scorer(complex_pose.coords).tolist())
 ```

@@ -289,11 +289,11 @@ def _annotate_residue_type_with_sampler_fingerprints(
     all_atom_fps = None
     if restype.properties.polymer.is_polymer:
         for index, sampler in enumerate(samplers):
-            if not sampler.defines_rotamers_for_rt(restype):
+            if not sampler.defines_rotamers_for_residue_type(restype):
                 continue
             name = names[index]
             slot = name if names.count(name) == 1 else id(sampler)
-            roots = tuple(sorted(set(sampler.first_sc_atoms_for_rt(restype))))
+            roots = tuple(sorted(set(sampler.first_sc_atoms_for_residue_type(restype))))
             key = AnnotationKey.from_sources(chem_db, settings=roots)
             cached = _cached_annotation(restype, "_mc_fingerprint_history", key)
             if cached is None:

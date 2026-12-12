@@ -1,6 +1,5 @@
 """Parameter variants for equal attachment inventories in different contexts."""
 
-from collections import defaultdict
 import hashlib
 import json
 
@@ -17,11 +16,11 @@ CONTEXT_PREFIX = "context_"
 def _model_attachment_contexts(model):
     """Named partners per source residue, independent of coordinates and IDs."""
     local = {int(s): i for i, s in enumerate(model.source_atom_indices) if s >= 0}
-    contexts = defaultdict(list)
+    contexts = {}
     for first, second, _ in model.connections:
         for source, partner in ((first, second), (second, first)):
             i, j = local[source], local[partner]
-            contexts[int(model.source_residue_indices[i])].append(
+            contexts.setdefault(int(model.source_residue_indices[i]), list()).append(
                 (
                     str(model.atom_array.atom_name[i]),
                     str(model.atom_array.res_name[j]),
@@ -41,10 +40,10 @@ def _contextual_conjugate_types(atom_array, parameter_database, residue_name):
     models = list(
         _iter_capped_conjugate_models(atom_array, parameter_database.chemical)
     )
-    contexts = defaultdict(set)
+    contexts = {}
     for model in models:
         local_contexts = _model_attachment_contexts(model)
-        sites, names = defaultdict(set), {}
+        sites, names = {}, {}
         local = {int(s): i for i, s in enumerate(model.source_atom_indices) if s >= 0}
         for bond, connections in zip(model.connections, model.connection_names):
             for source, connection in zip(bond[:2], connections):
@@ -52,9 +51,11 @@ def _contextual_conjugate_types(atom_array, parameter_database, residue_name):
                 residue = int(model.source_residue_indices[i])
                 names[residue] = str(model.atom_array.res_name[i])
                 if connection.startswith(CONNECTION_PREFIX):
-                    sites[residue].add(connection)
+                    sites.setdefault(residue, set()).add(connection)
         for residue, site_names in sites.items():
-            contexts[names[residue], frozenset(site_names)].add(local_contexts[residue])
+            contexts.setdefault((names[residue], frozenset(site_names)), set()).add(
+                local_contexts[residue]
+            )
     original = next(
         rt for rt in parameter_database.chemical.residues if rt.name == residue_name
     )
@@ -62,9 +63,9 @@ def _contextual_conjugate_types(atom_array, parameter_database, residue_name):
         c.name for c in original.connections if c.name.startswith(CONNECTION_PREFIX)
     )
     key = (original.io_equiv_class, sites)
-    ambiguous = {key: contexts[key]} if len(contexts[key]) > 1 else {}
-    if not ambiguous:
+    if key not in contexts or len(contexts[key]) <= 1:
         return parameter_database, models
+    ambiguous = {key: contexts[key]}
     chem = parameter_database.chemical
     existing = {rt.name for rt in chem.residues}
     charge_index = {

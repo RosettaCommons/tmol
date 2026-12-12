@@ -1,3 +1,6 @@
+import os
+from collections.abc import Iterable
+
 import attr
 import cattr
 from tmol.database._yaml import _load_yaml, _existing_paths
@@ -90,11 +93,20 @@ class CartBondedDatabase:
     """
 
     residue_params: dict[str, CartRes]
-    hash: str
-    connection_params: Tuple[ConnectionCartRes, ...] = ()
+    database_hash: str
+    connection_params: Tuple[ConnectionCartRes, ...] = attr.ib(default=(), kw_only=True)
+
+    @property
+    def hash(self) -> str:
+        """Content hash, retained as a read alias for existing scoring code."""
+        return self.database_hash
 
     @classmethod
-    def from_file(cls, path, generated=()):
+    def from_file(
+        cls,
+        path: str | os.PathLike[str],
+        generated: Iterable[str | os.PathLike[str]] = (),
+    ) -> "CartBondedDatabase":
         resparam_dict = _load_yaml(path)
         for extra in _existing_paths(generated):
             extension = _load_yaml(extra)
@@ -105,22 +117,27 @@ class CartBondedDatabase:
                 )
         # A serialized cache key is derived data, not part of its own input.
         resparam_dict.pop("hash", None)
-        resparam_dict["hash"] = cls._generate_hash(resparam_dict)
+        resparam_dict.pop("database_hash", None)
+        resparam_dict["database_hash"] = cls._generate_hash(resparam_dict)
 
         return cattr.structure(resparam_dict, cls)
 
     @classmethod
-    def from_cartres_dict(cls, cartres_dict: dict[str, CartRes], connection_params=()):
+    def from_cartres_dict(
+        cls,
+        cartres_dict: dict[str, CartRes],
+        connection_params: Iterable[ConnectionCartRes] = (),
+    ) -> "CartBondedDatabase":
         resparam_dict = cattr.unstructure(cartres_dict)
         if connection_params:
             resparam_dict = {
                 "residue_params": resparam_dict,
                 "connection_params": cattr.unstructure(connection_params),
             }
-        hash = cls._generate_hash(resparam_dict)
+        database_hash = cls._generate_hash(resparam_dict)
         return cls(
             residue_params=cartres_dict,
-            hash=hash,
+            database_hash=database_hash,
             connection_params=tuple(connection_params),
         )
 

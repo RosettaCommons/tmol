@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import torch
@@ -38,17 +38,16 @@ class LigandAligner:
     then scored and filtered for placement diversity.
     """
 
-    n_candidates: int = 4000
-    seed_fraction: float = 0.5
-    cluster_rmsd: float = 2.0
-    diversity_pool_size: int = 512
-    score_batch_size: int = 4096
+    n_candidates: int = field(default=4000, kw_only=True)
+    seed_fraction: float = field(default=0.5, kw_only=True)
+    cluster_rmsd: float = field(default=2.0, kw_only=True)
+    diversity_pool_size: int = field(default=512, kw_only=True)
+    score_batch_size: int = field(default=4096, kw_only=True)
 
     def align(
         self,
         layout: "LigandGeneLayout",
         backend: "GridBackend",
-        *,
         n_placements: int,
         pocket_bounds: torch.Tensor | None,
         generator: torch.Generator,
@@ -117,7 +116,6 @@ class LigandAligner:
         layout: "LigandGeneLayout",
         backend: "GridBackend",
         random_genes: torch.Tensor,
-        *,
         pocket_bounds: torch.Tensor | None,
         generator: torch.Generator,
     ) -> torch.Tensor:

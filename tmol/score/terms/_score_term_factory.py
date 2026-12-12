@@ -1,3 +1,5 @@
+from tmol.score._energy_term import EnergyTerm
+
 import torch
 import tmol.score.terms  # noqa: F401, F403 -- force factory registration of score types
 
@@ -17,7 +19,7 @@ class ScoreTermFactory:
     creator_map: Dict = {}
 
     @classmethod
-    def factory_register(cls, creator: "TermCreator"):  # noqa: F821
+    def factory_register(cls, creator: "TermCreator") -> None:  # noqa: F821
         sts = creator.score_types()
         for st in sts:
             assert st not in cls.creator_map
@@ -25,7 +27,11 @@ class ScoreTermFactory:
 
     @classmethod
     def create_term_for_score_type(
-        cls, st: ScoreType, param_db: ParameterDatabase, device: torch.device
-    ):
-        creator = cls.creator_map[st]
+        cls,
+        score_type: ScoreType,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ) -> EnergyTerm:
+        creator = cls.creator_map[score_type]
         return creator.create_term(param_db, device)

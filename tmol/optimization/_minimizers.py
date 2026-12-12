@@ -13,7 +13,7 @@ from tmol.kinematics._move_map import MoveMap, MinimizerMap
 from tmol.score._score_function import ScoreFunction
 
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.utility._device import _synchronize_device
+from tmol.utility._device import _check_same_device, _synchronize_device
 
 if TYPE_CHECKING:
     from tmol.optimization._sfxn_modules import (
@@ -67,14 +67,14 @@ def _build_kinforest_network(
     end_time2 = time.perf_counter()
 
     kf_network = KinForestSfxnNetwork(
-        sfxn,
-        pose_stack,
-        kin_module,
-        minimizer_map.dof_mask,
+        pose_stack=pose_stack,
+        score_function=sfxn,
+        kin_module=kin_module,
+        dof_mask=minimizer_map.dof_mask,
         kin_dtype=kin_dtype,
-        cuda_graph=cuda_graph,
         fold_forest=ff,
         move_map=mm,
+        cuda_graph=cuda_graph,
         movable_blocks=movable_blocks,
     )
     if verbose:
@@ -181,14 +181,15 @@ def _run_min(
 def run_kin_min(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
-    ff: FoldForest,
-    mm: MoveMap,
+    fold_forest: FoldForest,
+    move_map: MoveMap,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
+    kin_dtype: torch.dtype = torch.float32,
+    *,
+    movable_blocks: torch.Tensor | None = None,
     verbose: bool = False,
     cuda_graph: bool = False,
-    kin_dtype: torch.dtype = torch.float32,
-    movable_blocks=None,
 ) -> PoseStack:
     """Run minimization on a PoseStack in internal DOF space.
 
@@ -197,8 +198,8 @@ def run_kin_min(
     Args:
         pose_stack: Structures and coordinates to minimize.
         sfxn: Score function defining the objective.
-        ff: Fold forest defining the kinematic tree.
-        mm: Internal-coordinate degrees of freedom allowed to move.
+        fold_forest: Fold forest defining the kinematic tree.
+        move_map: Internal-coordinate degrees of freedom allowed to move.
         optimizer_cls: Closure-based PyTorch optimizer class.
         optimizer_kwargs: Optional optimizer constructor arguments.
         verbose: Print synchronized setup and minimization timings.
@@ -208,14 +209,18 @@ def run_kin_min(
 
     Returns:
         A new pose stack containing the minimized coordinates.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``move_map`` are not all on one
+            device.
     """
     return KinematicMinimizer(
         cuda_graph=cuda_graph, kin_dtype=kin_dtype, movable_blocks=movable_blocks
     )(
         pose_stack,
         sfxn,
-        ff,
-        mm,
+        fold_forest,
+        move_map,
         optimizer_cls=optimizer_cls,
         optimizer_kwargs=optimizer_kwargs,
         verbose=verbose,
@@ -281,6 +286,11 @@ class KinematicMinimizer:
         verbose: bool = False,
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
+            ("move_map", move_map),
+        )
 
         if self.network is None or not self.network._reset(
             sfxn, pose_stack, fold_forest, move_map, movable_blocks=self.movable_blocks
@@ -409,6 +419,11 @@ class CartesianMinimizer:
         verbose: bool = False,
     ) -> PoseStack:
         """Minimize one pose stack, reusing compatible rendered state."""
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("sfxn", sfxn),
+            ("coord_mask", coord_mask),
+        )
         from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
 
         if self.network is None or not self.network._reset(
@@ -440,6 +455,7 @@ def run_cart_min(
     coord_mask: Tensor[torch.bool][:, :] | None = None,
     optimizer_cls: type[torch.optim.Optimizer] = LBFGS_Armijo,
     optimizer_kwargs: dict[str, object] | None = None,
+    *,
     verbose: bool = False,
     cuda_graph: bool = False,
 ) -> PoseStack:
@@ -458,6 +474,10 @@ def run_cart_min(
 
     Returns:
         A new pose stack containing the minimized coordinates.
+
+    Raises:
+        ValueError: ``pose_stack``, ``sfxn`` and ``coord_mask`` are not all on
+            one device.
     """
     return CartesianMinimizer(cuda_graph=cuda_graph)(
         pose_stack,

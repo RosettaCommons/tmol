@@ -245,14 +245,16 @@ class OptHSampler(ConformerSampler):
     oversamples). Assigning them to different blocks in the same task is fine.
     """
 
-    flip_NHQ: bool = True
+    flip_NHQ: bool = attr.ib(default=True, kw_only=True)
     # optH samples one residue at a time, so its budget is per residue: no
     #    grouping, but the same limits the full packer applies
-    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
-    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
+    )
+    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "OptHSampler"
 
     @_validate_args
@@ -410,7 +412,8 @@ class OptHSampler(ConformerSampler):
         # filled on the host and uploaded once: a write per element into a
         #    device tensor costs a kernel launch or a copy each
         opth_sample_for_bt = numpy.array(
-            [self.defines_rotamers_for_rt(bt) for bt in block_types], dtype=bool
+            [self.defines_rotamers_for_residue_type(bt) for bt in block_types],
+            dtype=bool,
         )
         has_proton_chi = numpy.zeros(n_types, dtype=bool)
         n_chi_total = numpy.zeros(n_types, dtype=numpy.int32)
@@ -491,25 +494,29 @@ class OptHSampler(ConformerSampler):
         setattr(packed_block_types, "_opth_sampler_key", key)
 
     @_validate_args
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType):
-        self._annotate_residue_type(rt)
-        cache = rt.opth_sampler_cache
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
+        self._annotate_residue_type(residue_type)
+        cache = residue_type.opth_sampler_cache
         return cache.has_proton_chi or (self.flip_NHQ and cache.nhq_chi_col >= 0)
 
-    def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+    def defines_rotamers_for_block_types(
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
         self._annotate_packed_block_types(pbt)
-        return pbt.opth_sample_cache.opth_sample_for_bt[bt_inds]
+        return pbt.opth_sample_cache.opth_sample_for_bt[block_type_inds]
 
     @_validate_args
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> Tuple[str, ...]:
         """Roots for the chis optH turns: every proton chi, plus the flipped chi."""
-        self._annotate_residue_type(rt)
-        chis = [cs.chi_dihedral for cs in rt.chi_samples if cs.is_proton]
-        if self.flip_NHQ and rt.opth_sampler_cache.nhq_chi_col >= 0:
-            chis.append(f"chi{rt.opth_sampler_cache.nhq_chi_col + 1}")
-        return _sc_roots_for_chis(rt, chis)
+        self._annotate_residue_type(residue_type)
+        chis = [cs.chi_dihedral for cs in residue_type.chi_samples if cs.is_proton]
+        if self.flip_NHQ and residue_type.opth_sampler_cache.nhq_chi_col >= 0:
+            chis.append(f"chi{residue_type.opth_sampler_cache.nhq_chi_col + 1}")
+        return _sc_roots_for_chis(residue_type, chis)
 
     def _assert_no_dun_opth_conflict(self, task: "SetPackerTask"):  # noqa: F821
         self_index_in_task = task.conformer_sampler_index[id(self)]

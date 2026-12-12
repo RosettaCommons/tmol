@@ -293,7 +293,7 @@ class FoldForest:
     edges: NDArray[int][:, :, 4]
 
     @classmethod
-    def reasonable_fold_forest(cls, pose_stack: PoseStack):
+    def reasonable_fold_forest(cls, pose_stack: PoseStack) -> "FoldForest":
         """Create a fold forest for each pose using only backbone (up/down)
         polymer connectivity.
 

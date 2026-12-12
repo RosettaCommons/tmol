@@ -194,7 +194,7 @@ def test_fingerprint_chemical_identity_and_source_expiry(
         _annotate_residue_type_with_sampler_fingerprints(rt, (sampler,), database)
         cached = rt.mc_fingerprints[sampler.sampler_name()]
         atoms, fingerprints, _ = _create_mainchain_fingerprint(
-            rt, sampler.first_sc_atoms_for_rt(rt), database
+            rt, sampler.first_sc_atoms_for_residue_type(rt), database
         )
         numpy.testing.assert_array_equal(cached.mc_ats, atoms)
         assert cached.fingerprint == tuple(sorted(fingerprints))
@@ -223,10 +223,10 @@ def test_sampler_without_any_buildable_types_needs_no_copy_plan(
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            torch_device,
+            device=torch_device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
@@ -239,7 +239,7 @@ def test_sampler_without_any_buildable_types_needs_no_copy_plan(
         )
     )
     assert not any(
-        sampler.defines_rotamers_for_rt(bt)
+        sampler.defines_rotamers_for_residue_type(bt)
         for bt in pose.packed_block_types.active_block_types
     )
     task = PackerTask(pose, PackerPalette())

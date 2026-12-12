@@ -49,6 +49,10 @@ pytest -q tmol/tests/optimization tmol/tests/pack tmol/tests/score
 pre-commit run --all-files --show-diff-on-failure
 ```
 
+Public API changes must follow `docs/style_guide.md`; run
+`python scripts/check_api_style.py` (also a pre-commit hook) and fix every checked
+violation. All checked rules apply without a baseline or suppression file.
+
 If a format command changes files, inspect the diff rather than committing a
 mechanical rewrite blindly. Build docs when public behavior, APIs, or examples
 change.

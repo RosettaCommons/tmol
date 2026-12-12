@@ -86,7 +86,7 @@ class PoseStackKinematicsModule(torch.nn.Module):
         self.scans_b = _p(kmd.scan_data_bw.scans.to(device))
         self.gens_b = _p(kmd.scan_data_bw.gens)  # on cpu
 
-    def forward(self, dofs):
+    def forward(self, dofs: torch.Tensor) -> torch.Tensor:
         return _forward_kin_op(
             dofs,
             self.nodes_f,

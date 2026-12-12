@@ -11,14 +11,25 @@ from ._converters import _get_converter
 def _validate_args(f):
     """Decorate a callable with runtime validation of annotated values."""
     f._signature = inspect.signature(f)
-    f._validators = {n: _get_validator(v) for n, v in typing.get_type_hints(f).items()}
+    try:
+        hints = typing.get_type_hints(f)
+    except NameError:
+        # A classmethod can return its own class, which does not exist until
+        # the class body finishes. Resolve that forward reference on first use.
+        f._validators = None
+    else:
+        f._validators = {n: _get_validator(v) for n, v in hints.items()}
 
     def validate_f(f, *args, **kwargs):
+        if f._validators is None:
+            f._validators = {
+                n: _get_validator(v) for n, v in typing.get_type_hints(f).items()
+            }
         bound = f._signature.bind(*args, **kwargs)
         bound.apply_defaults()
 
         for n, val in bound.arguments.items():
-            validator = f._validators.get(n, None)
+            validator = f._validators.get(n)
             if validator:
                 try:
                     validator(val)
@@ -27,7 +38,7 @@ def _validate_args(f):
 
         retval = f(*args, **kwargs)
 
-        validator = f._validators.get("return", None)
+        validator = f._validators.get("return")
         if validator:
             try:
                 validator(retval)
@@ -49,7 +60,7 @@ def _convert_args(f):
         bound.apply_defaults()
 
         for n, val in bound.arguments.items():
-            converter = f._converters.get(n, None)
+            converter = f._converters.get(n)
             if converter:
                 try:
                     bound.arguments[n] = converter(val)
@@ -58,7 +69,7 @@ def _convert_args(f):
 
         retval = f(*bound.args, **bound.kwargs)
 
-        converter = f._converters.get("return", None)
+        converter = f._converters.get("return")
         if converter:
             try:
                 retval = converter(retval)

@@ -22,3 +22,4 @@ The tutorials contain runnable notebooks for more detailed workflows.
    Tutorials <examples_index>
    API reference <api_reference>
    Contributing <contributor_guide>
+   Release notes <release_notes/1.1.0>

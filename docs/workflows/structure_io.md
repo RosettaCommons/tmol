@@ -17,7 +17,7 @@ a pose is built from it, and a pose is written by way of one.
 | `atom_array_from_pose_stack()` | `PoseStack` -> `AtomArray` |
 
 The format is inferred from the file extension, or else from the contents. A
-source may be a path, the file's text, or a stream; pass `format=` to override
+source may be a path, the file's text, or a stream; pass `file_format=` to override
 the inference. For differentiable model coordinates, use the Atom37 tensor
 paths described in the {doc}`model input tutorial </model_inputs>`.
 
@@ -29,7 +29,7 @@ import torch
 from tmol import pose_stack_from_file
 
 device = torch.device("cuda")
-pose_stack = pose_stack_from_file("input.cif", device)
+pose_stack = pose_stack_from_file("input.cif", device=device)
 ```
 
 `pose_stack_from_file()` reads with `atom_array_from_file()` and builds with
@@ -46,7 +46,7 @@ structure = atom_array_from_file("input.cif")
 
 pose_stack, context = pose_stack_from_atom_array(
     structure,
-    device,
+    device=device,
     param_db=ParameterDatabase.get_default(),
     prepare_ligands=True,
     return_context=True,
@@ -60,9 +60,15 @@ structures with compatible chemistry.
 
 Set `prepare_ligands=False` when all required nonstandard chemistry has already
 been registered. By default, pose construction packs hydrogens with OptH; pass
-`no_optH=True` to keep finite input hydrogen coordinates instead. See
+`optimize_hydrogens=False` to keep finite input hydrogen coordinates instead. See
 {doc}`Terminology and modeling choices </terminology>` for how preparation
 changes atoms.
+
+When missing heavy atoms require sidechain packing, the whole affected
+sidechain follows the selected rotamer, including any supplied sidechain atoms.
+Atom37 constructors reject this nondifferentiable rebuild by default; explicitly
+set `backprop_compatible_rebuild=False` to allow it. Terminal-chi oxygens with
+observed siblings can instead be rebuilt differentiably without packing.
 
 Missing hydrogens already declared by a three-atom, connection-free molecular
 type (for example water or nitroxyl) are rebuilt from its live observed anchors
@@ -110,12 +116,12 @@ checks, inspect its `AtomArray`, context, block types, and connectivity.
 from tmol import file_from_atom_array, file_from_pose_stack
 
 file_from_pose_stack(pose_stack, "output.cif")
-pdb_text = file_from_pose_stack(pose_stack, format="pdb")
+pdb_text = file_from_pose_stack(pose_stack, file_format="pdb")
 file_from_atom_array(built, "built.pdb")
 ```
 
 The format is inferred from the path's extension. Without a path, the text is
-returned and `format=` is required. A CIF carries its own component chemistry,
+returned and `file_format=` is required. A CIF carries its own component chemistry,
 including that of generated ligands. A PDB round trip is not lossless for every
 ligand bond, noncanonical residue, or preparation decision.
 

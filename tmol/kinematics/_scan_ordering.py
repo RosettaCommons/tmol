@@ -2,8 +2,6 @@ import attr
 import numpy
 import torch
 
-from collections import defaultdict
-
 import scipy.sparse as sparse
 import scipy.sparse.csgraph as csgraph
 
@@ -672,9 +670,13 @@ def _record_scan_path_segments(
             # we will go ahead and put exit sp segs at the beginning of the
             # list of scan path segs for a generation, however, there is no
             # demand that we must do so.
-            gen_scan_path_segments[gen_to_build_atom[k_atom_ind]].insert(0, path)
+            gen_scan_path_segments.setdefault(gen_to_build_atom[k_atom_ind], []).insert(
+                0, path
+            )
         else:
-            gen_scan_path_segments[gen_to_build_atom[k_atom_ind]].append(path)
+            gen_scan_path_segments.setdefault(gen_to_build_atom[k_atom_ind], []).append(
+                path
+            )
 
 
 def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
@@ -691,7 +693,7 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
     # we will generate a list of scan-path segments for each generation
     # and as part of this building process, we will track which scan-
     # path segments are exit paths to other blocks.
-    gen_scan_path_segments = defaultdict(list)
+    gen_scan_path_segments = {}
     atom_rooting_scan_path_segment_for_interres_conn = numpy.full(
         (n_conn,), -1, dtype=numpy.int64
     )
@@ -742,7 +744,9 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
             is_on_exit_sp_segment[k_conn_atom] = True
             atom_rooting_scan_path_segment_for_interres_conn[k] = k_conn_atom
             interres_conn_scan_path_segment_rooted_by_atom[k_conn_atom] = k
-        gen_scan_path_segments[0].append(primary_exit_scan_path_segment)
+        gen_scan_path_segments.setdefault(0, list()).append(
+            primary_exit_scan_path_segment
+        )
         # our first exit scan path segment: keep track of the gen/scan-path-seg indices
         # for exit scan-path segments using inter-residue connections. We don't have
         # to worry about scan paths that exit by jump or that dont exit.
@@ -862,6 +866,8 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
 
     # Now we need to assemble the scan path segments in a compact way:
     ij_n_gens = gen_depth[i_conn_atom]
+    for generation in range(ij_n_gens):
+        gen_scan_path_segments.setdefault(generation, [])
     ij_n_scan_path_segments = numpy.array(
         [len(gen_scan_path_segments[k]) for k in range(ij_n_gens)], dtype=int
     )

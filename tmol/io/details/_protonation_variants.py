@@ -1,7 +1,6 @@
 """Read each residue's protonation state from the hydrogens it presents."""
 
 import logging
-from collections import defaultdict
 
 import attr
 import torch
@@ -103,17 +102,19 @@ def _variant_atoms(canonical_ordering, chemical_db, res_types):
     present = {int(c) for c in torch.unique(res_types[res_types >= 0]).tolist()}
     wanted = {classes[c]: c for c in present}
     atom_type = {at.name: at for at in chemical_db.atom_types}
-    hydrogens = defaultdict(lambda: defaultdict(set))
-    donates = defaultdict(lambda: defaultdict(set))
-    parent = defaultdict(dict)
-    linked = defaultdict(set)
+    hydrogens = {}
+    donates = {}
+    parent = {c: {} for c in present}
+    linked = {}
     for res in chemical_db.residues:
         c = wanted.get(res.io_equiv_class)
         if c is None:
             continue
         v = _special_case_variant_index(res)
         index = canonical_ordering.restypes_atom_index_mapping[res.io_equiv_class]
-        linked[c].update(index[x.atom] for x in res.connections if x.atom in index)
+        linked.setdefault(c, set()).update(
+            index[x.atom] for x in res.connections if x.atom in index
+        )
         element = {}
         for a in res.atoms:
             at = atom_type.get(a.atom_type)
@@ -121,13 +122,13 @@ def _variant_atoms(canonical_ordering, chemical_db, res_types):
                 continue
             element[a.name] = at.element
             if at.element == "H" and v <= DEPROTONATED_VAR_IND:
-                hydrogens[c][v].add(index[a.name])
+                hydrogens.setdefault(c, {}).setdefault(v, set()).add(index[a.name])
             if at.is_metal_donor:
-                donates[c][v].add(index[a.name])
+                donates.setdefault(c, {}).setdefault(v, set()).add(index[a.name])
         for a, b, *_ in res.bonds:
             for h, heavy in ((a, b), (b, a)):
                 if element.get(h) == "H" and element.get(heavy, "H") != "H":
-                    parent[c][index[h]] = index[heavy]
+                    parent.setdefault(c, dict())[index[h]] = index[heavy]
     return hydrogens, donates, parent, linked
 
 
@@ -146,27 +147,31 @@ def _with_metal_donor_variants(
     A form with fewer hydrogens is open only to a residue bound by a metal in
     ``deprotonating``, the (element, oxidation state) of metals that strip one.
     """
-    required = defaultdict(set)
-    strips = defaultdict(bool)
+    required = {}
+    strips = {}
     for (pose, _), got in metal_assignments:
         metal = (got.element.upper(), got.oxidation_state)
         for res, atom in got.donor_atoms:
             if not bool(has_h[pose, res]):
-                required[(pose, res)].add(atom)
-                strips[(pose, res)] |= metal in deprotonating
+                required.setdefault((pose, res), set()).add(atom)
+                strips[(pose, res)] = (
+                    strips.get((pose, res), False) or metal in deprotonating
+                )
     if not required:
         return out
     out = out.clone()
     for (pose, res), atoms in required.items():
         cls = int(res_types[pose, res])
         current = int(out[pose, res])
-        if atoms <= donates[cls][current]:
+        class_donors = donates.get(cls, {})
+        class_hydrogens = hydrogens.get(cls, {})
+        if current in class_donors and atoms <= class_donors[current]:
             continue
-        options = sorted(v for v, can in donates[cls].items() if atoms <= can)
-        if not strips[(pose, res)] and current in hydrogens[cls]:
-            n_current = len(hydrogens[cls][current])
+        options = sorted(v for v, can in class_donors.items() if atoms <= can)
+        if not strips[(pose, res)] and current in class_hydrogens:
+            n_current = len(class_hydrogens[current])
             options = [
-                v for v in options if len(hydrogens[cls].get(v, ())) >= n_current
+                v for v in options if len(class_hydrogens.get(v, ())) >= n_current
             ]
         if not options:
             logger.warning(

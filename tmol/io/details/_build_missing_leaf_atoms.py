@@ -377,7 +377,7 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
     setattr(pbt, "is_leaf_atom", is_leaf_atom.to(device=pbt.device))
 
     terminal_chi_sibling = torch.full(
-        (pbt.n_types, pbt.max_n_atoms), -1, dtype=torch.int64
+        (pbt.n_types, pbt.max_n_atoms), -1, dtype=torch.int64, device="cpu"
     )
     for i, block_type in enumerate(pbt.active_block_types):
         terminal_chi_sibling[i, : block_type.n_atoms] = torch.from_numpy(
@@ -612,7 +612,11 @@ def _annotate_packed_block_types_w_leaf_atom_icoors(pbt: PackedBlockTypes):
 
 def _uaid_for_at(bt, icoor_at_name):
     if icoor_at_name in bt.connection_to_cidx or icoor_at_name in ("up", "down"):
-        return (-1, bt.connection_to_cidx.get(icoor_at_name, -1), 0)
+        return (
+            -1,
+            bt.connection_to_cidx.get(icoor_at_name, -1),
+            0,
+        )
     return (bt.atom_to_idx[icoor_at_name], -1, -1)
 
 
@@ -755,8 +759,8 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
                 j_icoor = bt.icoors[ggp_ind_backup]
                 phi_backup += j_icoor.phi
 
-        cycle_partner = partner_of_nonleaf_sibling.get(j, -1)
-        if cycle_partner != -1:
+        cycle_partner = partner_of_nonleaf_sibling.get(j)
+        if cycle_partner is not None:
             # j is the non-leaf sibling (NE2) of a chi-ending atom (OE1) that is
             # built from j. Anchor j on the partner's own reference atoms
             # instead (CB), so the pair is not each other's frame: the NHQ-flip

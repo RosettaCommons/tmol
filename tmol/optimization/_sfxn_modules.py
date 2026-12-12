@@ -9,6 +9,7 @@ from tmol.pose._pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
 from tmol.kinematics._fold_forest import FoldForest
 from tmol.kinematics._move_map import MoveMap
+from tmol.utility._device import _check_same_device
 from tmol.kinematics import (
     NodeType,
     BondDOFTypes,
@@ -276,18 +277,25 @@ class KinForestSfxnNetwork(torch.nn.Module):
 
     def __init__(
         self,
-        score_function: ScoreFunction,
         pose_stack: PoseStack,
+        score_function: ScoreFunction,
         kin_module: PoseStackKinematicsModule,
-        dof_mask=None,
-        kin_dtype=torch.float32,
-        *,
-        cuda_graph: bool | str = False,
+        dof_mask: torch.Tensor | None = None,
         fold_forest: FoldForest | None = None,
         move_map: MoveMap | None = None,
-        movable_blocks=None,
+        kin_dtype: torch.dtype = torch.float32,
+        *,
+        movable_blocks: torch.Tensor | None = None,
+        cuda_graph: bool | str = False,
     ):
         super(KinForestSfxnNetwork, self).__init__()
+        _check_same_device(
+            ("pose_stack", pose_stack),
+            ("score_function", score_function),
+            ("kin_module", kin_module.kmd.forest.id.device),
+            ("dof_mask", dof_mask),
+            ("move_map", move_map),
+        )
 
         torch_device = pose_stack.device
         self.pose_stack = pose_stack
@@ -306,8 +314,8 @@ class KinForestSfxnNetwork(torch.nn.Module):
             else torch.as_tensor(movable_blocks, device=pose_stack.device).clone()
         )
         self._frozen_indices = _frozen_atom_indices(pose_stack, movable_blocks)
-        self.ff_copy = None if fold_forest is None else deepcopy(fold_forest)
-        self.mm_copy = None if move_map is None else deepcopy(move_map)
+        self.fold_forest_copy = None if fold_forest is None else deepcopy(fold_forest)
+        self.move_map_copy = None if move_map is None else deepcopy(move_map)
         self.kin_module = kin_module
         self.whole_pose_scoring_module = wpsm
         self.kin_dtype = kin_dtype
@@ -474,15 +482,15 @@ class KinForestSfxnNetwork(torch.nn.Module):
             and pose_stack.inter_residue_connections
             is self.pose_stack.inter_residue_connections
             and pose_stack.inter_block_bondsep is self.pose_stack.inter_block_bondsep
-            and self.ff_copy is not None
-            and self.mm_copy is not None
-            and _same_fold_forest(fold_forest, self.ff_copy)
+            and self.fold_forest_copy is not None
+            and self.move_map_copy is not None
+            and _same_fold_forest(fold_forest, self.fold_forest_copy)
         ):
             return False
 
         # The fold forest and move map are mutable, so compare their contents
         # against the copies taken at construction rather than identity.
-        if not _same_move_map(move_map, self.mm_copy):
+        if not _same_move_map(move_map, self.move_map_copy):
             return False
 
         return (

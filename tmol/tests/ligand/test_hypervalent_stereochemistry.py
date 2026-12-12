@@ -42,7 +42,11 @@ def test_phosphorane_pose_preserves_heavy_atoms_and_p_h_direction(
     atoms = atom_array_from_file(data_path("phosphorus/phosphorane-0594f821.cif.zst"))
     database, _ = prepare_ligands(atoms, seed=11)
     pose = pose_stack_from_atom_array(
-        atoms, torch_device, param_db=database, no_optH=True, ligand_hydrogens=hydrogens
+        atoms,
+        device=torch_device,
+        param_db=database,
+        optimize_hydrogens=False,
+        ligand_hydrogens=hydrogens,
     )
     bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
     rebuilt = (
@@ -144,10 +148,10 @@ def test_public_atomworks_missing_phosphorane_h_builds_and_scores(
     assert np.linalg.norm(actual) == pytest.approx(1.42, abs=1e-5)
     pose, context = pose_stack_from_atom_array(
         heavy,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
         ligand_seed=11,
     )
     _score_and_minimize_ligand(pose, context.parameter_database)

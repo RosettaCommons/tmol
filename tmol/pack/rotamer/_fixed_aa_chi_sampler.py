@@ -1,4 +1,9 @@
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmol.pack._packer_task import SetPackerTask
+
 
 import numpy
 import torch
@@ -30,18 +35,22 @@ class FixedAAChiSampler(ChiSampler):
     """Generate one ideal side-chain conformer for fixed amino acids."""
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "FixedAAChiSampler"
 
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType):
-        return _is_fixed_aa(rt)
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
+        return _is_fixed_aa(residue_type)
 
-    def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+    def defines_rotamers_for_block_types(
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return pbt.fixed_aa_chi_sampler_builds_bt[bt_inds]
+        return pbt.fixed_aa_chi_sampler_builds_bt[block_type_inds]
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> Tuple[str, ...]:
         """CA's sidechain branches: the substituents that carry further atoms.
 
         With none (glycine), every non-mainchain CA substituent is rebuilt:
@@ -49,22 +58,27 @@ class FixedAAChiSampler(ChiSampler):
         one can place it on top of the retained one, and a glycine-to-amino-acid
         design must not inherit an arbitrary one.
         """
-        ca, mainchain = rt.atom_to_idx["CA"], rt.properties.polymer.mainchain_atoms
-        n_bonds = numpy.bincount(rt.bond_indices[:, 0], minlength=len(rt.atoms))
+        ca, mainchain = (
+            residue_type.atom_to_idx["CA"],
+            residue_type.properties.polymer.mainchain_atoms,
+        )
+        n_bonds = numpy.bincount(
+            residue_type.bond_indices[:, 0], minlength=len(residue_type.atoms)
+        )
         substituents = [
             j
-            for i, j in rt.bond_indices
-            if i == ca and rt.atoms[j].name not in mainchain
+            for i, j in residue_type.bond_indices
+            if i == ca and residue_type.atoms[j].name not in mainchain
         ]
         branches = [j for j in substituents if n_bonds[j] > 1]
-        return tuple(rt.atoms[j].name for j in (branches or substituents))
+        return tuple(residue_type.atoms[j].name for j in (branches or substituents))
 
-    def annotate_residue_type(self, block_type):
+    def annotate_residue_type(self, block_type: RefinedResidueType) -> None:
         if hasattr(block_type, "fixed_aa_chi_sampler_builds_bt"):
             return
         setattr(block_type, "fixed_aa_chi_sampler_builds_bt", _is_fixed_aa(block_type))
 
-    def annotate_packed_block_types(self, packed_block_types):
+    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None:
         if hasattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt"):
             return
         builds_bt = torch.tensor(
@@ -78,14 +92,14 @@ class FixedAAChiSampler(ChiSampler):
         setattr(packed_block_types, "fixed_aa_chi_sampler_builds_bt", builds_bt)
 
     def sample_chi_for_poses(
-        self, poses: PoseStack, task
+        self, pose_stack: PoseStack, task: SetPackerTask
     ) -> Tuple[
         Tensor[torch.int32][:],  # n_rots_for_rt
         Tensor[torch.int32][:],  # rt_for_rotamer
         Tensor[torch.int32][:, :],  # chi_defining_atom_for_rotamer
         Tensor[torch.float32][:, :],  # chi_for_rotamers
     ]:
-        pbt = poses.packed_block_types
+        pbt = pose_stack.packed_block_types
         self_ind_in_task = task.conformer_sampler_index[id(self)]
         faas_allowed = task.per_block_conformer_sampler_allowed[:, :, self_ind_in_task]
         faas_allowed_for_cons_bt = faas_allowed[task.cons_bt_pose, task.cons_bt_block]
@@ -104,7 +118,7 @@ class FixedAAChiSampler(ChiSampler):
 
         gbt_for_rotamer = n_rots_for_gbt.nonzero(as_tuple=True)[0].to(torch.int32)
         chi_for_rotamers = torch.zeros(
-            (gbt_for_rotamer.shape[0], 1), dtype=torch.float32, device=poses.device
+            (gbt_for_rotamer.shape[0], 1), dtype=torch.float32, device=pose_stack.device
         )
         chi_defining_atom_for_rotamer = torch.full_like(
             chi_for_rotamers, -1, dtype=torch.int32

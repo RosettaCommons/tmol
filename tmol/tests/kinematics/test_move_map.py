@@ -55,7 +55,7 @@ def test_movemap_construction_from_init(stack_of_two_six_res_ubqs_no_term):
         pose_stack.max_n_blocks,
         pbt.max_n_torsions,
         pose_stack.max_n_block_atoms,
-        pose_stack.device,
+        device=pose_stack.device,
     )
 
     np = pose_stack.n_poses
@@ -291,6 +291,9 @@ def test_set_move_all_jump_dofs_for_jump_by_index(mm_for_two_six_res_ubqs_no_ter
     assert mm.move_jumps[0, 0].item() is False
     assert mm.move_jumps_mask[0, 0].item() is False
     assert mm.move_jumps[1, 0]
+    assert mm.move_jumps_mask[1, 0]
+    mm.set_move_all_jump_dofs_for_jump(1, 0, False)
+    assert not mm.move_jumps[1, 0]
     assert mm.move_jumps_mask[1, 0]
 
 

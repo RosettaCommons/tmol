@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, replace as dataclass_replace
+from dataclasses import dataclass, replace as dataclass_replace, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -97,26 +97,28 @@ PACK_INNER_MULT = 0.5
 class GASchedule:
     """Schedule for the docking genetic algorithm."""
 
-    generations: int = 10
-    npool: int = 800
-    rmsdthreshold: float = 2.0
-    pmut: float = 0.2
+    generations: int = field(default=10, kw_only=True)
+    npool: int = field(default=800, kw_only=True)
+    rmsdthreshold: float = field(default=2.0, kw_only=True)
+    pmut: float = field(default=0.2, kw_only=True)
     #: Redeclare the ligand's metal bonds from each generation's own geometry,
     #: so coordination is part of the search rather than only of finalization
-    detect_metal: bool = True
+    detect_metal: bool = field(default=True, kw_only=True)
     #: How far past its ideal distance a donor may sit and still bind
-    metal_tolerance: float = 0.55
+    metal_tolerance: float = field(default=0.55, kw_only=True)
     #: Weight on metal coordination during the search, separate from the one
     #: finalization uses: the search has no count-pair suppression to repay
-    metal_weight: float = 1.0
-    maxiter: int = 50
-    initial_perturbation: DockingPerturbation = DockingPerturbation()
+    metal_weight: float = field(default=1.0, kw_only=True)
+    maxiter: int = field(default=50, kw_only=True)
+    initial_perturbation: DockingPerturbation = field(
+        default=DockingPerturbation(), kw_only=True
+    )
     #: Scale on the outer cooling passes per packing temperature stage.
-    pack_outer_scale: float = 0.5
+    pack_outer_scale: float = field(default=0.5, kw_only=True)
     #: Scale on the inner moves per outer pass.
-    pack_inner_scale: float = 1.0
+    pack_inner_scale: float = field(default=1.0, kw_only=True)
     #: Repulsive-weight ramp; each entry packs at that weight, then minimizes.
-    ramp: tuple[float, ...] = (0.1, 1.0)
+    ramp: tuple[float, ...] = field(default=(0.1, 1.0), kw_only=True)
 
     @property
     def pack_outer(self) -> int:
@@ -138,7 +140,7 @@ class RandomPlacement:
     uniform on ``(-pi, pi]``.
     """
 
-    pocket_padding_angstrom: float = 2.0
+    pocket_padding_angstrom: float = field(default=2.0, kw_only=True)
 
 
 _GENE_INDEX_FIELDS = (
@@ -553,7 +555,7 @@ def _ellipsoid_coords(
 
 def select_pocket_residues(
     pose_stack: PoseStack,
-    ligand,
+    ligand: int | str | torch.Tensor,
     cutoff: float = 4.0,
 ) -> torch.Tensor:
     """Return sorted polymer residues (block indices) whose sidechain faces the ligand.
@@ -664,7 +666,7 @@ class DockingResult:
     ranked_energies: torch.Tensor
     ranked_genes: torch.Tensor
     ga_result: GAResult
-    finalization: DockingFinalization | None = None
+    finalization: DockingFinalization | None = field(default=None, kw_only=True)
 
     # Finalization outputs, exposed here as ``None`` until finalization has run.
     _FINALIZATION_FIELDS = {
@@ -1524,7 +1526,7 @@ def update_pool(
     n_diverse = int(n_diverse)
 
     candidates = PoseStackBuilder.from_poses(
-        [offspring.pose_stack, parents.pose_stack], parents.pose_stack.device
+        [offspring.pose_stack, parents.pose_stack], device=parents.pose_stack.device
     )
     # The builder packs coordinates in float32; retain the search precision.
     width = candidates.coords.shape[1]
@@ -1537,7 +1539,8 @@ def update_pool(
     if candidates.constraint_set is not None or candidates.split_block_mapping:
         # select_poses intentionally drops constraints and rejects split blocks.
         selected_pose_stack = PoseStackBuilder.from_poses(
-            [candidates.split(i) for i in selected_tensor.tolist()], candidates.device
+            [candidates.split(i) for i in selected_tensor.tolist()],
+            device=candidates.device,
         )
         selected_pose_stack = attr.evolve(
             selected_pose_stack, coords=coords[selected_tensor]

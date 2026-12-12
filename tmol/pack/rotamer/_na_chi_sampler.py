@@ -38,6 +38,7 @@ from tmol.score.na_torsion._params import (
 )
 from tmol.score.na_torsion import pucker_weights
 from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
 # expansion of its fitted chi gaussians
@@ -70,20 +71,32 @@ class NaChiRotamerSampler(ChiSampler):
 
     params: NaTorsionParams
     element_for_atom_type: dict
-    chi_sample_level: int = 0
-    sample_syn: bool = True
-    device: torch.device = torch.device("cpu")
+    chi_sample_level: int = attr.ib(default=0, kw_only=True)
+    sample_syn: bool = attr.ib(default=True, kw_only=True)
 
-    chi_sample_expanded_limit: int = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
-    chi_sample_limit: int = DEFAULT_CHI_SAMPLE_LIMIT
+    chi_sample_expanded_limit: int = attr.ib(
+        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
+    )
+    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
+    device: torch.device | None = attr.ib(default=None, kw_only=True)
+
+    def __attrs_post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "device",
+            _check_same_device(
+                ("device", self.device), ("params", self.params.backbone_means)
+            ),
+        )
 
     @classmethod
     def from_database(
         cls,
         param_db: ParameterDatabase,
-        device: torch.device,
         chi_sample_level: int = 0,
+        *,
         sample_syn: bool = True,
+        device: torch.device | None = None,
     ) -> "NaChiRotamerSampler":
         """Create a nucleic-acid chi sampler on a concrete device.
 
@@ -108,7 +121,7 @@ class NaChiRotamerSampler(ChiSampler):
         )
 
     @classmethod
-    def sampler_name(cls):
+    def sampler_name(cls) -> str:
         return "NaChiRotamerSampler"
 
     def _annotation_key(self):
@@ -121,26 +134,31 @@ class NaChiRotamerSampler(ChiSampler):
             tuple(sorted(self.element_for_atom_type.items())),
         )
 
-    def annotate_residue_type(self, rt: RefinedResidueType):
+    def annotate_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> dict[str, int | numpy.ndarray | list[tuple[int, int, tuple[float, ...]]]]:
         key = self._annotation_key()
-        if getattr(rt, "_na_chi_sampler_key", None) == key and hasattr(
-            rt, "na_chi_sampler_params"
+        if getattr(residue_type, "_na_chi_sampler_key", None) == key and hasattr(
+            residue_type, "na_chi_sampler_params"
         ):
-            return rt.na_chi_sampler_params
-        p = _block_type_params(rt, self.element_for_atom_type)
-        chi1 = rt.torsion_to_uaids.get("chi1")
+            return residue_type.na_chi_sampler_params
+        p = _block_type_params(residue_type, self.element_for_atom_type)
+        chi1 = residue_type.torsion_to_uaids.get("chi1")
         # the third atom of a torsion is the one whose dof carries it
         p["chi1_atom"] = -1 if chi1 is None else chi1[2][0]
         # one residue at a time, so the budget is per residue: no grouping, but
         #    the same limits the rest of the packer applies
         # Protein/ligand chi must not enlarge this sampler's Cartesian product
         # or padded tensors. Other samplers own those residues.
-        sampled = list(rt.chi_samples) if p["base"] >= 0 else []
+        sampled = list(residue_type.chi_samples) if p["base"] >= 0 else []
         if sampled:
-            _construct_single_residue_kinforest(rt)
+            _construct_single_residue_kinforest(residue_type)
             depths = _chi_depths(
-                rt.residue_kinforest_data,
-                [rt.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in sampled],
+                residue_type.residue_kinforest_data,
+                [
+                    residue_type.torsion_to_uaids[cs.chi_dihedral][2][0]
+                    for cs in sampled
+                ],
             )
             sampled = list(
                 _apply_chi_sample_budget(
@@ -153,16 +171,18 @@ class NaChiRotamerSampler(ChiSampler):
         p["proton_chi"] = [
             (
                 int(samp.chi_dihedral[3:]) - 1,
-                rt.torsion_to_uaids[samp.chi_dihedral][2][0],
+                residue_type.torsion_to_uaids[samp.chi_dihedral][2][0],
                 _expanded_samples(samp),
             )
             for samp in sampled
         ]
-        setattr(rt, "na_chi_sampler_params", p)
-        setattr(rt, "_na_chi_sampler_key", key)
+        setattr(residue_type, "na_chi_sampler_params", p)
+        setattr(residue_type, "_na_chi_sampler_key", key)
         return p
 
-    def annotate_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def annotate_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> dict[str, torch.Tensor | int]:
         key = self._annotation_key()
         if getattr(packed_block_types, "_na_chi_sampler_key", None) == key:
             return packed_block_types.na_chi_sampler_cache
@@ -201,17 +221,22 @@ class NaChiRotamerSampler(ChiSampler):
         setattr(packed_block_types, "_na_chi_sampler_key", key)
         return cache
 
-    def defines_rotamers_for_rt(self, rt: RefinedResidueType):
-        return self.annotate_residue_type(rt)["base"] >= 0
+    def defines_rotamers_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> bool:
+        return self.annotate_residue_type(residue_type)["base"] >= 0
 
-    def defines_rotamers_for_bts(
-        self, pbt: PackedBlockTypes, bt_inds: Tensor[torch.int64]
+    def defines_rotamers_for_block_types(
+        self, pbt: PackedBlockTypes, block_type_inds: Tensor[torch.int64]
     ) -> Tensor[torch.bool]:
-        return self.annotate_packed_block_types(pbt)["builds_bt"][bt_inds]
+        return self.annotate_packed_block_types(pbt)["builds_bt"][block_type_inds]
 
-    def first_sc_atoms_for_rt(self, rt: RefinedResidueType) -> Tuple[str, ...]:
+    def first_sc_atoms_for_residue_type(
+        self, residue_type: RefinedResidueType
+    ) -> Tuple[str, ...]:
         return _sc_roots_for_chis(
-            rt, ("chi1",) + tuple(cs.chi_dihedral for cs in rt.chi_samples)
+            residue_type,
+            ("chi1",) + tuple(cs.chi_dihedral for cs in residue_type.chi_samples),
         )
 
     def _pucker_for_blocks(
@@ -239,7 +264,7 @@ class NaChiRotamerSampler(ChiSampler):
         return torch.where(ok.all(-1), pucker, torch.full_like(pucker, -1))
 
     def sample_chi_for_poses(
-        self, poses: PoseStack, task: SetPackerTask
+        self, pose_stack: PoseStack, task: SetPackerTask
     ) -> Tuple[
         Tensor[torch.int32][:],  # n_rots_for_gbt
         Tensor[torch.int32][:],  # gbt_for_rotamer
@@ -248,8 +273,8 @@ class NaChiRotamerSampler(ChiSampler):
     ]:
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
-            return configured.sample_chi_for_poses(poses, task)
-        pbt = poses.packed_block_types
+            return configured.sample_chi_for_poses(pose_stack, task)
+        pbt = pose_stack.packed_block_types
         cache = self.annotate_packed_block_types(pbt)
 
         self_ind = task.conformer_sampler_index[id(self)]
@@ -266,20 +291,20 @@ class NaChiRotamerSampler(ChiSampler):
         if active_gbt.numel() > 0:
             active_pose = task.cons_bt_pose[active_gbt]
             active_block = task.cons_bt_block[active_gbt]
-            active_global_block = active_pose * poses.max_n_blocks + active_block
+            active_global_block = active_pose * pose_stack.max_n_blocks + active_block
             unique_global_block, inverse = torch.unique_consecutive(
                 active_global_block, return_inverse=True
             )
             unique_pose = torch.div(
-                unique_global_block, poses.max_n_blocks, rounding_mode="floor"
+                unique_global_block, pose_stack.max_n_blocks, rounding_mode="floor"
             )
-            unique_block = unique_global_block % poses.max_n_blocks
+            unique_block = unique_global_block % pose_stack.max_n_blocks
             unique_pucker = self._pucker_for_blocks(
-                poses,
+                pose_stack,
                 pbt,
                 unique_pose,
                 unique_block,
-                poses.block_type_ind64[unique_pose, unique_block],
+                pose_stack.block_type_ind64[unique_pose, unique_block],
                 cache,
             )
             pucker[active_gbt] = unique_pucker[inverse]
@@ -294,7 +319,9 @@ class NaChiRotamerSampler(ChiSampler):
         # how many chi1 values each block gets: the anti mode always, the syn
         # mode when the well is shallow enough and the polymer is RNA
         steps = torch.tensor(
-            CHI_STEPS[self.chi_sample_level], dtype=torch.float32, device=poses.device
+            CHI_STEPS[self.chi_sample_level],
+            dtype=torch.float32,
+            device=pose_stack.device,
         )
         n_steps = steps.shape[0]
         safe_base = base.clamp_min(0)
@@ -326,19 +353,19 @@ class NaChiRotamerSampler(ChiSampler):
         if n_rots == 0:
             return (
                 n_rots_for_gbt,
-                torch.zeros((0,), dtype=torch.int32, device=poses.device),
-                torch.zeros((0, n_chi), dtype=torch.int32, device=poses.device),
-                torch.zeros((0, n_chi), dtype=torch.float32, device=poses.device),
+                torch.zeros((0,), dtype=torch.int32, device=pose_stack.device),
+                torch.zeros((0, n_chi), dtype=torch.int32, device=pose_stack.device),
+                torch.zeros((0, n_chi), dtype=torch.float32, device=pose_stack.device),
             )
 
         gbt_for_rotamer = torch.repeat_interleave(
-            torch.arange(n_gbt, dtype=torch.int32, device=poses.device),
+            torch.arange(n_gbt, dtype=torch.int32, device=pose_stack.device),
             counts,
             output_size=n_rots,
         )
         # index of each rotamer within its own block
         local = torch.arange(
-            n_rots, dtype=torch.int32, device=poses.device
+            n_rots, dtype=torch.int32, device=pose_stack.device
         ) - torch.repeat_interleave(
             _exclusive_cumsum1d(counts), counts, output_size=n_rots
         )

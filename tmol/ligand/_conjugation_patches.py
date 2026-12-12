@@ -12,8 +12,6 @@ tell one hydroxyl of a sugar from another. They are therefore scoped to the one
 residue type they were generated for.
 """
 
-from collections import defaultdict
-
 import attr
 import biotite.structure as struc
 import networkx
@@ -162,10 +160,12 @@ def _database_leaving_atoms(restype, atom, element, present):
     """Heavy atoms bonded only to ``atom`` in ``restype`` that are not ``present``.
     An unresolved atom is kept by the reader, so it does not count."""
     heavy = {a.name for a in restype.atoms if element[a.atom_type] != "H"}
-    neighbors = defaultdict(set)
+    neighbors = {}
     for a, b, *_ in restype.bonds:
-        neighbors[a].add(b)
-        neighbors[b].add(a)
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+    if atom not in neighbors:
+        return frozenset()
     return frozenset(
         n
         for n in neighbors[atom] & heavy

@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 from enum import Enum
 
 import torch
@@ -11,6 +14,7 @@ from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class _DisulfideParameter(Enum):
@@ -63,7 +67,13 @@ _MIRRORED_PARAMETER_SIGNS = torch.tensor(
 class DisulfideEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(DisulfideEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.global_params = DisulfideGlobalParams.from_database(
@@ -76,19 +86,19 @@ class DisulfideEnergyTerm(EnergyTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "Disulfide"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._disulfide_creator
 
         return tmol.score.terms._disulfide_creator.DisulfideTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> numpy.ndarray:
         super(DisulfideEnergyTerm, self).setup_block_type(block_type)
 
         cached = _cached_annotation(
@@ -112,7 +122,9 @@ class DisulfideEnergyTerm(EnergyTerm):
             fields=("disulfide_connections",),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         super(DisulfideEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
         cached = _cached_annotation(
@@ -163,25 +175,29 @@ class DisulfideEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(DisulfideEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(DisulfideEnergyTerm, self).setup_poses(pose_stack)
 
     @property
-    def score_only_in_no_grad(self):
+    def score_only_in_no_grad(self) -> bool:
         # Tiny CPU disulfide calls do not amortize the per-call mode check.
         return self.device.type == "cuda"
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.disulfide.potentials._compiled import _disulfide_pose_scores
 
         return _disulfide_pose_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.disulfide.potentials._compiled import _disulfide_rotamer_scores
 
         return _disulfide_rotamer_scores
 
-    def pose_score_term_is_invariant_zero(self, pose_stack):
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
         """Disulfide scoring is zero unless the pose has a connected dslf edge."""
         pbt = pose_stack.packed_block_types
         block_types = pose_stack.block_type_ind64
@@ -192,7 +208,7 @@ class DisulfideEnergyTerm(EnergyTerm):
             (dslf_connections & connected & real_blocks.unsqueeze(-1)).any()
         )
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         def _t(ts):
             return tuple(map(lambda t: t.to(torch.float), ts))
 

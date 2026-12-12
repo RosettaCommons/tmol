@@ -122,12 +122,12 @@ class TestDUDScoring:
 
         pose_stack = pose_stack_from_atom_array(
             bt_struct,
-            torch_device,
+            device=torch_device,
             param_db=param_db,
-            no_optH=True,
+            optimize_hydrogens=False,
         )
 
-        sfxn = beta2016_score_function(torch_device, param_db=param_db)
+        sfxn = beta2016_score_function(device=torch_device, param_db=param_db)
         scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
         unweighted = scorer.unweighted_scores(pose_stack.coords)
         weights = sfxn.weights_tensor()

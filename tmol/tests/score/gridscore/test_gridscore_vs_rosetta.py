@@ -24,8 +24,6 @@ from tmol.tests.ligand.test_protein_ligand_ddg import (
 ROSETTA_GRID_DUMP = Path(
     os.environ.get(
         "TMOL_ROSETTA_GRID_DUMP",
-        # Parameter-matched beta_genpot dump (-beta): fa_standard_genpot ATS +
-        # beta_nov16 LK_DGFREE / charges / dielectric == tmol's params. See F15.
         "/home/gzhou/git/rosetta_private/source/tools/"
         "gridscorer_debug_dump/output/cdk2_genpot.grids",
     )
@@ -43,10 +41,10 @@ def _load_cdk2_pose():
     param_db = ParameterDatabase.get_default()
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif("cdk2"),
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=param_db,
         return_context=True,
     )

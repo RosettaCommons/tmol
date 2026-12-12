@@ -24,7 +24,12 @@ class AtomTypeDependentTerm(EnergyTerm):
     np_is_heavyatom: NDArray[bool]  # = attr.ib()
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
         device = resolve_device(device)
         atom_type_resolver = AtomTypeParamResolver.from_database(
             param_db.chemical, device=torch.device("cpu")
@@ -41,13 +46,13 @@ class AtomTypeDependentTerm(EnergyTerm):
             param_db.chemical, settings=(self.device,)
         )
 
-    def get_atom_unique_id_name(self, block_name, atom_name):
+    def get_atom_unique_id_name(self, block_name: str, atom_name: str) -> str:
         return "UNIQUE_ID:" + block_name + ":" + atom_name
 
-    def get_atom_wildcard_id_name(self, atom_name):
+    def get_atom_wildcard_id_name(self, atom_name: str) -> str:
         return "WILDCARD_ID:" + atom_name
 
-    def get_atom_cross_id_name(self, atom_name):
+    def get_atom_cross_id_name(self, atom_name: str) -> str:
         """Id for an atom matched across a residue connection, by name."""
         return "CROSS_ID:" + atom_name
 

@@ -1,3 +1,7 @@
+from tmol.score.hbond._hbond_dependent_term import HBondPackedBlockTypesParams
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 import numpy
 import torch
 
@@ -14,6 +18,7 @@ from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.common._stack_condense import _arg_tile_subset_indices
 from tmol.score.common._convert_float64 import _convert_float64
+from tmol.utility import resolve_device
 
 
 class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -21,7 +26,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     ljlk_global_params: LJLKGlobalParams
     ljlk_param_resolver: LJLKParamResolver
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(LKBallEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.ljlk_param_resolver = LJLKParamResolver.from_database(
@@ -93,19 +104,19 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "LKBall"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._lk_ball_creator
 
         return tmol.score.terms._lk_ball_creator.LKBallTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> LKBallBlockTypeParams:
         self.ljlk_param_resolver.validate_block_type(block_type)
         atom_params = super(LKBallEnergyTerm, self).setup_block_type(block_type)
         cached = _cached_annotation(
@@ -215,7 +226,9 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             fields=("lk_ball_params",),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> LKBallPackedBlockTypesParams:
         super(LKBallEnergyTerm, self).setup_packed_block_types(packed_block_types)
         cached = _cached_annotation(
             packed_block_types, "_lk_ball_annotation", self._lk_ball_packed_key
@@ -269,7 +282,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             ),
         )
 
-    def setup_poses(self, pose_stack: PoseStack):
+    def setup_poses(self, pose_stack: PoseStack) -> None:
         super(LKBallEnergyTerm, self).setup_poses(pose_stack)
         # Whole-pose blocks move independently. Reuse this topology tensor
         # instead of allocating and filling it on every scoring call.
@@ -284,7 +297,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             and int((pose_stack.block_type_ind >= 0).sum()) >= 512
         )
 
-    def _gen_waters(self, common_args, pose_stack, hbond_params):
+    def _gen_waters(self, common_args, pose_stack: PoseStack, hbond_params):
         from tmol.score.lk_ball.potentials._compiled import _gen_pose_waters
 
         args = [
@@ -315,7 +328,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
         return _gen_pose_waters(*args)
 
-    def pose_score_lk_ball(self, *args):
+    def pose_score_lk_ball(self, *args) -> list[torch.Tensor]:
         from tmol.score.lk_ball.potentials._compiled import _lk_ball_pose_score
 
         common_args = args[:-5]
@@ -359,7 +372,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
         return _lk_ball_pose_score(*args)
 
-    def rotamer_score_lk_ball(self, *args):
+    def rotamer_score_lk_ball(self, *args) -> list[torch.Tensor]:
         from tmol.score.lk_ball.potentials._compiled import (
             _lk_ball_rotamer_score_shared,
         )
@@ -402,22 +415,28 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
         return _lk_ball_rotamer_score_shared(*args, shared_dispatch_indices)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self.pose_score_lk_ball
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return self.rotamer_score_lk_ball
 
-    def get_block_neighbor_cutoff(self):
+    def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
-    def accepts_shared_rotamer_dispatch(self):
+    def accepts_shared_rotamer_dispatch(self) -> bool:
         return True
 
-    def rotamer_dispatch_key(self):
+    def rotamer_dispatch_key(self) -> str:
         return "sphere_overlap"
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[PoseStack | HBondPackedBlockTypesParams | LKBallPackedBlockTypesParams]:
         annotation = self.setup_packed_block_types(pose_stack.packed_block_types)
         hbond = HBondDependentTerm.setup_packed_block_types(
             self, pose_stack.packed_block_types

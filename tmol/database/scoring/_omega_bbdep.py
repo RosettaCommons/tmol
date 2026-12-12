@@ -34,7 +34,7 @@ class OmegaBBDepDatabase:
     bbdep_omega_tables: Tuple[OmegaBBDepTables, ...]
 
     @classmethod
-    def from_file(cls, fname: str):
+    def from_file(cls, fname: str) -> "OmegaBBDepDatabase":
         _OLD = "tmol.database.scoring.omega_bbdep"
         with torch.serialization.safe_globals(
             [

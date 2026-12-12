@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 import numpy
 import torch
 
@@ -13,6 +16,7 @@ from tmol.score.ljlk._params import LJLKParamResolver
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
@@ -20,7 +24,13 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
     global_params: LJLKGlobalParams
     tile_size: int = 32
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         ljlk_param_resolver = LJLKParamResolver.from_database(
             param_db.chemical, param_db.scoring.ljlk, device=device
         )
@@ -46,22 +56,24 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         )
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "LJLK"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._ljlk_creator
 
         return tmol.score.terms._ljlk_creator.LJLKTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 2
 
-    def set_options(self, options: dict):
+    def set_options(self, options: dict) -> None:
         self.soft_repulsive = options.get("soft_rep", False)
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray]:
         self._ljlk_param_resolver.validate_block_type(block_type)
         atom_params = super(LJLKEnergyTerm, self).setup_block_type(block_type)
         cached = _cached_annotation(
@@ -82,7 +94,9 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             fields=("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile"),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> tuple[torch.Tensor, ...]:
         atom_params = super(LJLKEnergyTerm, self).setup_packed_block_types(
             packed_block_types
         )
@@ -175,26 +189,32 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(LJLKEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(LJLKEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.ljlk.potentials._compiled import _ljlk_pose_scores
 
         return _ljlk_pose_scores
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         from tmol.score.ljlk.potentials._compiled import _ljlk_rotamer_scores
 
         return _ljlk_rotamer_scores
 
-    def get_block_neighbor_cutoff(self):
+    def get_block_neighbor_cutoff(self) -> float:
         return self._max_dis
 
-    def rotamer_dispatch_key(self):
+    def rotamer_dispatch_key(self) -> str:
         return "sphere_overlap"
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(
+        self, pose_stack: PoseStack
+    ) -> list[torch.Tensor | float]:
         annotation = self.setup_packed_block_types(pose_stack.packed_block_types)
 
         def _t(ts):

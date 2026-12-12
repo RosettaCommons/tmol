@@ -76,10 +76,10 @@ def test_live_term_matches_existing_term(term, target, torch_device):
     live = score_live(data, ligand_coords).reshape(n_poses, -1)
     (live_grad,) = torch.autograd.grad(live.sum(), ligand_coords)
 
-    sfxn = ScoreFunction(param_db, torch_device)
+    sfxn = ScoreFunction(param_db, device=torch_device)
     for score_type in score_types:
         sfxn.set_weight(score_type, 1.0)
-    stack = PoseStackBuilder.from_poses([pose_stack] * n_poses, torch_device)
+    stack = PoseStackBuilder.from_poses([pose_stack] * n_poses, device=torch_device)
     scorer = sfxn.render_block_pair_scoring_module(stack)
     coords = stack.coords.clone().to(torch.float64)
     coords[:, offset : offset + n_atoms] = ligand_coords

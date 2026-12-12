@@ -186,7 +186,7 @@ def test_cpu_fp64_continuous_ga_smoke():
     ligand_block = _ligand_block(reference)
     result = run_docking(
         reference,
-        ExactBackend(ligand_block, param_db, kin_dtype=torch.float64),
+        ExactBackend(ligand_block, param_db=param_db, kin_dtype=torch.float64),
         schedule=GASchedule(
             generations=1,
             npool=2,
@@ -212,7 +212,7 @@ def test_gpu_fp32_cdk2_default_vsx_schedule():
     schedule = GASchedule(npool=50)
     result = run_docking(
         reference,
-        ExactBackend(ligand_block, param_db, kin_dtype=torch.float32),
+        ExactBackend(ligand_block, param_db=param_db, kin_dtype=torch.float32),
         schedule=schedule,
         seed=20260821,
         initialization="jitter",

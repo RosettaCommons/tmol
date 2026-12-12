@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import attr
 import numpy
@@ -66,20 +66,20 @@ class RefineProtocol:
     """
 
     steps: tuple[dict[str, float], ...]
-    cycles: int = 1
-    max_iter: int = 50
-    top_k: int = 20
-    space: str = "cartesian"
-    opt_h: bool = False
-    backbone_neighbors: int = 0
-    sidechains: str | tuple[int, ...] = "backend"
+    cycles: int = field(default=1, kw_only=True)
+    max_iter: int = field(default=50, kw_only=True)
+    top_k: int = field(default=20, kw_only=True)
+    space: str = field(default="cartesian", kw_only=True)
+    opt_h: bool = field(default=False, kw_only=True)
+    backbone_neighbors: int = field(default=0, kw_only=True)
+    sidechains: str | tuple[int, ...] = field(default="backend", kw_only=True)
     #: Rebuild the movable sidechains from the rotamer library at each step;
     #: off leaves them at the conformation the search produced.
-    repack: bool = False
+    repack: bool = field(default=False, kw_only=True)
     #: Redeclare metal coordination from each promoted candidate's own
     #: coordinates before refining it, so a ligand that reached an open site
     #: coordinates it.
-    redetect_metal: bool = True
+    redetect_metal: bool = field(default=True, kw_only=True)
 
     def __post_init__(self):
         if self.space not in ("cartesian", "torsion"):
@@ -157,7 +157,7 @@ def _score_pose_stack(pose_stack: PoseStack, sfxn) -> torch.Tensor:
 
 def _refine_fa_rep_scaled(base_fa_ljrep, param_db, device, rep_mult):
     """Fresh beta2016 with scaled fa_ljrep and all other weights identical."""
-    sfxn = beta2016_score_function(device, param_db=param_db)
+    sfxn = beta2016_score_function(device=device, param_db=param_db)
     sfxn.set_weight(ScoreType.fa_ljrep, float(base_fa_ljrep) * float(rep_mult))
     return sfxn
 
@@ -258,7 +258,7 @@ def _ligand_atom_mask(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor:
 
 def _stack_poses(poses: list[PoseStack]) -> PoseStack:
     """Single-pose stacks, whose block layouts may differ, as one stack in their dtype."""
-    stacked = PoseStackBuilder.from_poses(poses, poses[0].device)
+    stacked = PoseStackBuilder.from_poses(poses, device=poses[0].device)
     coords = torch.zeros_like(stacked.coords, dtype=poses[0].coords.dtype)
     for i, pose in enumerate(poses):
         coords[i, : pose.coords.shape[1]] = pose.coords[0]
@@ -386,7 +386,7 @@ def _with_coordinate_constraints(pose_stack: PoseStack) -> PoseStack:
     )
     params[:, 1:4] = pose_stack.coords.reshape(-1, 3)
     params[:, 4] = 1.0
-    constraints = ConstraintSet.create_empty(pose_stack.device, n_poses)
+    constraints = ConstraintSet.create_empty(device=pose_stack.device, n_poses=n_poses)
     constraints = constraints.add_constraints(
         ConstraintEnergyTerm.harmonic_coordinate, constraint_atoms, params
     )
@@ -442,7 +442,7 @@ def _refine_packed(
     """
     if ligand_block is None:
         minimizer = CartesianRelaxMinimizer(
-            CartesianMoveMap(coord_mask), max_iter=protocol.max_iter
+            CartesianMoveMap(coord_mask=coord_mask), max_iter=protocol.max_iter
         )
     else:
         minimizer = KinematicMinimizer(
@@ -609,7 +609,7 @@ def _free_state_energies(
     # Constraint weights belong to the minimizer, not the memoized exact scorer.
     if param_db is None:
         param_db = ParameterDatabase.get_default()
-    constrained_sfxn = beta2016_score_function(refined.device, param_db=param_db)
+    constrained_sfxn = beta2016_score_function(device=refined.device, param_db=param_db)
     constrained_sfxn.set_weight(ScoreType.constraint, 1.0)
     relaxed_ligand = run_cart_min(
         _with_coordinate_constraints(_free_ligand_pose_stack(refined, ligand_block)),
@@ -723,7 +723,9 @@ def _finalize_promoted(
             # A complex that cannot be rebuilt from its canonical form keeps the
             # coordination it was built with; losing the candidate is worse.
             logger.warning("metal coordination not redetected: %s", error)
-    exact_sfxn = beta2016_score_function(promoted.device, param_db=backend.param_db)
+    exact_sfxn = beta2016_score_function(
+        device=promoted.device, param_db=backend.param_db
+    )
     pre_refine = _score_pose_stack(promoted, exact_sfxn)
     coord_mask = _ligand_atom_mask(promoted, ligand_block)
     if block_local_atoms:

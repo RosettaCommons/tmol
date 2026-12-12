@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 import copy
 
 import itertools
@@ -58,19 +60,25 @@ class PoseStackBuilder:
     @classmethod
     @_validate_args
     def from_poses(
-        cls, pose_stacks: List[PoseStack], device: torch.device
+        cls,
+        pose_stacks: List[PoseStack],
+        *,
+        device: torch.device | None = None,
     ) -> PoseStack:
         """Combine one or more pose stacks on a common device.
 
         Args:
             pose_stacks: Pose stacks whose chemical databases are one database
                 or extensions of one another.
-            device: Device for the combined tensors.
+            device: Device for the combined tensors. ``None`` uses the device
+                of the first pose stack.
 
         Returns:
             A padded pose stack containing every input pose in order. Split-
             block mappings are concatenated when present.
         """
+        if device is None:
+            device = pose_stacks[0].device
         device = resolve_device(device)
         pbt0 = cls._widest_packed_block_types(pose_stacks)
         # a grown generation keeps every earlier block type at its index
@@ -94,7 +102,7 @@ class PoseStackBuilder:
                     bt_set[bt.name] = bt
             uniq_bt = [v for _, v in bt_set.items()]
             packed_block_types = PackedBlockTypes.from_restype_list(
-                pbt0.chem_db, pbt0.restype_set, uniq_bt, device
+                pbt0.chem_db, pbt0.restype_set, uniq_bt, device=device
             )
 
         max_n_blocks = max(pose_stack.max_n_blocks for pose_stack in pose_stacks)
@@ -103,8 +111,12 @@ class PoseStackBuilder:
         )
 
         n_poses = sum(len(ps) for ps in pose_stacks)
+        # These offsets drive Python slices and NumPy metadata, so keep them
+        # on the host even when PyTorch's default device is an accelerator.
         ps_offset = _exclusive_cumsum1d(
-            torch.tensor([len(ps) for ps in pose_stacks], dtype=torch.int64)
+            torch.tensor(
+                [len(ps) for ps in pose_stacks], dtype=torch.int64, device="cpu"
+            )
         )
 
         inter_residue_connections = cls._inter_residue_connections_from_pose_stacks(
@@ -134,7 +146,7 @@ class PoseStackBuilder:
             ],
             from_multiple_pose_stacks=True,
             n_poses=n_poses,
-            ps_offset=ps_offset,
+            pose_stack_offset=ps_offset,
         )
         split_block_mapping = cls._split_block_mapping_from_pose_stacks(
             packed_block_types, pose_stacks
@@ -203,9 +215,9 @@ class PoseStackBuilder:
     def from_block_type_names(
         cls,
         packed_block_types: PackedBlockTypes,
-        sequences,  # List[List[str]]
-        chain_lengths,  # List[List[int]]
-    ):
+        sequences: Sequence[Sequence[str]],  # List[List[str]]
+        chain_lengths: Sequence[Sequence[int]],  # List[List[int]]
+    ) -> PoseStack:
         """Construct a zero-coordinate PoseStack from per-pose block type names.
 
         A name may carry a non-polymeric connection as "NAME--conn-label", where

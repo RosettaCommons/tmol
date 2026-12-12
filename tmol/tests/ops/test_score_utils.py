@@ -164,6 +164,8 @@ def test_calculate_ddg_accepts_single_block_indices(torch_device):
     weights = torch.tensor([0.25, 1.5], device=torch_device).reshape(2, 1, 1, 1)
 
     class ScoreFunction:
+        device = torch_device
+
         @staticmethod
         def render_block_pair_scoring_module(_pose, *, interaction_only=False):
             assert interaction_only
@@ -207,6 +209,8 @@ def test_calculate_ddg_retains_diagonal_terms_for_overlapping_masks(torch_device
     rendered_modes = []
 
     class ScoreFunction:
+        device = torch_device
+
         @staticmethod
         def render_block_pair_scoring_module(_pose, *, interaction_only=False):
             rendered_modes.append(interaction_only)
@@ -224,14 +228,16 @@ def test_calculate_ddg_retains_diagonal_terms_for_overlapping_masks(torch_device
 def test_interacting_coord_mask_matches_per_pose_reference(
     biotite_1ubq: struc.AtomArray, systems_bysize, torch_device
 ):
-    pose = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
     shorter_pose = pose_stack_from_file(
         systems_bysize[40],
-        torch_device,
-        no_optH=True,
+        device=torch_device,
+        optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    poses = PoseStackBuilder.from_poses([pose, shorter_pose, pose], torch_device)
+    poses = PoseStackBuilder.from_poses([pose, shorter_pose, pose], device=torch_device)
     block_mask = torch.zeros_like(poses.block_type_ind, dtype=torch.bool)
     block_mask[0, 0] = True
     block_mask[1, 5] = True
@@ -322,7 +328,9 @@ def test_build_coord_mask_and_minimize_for_first_residue(
     run cart_min on the masked atoms, and convert back to biotite."""
 
     # Convert biotite structure to a PoseStack
-    pose_stack = pose_stack_from_atom_array(biotite_1ubq, torch_device, no_optH=True)
+    pose_stack = pose_stack_from_atom_array(
+        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    )
 
     # Build a mask: True for the first residue (block 0)
     mask = torch.zeros_like(
@@ -345,7 +353,7 @@ def test_build_coord_mask_and_minimize_for_first_residue(
     ), "coord_mask should have at least one True entry for the first residue"
 
     # Run cartesian minimization with the coord_mask
-    sfxn = beta2016_score_function(torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
     minimized_pose = run_cart_min(pose_stack, sfxn, coord_mask)
 
     # Convert the minimized pose back to a biotite structure
@@ -361,23 +369,21 @@ def test_build_coord_mask_and_minimize_for_first_residue(
     ), "Minimized pose contains NaN coordinates"
 
 
-def test_block_masks_may_live_on_a_different_device_than_the_pose(torch_device):
-    """Tutorials build masks with ``torch.zeros(...)``, which defaults to the CPU."""
+def test_block_masks_must_be_on_the_pose_device(torch_device):
+    """A mask on another device raises instead of being copied silently."""
     from tmol import extended_pose_stack_from_sequences
 
     pose_stack = extended_pose_stack_from_sequences(["AGA", "AGA"], device=torch_device)
-    cpu_mask = torch.zeros((pose_stack.n_poses, pose_stack.max_n_blocks), dtype=bool)
-    cpu_mask[:, 1] = True
-
-    on_pose_device = score_utils.res_mask_to_coord_mask(
-        pose_stack, cpu_mask.to(torch_device)
+    meta_mask = torch.zeros(
+        (pose_stack.n_poses, pose_stack.max_n_blocks), dtype=bool, device="meta"
     )
-    from_cpu = score_utils.res_mask_to_coord_mask(pose_stack, cpu_mask)
-    assert from_cpu.device == on_pose_device.device
-    assert torch.equal(from_cpu, on_pose_device)
 
-    nearby = _build_coord_mask_for_mask_and_nearby_blocks(pose_stack, cpu_mask)
-    assert nearby.device == on_pose_device.device
+    with pytest.raises(ValueError, match="mask is on device 'meta'"):
+        _build_coord_mask_for_mask_and_nearby_blocks(pose_stack, meta_mask)
+    with pytest.raises(ValueError, match="mask is on device 'meta'"):
+        score_utils.build_coord_mask_for_mask_and_interacting_atoms(
+            pose_stack, meta_mask
+        )
 
 
 # ── select_blocks_from_pose_stack / select_from_pose_stack ───────────────────

@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from tmol.score._score_types import ScoreType
+
 import torch
 
 from .._energy_term import EnergyTerm
@@ -10,6 +13,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.database.chemical import _l_base_name
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pose_stack import PoseStack
+from tmol.utility import resolve_device
 
 
 class _RefAnnotationSource:
@@ -19,7 +23,13 @@ class _RefAnnotationSource:
 class RefEnergyTerm(EnergyTerm):
     device: torch.device  # = attr.ib()
 
-    def __init__(self, param_db: ParameterDatabase, device: torch.device):
+    def __init__(
+        self,
+        param_db: ParameterDatabase,
+        *,
+        device: torch.device | None = None,
+    ):
+        device = resolve_device(device)
         super(RefEnergyTerm, self).__init__(param_db=param_db, device=device)
 
         self.ref_weights = param_db.scoring.ref.weights
@@ -30,19 +40,19 @@ class RefEnergyTerm(EnergyTerm):
         self._override_annotation_source = None
 
     @classmethod
-    def class_name(cls):
+    def class_name(cls) -> str:
         return "Ref"
 
     @classmethod
-    def score_types(cls):
+    def score_types(cls) -> list[ScoreType]:
         import tmol.score.terms._ref_creator
 
         return tmol.score.terms._ref_creator.RefTermCreator.score_types()
 
-    def n_bodies(self):
+    def n_bodies(self) -> int:
         return 1
 
-    def set_options(self, options: dict):
+    def set_options(self, options: dict) -> None:
         weights_override = options.get("ref_weights")
         if weights_override is not self.weights_override:
             self._override_annotation_source = (
@@ -73,7 +83,7 @@ class RefEnergyTerm(EnergyTerm):
         """The ref-weight map this term scores with (override beats the db default)."""
         return self.weights_override if self.weights_override else self.ref_weights
 
-    def setup_block_type(self, block_type: RefinedResidueType):
+    def setup_block_type(self, block_type: RefinedResidueType) -> float:
         super(RefEnergyTerm, self).setup_block_type(block_type)
 
         # ``ref_weight`` is score-function-specific: ``set_options`` can override
@@ -104,7 +114,9 @@ class RefEnergyTerm(EnergyTerm):
             fields=("ref_weight",),
         )
 
-    def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
+    def setup_packed_block_types(
+        self, packed_block_types: PackedBlockTypes
+    ) -> torch.Tensor:
         super(RefEnergyTerm, self).setup_packed_block_types(packed_block_types)
 
         # Keyed by the resolved weight map for the same reason as
@@ -137,16 +149,20 @@ class RefEnergyTerm(EnergyTerm):
             ),
         )
 
-    def setup_poses(self, poses: PoseStack):
-        super(RefEnergyTerm, self).setup_poses(poses)
+    def setup_poses(self, pose_stack: PoseStack) -> None:
+        super(RefEnergyTerm, self).setup_poses(pose_stack)
 
-    def get_pose_score_term_function(self):
+    def get_pose_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return _eval_ref_energy_for_pose
 
-    def get_rotamer_score_term_function(self):
+    def get_rotamer_score_term_function(
+        self,
+    ) -> Callable[..., Sequence[torch.Tensor | None]]:
         return _eval_ref_energy_for_rotamers
 
-    def get_score_term_attributes(self, pose_stack):
+    def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         # ref depends only on block type, so per-block energies are constant for
         # this pose stack; the rotamer path indexes by block type and needs the
         # raw weights instead.

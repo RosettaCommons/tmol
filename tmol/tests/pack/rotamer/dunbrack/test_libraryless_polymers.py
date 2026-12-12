@@ -30,10 +30,10 @@ def own_chi_pose(ubq_pdb, device, expanded=False, n_poses=1, gapped=False):
     pose = fresh_pose(
         pose_stack_from_file(
             ubq_pdb,
-            device,
+            device=device,
             residue_start=0,
             residue_end=12,
-            no_optH=True,
+            optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
     )
@@ -59,11 +59,11 @@ def own_chi_pose(ubq_pdb, device, expanded=False, n_poses=1, gapped=False):
         for bt in old.active_block_types
     ]
     pbt = PackedBlockTypes.from_restype_list(
-        old.chem_db, old.restype_set, types, device
+        old.chem_db, old.restype_set, types, device=device
     )
     pose = attr.evolve(pose, packed_block_types=pbt)
     if n_poses > 1:
-        pose = PoseStackBuilder.from_poses([pose] * n_poses, device)
+        pose = PoseStackBuilder.from_poses([pose] * n_poses, device=device)
     return pose, samples
 
 
@@ -101,7 +101,9 @@ def test_own_heavy_chi_rows_and_pose_masks(
     expanded, masked, ubq_pdb, default_database, torch_device
 ):
     pose, samples = own_chi_pose(ubq_pdb, torch_device, expanded, n_poses=2)
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     mask = torch.ones_like(pose.block_type_ind, dtype=torch.bool)
@@ -137,7 +139,9 @@ def test_own_heavy_chi_rows_and_pose_masks(
 
 def test_own_chi_count_obeys_explicit_budget(ubq_pdb, default_database, torch_device):
     pose, samples = own_chi_pose(ubq_pdb, torch_device, expanded=True)
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     mask = torch.isin(pose.block_type_ind, target_types(pose))
@@ -195,7 +199,9 @@ def test_own_chi_builds_requested_coordinates(
             ),
         )
     pose, samples = own_chi_pose(ubq_pdb, torch_device, gapped=gapped)
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(sampler)

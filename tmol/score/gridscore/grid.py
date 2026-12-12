@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
 import torch
 
 from tmol.database import ParameterDatabase
+from tmol.utility import resolve_device
 from tmol.pose._pose_stack import PoseStack
 from tmol.score.elec._elec_energy_term import ElecEnergyTerm
 from tmol.score.ljlk._ljlk_energy_term import LJLKEnergyTerm
@@ -159,21 +160,21 @@ class GridSet:
     fa_rep: torch.Tensor
     fa_sol: torch.Tensor
     fa_elec: torch.Tensor
-    lk_ball: torch.Tensor | None = None
-    lk_ball_water: torch.Tensor | None = None
-    lk_bridge: torch.Tensor | None = None
-    lk_ball_enabled: bool = False
-    lk_bridge_enabled: bool = False
+    lk_ball: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_ball_water: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_bridge: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_ball_enabled: bool = field(default=False, kw_only=True)
+    lk_bridge_enabled: bool = field(default=False, kw_only=True)
     # The LK-ball weights folded into the gridded aggregate, in
     # LK_BALL_SCORE_TYPES order; scoring must use these same weights.
-    lk_ball_weights: torch.Tensor | None = None
-    fa_atr_coeffs: torch.Tensor | None = None
-    fa_rep_coeffs: torch.Tensor | None = None
-    fa_sol_coeffs: torch.Tensor | None = None
-    fa_elec_coeffs: torch.Tensor | None = None
-    lk_ball_coeffs: torch.Tensor | None = None
-    lk_ball_water_coeffs: torch.Tensor | None = None
-    lk_bridge_coeffs: torch.Tensor | None = None
+    lk_ball_weights: torch.Tensor | None = field(default=None, kw_only=True)
+    fa_atr_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    fa_rep_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    fa_sol_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    fa_elec_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_ball_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_ball_water_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
+    lk_bridge_coeffs: torch.Tensor | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if self.atom_type_indices.shape != (len(self.atom_type_names),):
@@ -249,10 +250,15 @@ class GridSet:
 
     @classmethod
     def load(
-        cls, path: str | os.PathLike, map_location: str | torch.device = "cpu"
+        cls,
+        path: str | os.PathLike,
+        *,
+        device: str | torch.device | None = None,
     ) -> "GridSet":
         """Load a grid file produced by :meth:`save`."""
-        state = torch.load(Path(path), map_location=map_location, weights_only=True)
+        state = torch.load(
+            Path(path), map_location=resolve_device(device), weights_only=True
+        )
         if state.get("version") != _SERIALIZATION_VERSION:
             raise ValueError(
                 f"unsupported grid serialization version: {state.get('version')}"
@@ -286,13 +292,20 @@ class GridSet:
             lk_bridge_coeffs=state.get("lk_bridge_coeffs"),
         )
 
-    def on(self, device: str | torch.device, dtype: torch.dtype) -> "GridSet":
+    def on(
+        self,
+        *,
+        dtype: torch.dtype | None = None,
+        device: str | torch.device | None = None,
+    ) -> "GridSet":
         """``to(device, dtype)``, computed once per target and cached on the set.
 
         Lets every backend that shares this ``GridSet`` share one device copy.
         """
         cache = self.__dict__.setdefault("_device_copies", {})
-        key = (torch.device(device), dtype)
+        device = resolve_device(device)
+        dtype = torch.get_default_dtype() if dtype is None else dtype
+        key = (device, dtype)
         if key not in cache:
             cache[key] = self.to(device, dtype)
         return cache[key]
@@ -412,8 +425,8 @@ def _setup_scoring_parameters(
 ) -> tuple[LJLKEnergyTerm, ElecEnergyTerm]:
     # The terms annotate the pose's PackedBlockTypes, so they share its device.
     device = pose_stack.device
-    ljlk_term = LJLKEnergyTerm(param_db, device)
-    elec_term = ElecEnergyTerm(param_db, device)
+    ljlk_term = LJLKEnergyTerm(param_db, device=device)
+    elec_term = ElecEnergyTerm(param_db, device=device)
     for block_type in pose_stack.packed_block_types.active_block_types:
         ljlk_term.setup_block_type(block_type)
         elec_term.setup_block_type(block_type)
@@ -610,13 +623,13 @@ def build_grid(
     probe_atom_types: Sequence[str],
     param_db: ParameterDatabase,
     *,
+    score_function: ScoreFunction | None = None,
     ligand_name3: str = "LG1",
     voxel_spacing: float = DEFAULT_VOXEL_SPACING,
     bbox_padding: float = DEFAULT_BBOX_PADDING,
-    score_function: ScoreFunction | None = None,
-    build_lk_ball: bool = False,
     excluded_receptor_blocks: tuple[int, ...] = (),
-    device: str | torch.device = "cpu",
+    build_lk_ball: bool = False,
+    device: str | torch.device | None = None,
 ) -> GridSet:
     """Build beta16 all-atom grids and optional Rosetta-style LK-ball grids.
 
@@ -651,7 +664,7 @@ def build_grid(
 
     receptor_waters = None
     if build_lk_ball:
-        lk_ball_term = LKBallEnergyTerm(param_db, pose_stack.device)
+        lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
         for block_type in pose_stack.packed_block_types.active_block_types:
             lk_ball_term.setup_block_type(block_type)
         lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
@@ -683,12 +696,12 @@ def build_grid(
     if build_lk_ball:
         if score_function is None:
             score_function = beta2016_score_function(
-                torch.device("cpu"), param_db=param_db
+                device=torch.device("cpu"), param_db=param_db
             )
         lk_ball_weights = torch.stack(
             [score_function.get_weight(t) for t in LK_BALL_SCORE_TYPES]
         ).to(dtype=torch.float64, device="cpu")
-    device = torch.device(device)
+    device = resolve_device(device)
     fa_atr, fa_rep, fa_sol, fa_elec, *lk = compute_receptor_grids(
         receptor_coords,
         receptor_types,

@@ -18,8 +18,6 @@ nucleic acid term reads are the ones it was calibrated on.
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 import biotite.structure.info as info
 import numpy as np
 import pytest
@@ -73,13 +71,13 @@ def _component(code: str, drop=()):
 
 def _heavy_adjacency(atom_array):
     element = {str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)}
-    adjacency: dict = defaultdict(set)
+    adjacency: dict = {}
     for i, j, _order in atom_array.bonds.as_array():
         a, b = str(atom_array.atom_name[i]), str(atom_array.atom_name[j])
         if element[a] == "H" or element[b] == "H":
             continue
-        adjacency[a].add(b)
-        adjacency[b].add(a)
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
     return adjacency, element
 
 
@@ -333,9 +331,9 @@ def test_a_nucleotide_scores(stem: str, torch_device) -> None:
     structure = _structure(stem)
     prepared, _known, _co = _prepared(structure)
     pose_stack = pose_stack_from_atom_array(
-        structure, torch_device, param_db=prepared, no_optH=True
+        structure, device=torch_device, param_db=prepared, optimize_hydrogens=False
     )
-    sfxn = beta2016_score_function(torch_device, param_db=prepared)
+    sfxn = beta2016_score_function(device=torch_device, param_db=prepared)
     module = sfxn.render_whole_pose_scoring_module(pose_stack)
     total = float(module(pose_stack.coords).sum())
 
@@ -403,7 +401,11 @@ def _block_type_names(structure, device):
     from tmol import pose_stack_from_atom_array
 
     pose = pose_stack_from_atom_array(
-        structure, device, prepare_ligands=True, ligand_seed=0, no_optH=True
+        structure,
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=0,
+        optimize_hydrogens=False,
     )
     types = pose.packed_block_types.active_block_types
     names = [types[i].name for i in pose.block_type_ind64[0].tolist() if i >= 0]

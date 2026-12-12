@@ -1,7 +1,5 @@
 """Mirrored peptides must receive corresponding library conformers."""
 
-from collections import defaultdict
-
 import numpy
 import pytest
 from scipy.optimize import linear_sum_assignment
@@ -25,7 +23,7 @@ def build_mirror_rotamers(database, device, side, expanded=False):
     for sampler in (
         IncludeCurrentSampler(),
         FixedAAChiSampler(),
-        create_dunbrack_sampler_from_database(database, device),
+        create_dunbrack_sampler_from_database(database, device=device),
     ):
         task.add_conformer_sampler(sampler)
     if expanded:
@@ -35,7 +33,7 @@ def build_mirror_rotamers(database, device, side, expanded=False):
 
 
 def conformer_groups(pose, rotamers):
-    groups = defaultdict(list)
+    groups = {}
     coords = rotamers.coords.detach().cpu().numpy()
     elements = {a.name: a.element for a in pose.packed_block_types.chem_db.atom_types}
     metadata = []
@@ -52,7 +50,9 @@ def conformer_groups(pose, rotamers):
         )
     ):
         names, atoms = metadata[ti]
-        groups[block, names].append((index, coords[offset + atoms]))
+        groups.setdefault((block, names), list()).append(
+            (index, coords[offset + atoms])
+        )
     return groups
 
 
@@ -99,7 +99,9 @@ def test_shared_missing_backbone_resolves_each_library_orientation(
         _table_indices,
     )
 
-    sampler = create_dunbrack_sampler_from_database(default_database, torch_device)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
     left_table, right_table = _table_indices(
         sampler.dun_param_resolver, ("ARG", "DARG"), torch_device
     )

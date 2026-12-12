@@ -34,7 +34,7 @@ def fresh_annotations(pose):
             ):
                 delattr(bt, name)
     pbt = PackedBlockTypes.from_restype_list(
-        old.chem_db, old.restype_set, blocks, pose.device
+        old.chem_db, old.restype_set, blocks, device=pose.device
     )
     return attr.evolve(pose, packed_block_types=pbt)
 
@@ -153,7 +153,7 @@ def test_reused_pose_retains_each_database_energy_and_gradient(
     expected = []
     for database in databases:
         clean = fresh_annotations(pose)
-        term = term_class(database, torch_device)
+        term = term_class(database, device=torch_device)
         setup(term, clean)
         expected.append(evaluate(getattr(term, render)(clean)))
     assert float(expected[0][0].detach().abs().sum()) > 0.01
@@ -169,7 +169,7 @@ def test_reused_pose_retains_each_database_energy_and_gradient(
     order = (1, 0) if changed_first else (0, 1)
     modules, terms = {}, {}
     for state in order:
-        term = terms[state] = term_class(databases[state], torch_device)
+        term = terms[state] = term_class(databases[state], device=torch_device)
         setup(term, pose)
         modules[state] = getattr(term, render)(pose)
     # A new render must restore its own annotations without disturbing old modules.
@@ -210,7 +210,7 @@ def test_reused_rotamer_pose_retains_each_database(
             pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(0, count)])
             for count in (4, 8)
         ],
-        torch_device,
+        device=torch_device,
     )
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
@@ -236,7 +236,7 @@ def test_reused_rotamer_pose_retains_each_database(
     expected = []
     for db in databases:
         clean = fresh_annotations(pose)
-        term = term_class(db, torch_device)
+        term = term_class(db, device=torch_device)
         setup(term, clean)
         expected.append(evaluate(term.render_rotamer_scoring_module(clean, rotamers)))
     assert float(expected[0][0].detach().abs().sum()) > 0.01
@@ -248,7 +248,7 @@ def test_reused_rotamer_pose_retains_each_database(
     order = (1, 0) if changed_first else (0, 1)
     modules, terms = {}, {}
     for state in order:
-        terms[state] = term_class(databases[state], torch_device)
+        terms[state] = term_class(databases[state], device=torch_device)
         setup(terms[state], pose)
         modules[state] = terms[state].render_rotamer_scoring_module(pose, rotamers)
     again = terms[order[0]].render_rotamer_scoring_module(pose, rotamers)

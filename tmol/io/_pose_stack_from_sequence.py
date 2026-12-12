@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from typing import Dict, List, Optional
 
 import attr
@@ -20,7 +22,7 @@ from tmol.pose._sequence import (
     _smiles_in_tokens,
     _tokenize_sequences,
 )
-from tmol.utility import resolve_device
+from tmol.utility._device import _check_same_device
 
 
 def _create_pose_stack_from_sequences(
@@ -38,21 +40,16 @@ def _create_pose_stack_from_sequences(
     (PoseStack, PoseBuildContext) when return_context is set; the context
     carries the database extended with any ligands the sequence names.
     """
-    device = resolve_device(device if device is not None else torch.device("cpu"))
+    device = _check_same_device(
+        ("device", device),
+        ("context", None if context is None else context.packed_block_types.device),
+    )
     if context is not None and param_db is not None:
         raise ValueError("pass either context= or param_db=, not both")
 
     tokens, chain_lengths = _tokenize_sequences(seqs)
 
     if context is not None:
-        context_device = context.packed_block_types.device
-        if context_device.type != device.type or (
-            context_device.type == "cuda" and context_device.index != device.index
-        ):
-            raise ValueError(
-                f"context was built for device "
-                f"{context.packed_block_types.device} but device is {device}"
-            )
         param_db = context.parameter_database
         restype_set = context.restype_set
         ligand_names = context.ligand_names
@@ -83,7 +80,10 @@ def _create_pose_stack_from_sequences(
             packed_block_types = _default_packed_block_types(device)
         else:
             packed_block_types = PackedBlockTypes.from_restype_list(
-                restype_set.chem_db, restype_set, restype_set.residue_types, device
+                restype_set.chem_db,
+                restype_set,
+                restype_set.residue_types,
+                device=device,
             )
 
     pose_stack = PoseStackBuilder.from_block_type_names(
@@ -130,18 +130,21 @@ EXTENDED_BACKBONE_TORSIONS = {
 
 
 def extended_pose_stack_from_sequences(
-    seqs,  # str | Sequence[str]
-    device: Optional[torch.device] = None,
-    param_db=None,
+    seqs: str | Sequence[str],
+    context: PoseBuildContext | None = None,
+    param_db: ParameterDatabase | None = None,
+    *,
     termini: bool = True,
-    context=None,
     return_context: bool = False,
-):
+    device: Optional[torch.device] = None,
+) -> PoseStack | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from sequences with ideal geometry and extended
     backbone torsions.
 
-    See tmol.pose._sequence for the grammar. Returns
-    (PoseStack, PoseBuildContext) when return_context is set.
+    See tmol.pose._sequence for the grammar. ``device`` defaults to the
+    device of ``context`` when one is given, and to PyTorch's default otherwise; an
+    explicit ``device`` that differs from the context's raises ``ValueError``.
+    Returns (PoseStack, PoseBuildContext) when return_context is set.
     """
     pose_stack, build_context = _create_pose_stack_from_sequences(
         seqs,

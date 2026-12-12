@@ -186,12 +186,12 @@ def _pose_with(code: str, torch_device):
     structure = atom_array_from_file(FIXTURE_DIR / f"{_STRUCTURES[code]}.cif")
     poses, context = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         param_db=param_db,
         ligand_seed=20250828,
         return_context=True,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
     block_types = poses.packed_block_types.active_block_types
     blocks = [
@@ -239,7 +239,7 @@ def test_the_packer_builds_rotamers_for_a_noncanonical(
     if code in _NUCLEOTIDES:
         samplers.append(
             NaChiRotamerSampler.from_database(
-                ParameterDatabase.get_default(), torch_device
+                ParameterDatabase.get_default(), device=torch_device
             )
         )
     _poses, rotamer_set = _rotamers(

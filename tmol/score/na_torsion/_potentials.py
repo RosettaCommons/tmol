@@ -32,7 +32,9 @@ def _unit(v):
     return v / v.norm(dim=-1, keepdim=True).clamp_min(1e-9)
 
 
-def pucker_weights(ring, temperature):
+def pucker_weights(
+    ring: torch.Tensor, temperature: torch.Tensor | float
+) -> torch.Tensor:
     """Soft distribution over the 10 sugar pucker states.
 
     ring: (..., 5, 3) ring coordinates in cyclic order, heteroatom last.

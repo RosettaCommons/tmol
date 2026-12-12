@@ -16,6 +16,33 @@ from tmol.dock.rotamer_packing import (
 )
 
 
+@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
+def test_docking_rotamers_include_nucleic_acids(
+    request, fixture, default_database, torch_device
+):
+    from tmol.dock.rotamers import _rotamer_chis
+    from tmol.tests.pack.rotamer.test_na_chi_sampler import _pose_stack
+
+    pose = _pose_stack(request.getfixturevalue(fixture), torch_device)
+    block_type = pose.block_type(0, 0)
+    chi = next(
+        i for i, torsion in enumerate(block_type.torsions) if torsion.name == "chi1"
+    )
+    # Only the selected blocks and logical torsion indices are used when
+    # measuring library chis; no inverse-kinematics mapping is needed here.
+    selection = SimpleNamespace(
+        sidechain_blocks=(0,),
+        sidechain_torsions=(SimpleNamespace(block=0, torsion_index=chi),),
+    )
+    original = pose.coords.clone()
+    chis, counts = _rotamer_chis(pose, selection, default_database)
+    assert counts[0] > 1  # library rotamers in addition to the input conformation
+    assert chis[0].shape == (counts[0], 1)
+    assert chis[0].device == torch_device
+    assert torch.isfinite(chis[0]).all()
+    torch.testing.assert_close(pose.coords, original, equal_nan=True)
+
+
 class PairBackend:
     def __init__(self, groups):
         self.sidechain_blocks = tuple(range(1, groups + 1))

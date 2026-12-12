@@ -66,7 +66,7 @@ def test_canonical_form_routes_batched_atom37_and_gradients(biotite_1ubq, torch_
 
     cf = canonical_form_from_biotite(
         structure,
-        torch_device,
+        device=torch_device,
         atom37_coords=atom37,
     )
 
@@ -94,7 +94,7 @@ def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(
 
     cf = canonical_form_from_biotite(
         structure,
-        torch_device,
+        device=torch_device,
         atom37_coords=atom37,
     )
 
@@ -108,9 +108,11 @@ def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(
 def _build_atom37_pose(adapter, atom37, structure, context):
     if adapter == "direct":
         return pose_stack_from_atom37_and_topology(
-            atom37, structure, context, no_optH=True
+            atom37, structure, context, optimize_hydrogens=False
         )
-    return prepare_atom37_pose_builder(structure, context)(atom37, opt_h=False)
+    return prepare_atom37_pose_builder(structure, context)(
+        atom37, optimize_hydrogens=False
+    )
 
 
 @pytest.mark.parametrize("adapter", ["direct", "prepared"])
@@ -118,7 +120,7 @@ def test_atom37_mapped_coordinates_are_reference_independent(
     biotite_1ubq, torch_device, adapter
 ):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     unresolved_reference = structure.copy()
     unresolved_reference.coord[:] = np.nan
     atom37 = atom37.requires_grad_(True)
@@ -144,7 +146,7 @@ def test_atom37_rejects_malformed_mapped_triplets(
     biotite_1ubq, torch_device, adapter, triplet, message
 ):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     atom37[0, 0, 1] = torch.tensor(triplet, device=torch_device)
 
     with pytest.raises(Atom37MappingError, match=message):
@@ -157,7 +159,7 @@ def test_atom37_required_mainchain_missing_from_both_sources_errors(
     biotite_1ubq, torch_device, adapter, reference_missing
 ):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     nitrogen = int(np.flatnonzero(structure.atom_name == "N")[0])
     if reference_missing:
         structure.coord[nitrogen] = np.nan
@@ -176,7 +178,7 @@ def test_atom37_missing_leaf_completion_is_deterministic_and_differentiable(
     biotite_1ubq, torch_device, adapter, reference_missing
 ):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
     structure.coord[oxygen] = np.nan if reference_missing else [100.0, 100.0, 100.0]
     atom37[:, oxygen, 1] = torch.nan
@@ -207,7 +209,7 @@ def test_atom37_pose_supports_protein_dna_and_rna(filename, torch_device):
     )
     structure, atom37 = _atomized_atom37(structure, torch_device, n_poses=2)
     atom37.requires_grad_(True)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     pose = pose_stack_from_atom37_and_topology(atom37, structure, context)
 
@@ -234,10 +236,10 @@ def test_prepared_atom37_builder_matches_direct_pose(filename, closed, torch_dev
             struc.BondType.SINGLE,
         )
     structure, atom37 = _atomized_atom37(structure, torch_device, n_poses=2)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     expected = pose_stack_from_atom37_and_topology(
-        atom37, structure, context, no_optH=True
+        atom37, structure, context, optimize_hydrogens=False
     )
     builder = prepare_atom37_pose_builder(structure, context)
     if closed:
@@ -246,7 +248,7 @@ def test_prepared_atom37_builder_matches_direct_pose(filename, closed, torch_dev
         ).covalent_bonds
         assert bonds.shape == (2, 5)
         assert bonds[:, 0].tolist() == [0, 1]
-    actual = builder(atom37, opt_h=False)
+    actual = builder(atom37, optimize_hydrogens=False)
 
     torch.testing.assert_close(actual.coords, expected.coords)
     torch.testing.assert_close(actual.block_type_ind, expected.block_type_ind)
@@ -259,11 +261,11 @@ def test_prepared_atom37_builder_is_reusable_and_differentiable(
     biotite_1ubq, torch_device
 ):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 2), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     builder = prepare_atom37_pose_builder(structure, context)
 
     first_coords = atom37.detach().clone().requires_grad_(True)
-    first_pose = builder(first_coords, opt_h=False)
+    first_pose = builder(first_coords, optimize_hydrogens=False)
     cached_pose = next(iter(builder._pose_topologies.values())).pose_stack
     assert cached_pose.coords.grad_fn is None
     assert first_pose.packed_block_types is context.packed_block_types
@@ -306,9 +308,9 @@ def test_prepared_atom37_builder_is_reusable_and_differentiable(
     second_coords = atom37.detach().clone()
     second_coords[:, :, 1] += 1
     second_coords.requires_grad_(True)
-    second_pose = builder(second_coords, opt_h=False)
+    second_pose = builder(second_coords, optimize_hydrogens=False)
     expected_second = pose_stack_from_atom37_and_topology(
-        second_coords, structure, context, no_optH=True
+        second_coords, structure, context, optimize_hydrogens=False
     )
     assert second_pose.packed_block_types is context.packed_block_types
     torch.testing.assert_close(first_pose.coords, first_snapshot)
@@ -336,9 +338,9 @@ def test_prepared_atom37_builder_is_reusable_and_differentiable(
     assert torch.count_nonzero(second_coords.grad) > 0
 
     batched_coords = second_coords.detach().expand(2, -1, -1, -1).clone()
-    batched_pose = builder(batched_coords, opt_h=False)
+    batched_pose = builder(batched_coords, optimize_hydrogens=False)
     expected_batched = pose_stack_from_atom37_and_topology(
-        batched_coords, structure, context, no_optH=True
+        batched_coords, structure, context, optimize_hydrogens=False
     )
     torch.testing.assert_close(batched_pose.coords, expected_batched.coords)
     assert set(builder._pose_topologies) == {1, 2}
@@ -346,14 +348,17 @@ def test_prepared_atom37_builder_is_reusable_and_differentiable(
     oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
     nonfinite_coords = second_coords.detach().clone()
     nonfinite_coords[:, oxygen, 1] = torch.nan
-    actual_nonfinite = builder(nonfinite_coords, opt_h=False)
+    actual_nonfinite = builder(nonfinite_coords, optimize_hydrogens=False)
     expected_nonfinite = pose_stack_from_atom37_and_topology(
-        nonfinite_coords, structure, context, no_optH=True
+        nonfinite_coords, structure, context, optimize_hydrogens=False
     )
     torch.testing.assert_close(actual_nonfinite.coords, expected_nonfinite.coords)
 
     for batch_size in (3, 4, 5):
-        builder(second_coords.detach().expand(batch_size, -1, -1, -1), opt_h=False)
+        builder(
+            second_coords.detach().expand(batch_size, -1, -1, -1),
+            optimize_hydrogens=False,
+        )
     assert set(builder._pose_topologies) == {1, 3, 4, 5}
 
 
@@ -369,17 +374,17 @@ def test_explicit_opth_flags_preserve_previous_results(
     assert res_name in structure.res_name
     structure = structure[structure.element != "H"]
     structure, atom37 = _atomized_atom37(structure, torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     builder = prepare_atom37_pose_builder(structure, context)
-    preserved = builder(atom37, opt_h=False)
+    preserved = builder(atom37, optimize_hydrogens=False)
     coords = atom37.detach().requires_grad_(True)
 
     torch.manual_seed(0)
     expected = pose_stack_from_atom37_and_topology(
-        coords, structure, context, no_optH=False
+        coords, structure, context, optimize_hydrogens=True
     )
     torch.manual_seed(0)
-    actual = builder(coords, opt_h=True)
+    actual = builder(coords, optimize_hydrogens=True)
 
     torch.testing.assert_close(actual.block_type_ind, expected.block_type_ind)
     torch.testing.assert_close(actual.coords, expected.coords)
@@ -404,22 +409,24 @@ def test_atom37_opth_does_not_flip(biotite_1ubq, torch_device):
         return pose.coords[0, rows]
 
     # a structure loaded from a file has amides flipped
-    unflipped = pose_stack_from_atom_array(structure, torch_device, no_optH=True)
-    loaded = pose_stack_from_atom_array(structure, torch_device, packer_seed=0)
+    unflipped = pose_stack_from_atom_array(
+        structure, device=torch_device, optimize_hydrogens=False
+    )
+    loaded = pose_stack_from_atom_array(structure, device=torch_device, packer_seed=0)
     assert torch.any((od1(loaded) - od1(unflipped)).norm(dim=-1) > 0.5)
 
     # the same structure through atom37 keeps every heavy atom and block type
     structure, atom37 = _atomized_atom37(structure, torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     builder = prepare_atom37_pose_builder(structure, context)
     given = pose_stack_from_atom37_and_topology(
-        atom37, structure, context, no_optH=True
+        atom37, structure, context, optimize_hydrogens=False
     )
     for pose in (
         pose_stack_from_atom37_and_topology(
-            atom37, structure, context, no_optH=False, packer_seed=0
+            atom37, structure, context, optimize_hydrogens=True, packer_seed=0
         ),
-        builder(atom37, opt_h=True),
+        builder(atom37, optimize_hydrogens=True),
     ):
         torch.testing.assert_close(pose.block_type_ind, given.block_type_ind)
         real = given.real_atoms
@@ -454,15 +461,15 @@ def test_atom37_opth_keeps_input_hydrogens(biotite_1ubq, torch_device):
     }
     structure = structure[~np.isin(np.arange(len(structure)), hydroxyl[::2])]
     structure, atom37 = _atomized_atom37(structure, torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     given = pose_stack_from_atom37_and_topology(
-        atom37, structure, context, no_optH=True
+        atom37, structure, context, optimize_hydrogens=False
     )
     # optH as master ran it, with every hydrogen free to move
     unrestricted = _build_missing_sidechains(
         given,
-        beta2016_score_function(torch_device),
+        beta2016_score_function(device=torch_device),
         None,
         torch.zeros_like(given.block_type_ind64, dtype=torch.bool),
         has_missing_atoms=False,
@@ -512,14 +519,14 @@ def test_atom37_missing_heavy_atoms_need_backprop_compatible_rebuild_off(
     cd = int(np.flatnonzero((structure.res_id == 2) & (structure.atom_name == "CD"))[0])
     atom37[:, cd] = torch.nan
     atom37.requires_grad_(True)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     builder = prepare_atom37_pose_builder(structure, context)
 
     # by default the caller wants gradients, which a packed side chain lacks
     for build in (
         lambda: pose_stack_from_atom37_and_topology(atom37, structure, context),
         lambda: builder(atom37),
-        lambda: builder(atom37, opt_h=False),
+        lambda: builder(atom37, optimize_hydrogens=False),
     ):
         with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
             build()
@@ -552,10 +559,10 @@ def test_prepared_atom37_builder_replays_variable_leaf_presence(
     structure.coord[oxygen] = np.nan
     structure, atom37 = _atomized_atom37(structure, torch_device, n_poses=2)
     atom37.requires_grad_(True)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     builder = prepare_atom37_pose_builder(structure, context)
 
-    first = builder(atom37, opt_h=False)
+    first = builder(atom37, optimize_hydrogens=False)
     assert torch.isfinite(first.coords[first.real_atoms]).all()
 
     guidance = first.coords[first.real_atoms].square().sum()
@@ -579,9 +586,9 @@ def test_prepared_atom37_builder_replays_variable_leaf_presence(
     second_coords = atom37.detach().clone()
     second_coords[:, oxygen, 1] = torch.tensor([1.0, 2.0, 3.0], device=torch_device)
     expected_second = pose_stack_from_atom37_and_topology(
-        second_coords, structure, context, no_optH=True
+        second_coords, structure, context, optimize_hydrogens=False
     )
-    actual_second = builder(second_coords, opt_h=False)
+    actual_second = builder(second_coords, optimize_hydrogens=False)
 
     assert torch.isfinite(first.coords[first.real_atoms]).all()
     assert builder._topology_cache_safe
@@ -596,7 +603,7 @@ def test_prepared_atom37_builder_falls_back_for_ambiguous_histidine_hydrogen(
     structure = biotite_1ubq[biotite_1ubq.res_name == "HIS"].copy()
     structure.atom_name[structure.atom_name == "HE2"] = "HN"
     structure, _ = _atomized_atom37(structure, torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     builder = prepare_atom37_pose_builder(structure, context)
 
@@ -614,7 +621,7 @@ def test_atom37_pose_uses_ligand_context(torch_device, prebuilt):
     atom37.requires_grad_(True)
     context = build_context_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         prepare_ligands=True,
         ligand_params_files=[str(params_path)] if prebuilt else None,
         ligand_seed=20260909,
@@ -653,14 +660,14 @@ def test_atom37_pose_uses_ligand_context(torch_device, prebuilt):
 
 def test_pose_stack_from_biotite_accepts_atom37_directly(biotite_1ubq, torch_device):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     pose = pose_stack_from_atom_array(
         structure,
-        torch_device,
+        device=torch_device,
         context=context,
         atom37_coords=atom37,
-        no_optH=True,
+        optimize_hydrogens=False,
     )
 
     assert pose.n_poses == 1
@@ -669,13 +676,13 @@ def test_pose_stack_from_biotite_accepts_atom37_directly(biotite_1ubq, torch_dev
 
 def test_atom37_pose_can_return_atom_mapping(biotite_1ubq, torch_device):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     pose, details = pose_stack_from_atom37_and_topology(
         atom37,
         structure,
         context,
-        no_optH=True,
+        optimize_hydrogens=False,
         return_atom_mapping=True,
     )
 
@@ -687,7 +694,7 @@ def test_atom37_pose_can_return_atom_mapping(biotite_1ubq, torch_device):
 def test_atom37_gradients_survive_hydrogen_optimization(biotite_1ubq, torch_device):
     structure, atom37 = _atomized_atom37(_first_residues(biotite_1ubq, 1), torch_device)
     atom37.requires_grad_(True)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
 
     pose = pose_stack_from_atom37_and_topology(
         atom37,
@@ -741,7 +748,7 @@ def test_atom37_coordinate_mapping_validation(
     with pytest.raises(error, match=message) as exc_info:
         canonical_form_from_biotite(
             structure,
-            torch_device,
+            device=torch_device,
             atom37_coords=atom37,
         )
     assert isinstance(exc_info.value, Atom37MappingError)
@@ -753,7 +760,7 @@ def test_atom37_coordinate_shape_and_pose_count_validation(biotite_1ubq, torch_d
     with pytest.raises(ValueError, match="must have shape"):
         canonical_form_from_biotite(
             structure,
-            torch_device,
+            device=torch_device,
             atom37_coords=atom37[:, :, :36],
         )
 
@@ -761,7 +768,7 @@ def test_atom37_coordinate_shape_and_pose_count_validation(biotite_1ubq, torch_d
     with pytest.raises(ValueError, match="has 3 poses.*has 1"):
         canonical_form_from_biotite(
             stack,
-            torch_device,
+            device=torch_device,
             atom37_coords=atom37,
         )
 
@@ -791,7 +798,7 @@ def test_geometric_gap_drops_bond_inferred_from_consecutive_numbering(
     path = tmp_path / "ubq_gap.pdb"
     path.write_text("\n".join(lines + ["END"]) + "\n")
 
-    cf = canonical_form_from_biotite(atom_array_from_file(path), torch_device)
+    cf = canonical_form_from_biotite(atom_array_from_file(path), device=torch_device)
 
     # residues 4 and 5 (0-based 3 and 4) are the old 4 and 6
     assert bool(cf.res_not_connected[0, 3, 1]) and bool(cf.res_not_connected[0, 4, 0])
@@ -854,13 +861,13 @@ def _gly_gln_gly_with_missing_oe1(device):
 def test_missing_gln_oe1_is_built_from_ne2_when_replayed(torch_device):
     """The cached replay path builds a missing OE1 from NE2, as the direct one does."""
     structure, atom37 = _gly_gln_gly_with_missing_oe1(torch_device)
-    context = build_context_from_atom_array(structure, torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
     direct = pose_stack_from_atom37_and_topology(
-        atom37, structure, context, no_optH=True
+        atom37, structure, context, optimize_hydrogens=False
     )
     builder = prepare_atom37_pose_builder(structure, context)
-    first = builder(atom37, opt_h=False)  # builds and caches the topology
-    replayed = builder(atom37, opt_h=False)  # replays through the cache
+    first = builder(atom37, optimize_hydrogens=False)  # builds and caches the topology
+    replayed = builder(atom37, optimize_hydrogens=False)  # replays through the cache
 
     for pose in (direct, first, replayed):
         bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
@@ -870,3 +877,27 @@ def test_missing_gln_oe1_is_built_from_ne2_when_replayed(torch_device):
         assert 1.15 < float((xyz["CD"] - xyz["OE1"]).norm()) < 1.35
         assert float((xyz["OE1"] - xyz["NE2"]).norm()) < 2.5
     torch.testing.assert_close(replayed.coords, direct.coords)
+
+
+def test_cached_terminal_chi_routes_use_current_atom_presence(torch_device):
+    structure, atom37 = _gly_gln_gly_with_missing_oe1(torch_device)
+    context = build_context_from_atom_array(structure, device=torch_device)
+    builder = prepare_atom37_pose_builder(structure, context)
+    expected = builder(atom37, optimize_hydrogens=False)
+
+    # A cached sibling route cannot substitute for an observed sibling. Both
+    # atoms missing must take the non-leaf path, which requires packing.
+    both_missing = atom37.clone()
+    both_missing[0, 1, 8] = torch.nan
+    with pytest.raises(ValueError, match="missing"):
+        builder(both_missing, optimize_hydrogens=False)
+
+    # Restoring the sibling must make the same cached topology usable again.
+    restored = atom37.clone().requires_grad_(True)
+    actual = builder(restored, optimize_hydrogens=False)
+    torch.testing.assert_close(actual.coords, expected.coords)
+    bt = actual.packed_block_types.active_block_types[int(actual.block_type_ind[0, 1])]
+    oxygen = int(actual.block_coord_offset[0, 1]) + bt.atom_to_idx["OE1"]
+    actual.coords[0, oxygen].sum().backward()
+    assert torch.isfinite(restored.grad).all()
+    assert torch.count_nonzero(restored.grad[0, 1, 8]) > 0

@@ -60,6 +60,9 @@ class CanonicalForm:
     # n_poses x max_n_res: the res_type_variant the input's protonation state
     # selects, -1 where it leaves the variant to tmol
     protonation_variants: Optional[Tensor[torch.int64][:, :]] = None
+    # Source-chemistry guard for equivalent VAL/LEU methyl naming. None means
+    # the selected native residue type supplies the chemistry (tensor inputs).
+    methyl_branch_is_equivalent: Optional[Tensor[torch.bool][:, :]] = None
 
     def __iter__(self):
         return iter(attr.astuple(self, recurse=False))

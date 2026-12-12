@@ -28,10 +28,10 @@ def _load_cdk2_pose():
     param_db = ParameterDatabase.get_default()
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif("cdk2"),
-        torch.device("cpu"),
+        device=torch.device("cpu"),
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=param_db,
         return_context=True,
     )
@@ -59,7 +59,7 @@ def _ligand_block(pose_stack) -> int:
 
 def _empty_score_function(param_db, device):
     # Kinematic round trips need the production network surface but no energies.
-    return ScoreFunction(param_db, device)
+    return ScoreFunction(param_db, device=device)
 
 
 def _network(pose_stack, param_db, docking_dofs, kin_dtype=torch.float64):
@@ -106,10 +106,10 @@ def _load_cdk2_pose_on_device(device: torch.device):
     # requested device for the GPU/fp32 batched lane.
     pose_stack, context = pose_stack_from_atom_array(
         _load_complex_cif("cdk2"),
-        device,
+        device=device,
         prepare_ligands=True,
         ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-        no_optH=True,
+        optimize_hydrogens=False,
         param_db=ParameterDatabase.get_default(),
         return_context=True,
     )

@@ -57,7 +57,7 @@ def _movable_layout(reference, ligand_block, sidechain_blocks):
 
 
 def _exact_movable_oracle(movable, param_db, context_blocks=()):
-    sfxn = beta2016_score_function(torch.device("cpu"), param_db=param_db)
+    sfxn = beta2016_score_function(device=torch.device("cpu"), param_db=param_db)
     scorer = sfxn.render_block_pair_scoring_module(movable)
     pairs = scorer(movable.coords)
     if context_blocks:
@@ -106,7 +106,7 @@ def test_movable_block_pairs_match_full_connected_complex_fp64(
         reference, ligand_block, sidechain_blocks
     )
 
-    sfxn = beta2016_score_function(torch.device("cpu"), param_db=param_db)
+    sfxn = beta2016_score_function(device=torch.device("cpu"), param_db=param_db)
     compact_pairs = sfxn.render_block_pair_scoring_module(movable)(
         movable.coords, sum_terms=False
     )
@@ -240,7 +240,9 @@ def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
         1 + len(sidechain_blocks) + len(context_blocks)
     )
     full = backend.for_ligand_block(0)._score_ligand_coordinates(movable.coords)
-    sfxn = beta2016_score_function(torch.device("cpu"), param_db=backend.param_db)
+    sfxn = beta2016_score_function(
+        device=torch.device("cpu"), param_db=backend.param_db
+    )
 
     def scorer(**terms):
         return GridScorer(
