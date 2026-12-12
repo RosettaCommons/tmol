@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import torch
 
 from tmol.pack._packer_task import PackerTask, PackerPalette, SetPackerTask
 from tmol.pack.rotamer._opth_sampler import OptHSampler
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
 from tmol.utility.weak_identity_cache import (
+    _cuda_devices,
     _record_cuda_readiness,
     _wait_for_cuda_readiness,
 )
@@ -127,6 +130,29 @@ class PreparedOptHTask:
             tuple(values for _, values in self._annotations)
         )
 
+    _required_snapshot_keys = frozenset(
+        {
+            "protocol",
+            "packed_block_types",
+            "topology",
+            "bondsep",
+            "coordinate_shape",
+            "flip_NHQ",
+            "sampler_id",
+            "annotations",
+        }
+    )
+
+    def _check_topology_versions(self):
+        if self._bondsep_versions != (
+            self._bondsep.near_blocks._version,
+            self._bondsep.bondsep._version,
+        ):
+            raise ValueError("Prepared OptH topology changed: inter_block_bondsep")
+        for name, tensor, version in self._topology:
+            if tensor._version != version:
+                raise ValueError(f"Prepared OptH topology changed: {name}")
+
     def snapshot(self):
         """Return static state for a trusted, version-bound topology archive.
 
@@ -135,6 +161,7 @@ class PreparedOptHTask:
         serialization of TMol chemical objects; this is not a portable model
         file or a cache for coordinate-dependent conformers/energies.
         """
+        self._check_topology_versions()
         _wait_for_cuda_readiness(self._readiness)
         return {
             "protocol": "prepared_opth_annotations_v1",
@@ -150,31 +177,56 @@ class PreparedOptHTask:
     @classmethod
     def _validate_state(cls, pose, state, flip_NHQ):
         if (
-            state.get("protocol") != "prepared_opth_annotations_v1"
+            not isinstance(state, Mapping)
+            or not cls._required_snapshot_keys <= state.keys()
+            or state["protocol"] != "prepared_opth_annotations_v1"
             or state["packed_block_types"] is not pose.packed_block_types
             or state["bondsep"] is not pose.inter_block_bondsep
             or state["coordinate_shape"] != tuple(pose.coords.shape)
             or state["flip_NHQ"] != flip_NHQ
+            or type(state["sampler_id"]) is not int
         ):
             raise ValueError(
                 "Prepared OptH snapshot has different chemistry, topology or settings"
             )
+        topology = state["topology"]
+        if not isinstance(topology, Mapping) or any(
+            name not in topology for name in cls._pose_fields
+        ):
+            raise ValueError("Prepared OptH snapshot topology is incomplete")
         for name in cls._pose_fields:
-            actual, expected = getattr(pose, name), state["topology"][name]
+            actual, expected = getattr(pose, name), topology[name]
             if (
-                actual.device != expected.device
+                not isinstance(expected, torch.Tensor)
+                or actual.device != expected.device
                 or actual.dtype != expected.dtype
                 or not torch.equal(actual, expected)
             ):
                 raise ValueError(f"Prepared OptH snapshot topology differs: {name}")
-        owners = [rt for rt in pose.packed_block_types.active_block_types] + [
-            pose.packed_block_types
+        owners = [
+            *(
+                (rt, cls._residue_fields)
+                for rt in pose.packed_block_types.active_block_types
+            ),
+            (pose.packed_block_types, cls._packed_fields),
         ]
-        if len(owners) != len(state["annotations"]) or any(
-            owner is not expected
-            for owner, (expected, _) in zip(owners, state["annotations"])
-        ):
+        annotations = state["annotations"]
+        if len(owners) != len(annotations):
             raise ValueError("Prepared OptH snapshot annotations have different owners")
+        for (owner, allowed), (expected, values) in zip(owners, annotations):
+            if owner is not expected:
+                raise ValueError(
+                    "Prepared OptH snapshot annotations have different owners"
+                )
+            if any(name not in allowed for name, _ in values):
+                raise ValueError(
+                    "Prepared OptH snapshot contains an unsupported annotation attribute"
+                )
+        cuda_devices = _cuda_devices(tuple(values for _, values in annotations))
+        if any(device != pose.device for device in cuda_devices):
+            raise ValueError(
+                "Prepared OptH snapshot annotations are on a different device"
+            )
 
     def bind(self, pose):
         """Reject topology edits rather than silently reusing a stale task."""
@@ -188,13 +240,9 @@ class PreparedOptHTask:
             raise ValueError(
                 "Prepared OptH requires its original topology, coordinate layout and device"
             )
-        if self._bondsep_versions != (
-            self._bondsep.near_blocks._version,
-            self._bondsep.bondsep._version,
-        ):
-            raise ValueError("Prepared OptH topology changed: inter_block_bondsep")
-        for name, tensor, version in self._topology:
-            if getattr(pose, name) is not tensor or tensor._version != version:
+        self._check_topology_versions()
+        for name, tensor, _ in self._topology:
+            if getattr(pose, name) is not tensor:
                 raise ValueError(f"Prepared OptH topology changed: {name}")
         return self._task
 

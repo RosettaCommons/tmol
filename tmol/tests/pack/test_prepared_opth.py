@@ -89,6 +89,17 @@ def test_prepared_opth_snapshot_reuses_annotations(ubq_pdb, torch_device):
     )
     with pytest.raises(ValueError, match="settings"):
         PreparedOptHTask(pose, flip_NHQ=True, state=state)
+    with pytest.raises(ValueError, match="chemistry, topology or settings"):
+        PreparedOptHTask(pose, flip_NHQ=False, state={"protocol": state["protocol"]})
+    bad_attr = {
+        **state,
+        "annotations": (
+            (state["annotations"][0][0], (("unexpected_attr", 1),)),
+            *state["annotations"][1:],
+        ),
+    }
+    with pytest.raises(ValueError, match="unsupported annotation attribute"):
+        PreparedOptHTask(pose, flip_NHQ=False, state=bad_attr)
 
 
 def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):
@@ -97,3 +108,5 @@ def test_prepared_opth_rejects_bondsep_edits(ubq_pdb, torch_device):
     pose.inter_block_bondsep.bondsep.add_(0)
     with pytest.raises(ValueError, match="inter_block_bondsep"):
         prepared.bind(pose)
+    with pytest.raises(ValueError, match="inter_block_bondsep"):
+        prepared.snapshot()

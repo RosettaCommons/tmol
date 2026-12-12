@@ -80,8 +80,7 @@ def pack_rotamers(
     from tmol.pack._prepared_opth import PreparedOptHTask
 
     prepared_task = task if isinstance(task, PreparedOptHTask) else None
-    if prepared_task is not None:
-        prepared_task.bind(pose_stack)
+    bound_task = prepared_task.bind(pose_stack) if prepared_task is not None else None
     max_poses_per_chunk = _max_poses_per_packing_chunk(pose_stack)
     if pose_stack.n_poses > max_poses_per_chunk:
         if prepared_task is not None:
@@ -112,9 +111,7 @@ def pack_rotamers(
     start_time = time.perf_counter()
 
     task = (
-        prepared_task.bind(pose_stack)
-        if prepared_task is not None
-        else SetPackerTask.from_packer_task(task)
+        bound_task if bound_task is not None else SetPackerTask.from_packer_task(task)
     )
     pbt = pose_stack.packed_block_types
 
