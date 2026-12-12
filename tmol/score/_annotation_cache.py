@@ -1,6 +1,9 @@
 """Bounded owner annotations keyed by weak source identity."""
 
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import logging
+import os
 import threading
 import weakref
 
@@ -12,7 +15,32 @@ from tmol.utility.weak_identity_cache import (
     _wait_for_cuda_readiness,
 )
 
-_ANNOTATION_CACHE_SIZE = 2
+# Training can alternate among many ligand databases on shared canonical types.
+# Keep the small interactive default, with an explicit bounded training override.
+_DEFAULT_ANNOTATION_CACHE_SIZE = 2
+
+
+def _annotation_cache_size() -> int:
+    """Read the performance hint; report invalid values and use the documented preset."""
+    raw = os.environ.get("TMOL_ANNOTATION_CACHE_SIZE")
+    if raw is None:
+        return _DEFAULT_ANNOTATION_CACHE_SIZE
+    try:
+        size = int(raw)
+    except ValueError:
+        size = 0
+    if size > 0:
+        return size
+    logging.getLogger(__name__).warning(
+        "Ignoring TMOL_ANNOTATION_CACHE_SIZE=%r: expected a positive integer; "
+        "using %d",
+        raw,
+        _DEFAULT_ANNOTATION_CACHE_SIZE,
+    )
+    return _DEFAULT_ANNOTATION_CACHE_SIZE
+
+
+_ANNOTATION_CACHE_SIZE = _annotation_cache_size()
 
 
 def _normalize_setting(value):
@@ -35,6 +63,15 @@ class AnnotationKey:
 
     sources: tuple
     settings: tuple = ()
+    _source_ids: tuple = field(init=False, repr=False)
+
+    def __post_init__(self):
+        # Candidate lookup only: matches() still verifies live weak referents
+        # and settings. Keep this token after source expiry so a compiled term
+        # can retrieve its own snapshot without retaining its source objects.
+        object.__setattr__(
+            self, "_source_ids", tuple(id(ref()) for ref in self.sources)
+        )
 
     @classmethod
     def from_sources(cls, *sources, settings=()):
@@ -73,7 +110,8 @@ class _AnnotationLRU:
 
     def __init__(self, capacity=_ANNOTATION_CACHE_SIZE):
         self.capacity = capacity
-        self._entries = []
+        self._entries = OrderedDict()
+        self._by_source = {}
         self._lock = threading.RLock()
 
     def __len__(self):
@@ -82,10 +120,12 @@ class _AnnotationLRU:
 
     def get(self, key, *, restore_owner=None):
         with self._lock:
-            for index in range(len(self._entries) - 1, -1, -1):
-                entry = self._entries[index]
+            candidates = self._by_source.get(key._source_ids, {})
+            for token in reversed(candidates):
+                entry = self._entries[token]
                 if key.matches(entry.key):
-                    self._entries.append(self._entries.pop(index))
+                    self._entries.move_to_end(token)
+                    candidates.move_to_end(token)
                     break
             else:
                 return None
@@ -101,7 +141,7 @@ class _AnnotationLRU:
 
     def latest(self):
         with self._lock:
-            entry = self._entries[-1] if self._entries else None
+            entry = next(reversed(self._entries.values()), None)
         if entry is None:
             return None
         _wait_for_cuda_readiness(entry.readiness)
@@ -117,11 +157,12 @@ class _AnnotationLRU:
         )
         entry = _AnnotationEntry(key, value, attributes, bindings, readiness)
         with self._lock:
-            self._entries = [
-                current for current in self._entries if not key.matches(current.key)
-            ]
-            self._entries.append(entry)
-            del self._entries[: -self.capacity]
+            self._invalidate_matching(key)
+            token = id(key)
+            self._entries[token] = entry
+            self._by_source.setdefault(key._source_ids, OrderedDict())[token] = None
+            while len(self._entries) > self.capacity:
+                self._remove(next(iter(self._entries)))
         _wait_for_cuda_readiness(readiness)
         return value
 
@@ -129,10 +170,22 @@ class _AnnotationLRU:
         with self._lock:
             if key is None:
                 self._entries.clear()
+                self._by_source.clear()
             else:
-                self._entries = [
-                    entry for entry in self._entries if not key.matches(entry.key)
-                ]
+                self._invalidate_matching(key)
+
+    def _invalidate_matching(self, key):
+        # Called with the lock held. Settings need not be hashable.
+        for token in tuple(self._by_source.get(key._source_ids, ())):
+            if key.matches(self._entries[token].key):
+                self._remove(token)
+
+    def _remove(self, token):
+        entry = self._entries.pop(token)
+        candidates = self._by_source[entry.key._source_ids]
+        del candidates[token]
+        if not candidates:
+            del self._by_source[entry.key._source_ids]
 
 
 def _cache(owner, attribute):

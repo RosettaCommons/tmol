@@ -57,6 +57,8 @@ atoms:
   Ont: [Ont, OG2, O*, X]
   OG2: [OG2, O*, X]
   OG3: [OG3, O*, X]
+  OS2: [OS2, OG2, O*, X]
+  OS3: [OS3, OG3, O*, X]
   OG31: [OG31, OG3, O*, X]
   Sth: [Sth, S*, X]
   Ssl: [Ssl, SG3, S*, X]
@@ -69,6 +71,7 @@ atoms:
   Br: [Br, X]
   I: [I, X]
   F: [F, X]
+  Fion: [Fion, F, X]
   Cl: [Cl, X]
   BrR: [BrR, X]
   IR: [IR, X]
@@ -1027,7 +1030,7 @@ torsions:
     offset: -0.000
   - atoms: [CS, OG3, CR, CR]
     bond: "~"
-    K: [0.000, -2.198, 0.000, 0.000]
+    K: [0.000, -0.750, 0.000, 0.000]
     offset: -0.000
   - atoms: [HO, Ohx, CR, C*]
     bond: "~"

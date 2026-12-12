@@ -9,6 +9,7 @@ from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import ElecDatabase
+from tmol.database._patched_chemdb import PatchedChemicalDatabase
 
 from tmol.chemical import RefinedResidueType
 
@@ -40,6 +41,7 @@ class ElecParamResolver(ValidateAttrs):
 
     # map (AA,atom) to partial charge
     partial_charges: dict
+    chem_db: PatchedChemicalDatabase | None = attr.ib(default=None, kw_only=True)
 
     @staticmethod
     def _lookup_order(name):
@@ -59,7 +61,7 @@ class ElecParamResolver(ValidateAttrs):
         )
         return base, tuple(dict.fromkeys((patches, *terminal_conjugations, *tags, "")))
 
-    def get_partial_charges_for_block(self, block_type: RefinedResidueType):
+    def _partial_charge_map(self, block_type):
         res, variants = self._lookup_order(block_type.name)
         residue_charges = self.partial_charges.get(res, {})
 
@@ -72,9 +74,24 @@ class ElecParamResolver(ValidateAttrs):
                 f"Elec charge for atom {block_type.name},{atm.name} not found"
             )
 
+        return {atom.name: lookup_charge(atom) for atom in block_type.atoms}
+
+    def get_partial_charges_for_block(self, block_type: RefinedResidueType):
+        from tmol.ligand._metal_deprotonation import _metal_bound_charges
+
+        values = self._partial_charge_map(block_type)
+        base = block_type.name.partition(":")[0]
+        residue_charges = (
+            self.partial_charges[base] if base in self.partial_charges else {}
+        )
+        combined = _metal_bound_charges(
+            block_type, self.chem_db, residue_charges, self._partial_charge_map
+        )
+        if combined is not None:
+            values = combined
         with numpy.errstate(over="ignore"):
             charges = numpy.fromiter(
-                (lookup_charge(atom) for atom in block_type.atoms),
+                (values[atom.name] for atom in block_type.atoms),
                 dtype=numpy.float32,
                 count=len(block_type.atoms),
             )
@@ -135,7 +152,13 @@ class ElecParamResolver(ValidateAttrs):
 
     @classmethod
     @_validate_args
-    def from_database(cls, elec_database: ElecDatabase, device: torch.device):
+    def from_database(
+        cls,
+        elec_database: ElecDatabase,
+        device: torch.device,
+        *,
+        chem_db: PatchedChemicalDatabase | None = None,
+    ):
         """Initialize param resolver for all atoms defined in database."""
         # Load global params, coerce to 1D Tensors
         values = cattr.unstructure(elec_database.global_parameters)
@@ -187,4 +210,5 @@ class ElecParamResolver(ValidateAttrs):
             partial_charges=partial_charges,
             cp_reps=cp_reps,
             device=device,
+            chem_db=chem_db,
         )

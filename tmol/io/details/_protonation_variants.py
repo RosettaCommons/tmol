@@ -77,8 +77,20 @@ def _select_protonation_variants(
         if bool(move.any()):
             out = torch.where(move, torch.full_like(out, DEPROTONATED_VAR_IND), out)
 
+    deprotonating = {
+        (t.element.upper(), t.oxidation_state)
+        for t in chemical_db.atom_types
+        if t.is_metal and t.deprotonates_donors
+    }
     return _with_metal_donor_variants(
-        out, res_types, has_h, metal_assignments, donates, classes
+        out,
+        res_types,
+        has_h,
+        metal_assignments,
+        donates,
+        hydrogens,
+        deprotonating,
+        classes,
     )
 
 
@@ -120,25 +132,45 @@ def _variant_atoms(canonical_ordering, chemical_db, res_types):
 
 
 def _with_metal_donor_variants(
-    out, res_types, has_h, metal_assignments, donates, classes
+    out,
+    res_types,
+    has_h,
+    metal_assignments,
+    donates,
+    hydrogens,
+    deprotonating,
+    classes,
 ):
-    """``out`` with each metal-coordinating residue lacking hydrogens in a donor form."""
+    """``out`` with each metal-coordinating residue lacking hydrogens in a donor form.
+
+    A form with fewer hydrogens is open only to a residue bound by a metal in
+    ``deprotonating``, the (element, oxidation state) of metals that strip one.
+    """
     required = defaultdict(set)
+    strips = defaultdict(bool)
     for (pose, _), got in metal_assignments:
+        metal = (got.element.upper(), got.oxidation_state)
         for res, atom in got.donor_atoms:
             if not bool(has_h[pose, res]):
                 required[(pose, res)].add(atom)
+                strips[(pose, res)] |= metal in deprotonating
     if not required:
         return out
     out = out.clone()
     for (pose, res), atoms in required.items():
         cls = int(res_types[pose, res])
-        if atoms <= donates[cls][int(out[pose, res])]:
+        current = int(out[pose, res])
+        if atoms <= donates[cls][current]:
             continue
         options = sorted(v for v, can in donates[cls].items() if atoms <= can)
+        if not strips[(pose, res)] and current in hydrogens[cls]:
+            n_current = len(hydrogens[cls][current])
+            options = [
+                v for v in options if len(hydrogens[cls].get(v, ())) >= n_current
+            ]
         if not options:
             logger.warning(
-                "%s %d coordinates through atoms no form of it can donate",
+                "%s %d coordinates through atoms no form open to its metal can donate",
                 classes[cls],
                 res,
             )

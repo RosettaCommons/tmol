@@ -46,6 +46,7 @@ def _build_missing_leaf_atoms(
         block_types,
         inter_residue_connections,
         block_has_missing_atoms,
+        terminal_chi_buildable,
     ) = _setup_for_leaf_atom_coord_building(
         packed_block_types,
         block_types64,
@@ -159,6 +160,7 @@ def _build_missing_leaf_atoms(
         block_has_missing_atoms = torch.any(
             block_atom_missing
             & ~packed_block_types.is_leaf_atom[block_types.clamp_min(0).long()]
+            & ~terminal_chi_buildable
             & real_block_atoms,
             dim=-1,
         )
@@ -166,6 +168,7 @@ def _build_missing_leaf_atoms(
         missing = (
             block_atom_missing
             & ~packed_block_types.is_leaf_atom[block_types.clamp_min(0).long()]
+            & ~terminal_chi_buildable
             & real_block_atoms
         )
         errors = []
@@ -254,11 +257,22 @@ def _setup_for_leaf_atom_coord_building(
     )
     block_at_is_leaf[real_blocks] = pbt.is_leaf_atom[block_types64[real_blocks]]
 
+    # Atoms that end a chi but whose sibling is present (OE1 given NE2) can be
+    # built like leaves; if the sibling is absent too they remain non-leaf
+    # missing atoms and are left for the packer.
+    terminal_chi_buildable = _terminal_chi_atom_is_buildable(
+        pbt, block_types64, real_block_atoms, block_atom_missing
+    )
+
     # error checking: have we been asked to build an atom that cannot be built?
     non_leaf_atom_is_missing = torch.logical_and(
-        block_atom_missing, torch.logical_not(block_at_is_leaf)
+        block_atom_missing,
+        torch.logical_not(block_at_is_leaf | terminal_chi_buildable),
     )
-    block_leaf_atom_is_missing = torch.logical_and(block_at_is_leaf, block_atom_missing)
+    block_leaf_atom_is_missing = torch.logical_or(
+        torch.logical_and(block_at_is_leaf, block_atom_missing),
+        terminal_chi_buildable,
+    )
 
     pose_stack_atom_is_missing = torch.zeros(
         (n_poses, max_n_ats), dtype=torch.bool, device=device
@@ -280,7 +294,23 @@ def _setup_for_leaf_atom_coord_building(
         block_types64.to(torch.int32),
         inter_residue_connections,
         block_has_missing_atoms,
+        terminal_chi_buildable,
     )
+
+
+def _terminal_chi_atom_is_buildable(
+    pbt: PackedBlockTypes,
+    block_types64: Tensor[torch.int64][:, :],
+    real_block_atoms: Tensor[torch.bool][:, :, :],
+    block_atom_missing: Tensor[torch.bool][:, :, :],
+):
+    """[n_poses, max_n_blocks, max_n_atoms]: missing atoms that end a chi and
+    whose sibling atom (see _find_terminal_chi_siblings) is present."""
+    sibling = pbt.terminal_chi_sibling[block_types64.clamp_min(0)]
+    has_sibling = (sibling >= 0) & (block_types64 >= 0).unsqueeze(-1)
+    present = real_block_atoms & ~block_atom_missing
+    sibling_present = torch.gather(present, 2, sibling.clamp_min(0))
+    return block_atom_missing & real_block_atoms & has_sibling & sibling_present
 
 
 def _build_coords_from_icoors(
@@ -323,6 +353,11 @@ def _build_coords_from_icoors(
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class BlockTypeLeafAtomsAnnotation:
     is_leaf: NDArray[bool][:]
+    # For an atom that is not a leaf only because it is the fourth atom of a
+    # named torsion (e.g. GLN OE1, ASP OD1), the index of the atom whose
+    # position fixes that torsion (NE2, OD2), else -1. The torsion
+    # atom can be rebuilt from this sibling when the sibling is present.
+    terminal_chi_sibling: NDArray[numpy.int32][:]
 
 
 @_validate_args
@@ -340,6 +375,15 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
         )
 
     setattr(pbt, "is_leaf_atom", is_leaf_atom.to(device=pbt.device))
+
+    terminal_chi_sibling = torch.full(
+        (pbt.n_types, pbt.max_n_atoms), -1, dtype=torch.int64
+    )
+    for i, block_type in enumerate(pbt.active_block_types):
+        terminal_chi_sibling[i, : block_type.n_atoms] = torch.from_numpy(
+            block_type.leaf_atom_ann.terminal_chi_sibling.astype(numpy.int64)
+        )
+    setattr(pbt, "terminal_chi_sibling", terminal_chi_sibling.to(device=pbt.device))
     # A construction frame needs three other atoms, possibly across connections.
     conformer_types = [
         (
@@ -414,18 +458,78 @@ def _annotate_block_type_atom_is_leaf_atom(
     is_fourth_chi_atom = numpy.zeros(block_type.n_atoms, dtype=bool)
     is_fourth_chi_atom[real_fourth_torsion_atoms] = True
     is_fourth_chi_atom[is_hydrogen == 1] = False
+    is_icoor_parent = is_parent.copy()
     is_parent = numpy.logical_or(is_parent, is_fourth_chi_atom)
 
     is_leaf = numpy.logical_not(is_parent)
+    terminal_chi_sibling = _find_terminal_chi_siblings(
+        block_type,
+        is_hydrogen,
+        is_icoor_parent,
+        is_fourth_chi_atom,
+    )
 
     # special case: we cannot build missing atoms if there are not enough
     # atoms to define a coordinate frame
     if block_type.n_atoms == 3 and not block_type.connections:
         is_leaf[:] = False
 
-    leaf_annotation = BlockTypeLeafAtomsAnnotation(is_leaf)
+    leaf_annotation = BlockTypeLeafAtomsAnnotation(is_leaf, terminal_chi_sibling)
 
     setattr(block_type, "leaf_atom_ann", leaf_annotation)
+
+
+def _find_terminal_chi_siblings(
+    block_type: RefinedResidueType,
+    is_hydrogen: numpy.ndarray,
+    is_icoor_parent: numpy.ndarray,
+    is_fourth_chi_atom: numpy.ndarray,
+):
+    """For each atom that is not a leaf only because it ends a chi, find the
+    atom that pins down the same dihedral.
+
+    GLN's chi3 is CB-CG-CD-OE1, so OE1 may not be rebuilt from CB: the chi
+    would be a guess. But NE2 is planar with OE1 about the CD-CG axis, so given
+    NE2, OE1 is determined. A sibling Y of X must
+      - be a heavy atom that is not itself the end of a named torsion (so its
+        dihedral against X is a fixed geometric value, not a free chi),
+      - share X's icoor parent and grandparent, and
+      - use X as its great-grandparent.
+    Only canonical amino acids are considered; ligands and nucleic acids keep
+    their present behavior.
+    """
+    n_atoms = block_type.n_atoms
+    sibling = numpy.full(n_atoms, -1, dtype=numpy.int32)
+    props = block_type.properties
+    if not (
+        props.is_canonical
+        and props.polymer.is_polymer
+        and props.polymer.polymer_type == "amino_acid"
+    ):
+        return sibling
+
+    for x in numpy.nonzero(is_fourth_chi_atom)[0]:
+        if is_icoor_parent[x]:
+            continue  # a real parent of other atoms cannot be rebuilt this way
+        x_name = block_type.atoms[x].name
+        x_icoor = block_type.icoors[block_type.icoors_index[x_name]]
+        if (
+            x_icoor.parent not in block_type.atom_to_idx
+            or x_icoor.grand_parent not in block_type.atom_to_idx
+        ):
+            continue
+        for y, y_atom in enumerate(block_type.atoms):
+            if y == x or is_hydrogen[y] == 1 or is_fourth_chi_atom[y]:
+                continue
+            y_icoor = block_type.icoors[block_type.icoors_index[y_atom.name]]
+            if (
+                y_icoor.parent == x_icoor.parent
+                and y_icoor.grand_parent == x_icoor.grand_parent
+                and y_icoor.great_grand_parent == x_name
+            ):
+                sibling[x] = y
+                break
+    return sibling
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -542,6 +646,12 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
         return
     cap_phi_offsets = {}
     torsion_defining_atoms = set(bt.ordered_torsions[:, 3, 0])
+    # chi-ending atom -> its sibling, for siblings that are not leaves
+    partner_of_nonleaf_sibling = {
+        int(sibling): x
+        for x, sibling in enumerate(bt.leaf_atom_ann.terminal_chi_sibling)
+        if sibling != -1 and not bt.leaf_atom_ann.is_leaf[sibling]
+    }
     for j, at in enumerate(bt.atoms):
         atname = at.name
         j_icoor_ind = bt.icoors_index[atname]
@@ -635,6 +745,45 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
                 j_icoor = bt.icoors[ggp_ind_backup]
                 phi_backup += j_icoor.phi
 
+        cycle_partner = partner_of_nonleaf_sibling.get(j, -1)
+        if cycle_partner != -1:
+            # j is the non-leaf sibling (NE2) of a chi-ending atom (OE1) that is
+            # built from j. Anchor j on the partner's own reference atoms
+            # instead (CB), so the pair is not each other's frame: the NHQ-flip
+            # rebuild places moved atoms in dependency order, and a cycle leaves
+            # both unplaced. The two stored dihedrals compose into j's dihedral
+            # about that frame. j is not a leaf, so the leaf build never targets
+            # it and the change only affects how a flip re-places it.
+            own = bt.icoors[bt.icoors_index[atname]]
+            partner = bt.icoors[bt.icoors_index[bt.atoms[cycle_partner].name]]
+            icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 2] = numpy.array(
+                _uaid_for_at(bt, partner.great_grand_parent), dtype=numpy.int32
+            )
+            icoor_geom[j, 0] = own.phi + partner.phi
+            icoor_geom[j, 1] = numpy.pi - own.theta
+            icoor_geom[j, 2] = own.d
+            continue
+
+        sibling = bt.leaf_atom_ann.terminal_chi_sibling[j]
+        if sibling != -1:
+            # The torsion-ending atom is built from its sibling (e.g. OE1 from
+            # NE2) so that the unknown chi is read off the sibling. The sibling's
+            # own icoor is a dihedral against this atom; the dihedral of this
+            # atom against the sibling is its negative. With no usable sibling
+            # there is no backup: the atom is left unbuilt, not guessed at.
+            sib_icoor = bt.icoors[bt.icoors_index[bt.atoms[sibling].name]]
+            icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
+            icoor_uaids[j, 2] = numpy.array(
+                _uaid_for_at(bt, bt.atoms[sibling].name), dtype=numpy.int32
+            )
+            icoor_geom[j, 0] = -sib_icoor.phi
+            icoor_geom[j, 1] = numpy.pi - bt.icoors[j_icoor_ind].theta
+            icoor_geom[j, 2] = bt.icoors[j_icoor_ind].d
+            continue
+
         icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
         icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
         icoor_uaids[j, 2] = numpy.array(ggp_uaid, dtype=numpy.int32)
@@ -696,7 +845,7 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
     """Flag, per block type, which added H should be placed from geometry.
 
     An autogen ligand mixes two conformers: heavy atoms come from the input
-    structure, H icoors from the OpenBabel one.
+    structure, H icoors from the generated one.
      - At an invertible center the stored dihedral can aim the H at a neighbor.
      - We flag such "inversion centers" here.
     """
@@ -744,19 +893,18 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
             par_heavy = [k for k in adj[par] if not is_h[k]]
             par_n_h = sum(1 for k in adj[par] if is_h[k])
             par_conns = conns_on_atom.get(par, [])
-            if len(par_heavy) + len(par_conns) < 2 or par_n_h != 1:
+            n_heavy = len(par_heavy) + len(par_conns)
+            if not 2 <= n_heavy <= _H_COMPLETION_MAX_NEIGH or par_n_h != 1:
                 continue
             if not getattr(bt, "hydrogens_regenerated", False):
                 # a canonical residue only needs this where a conjugation
                 #    changed the site out from under its icoors
                 if par not in conjugated_atoms:
                     continue
-            par_heavy = par_heavy[:_H_COMPLETION_MAX_NEIGH]
             eligible[j] = True
             parent[j] = par
             n_neigh[j] = len(par_heavy)
             neigh[j, : len(par_heavy)] = par_heavy
-            par_conns = par_conns[:_H_COMPLETION_MAX_NEIGH]
             n_par_conn[j] = len(par_conns)
             par_conn[j, : len(par_conns)] = par_conns
             dist[j] = float(bt.icoors[bt.icoors_index[bt.atoms[j].name]].d)

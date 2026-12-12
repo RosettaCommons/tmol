@@ -111,6 +111,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     from tmol.io.details._metal_detection import (
         _donor_patches,
         _find_metal_geometries,
+        _hydrogens_facing_metals,
         _metal_connection_rows,
         _place_site_virtuals,
         _with_donor_patches,
@@ -251,6 +252,16 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             find_additional_disulfides,
         )
 
+    # Make input-requested neutral terminal types available to metal detection;
+    # their amine donor is absent from the ordinary protonated terminal types.
+    if protonation_variants is not None:
+        pbt = _with_donor_patches(
+            pbt,
+            _neutral_terminus_patches(
+                canonical_ordering, pbt.chem_db, res_types, protonation_variants
+            ),
+        )
+
     # 3a: a metal's geometry rides the variant axis a disulfide does (they never
     #     collide); a disulfide cysteine cannot donate.
     metal_variants, metal_assignments = _find_metal_geometries(
@@ -265,6 +276,14 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     )
     res_type_variants = torch.where(
         metal_variants != 0, metal_variants, res_type_variants
+    )
+    coords, atom_is_present = _hydrogens_facing_metals(
+        canonical_ordering,
+        pbt.chem_db,
+        res_types,
+        coords,
+        atom_is_present,
+        metal_assignments,
     )
 
     # 3b

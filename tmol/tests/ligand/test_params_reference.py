@@ -290,7 +290,7 @@ def test_semantic_comparator_flags_type_change() -> None:
 
 def test_semantic_comparator_handles_pdb_carbon_name_collision() -> None:
     """The semantic comparator reads element from atom type, not the name."""
-    # A carbon named "CA" (alpha carbon, from OpenBabel PDB-residue naming) must
+    # A carbon named "CA" (alpha carbon, from PDB-residue naming) must
     # not be read as the element calcium: the element comes from the atom_type
     # (CR -> carbon), so the heavy-atom graph still maps to a generic-named copy.
     generated = _linear_c3(["CA", "CB", "CG"])

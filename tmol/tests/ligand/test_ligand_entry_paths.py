@@ -59,14 +59,16 @@ def test_seeded_preparation_owns_its_molecule(smiles, torch_device):
     import numpy as np
     from tmol import pose_stack_from_atom_array
     from tmol.ligand import prepare_ligand_from_smiles
-    from tmol.ligand._conformer_generation import _generate_conformer
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+    from tmol.ligand._rdkit_backend import _conformer
     from tmol.ligand import nonstandard_residue_info_from_smiles_via_mol2
 
-    first = _generate_conformer(smiles, seed=47)
-    expected = first.write("mol2")
-    first.OBMol.GetAtom(1).SetVector(100, 200, 300)
-    first.OBMol.GetAtom(1).SetFormalCharge(0)
-    assert _generate_conformer(smiles, seed=47).write("mol2") == expected
+    first = _conformer(smiles, seed=47)
+    expected = Chem.MolToMolBlock(first)
+    first.GetConformer().SetAtomPosition(0, Point3D(100, 200, 300))
+    first.GetAtomWithIdx(0).SetFormalCharge(0)
+    assert Chem.MolToMolBlock(_conformer(smiles, seed=47)) == expected
     info = nonstandard_residue_info_from_smiles_via_mol2(
         smiles, res_name="LG1", protonate=False, seed=47
     )
@@ -257,12 +259,12 @@ def test_neutralized_mol2_protonation_workflow(
     from tmol.ligand import prepare_ligand_from_cif, prepare_ligand_from_mol2
     from tmol.ligand import write_params_from_mol2
     from tmol.ligand import nonstandard_residue_info_from_mol2
-    from tmol.ligand._openbabel_compat import _build_charged_3d_mol2_mol
+    from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
 
     # Reproduce neutralized phosphate inputs, including the EOP chemistry in
     # 2FZC; this is not the unavailable original PDBbind addH MOL2 file.
     path = tmp_path / "neutralized_addH.mol2"
-    path.write_text(_build_charged_3d_mol2_mol(smiles, seed=17).write("mol2"))
+    path.write_text(smiles_to_charged_mol2(smiles, seed=17).mol2)
     source = nonstandard_residue_info_from_mol2(path, res_name="L_1")
     assert source.skip_protonation  # Auto preserves complete, prepared input.
     assert source.atom_array.charge.sum() == 0
@@ -619,6 +621,49 @@ def test_prepare_ligands_writes_params_output(tmp_path) -> None:
     )
     assert out.exists() and out.stat().st_size > 0
     assert ordering is not None
+
+
+@pytest.mark.parametrize("entrypoint", ["context", "pose"])
+def test_public_atom_array_entrypoints_write_reusable_params(tmp_path, entrypoint):
+    """Context-normalized preparation is the same path for saved parameters."""
+    import numpy as np
+    import torch
+    from tmol import pose_stack_from_atom_array
+    from tmol.io import build_context_from_atom_array
+
+    array = _load_full_array(CIF_INPUTS / "ada.ligand.cif")
+    original = array.copy()
+    output = tmp_path / "prepared.tmol"
+    options = dict(
+        prepare_ligands=True,
+        ligand_seed=42,
+        ligand_params_output=str(output),
+    )
+    device = torch.device("cpu")
+    if entrypoint == "context":
+        context = build_context_from_atom_array(array, device, **options)
+        pose = pose_stack_from_atom_array(array, device, context=context, no_optH=True)
+    else:
+        pose = pose_stack_from_atom_array(array, device, no_optH=True, **options)
+    assert output.is_file() and output.stat().st_size > 0
+    reloaded = pose_stack_from_atom_array(
+        array,
+        device,
+        prepare_ligands=True,
+        ligand_seed=42,
+        ligand_params_files=[str(output)],
+        no_optH=True,
+    )
+    torch.testing.assert_close(pose.coords, reloaded.coords, rtol=0, atol=0)
+    assert [bt.name for bt in pose.packed_block_types.active_block_types] == [
+        bt.name for bt in reloaded.packed_block_types.active_block_types
+    ]
+    np.testing.assert_array_equal(array.coord, original.coord)
+    np.testing.assert_array_equal(array.bonds.as_array(), original.bonds.as_array())
+    for category in original.get_annotation_categories():
+        np.testing.assert_array_equal(
+            array.get_annotation(category), original.get_annotation(category)
+        )
 
 
 def test_prepare_ligands_accepts_single_model_stack() -> None:

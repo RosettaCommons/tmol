@@ -25,8 +25,8 @@ python scripts/ligand_prep/smiles_to_params.py "<SMILES>" <out_prefix> \
 ```
 
 The SMILES path runs the canonical protocol end to end: normalize bare `[O]`
-→ `[O-]`, Dimorphite-DL protonate at the given pH, OpenBabel 3D + MMFF94 mol2
-(rotor conformer search on by default), then read that mol2 verbatim. Pass
+→ `[O-]`, Dimorphite-DL protonate at the given pH, RDKit 3D + MMFF94 mol2,
+then read that mol2 verbatim. Pass
 `--seed` to fix the conformer, or `--no-protonate` to pin an
 already-protonated SMILES.
 

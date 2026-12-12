@@ -118,7 +118,7 @@ autodoc_warningiserror = True
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 
-autodoc_mock_imports = ["openbabel"] + _compiled_module_mocks()
+autodoc_mock_imports = _compiled_module_mocks()
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),

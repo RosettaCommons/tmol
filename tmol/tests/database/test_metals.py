@@ -120,13 +120,17 @@ def test_sulfur_donates_to_metals_without_accepting_hydrogen_bonds(
         ("OOC", True),
         ("SH1", False),
         ("OHphenol", False),
-        # nucleic acid phosphate, guanine O6 and base ring nitrogens
+        # nucleic acid phosphate, guanine O6 and base ring nitrogens; metals bind
+        #    the non-bridging OOP, not the ester O5'/O3'
         ("OOP", True),
-        ("Oet2", True),
+        ("Oet2", False),
         ("ObaccG", True),
         ("Obacc", True),
         ("Nbacc", True),
         ("OCbb", True),
+        # fluoride in a metal cluster coordinates; carbon-bound fluorine does not
+        ("Fion", True),
+        ("F", False),
         # structure input drops HOH; the flag is for paths that keep waters
         ("Owat", True),
     ],

@@ -2,14 +2,14 @@
 
 Each case loads a full complex from ``{target}.tmol.nomin.cif.zst`` (protein + aligned
 ligand coordinates) and injects the matching golden ``{target}.xtal-lig.mmff94.tmol``
-params file. OpenBabel is **not** run at test time — chemistry and icoor geometry
+params file. Ligand generation is **not** run at test time — chemistry and icoor geometry
 are frozen in the committed ``.tmol`` fixture (same pattern as the guanfeng
 SMILES→params golden tests, which compare topology/charges rather than
 regenerating conformers per run).
 
 This isolates the production scoring path: **structure file + pre-made params → ddG**.
 
-On-the-fly CIF→SMILES→OpenBabel prep (stochastic geometry) is covered separately
+On-the-fly CIF→SMILES→mol2 prep (stochastic geometry) is covered separately
 by finiteness tests in ``test_ligand_pipeline`` and ``test_cif_to_dg``.
 
 ``cox2`` and ``trypsin`` complex CIFs are not included: they carry explicit
