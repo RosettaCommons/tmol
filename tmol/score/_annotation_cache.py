@@ -13,6 +13,7 @@ from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import (
     _cuda_devices,
     _record_cuda_readiness,
+    _record_cuda_devices_readiness,
     _wait_for_cuda_readiness,
 )
 
@@ -271,7 +272,7 @@ def restore_annotation_caches(caches_and_snapshots, *, device=None):
         for cache, snapshot in rows
         for sources, settings, value, attributes, bindings in snapshot
     )
-    readiness = _record_cuda_readiness(payloads) if devices else ()
+    readiness = _record_cuda_devices_readiness(devices)
     for cache, key, value, attributes, bindings in prepared:
         cache._publish(key, value, attributes, bindings, readiness)
 
