@@ -12,7 +12,7 @@ from tmol.tests._torch import requires_cuda
 
 
 def score_function(database, device):
-    score = ScoreFunction(database, device)
+    score = ScoreFunction(database, device=device)
     for term, weight in (
         (ScoreType.fa_ljatr, 1.0),
         (ScoreType.fa_ljrep, 0.55),
@@ -25,7 +25,9 @@ def score_function(database, device):
 def test_restore_skips_static_setup_and_keeps_independent_gradients(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, residue_end=4, no_optH=True)
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=4, optimize_hydrogens=False
+    )
     original = score_function(default_database, torch_device)
     snapshot = snapshot_scoring_tables(original, pose)
     baseline = original.render_whole_pose_scoring_module(pose)
@@ -66,7 +68,9 @@ def test_restore_skips_static_setup_and_keeps_independent_gradients(
 def test_restore_rejects_changed_owners_or_settings(
     ubq_pdb, default_database, torch_device, change
 ):
-    pose = pose_stack_from_file(ubq_pdb, torch_device, residue_end=4, no_optH=True)
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=4, optimize_hydrogens=False
+    )
     score = score_function(default_database, torch_device)
     snapshot = snapshot_scoring_tables(score, pose)
     fresh = score_function(default_database, torch_device)
@@ -89,7 +93,9 @@ def test_snapshot_waits_for_its_producer_stream(ubq_pdb, default_database):
     producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
     device = torch.device("cuda", torch.cuda.current_device())
     with torch.cuda.stream(producer):
-        pose = pose_stack_from_file(ubq_pdb, device, residue_end=4, no_optH=True)
+        pose = pose_stack_from_file(
+            ubq_pdb, device=device, residue_end=4, optimize_hydrogens=False
+        )
         snapshot = snapshot_scoring_tables(
             score_function(default_database, device), pose
         )
