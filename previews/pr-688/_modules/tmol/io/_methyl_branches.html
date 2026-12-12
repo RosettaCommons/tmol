@@ -462,8 +462,9 @@
 <span class="sd">handedness unresolved at double precision fails naming.</span>
 <span class="sd">"""</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
@@ -498,7 +499,19 @@
 
     <span class="n">rows</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
     <span class="n">desired_sign</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
-    <span class="n">n_heavy</span><span class="p">:</span> <span class="nb">int</span></div>
+    <span class="n">n_heavy</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">_plan</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">MethylBranch</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)</span>
+    <span class="n">_mapping_ref</span><span class="p">:</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ReferenceType</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)</span>
+    <span class="n">_mapping_version</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)</span>
+    <span class="n">_packed_signature</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)</span></div>
 
 
 
@@ -513,14 +526,11 @@
 <span class="w">    </span><span class="sd">"""Resolve packed atom identities once; no coordinate-dependent decisions."""</span>
     <span class="k">if</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid source-heavy mapping"</span><span class="p">)</span>
-    <span class="n">packed</span> <span class="o">=</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span>
-        <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">packed</span><span class="p">))</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">packed</span><span class="p">)</span>
-        <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">packed</span><span class="p">)</span>
-    <span class="p">):</span>
+    <span class="n">packed</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">packed</span><span class="p">))</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">packed</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">packed</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid source-heavy mapping"</span><span class="p">)</span>
-    <span class="n">lookup</span> <span class="o">=</span> <span class="p">{</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">):</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">packed</span><span class="p">)}</span>
+    <span class="n">plan</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span>
+    <span class="n">lookup</span> <span class="o">=</span> <span class="p">{</span><span class="n">p</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">packed</span><span class="p">)}</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="n">row_values</span> <span class="o">=</span> <span class="p">[[</span><span class="n">lookup</span><span class="p">[</span><span class="n">p</span><span class="p">]</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">item</span><span class="o">.</span><span class="n">packed_indices</span><span class="p">]</span> <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">plan</span><span class="p">]</span>
     <span class="k">except</span> <span class="ne">KeyError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
@@ -531,12 +541,78 @@
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">branch_rows</span><span class="p">))</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">branch_rows</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Overlapping branch canonicalization plans"</span><span class="p">)</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">device</span>
+    <span class="n">version</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span>
+        <span class="k">else</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">_version</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">PreparedMethylBranchIndices</span><span class="p">(</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">row_values</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="n">p</span><span class="o">.</span><span class="n">desired_sign</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">plan</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
         <span class="nb">len</span><span class="p">(</span><span class="n">packed</span><span class="p">),</span>
+        <span class="n">_plan</span><span class="o">=</span><span class="n">plan</span><span class="p">,</span>
+        <span class="n">_mapping_ref</span><span class="o">=</span><span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">source_heavy_to_packed</span><span class="p">),</span>
+        <span class="n">_mapping_version</span><span class="o">=</span><span class="n">version</span><span class="p">,</span>
+        <span class="n">_packed_signature</span><span class="o">=</span><span class="n">packed</span><span class="p">,</span>
     <span class="p">)</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_validate_prepared_indices</span><span class="p">(</span>
+    <span class="n">prepared</span><span class="p">:</span> <span class="n">PreparedMethylBranchIndices</span><span class="p">,</span>
+    <span class="n">source_heavy_to_packed</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">plan</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">MethylBranch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+    <span class="n">n_heavy</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Reject stale or mismatched prepared indices without syncing on unchanged tensors."""</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span>
+        <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">source_heavy_to_packed</span><span class="p">)</span> <span class="o">!=</span> <span class="n">n_heavy</span>
+        <span class="ow">or</span> <span class="n">prepared</span><span class="o">.</span><span class="n">n_heavy</span> <span class="o">!=</span> <span class="n">n_heavy</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid source-heavy mapping"</span><span class="p">)</span>
+    <span class="n">plan</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">prepared</span><span class="o">.</span><span class="n">rows</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">prepared</span><span class="o">.</span><span class="n">desired_sign</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">plan</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared branch indices do not match plan"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_plan</span> <span class="o">!=</span> <span class="n">plan</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared branch indices do not match plan"</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">plan</span><span class="p">:</span>
+        <span class="n">expected_signs</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">item</span><span class="o">.</span><span class="n">desired_sign</span> <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">plan</span><span class="p">],</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">prepared</span><span class="o">.</span><span class="n">desired_sign</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">prepared</span><span class="o">.</span><span class="n">desired_sign</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">prepared</span><span class="o">.</span><span class="n">desired_sign</span><span class="p">,</span> <span class="n">expected_signs</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared branch indices do not match plan"</span><span class="p">)</span>
+    <span class="n">same_live_mapping</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">prepared</span><span class="o">.</span><span class="n">_mapping_ref</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_mapping_ref</span><span class="p">()</span> <span class="ow">is</span> <span class="n">source_heavy_to_packed</span>
+        <span class="ow">and</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_mapping_version</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="ow">not</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span>
+        <span class="ow">and</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">_version</span> <span class="o">==</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_mapping_version</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">same_live_mapping</span><span class="p">:</span>
+        <span class="k">return</span>
+    <span class="n">packed</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">packed</span><span class="p">))</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">packed</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">packed</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid source-heavy mapping"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_packed_signature</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">packed</span> <span class="o">!=</span> <span class="n">prepared</span><span class="o">.</span><span class="n">_packed_signature</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Prepared branch indices do not match source-heavy mapping"</span>
+            <span class="p">)</span>
+        <span class="k">return</span>
+    <span class="k">if</span> <span class="n">plan</span><span class="p">:</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="n">prepared</span><span class="o">.</span><span class="n">rows</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="nb">any</span><span class="p">(</span><span class="n">idx</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">idx</span> <span class="o">&gt;=</span> <span class="n">n_heavy</span> <span class="k">for</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">row</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">packed</span><span class="p">[</span><span class="n">idx</span><span class="p">]</span> <span class="k">for</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">row</span><span class="p">)</span> <span class="o">!=</span> <span class="n">item</span><span class="o">.</span><span class="n">packed_indices</span>
+            <span class="k">for</span> <span class="n">row</span><span class="p">,</span> <span class="n">item</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Prepared branch indices do not match source-heavy mapping"</span>
+            <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_normalized_methyl_volume</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
@@ -823,15 +899,14 @@
     <span class="k">if</span> <span class="n">heavy</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">heavy</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Expected [n_heavy,3] angstrom coordinates"</span><span class="p">)</span>
     <span class="n">permutation</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">heavy</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">heavy</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">prepared</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_validate_prepared_indices</span><span class="p">(</span><span class="n">prepared</span><span class="p">,</span> <span class="n">source_heavy_to_packed</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">heavy</span><span class="p">))</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">plan</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">permutation</span>
-    <span class="n">prepared</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">prepare_methyl_branch_indices</span><span class="p">(</span><span class="n">source_heavy_to_packed</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">heavy</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">prepared</span> <span class="ow">is</span> <span class="kc">None</span>
-        <span class="k">else</span> <span class="n">prepared</span>
-    <span class="p">)</span>
-    <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">n_heavy</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">heavy</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid source-heavy mapping"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">prepared</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">prepared</span> <span class="o">=</span> <span class="n">prepare_methyl_branch_indices</span><span class="p">(</span>
+            <span class="n">source_heavy_to_packed</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">heavy</span><span class="o">.</span><span class="n">device</span>
+        <span class="p">)</span>
     <span class="n">rows</span> <span class="o">=</span> <span class="n">prepared</span><span class="o">.</span><span class="n">rows</span>
     <span class="k">if</span> <span class="n">rows</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">device</span> <span class="ow">or</span> <span class="n">prepared</span><span class="o">.</span><span class="n">desired_sign</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared branch indices must be on the coordinate device"</span><span class="p">)</span>
