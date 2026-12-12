@@ -11,6 +11,7 @@ import torch
 
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import (
+    _cuda_devices,
     _record_cuda_readiness,
     _wait_for_cuda_readiness,
 )
@@ -155,6 +156,10 @@ class _AnnotationLRU:
                 tuple(item[2] for item in bindings),
             )
         )
+        return self._publish(key, value, attributes, bindings, readiness)
+
+    def _publish(self, key, value, attributes, bindings, readiness):
+        """Publish after the caller has established tensor stream readiness."""
         entry = _AnnotationEntry(key, value, attributes, bindings, readiness)
         with self._lock:
             self._invalidate_matching(key)
@@ -173,6 +178,56 @@ class _AnnotationLRU:
                 self._by_source.clear()
             else:
                 self._invalidate_matching(key)
+
+    def snapshot_host(self):
+        """Export live host annotations for a trusted topology archive.
+
+        The snapshot temporarily holds sources and binding targets strongly so
+        an enclosing serializer can preserve their shared object identities.
+        It contains neither process-local identity tokens nor locks/events.
+        CUDA annotations must instead be rebuilt on the destination device.
+        """
+        with self._lock:
+            entries = tuple(self._entries.values())
+        result = []
+        for entry in entries:
+            sources = tuple(ref() for ref in entry.key.sources)
+            if any(source is None for source in sources):
+                continue
+            bindings = tuple(
+                (target, name, value)
+                for ref, name, value in entry.bindings
+                if (target := ref()) is not None
+            )
+            payload = (entry.value, entry.attributes, tuple(v for _, _, v in bindings))
+            if entry.readiness or _cuda_devices(payload):
+                raise ValueError("Only host annotations can be archived")
+            result.append(
+                (sources, entry.key.settings, entry.value, entry.attributes, bindings)
+            )
+        return tuple(result)
+
+    def restore_host(self, snapshot):
+        """Restore an exported snapshot against its deserialized sources.
+
+        Call on a fresh cache. Rebuild weak keys and the source index using the
+        restored identities, in original LRU order. Do not retain the snapshot.
+        """
+        if len(self):
+            raise ValueError("Restore host annotations into a fresh cache")
+        for sources, settings, value, attributes, bindings in snapshot:
+            if _cuda_devices((value, attributes, tuple(v for _, _, v in bindings))):
+                raise ValueError("Only host annotations can be restored")
+            # The host-only validation above has already traversed this graph.
+            # No CUDA event is needed; do not traverse the same graph again in
+            # store(). Keep ordinary stores on the stream-aware path.
+            self._publish(
+                AnnotationKey.from_sources(*sources, settings=settings),
+                value,
+                attributes,
+                tuple((weakref.ref(target), name, v) for target, name, v in bindings),
+                (),
+            )
 
     def _invalidate_matching(self, key):
         # Called with the lock held. Settings need not be hashable.
