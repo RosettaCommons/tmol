@@ -41,6 +41,11 @@ def _unique_component_mapping(template, reference, residues, connections):
     shared = set(template.atom_name) & set(reference.atom_name)
     source = _heavy_graph(template, shared)
     target = _heavy_graph(reference, shared)
+    if (
+        source.number_of_nodes() != target.number_of_nodes()
+        or source.number_of_edges() != target.number_of_edges()
+    ):
+        return None
     matcher = nx.algorithms.isomorphism.GraphMatcher(
         source,
         target,
@@ -128,9 +133,12 @@ def _supplement_mixed_name_templates(array, block=None):
         for i, j in list(mapping.items()):
             src_neighbors, _ = template.bonds.get_bonds(i)
             ref_neighbors, _ = reference.bonds.get_bonds(j)
-            src_h = [k for k in src_neighbors if template.element[k] == "H"]
-            ref_h = [k for k in ref_neighbors if reference.element[k] == "H"]
-            if len(src_h) == len(ref_h) == 1:
+            src_h = [k for k in src_neighbors if template.element[k] in ("H", "D")]
+            ref_h = [k for k in ref_neighbors if reference.element[k] in ("H", "D")]
+            if (
+                len(src_h) == len(ref_h) == 1
+                and template.element[src_h[0]] == reference.element[ref_h[0]]
+            ):
                 mapping[src_h[0]] = ref_h[0]
         supplemented = template.copy()
         ideal = _aligned_reference_coords(template, reference, mapping)
@@ -149,9 +157,13 @@ def _supplement_mixed_name_templates(array, block=None):
 
 
 def _with_authored_stereo(template, block, code):
-    # AtomWorks does not currently carry authored tetrahedral stereo into
-    # these templates. An explicit stereoisomer must not borrow CCD geometry.
-    if block is None or "chem_comp_atom" not in block:
+    # AtomWorks 3.1.2 does not carry authored tetrahedral stereo into these
+    # templates. Skip re-parsing once AtomWorks provides it directly.
+    if (
+        "stereo" in template.get_annotation_categories()
+        or block is None
+        or "chem_comp_atom" not in block
+    ):
         return template
     atoms = block["chem_comp_atom"]
     if "pdbx_stereo_config" not in atoms:
