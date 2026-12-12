@@ -69,7 +69,7 @@ def _validate_connection_hydrogens(structure, database):
     for parent, count in Counter(parents.tolist()).items():
         name = str(template.res_name[parent])
         atom = str(template.atom_name[parent])
-        maximum = capacities.get(((aliases[name] if name in aliases else name), atom))
+        maximum = capacities.get((aliases.get(name, name), atom))
         if maximum is not None and count > maximum:
             raise ValueError(
                 "Unsupported terminal hydrogen count at "
@@ -112,10 +112,8 @@ def _terminal_chemistry(database, co):
         )
         for atom in atoms:
             end_atoms[equivalence[base], atom] = (
-                end_atoms[equivalence[base], atom]
-                if (equivalence[base], atom) in end_atoms
-                else int()
-            ) | side
+                end_atoms.get((equivalence[base], atom), 0) | side
+            )
     for (component, name), alternatives in aliases.items():
         for alias in alternatives:
             if (component, name) in neighbors:
@@ -126,10 +124,8 @@ def _terminal_chemistry(database, co):
                 elements[component, name]
             )
             end_atoms[component, alias] = (
-                end_atoms[component, alias]
-                if (component, alias) in end_atoms
-                else int()
-            ) | end_atoms[component, name]
+                end_atoms.get((component, alias), 0) | end_atoms[component, name]
+            )
     residue_aliases = {alias.name3: alias.read_as for alias in database.name3_aliases}
     return neighbors, end_atoms, ports, residue_aliases, elements
 
@@ -182,29 +178,22 @@ def _with_stated_termini(structure, database, co=None):
     )
     for begin, end in zip(bounds[:-1], bounds[1:]):
         name = template.res_name[begin]
-        component = residue_aliases[name] if name in residue_aliases else name
+        component = residue_aliases.get(name, name)
         atoms = {str(template.atom_name[i]): i for i in range(begin, end)}
         stated = 0
         valid_parents = {
             i
             for n, i in atoms.items()
-            if template.element[i].upper()
-            in (elements[(component, n)] if (component, n) in elements else ())
+            if template.element[i].upper() in elements.get((component, n), ())
         }
         for name, index in atoms.items():
-            candidates = (
-                parents[(component, name)] if (component, name) in parents else ()
-            )
+            candidates = parents.get((component, name), ())
             kind = template.element[index].upper()
             kind = "H" if kind == "D" else kind
-            terminal = (
-                terminal_atoms[(component, name)]
-                if (component, name) in terminal_atoms
-                else 0
-            )
-            if kind not in (
-                elements[(component, name)] if (component, name) in elements else ()
-            ) or (not terminal and not (kind == "H" and not bound[index])):
+            terminal = terminal_atoms.get((component, name), 0)
+            if kind not in elements.get((component, name), ()) or (
+                not terminal and not (kind == "H" and not bound[index])
+            ):
                 continue
             expected = {atoms[n] for n in candidates if n in atoms} & valid_parents
             neighbors, bond_types = bonds.get_bonds(index)

@@ -110,9 +110,7 @@ class CartBondedDatabase:
         resparam_dict = _load_yaml(path)
         for extra in _existing_paths(generated):
             extension = _load_yaml(extra)
-            resparam_dict["residue_params"].update(
-                (extension["residue_params"] if "residue_params" in extension else {})
-            )
+            resparam_dict["residue_params"].update(extension.get("residue_params", {}))
             if extension.get("connection_params"):
                 resparam_dict.setdefault("connection_params", []).extend(
                     extension["connection_params"]

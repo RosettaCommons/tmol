@@ -69,16 +69,8 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack):
             continue
         if frozenset((j, k)) in na_bonds:
             continue
-        bond_type = (
-            block_type.bond_to_type[(j, k)]
-            if (j, k) in block_type.bond_to_type
-            else int(BondType.SINGLE)
-        )
-        in_ring = (
-            block_type.bond_to_ringness[(j, k)]
-            if (j, k) in block_type.bond_to_ringness
-            else False
-        )
+        bond_type = block_type.bond_to_type.get((j, k), int(BondType.SINGLE))
+        in_ring = block_type.bond_to_ringness.get((j, k), False)
         if (
             gen_db.find_torsion_params(
                 types[i], types[j], types[k], types[l], bond_type, in_ring

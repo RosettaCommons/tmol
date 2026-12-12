@@ -50,13 +50,13 @@ def _unstructure_residue(rt: RawResidueType) -> dict[str, Any]:
     # A connection's bond is not in a ring unless a cut through one made it so.
     # Emitting the default on every connection of every file buys nothing; the
     # reader supplies it.
-    for conn in (d["connections"] if "connections" in d else []):
+    for conn in d.get("connections", []):
         if isinstance(conn, dict) and not conn.get("in_ring"):
             conn.pop("in_ring", None)
 
     # Trim ``UnresolvedAtom`` defaults inside torsion entries and emit them
     # flow-style (``{atom: C3}``) — Frank's references keep only ``atom``.
-    for tor in (d["torsions"] if "torsions" in d else []):
+    for tor in d.get("torsions", []):
         for k in ("a", "b", "c", "d"):
             ua = tor.get(k)
             if isinstance(ua, dict):

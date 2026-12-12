@@ -551,7 +551,7 @@ def _generate_conjugate_parameters(
                     delta = (
                         props.GetMMFFPartialCharge(i)
                         - free_props.GetMMFFPartialCharge(free_mapping[name])
-                        - (removed[name] if name in removed else 0.0)
+                        - removed.get(name, 0.0)
                     )
                     if abs(delta) > 1e-12:
                         charges[name] += delta
@@ -570,11 +570,7 @@ def _generate_conjugate_parameters(
                     bond_changes=bond_changes,
                 )
                 records = parameter_database.scoring.cartbonded.residue_params
-                baseline = (
-                    records[rt.name]
-                    if rt.name in records
-                    else records.get(rt.base_name)
-                )
+                baseline = records.get(rt.name, records.get(rt.base_name))
                 if baseline is None:
                     raise ValueError(
                         f"Missing baseline bonded parameters for {rt.name}"

@@ -191,4 +191,4 @@ def _chi_depths(rkd, chi_atoms):
     for atom in rkd.bfto_2_orig:
         parent = rkd.preds[atom]
         depth[int(atom)] = 0 if parent < 0 else depth[int(parent)] + 1
-    return [(depth[int(a)] if int(a) in depth else 0) for a in chi_atoms]
+    return [depth.get(int(a), 0) for a in chi_atoms]

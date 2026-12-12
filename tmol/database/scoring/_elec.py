@@ -47,5 +47,5 @@ class ElecDatabase:
         for extra in _existing_paths(generated):
             more = _load_yaml(extra)
             for section in ("atom_charge_parameters", "atom_cp_reps_parameters"):
-                raw[section].extend((more[section] if section in more else []))
+                raw[section].extend(more.get(section, []))
         return cattr.structure(raw, cls)

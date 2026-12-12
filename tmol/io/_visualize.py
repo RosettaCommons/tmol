@@ -288,7 +288,7 @@ def switchable_view(
     for index, (label, model) in enumerate(structures.items()):
         viewer = view(model, width=width, height=height)
         panel_id = f"{root_id}-panel-{index}"
-        note = str((notes[label] if label in notes else ""))
+        note = str(notes.get(label, ""))
         options.append(f'<option value="{index}">{escape(str(label))}</option>')
         panels.append(f"""
 <section id="{panel_id}" class="tmol-switch-panel"
@@ -363,11 +363,7 @@ def overlay_view(
     notes = notes or {}
     default_palette = ["#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2"]
     colors = {
-        label: (
-            (colors or {})[label]
-            if label in (colors or {})
-            else default_palette[i % len(default_palette)]
-        )
+        label: (colors or {}).get(label, default_palette[i % len(default_palette)])
         for i, label in enumerate(labels)
     }
 
@@ -378,7 +374,7 @@ def overlay_view(
     options = []
     for index, label in enumerate(labels):
         viewer = view(structures[label], width=width, height=height)
-        note = str((notes[label] if label in notes else ""))
+        note = str(notes.get(label, ""))
         options.append((index, label))
         panels.append(f"""
 <section class="tmol-switch-panel" style="position:absolute;inset:0;visibility:hidden">
@@ -520,7 +516,7 @@ def selection_gallery(
         gallery.append(
             {
                 "label": str(label),
-                "note": str((notes[label] if label in notes else "")),
+                "note": str(notes.get(label, "")),
                 "serials": selected_serials,
             }
         )

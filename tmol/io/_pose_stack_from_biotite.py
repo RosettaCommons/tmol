@@ -959,11 +959,7 @@ def pose_stack_from_atom_array(  # noqa: C901
                 ligand_ph,
                 None,
                 (param_db or _paramdb_for_biotite()).chemical,
-                (
-                    kwargs["find_additional_metal_coordination"]
-                    if "find_additional_metal_coordination" in kwargs
-                    else True
-                ),
+                kwargs.get("find_additional_metal_coordination", True),
             )
         context = build_context_from_atom_array(
             biotite_structure,
@@ -985,11 +981,7 @@ def pose_stack_from_atom_array(  # noqa: C901
             ligand_ph,
             context.canonical_ordering,
             context.parameter_database.chemical,
-            (
-                kwargs["find_additional_metal_coordination"]
-                if "find_additional_metal_coordination" in kwargs
-                else True
-            ),
+            kwargs.get("find_additional_metal_coordination", True),
         )
 
     fragment_mapping = None
@@ -1122,9 +1114,7 @@ def _pose_stack_from_canonical_form_and_context(
         kwargs.setdefault("find_additional_disulfides", False)
         kwargs.setdefault("find_additional_cyclic_closures", False)
 
-    caller_requested_atom_mapping = bool(
-        (kwargs["return_atom_mapping"] if "return_atom_mapping" in kwargs else False)
-    )
+    caller_requested_atom_mapping = bool(kwargs.get("return_atom_mapping", False))
     if atom37_coords is not None:
         # Coordinate rebuilding / hydrogen optimization may return a detached
         # coordinate tensor. Keep the canonical-to-pose mapping so the finite
@@ -1706,12 +1696,8 @@ def _map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
     unmapped = set()
     destinations = set()
     for i, (resname, atname) in enumerate(zip(res_names, atom_names)):
-        mapping = (
-            co.restypes_atom_index_mapping[resname]
-            if resname in co.restypes_atom_index_mapping
-            else {}
-        )
-        idx = mapping[atname] if atname in mapping else -1
+        mapping = co.restypes_atom_index_mapping.get(resname, {})
+        idx = mapping.get(atname, -1)
         atom_inds.append(idx)
         valid.append(idx >= 0)
         if idx >= 0:
@@ -1827,11 +1813,7 @@ def _metal_atom_names(chemdb=None, co=None):
     for ion in _metal_table()["ions"]:
         names = co.restypes_ordered_atom_names.get(ion["name3"])
         if names:
-            virtual = (
-                co.restypes_virtual_atoms[ion["name3"]]
-                if ion["name3"] in co.restypes_virtual_atoms
-                else frozenset()
-            )
+            virtual = co.restypes_virtual_atoms.get(ion["name3"], frozenset())
             out[ion["name3"]] = next(n for n in names if n and n not in virtual)
     return out
 
@@ -2268,10 +2250,8 @@ def _validate_filtered_covalent_partners(
             """
             if res_type is None:
                 return True
-            atom = (
-                co.restypes_atom_index_mapping[res_name][array.atom_name[index]]
-                if array.atom_name[index] in co.restypes_atom_index_mapping[res_name]
-                else -1
+            atom = co.restypes_atom_index_mapping[res_name].get(
+                array.atom_name[index], -1
             )
             return atom >= 0 and atom == role[res_type]
 
@@ -2859,9 +2839,7 @@ def _normalize_input_identifiers(biotite_structure, name3_aliases):
     renamed = biotite_structure.copy()
     renamed.chain_id = chains.copy()
     if rename_residues:
-        renamed.res_name = numpy.array(
-            [(name3_aliases[n] if n in name3_aliases else n) for n in names]
-        )
+        renamed.res_name = numpy.array([name3_aliases.get(n, n) for n in names])
     return renamed
 
 
@@ -2899,11 +2877,7 @@ def _with_input_hydrogens(biotite_structure, ph, co, chemdb, find_metal_coordina
     backbone = {}
     for residue in chemdb.residues:
         connection = {c.name: c.atom for c in residue.connections}
-        up, down = (
-            backbone[residue.io_equiv_class]
-            if residue.io_equiv_class in backbone
-            else (None, None)
-        )
+        up, down = backbone.get(residue.io_equiv_class, (None, None))
         backbone[residue.io_equiv_class] = (
             up or connection.get("up"),
             down or connection.get("down"),
@@ -3421,11 +3395,7 @@ def _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms):
         virtual = (
             frozenset()
             if include_virtual_atoms
-            else (
-                co.restypes_virtual_atoms[res_name]
-                if res_name in co.restypes_virtual_atoms
-                else frozenset()
-            )
+            else co.restypes_virtual_atoms.get(res_name, frozenset())
         )
         indices = [
             i

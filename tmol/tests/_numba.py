@@ -11,9 +11,7 @@ import contextlib
 def is_jit_available():
     import os
 
-    return (
-        os.environ["NUMBA_DISABLE_JIT"] if "NUMBA_DISABLE_JIT" in os.environ else 0
-    ) == 0
+    return os.environ.get("NUMBA_DISABLE_JIT", 0) == 0
 
 
 jit_available = is_jit_available()

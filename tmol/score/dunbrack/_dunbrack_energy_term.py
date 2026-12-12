@@ -145,8 +145,7 @@ class DunbrackEnergyTerm(EnergyTerm):
             return _empty_dunbrack_attrs()
 
         rotamer_table_set, rotameric_index, semirotameric_index = (
-            (table[block_type.base_name] if block_type.base_name in table else -1)
-            for table in self._table_indices
+            table.get(block_type.base_name, -1) for table in self._table_indices
         )
         semirotameric = semirotameric_index != -1
 

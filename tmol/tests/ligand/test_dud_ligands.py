@@ -146,8 +146,8 @@ class TestDUDScoring:
 
         mismatches = []
         for ros_term, tmol_term in _ROS_TERMS.items():
-            ros_val = float((ros_scores[ros_term] if ros_term in ros_scores else 0.0))
-            tmol_val = tmol_weighted[tmol_term] if tmol_term in tmol_weighted else 0.0
+            ros_val = float(ros_scores.get(ros_term, 0.0))
+            tmol_val = tmol_weighted.get(tmol_term, 0.0)
             if abs(tmol_val - ros_val) >= 1e-3:
                 mismatches.append(
                     f"  {ros_term} (tmol {tmol_term}): "

@@ -239,16 +239,8 @@ def _build_residue_type(  # noqa: C901
         if b_type == "SINGLE" and _is_planar_resonance_bond(
             mol.GetAtomWithIdx(a),
             mol.GetAtomWithIdx(b),
-            (
-                atom_type_by_name[atom_names[a]]
-                if atom_names[a] in atom_type_by_name
-                else ""
-            ),
-            (
-                atom_type_by_name[atom_names[b]]
-                if atom_names[b] in atom_type_by_name
-                else ""
-            ),
+            atom_type_by_name.get(atom_names[a], ""),
+            atom_type_by_name.get(atom_names[b], ""),
         ):
             b_type = "AROMATIC"
 

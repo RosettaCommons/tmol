@@ -248,9 +248,7 @@ def _rejoin_declared_polymer_residues(array, starts, anchors, backbone_links):
     if movable.any():
         previous, following = {}, {}
         for left, right in backbone_links:
-            if (following[left] if left in following else right) != right or (
-                previous[right] if right in previous else left
-            ) != left:
+            if following.get(left, right) != right or previous.get(right, left) != left:
                 raise ValueError("Multiple partners for a declared polymer attachment")
             following[left], previous[right] = right, left
         placed = set()
@@ -316,11 +314,7 @@ def _declared_cif_pairs(array, block, bond_types=("covale", "disulf", "metalc"))
             residue_ids = struct_conn[f"ptnr{partner}_label_seq_id"]
             residue_ids = np.where(
                 residue_ids == ".",
-                (
-                    struct_conn[f"ptnr{partner}_auth_seq_id"]
-                    if f"ptnr{partner}_auth_seq_id" in struct_conn
-                    else residue_ids
-                ),
+                struct_conn.get(f"ptnr{partner}_auth_seq_id", residue_ids),
                 residue_ids,
             )
             partner_atoms = zip(
@@ -505,10 +499,7 @@ def _stated_hetero_bonds(array, lines):
     for line in lines:
         if line.startswith("CONECT"):
             ids = [line[k : k + 5] for k in range(6, 31, 5) if line[k : k + 5].strip()]
-            at = [
-                (index[decode_hybrid36(i)] if decode_hybrid36(i) in index else -1)
-                for i in ids
-            ]
+            at = [index.get(decode_hybrid36(i), -1) for i in ids]
             stated |= {frozenset((at[0], j)) for j in at[1:]}
     if not inside.any():
         return array.bonds, stated

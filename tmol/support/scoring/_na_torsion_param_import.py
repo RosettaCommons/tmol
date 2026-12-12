@@ -690,11 +690,7 @@ def _validate(obs, stats_path):
     matched = pucker_agree = 0
     interior = [r for r in rows if not r["lower"] and not r["upper"]]
     for row in interior:
-        for o in (
-            by_fp[round(row["tor"]["delta"], 1)]
-            if round(row["tor"]["delta"], 1) in by_fp
-            else ()
-        ):
+        for o in by_fp.get(round(row["tor"]["delta"], 1), ()):
             if all(
                 o["tor"][n] is not None
                 and abs(_subtract_degree_angles(o["tor"][n], row["tor"][n])) < 0.25

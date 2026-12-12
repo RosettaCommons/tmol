@@ -69,7 +69,7 @@ def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbor
     result = {}
     for local in locals_:
         name = str(model.atom_array.atom_name[local])
-        name = name if name in present else (aliases[name] if name in aliases else name)
+        name = name if name in present else aliases.get(name, name)
         if name in present:
             result[name] = heavy_map[local]
     atom_elements = {a.name: elements[a.atom_type] for a in restype.atoms}
@@ -217,7 +217,7 @@ def _model_members(model, candidates_by_site):
             str(model.atom_array.res_name[locals_by_residue[ri][0]]),
             frozenset(n for n in names if n.startswith(CONNECTION_PREFIX)),
         )
-        matching = candidates_by_site[key] if key in candidates_by_site else ()
+        matching = candidates_by_site.get(key, ())
         candidates[ri] = [
             rt for rt in matching if names <= {c.name for c in rt.connections}
         ]

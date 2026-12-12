@@ -87,7 +87,7 @@ def _gather_candidates(
     )
     dist = numpy.linalg.norm(deltas, axis=1)
     ideal = numpy.array(
-        [(distances[e] if e in distances else distances["O"]) for e in donor_elements],
+        [distances.get(e, distances["O"]) for e in donor_elements],
         dtype=numpy.float64,
     )
     excess = dist - ideal
@@ -274,7 +274,7 @@ def _build_canonical_metal_tables_impl(
         index_of = canonical_ordering.restypes_atom_index_mapping[equiv_class]
         # an atom donates if any type in its class lets it: the residue's
         # hydrogens say which of those types it is
-        for res in (members[equiv_class] if equiv_class in members else ()):
+        for res in members.get(equiv_class, ()):
             for atom in res.atoms:
                 at = atom_type.get(atom.atom_type)
                 if at is None or not at.is_metal_donor:
@@ -285,7 +285,7 @@ def _build_canonical_metal_tables_impl(
         # Observe every bound H, then compare the complete observed pattern
         # against individual donor-capable types. A neutral LYS NZ keeps HZ1/HZ2;
         # only the additional HZ3 makes it ammonium. Do not union allowed patterns.
-        for res in (members[equiv_class] if equiv_class in members else ()):
+        for res in members.get(equiv_class, ()):
             element_of = {
                 a.name: getattr(atom_type.get(a.atom_type), "element", "")
                 for a in res.atoms
@@ -319,11 +319,7 @@ def _build_canonical_metal_tables_impl(
             metal_atom_index[i] = index_of[sites[0].metal_atom]
             continue
         cluster = next(
-            (
-                r
-                for r in (members[equiv_class] if equiv_class in members else ())
-                if _is_metal_cluster(r)
-            ),
+            (r for r in members.get(equiv_class, ()) if _is_metal_cluster(r)),
             None,
         )
         if cluster is not None:
@@ -397,11 +393,8 @@ def _pose_donor_table(pose, rt, xyz, excluded, tables, protonated_donors=None):
     held = present.any(-1)
     for row in numpy.flatnonzero(held):
         observed = frozenset(hydrogens[row, present[row]])
-        patterns = (
-            tables.donor_hydrogen_patterns[(int(types[residue[row]]), int(atom[row]))]
-            if (int(types[residue[row]]), int(atom[row]))
-            in tables.donor_hydrogen_patterns
-            else ()
+        patterns = tables.donor_hydrogen_patterns.get(
+            (int(types[residue[row]]), int(atom[row])), ()
         )
         # Missing coordinates do not assert a protonation state. Every observed
         # hydrogen must nevertheless fit one donor-capable type, not their union.
@@ -475,11 +468,7 @@ def _assign_cluster_site(
             declared=True,
         )
     donor_xyz, donor_elements, donor_atoms = _donors_excluding(donor_table, res)
-    wanted = (
-        (required_donors or {})[(pose, res)]
-        if (pose, res) in (required_donors or {})
-        else set()
-    )
+    wanted = (required_donors or {}).get((pose, res), set())
     return _cluster_assignment(
         res,
         cluster,
@@ -530,9 +519,7 @@ def _cluster_assignment(
             nearest = numpy.argmin(
                 [numpy.linalg.norm(donor_xyz[i] - c) for c in metal_xyz]
             )
-            excess = r - (
-                distances[element] if element in distances else distances["O"]
-            )
+            excess = r - distances.get(element, distances["O"])
             if donor_atoms[i] in wanted and (
                 cluster.metal_atoms[nearest] == m.atom or excess <= tolerance
             ):
@@ -730,11 +717,7 @@ def _find_metal_geometries(
             variants[pose, res] = _metal_geometry_variant_index(geometry)
             assignments.append(((int(pose), int(res)), got))
             continue
-        wanted = (
-            (required_donors or {})[(int(pose), int(res))]
-            if (int(pose), int(res)) in (required_donors or {})
-            else set()
-        )
+        wanted = (required_donors or {}).get((int(pose), int(res)), set())
         for missing in wanted - set(donor_atoms):
             logger.warning(
                 "declared bond from residue %d to atom %d of residue %d is not "

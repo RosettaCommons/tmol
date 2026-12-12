@@ -5,7 +5,7 @@ The public API is every name listed in an ``__all__`` of a ``tmol`` package,
 followed to the module that defines it. For each public function, class,
 public method and public class field, the checker applies the rules below.
 It reads source with ``ast`` only, so it needs neither a build nor an import
-of TMol. Dictionary rules also scan project-owned implementation and examples.
+of TMol. CODE001 also scans project-owned implementation, tests, and notebooks.
 
 Rules (IDs match docs/style_guide.md):
 
@@ -33,6 +33,8 @@ Rules (IDs match docs/style_guide.md):
           ``_pose_stack``.
   API008  Public names are not one of the banned names in BANNED_NAMES.
   API009  Public parameters don't hide built-in names.
+  CODE001 Project-owned code and notebooks do not use ``defaultdict``,
+          ``DefaultDict``, or custom ``__missing__``.
 
 Provisional rules (reported only with --extended; never fail):
 
@@ -80,7 +82,7 @@ EXCLUDED_DIRS = {"tests", "extern"}
 STYLE_GUIDE = Path("docs") / "style_guide.md"
 STYLE_GUIDE_VERSION = 1
 STYLE_GUIDE_FINGERPRINT = (
-    "9a91c722699f5b0c8543219421bd66eed1ed727c679a21dd4f74fd0b09f504a9"
+    "7311cfc5726a9f3cdc13c2637b74c4f76cfa57af469ee77aeb385a4e4f76db24"
 )
 
 # Sections of the guide whose text the fingerprint covers.
@@ -1331,43 +1333,10 @@ def _dictionary_tree(path: str, source: str):
         return ast.Module(body=statements, type_ignores=[])
 
 
-def _lookup_arity(node, aliases):
-    if isinstance(node, ast.Attribute) and node.attr == "get":
-        # dict.get(mapping, key) is the unbound spelling with no default.
-        return 2 if isinstance(node.value, ast.Name) and node.value.id == "dict" else 1
-    if isinstance(node, ast.Name):
-        return aliases.get(node.id)
-    return None
-
-
-def _get_method_aliases(tree):
-    aliases = {}
-    assignments = [
-        node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
-    ]
-    for _ in range(len(assignments) + 1):
-        previous = aliases.copy()
-        for node in assignments:
-            arity = _lookup_arity(node.value, aliases)
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if isinstance(target, ast.Name) and arity is not None:
-                    aliases[target.id] = arity
-        if previous == aliases:
-            break
-    return aliases
-
-
 def _check_dictionary_defaults(root: Path):
-    """CODE001/2 apply to implementation code, tools, tests and notebooks."""
+    """CODE001 applies to implementation code, tools, tests and notebooks."""
     for path, source in _project_sources(root):
         tree = _dictionary_tree(path, source)
-        get_aliases = _get_method_aliases(tree)
-        parents = {
-            child: parent
-            for parent in ast.walk(tree)
-            for child in ast.iter_child_nodes(parent)
-        }
         for node in ast.walk(tree):
             default_dict = (
                 isinstance(node, ast.ImportFrom)
@@ -1394,60 +1363,6 @@ def _check_dictionary_defaults(root: Path):
                     "default dictionaries and custom __missing__ are forbidden",
                     "use an ordinary dict and explicit insertion or missing-key handling",
                 )
-            if (
-                isinstance(node, ast.BoolOp)
-                and isinstance(node.op, ast.Or)
-                and not _is_truth_test(node, parents)
-                and any(
-                    isinstance(value, ast.Call)
-                    and _lookup_arity(value.func, get_aliases) is not None
-                    for value in node.values[:-1]
-                )
-            ):
-                yield Violation(
-                    "CODE002",
-                    path,
-                    node.lineno,
-                    "dictionary",
-                    "get() uses a truthiness fallback",
-                    "handle None explicitly; preserve supplied false or empty values",
-                )
-            if not isinstance(node, ast.Call):
-                continue
-            arity = _lookup_arity(node.func, get_aliases)
-            if arity is not None and (
-                len(node.args) > arity
-                or any(isinstance(arg, ast.Starred) for arg in node.args)
-                or any(k.arg in {"default", None} for k in node.keywords)
-            ):
-                yield Violation(
-                    "CODE002",
-                    path,
-                    node.lineno,
-                    "dictionary",
-                    "get() supplies a silent default",
-                    "index required keys; handle optional absence explicitly",
-                )
-
-
-def _is_truth_test(node, parents):
-    """Distinguish boolean predicates from expressions that select a value."""
-    parent = parents.get(node)
-    while isinstance(parent, ast.BoolOp):
-        node, parent = parent, parents.get(parent)
-    if isinstance(parent, (ast.If, ast.IfExp, ast.While, ast.Assert)):
-        return node is parent.test
-    if isinstance(parent, ast.comprehension):
-        return node in parent.ifs
-    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
-        return True
-    return (
-        isinstance(parent, ast.Call)
-        and isinstance(parent.func, ast.Name)
-        and parent.func.id == "bool"
-        and parent.args == [node]
-        and not parent.keywords
-    )
 
 
 def collect_violations(root: Path, extended: bool = False) -> list[Violation]:

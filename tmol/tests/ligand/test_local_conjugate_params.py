@@ -295,9 +295,7 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
                     assert new_atoms[conn.atom] == old_atoms[conn.atom]
             assert row.partial_charges == _charges(database, rt)
             records = database.scoring.cartbonded.residue_params
-            baseline = (
-                records[rt.name] if rt.name in records else records.get(rt.base_name)
-            )
+            baseline = records.get(rt.name, records.get(rt.base_name))
             for field, stiffness in (
                 ("length_parameters", 300),
                 ("angle_parameters", 80),

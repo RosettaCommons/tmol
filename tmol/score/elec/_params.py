@@ -63,12 +63,10 @@ class ElecParamResolver(ValidateAttrs):
 
     def _partial_charge_map(self, block_type):
         res, variants = self._lookup_order(block_type.name)
-        residue_charges = (
-            self.partial_charges[res] if res in self.partial_charges else {}
-        )
+        residue_charges = self.partial_charges.get(res, {})
 
         def lookup_charge(atm):
-            charges = residue_charges[atm.name] if atm.name in residue_charges else {}
+            charges = residue_charges.get(atm.name, {})
             for variant in variants:
                 if variant in charges:
                     return charges[variant]
@@ -144,7 +142,7 @@ class ElecParamResolver(ValidateAttrs):
                     "Invalid elec cp mapping: " + res + " " + outer + "->" + str(inner)
                 )
 
-            if rank <= (best_rank[inner] if inner in best_rank else len(variants)):
+            if rank <= best_rank.get(inner, len(variants)):
                 best_rank[inner] = rank
                 representative_mapping[block_type.atom_to_idx[inner]] = (
                     block_type.atom_to_idx[outer]

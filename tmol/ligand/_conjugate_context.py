@@ -80,20 +80,14 @@ def _contextual_conjugate_types(atom_array, parameter_database, residue_name):
         sites = frozenset(
             c.name for c in rt.connections if c.name.startswith(CONNECTION_PREFIX)
         )
-        for context in sorted(
-            (
-                ambiguous[(rt.io_equiv_class, sites)]
-                if (rt.io_equiv_class, sites) in ambiguous
-                else ()
-            )
-        ):
+        for context in sorted(ambiguous.get((rt.io_equiv_class, sites), ())):
             digest = hashlib.sha256(json.dumps(context).encode()).hexdigest()[:16]
             name = f"{rt.name}:{CONTEXT_PREFIX}{digest}"
             if name in existing:
                 continue
             added.append(attr.evolve(rt, name=name, conjugation_context=context))
             charges[name] = _baseline_charges(charge_index, rt)
-            bonded[name] = cart[rt.name] if rt.name in cart else cart.get(rt.base_name)
+            bonded[name] = cart.get(rt.name, cart.get(rt.base_name))
             existing.add(name)
     if not added:
         return parameter_database, models

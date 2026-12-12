@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 def _env_flag(name: str) -> bool:
-    return (os.environ[name] if name in os.environ else "").strip().lower() in {
+    return os.environ.get(name, "").strip().lower() in {
         "1",
         "true",
         "yes",

@@ -132,10 +132,7 @@ def _bond_order(bond: Chem.Bond) -> int:
 
 def _share_ring(ring_membership: dict[int, set[int]], a: int, b: int) -> bool:
     """True if atoms ``a`` and ``b`` belong to a common ring."""
-    return bool(
-        (ring_membership[a] if a in ring_membership else set())
-        & (ring_membership[b] if b in ring_membership else set())
-    )
+    return bool(ring_membership.get(a, set()) & ring_membership.get(b, set()))
 
 
 def _symmetry_order(mol: Chem.Mol, b: int, c: int) -> int:
@@ -211,9 +208,7 @@ def _build_chi_topology(  # noqa: C901
         blanket RDKit ``GetIsConjugated()`` this replaces. (Geometry-based
         planarity and biaryl-pivot refinements are not yet ported.)
         """
-        if (hyb_by_idx[b] if b in hyb_by_idx else 3) == 3 or (
-            hyb_by_idx[c] if c in hyb_by_idx else 3
-        ) == 3:
+        if hyb_by_idx.get(b, 3) == 3 or hyb_by_idx.get(c, 3) == 3:
             return False
         return (
             atype_by_idx.get(b) in _CONJUGATING_ACLASSES
@@ -233,13 +228,13 @@ def _build_chi_topology(  # noqa: C901
     # Map each atom to its tree children (atoms whose parent is this atom).
     children: dict[int, list[int]] = {i: [] for i in order}
     for c in order:
-        b = parent[c] if c in parent else c
+        b = parent.get(c, c)
         if b != c and b in children:
             children[b].append(c)
 
     def pick_a(b: int, c: int) -> int | None:
         """An atom on ``b``'s side of the bond, distinct from ``c``."""
-        gp = (grandparents[c] if c in grandparents else (b, b))[0]
+        gp = grandparents.get(c, (b, b))[0]
         if gp in valid and gp not in (b, c) and atom_names[gp] is not None:
             return gp
         # Fall back to a deterministic neighbor of b (heavy preferred).
@@ -268,7 +263,7 @@ def _build_chi_topology(  # noqa: C901
     candidates: list[tuple[int, int, int, int, bool, bool]] = []
     polar_h_factors: dict[frozenset, int] = {}
     for c in order:
-        b = parent[c] if c in parent else c
+        b = parent.get(c, c)
         if b == c or b not in valid:
             continue  # root has no parent bond
         bond = mol.GetBondBetweenAtoms(b, c)
@@ -280,7 +275,7 @@ def _build_chi_topology(  # noqa: C901
             continue
 
         # Determine the tip atom d (on c's side) and the chi kind.
-        c_children = children[c] if c in children else []
+        c_children = children.get(c, [])
         heavy_children = [x for x in c_children if _is_heavy(mol, x)]
         if assign_ring_chis and not heavy_children:
             # the last atom of a ring reaches the rest of it by a back edge, so
@@ -327,8 +322,7 @@ def _build_chi_topology(  # noqa: C901
         # RosettaVS sp2 proton-chi requires the heteroatom (stem) be 2-coordinate
         # sp2 (`stem.hyb == 2 and len(stem.bonds) < 3`); otherwise it is sp3.
         is_sp2 = is_proton and (
-            (hyb_by_idx[c] if c in hyb_by_idx else 3) == 2
-            and mol.GetAtomWithIdx(c).GetDegree() < 3
+            hyb_by_idx.get(c, 3) == 2 and mol.GetAtomWithIdx(c).GetDegree() < 3
         )
         # Record this polar-H stem's conformer factor for num_H_confs BEFORE the
         # later skip filters, so EXTRA matches RosettaVS even when a polar-H chi

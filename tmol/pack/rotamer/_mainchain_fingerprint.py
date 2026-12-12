@@ -190,7 +190,7 @@ def _create_non_sidechain_fingerprint(  # noqa: C901
             chirality=chirality,
             element=atomic_number,
         )
-        dup_idx = fp_seen_count[base_fp] if base_fp in fp_seen_count else 0
+        dup_idx = fp_seen_count.get(base_fp, 0)
         fp_seen_count[base_fp] = dup_idx + 1
         at_fingerprint = AtomFingerprint(
             mc_ind=mc_anc,
@@ -381,7 +381,7 @@ def _find_unique_fingerprints(pbt: PackedBlockTypes):
     source_fp_indices = numpy.full(pbt.n_types, -1, dtype=numpy.int32)
     for i, (source, fp) in enumerate(zip(sources, source_fps)):
         source_indices[i, : len(fp)] = [source[atom_fp] for atom_fp in fp]
-        source_fp_indices[i] = fp_to_ind[fp] if fp in fp_to_ind else -1
+        source_fp_indices[i] = fp_to_ind.get(fp, -1)
 
     atom_mapping = numpy.full(
         (len(sampler_types), len(fp_sets), pbt.n_types, max_n_mc_atoms),
@@ -394,9 +394,7 @@ def _find_unique_fingerprints(pbt: PackedBlockTypes):
                 continue
             lookup = fingerprint.at_for_fingerprint
             for fi, fp in enumerate(fp_sets):
-                atom_mapping[si, fi, ti, : len(fp)] = [
-                    (lookup[at] if at in lookup else -1) for at in fp
-                ]
+                atom_mapping[si, fi, ti, : len(fp)] = [lookup.get(at, -1) for at in fp]
 
     def to_device(array):
         return torch.tensor(array, dtype=torch.int64, device=pbt.device)

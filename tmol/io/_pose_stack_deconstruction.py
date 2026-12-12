@@ -219,11 +219,7 @@ def _declared_connections(co: CanonicalOrdering, pose_stack: PoseStack):
             {
                 bt.up_connection_ind,
                 bt.down_connection_ind,
-                (
-                    bt.connection_to_cidx["dslf"]
-                    if "dslf" in bt.connection_to_cidx
-                    else -1
-                ),
+                bt.connection_to_cidx.get("dslf", -1),
             },
             tuple(_site_connections(bt)) if bt.metal_sites else (),
             GEOMETRY_NAMES.index(bt.metal_sites[0].geometry) if bt.metal_sites else -1,

@@ -98,7 +98,7 @@ class RefineProtocol:
         return tuple(
             (
                 float(step["fa_rep_min_frac"]),
-                float((step["min_rtol"] if "min_rtol" in step else 1e-5)),
+                float(step.get("min_rtol", 1e-5)),
                 self.max_iter,
             )
             for step in self.steps

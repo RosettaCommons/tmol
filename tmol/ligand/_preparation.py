@@ -184,7 +184,7 @@ def _write_preparations(preparations, replacements, records, param_db, path):
             rt,
         )
         cart = param_db.scoring.cartbonded.residue_params
-        bonded = cart[rt.name] if rt.name in cart else cart.get(rt.base_name)
+        bonded = cart.get(rt.name, cart.get(rt.base_name))
         preparations.append(
             LigandPreparation(
                 residue_type=rt,
@@ -318,10 +318,7 @@ def _name_hydrogens_by_parent(
         for h, name in zip(sorted(hydrogens_of[p]), names)
     }
     return [
-        at._replace(
-            atom_name=(renamed[at.index] if at.index in renamed else at.atom_name)
-        )
-        for at in atom_types
+        at._replace(atom_name=renamed.get(at.index, at.atom_name)) for at in atom_types
     ]
 
 
@@ -364,10 +361,7 @@ def _name_hydrogens_from_source(
         for index, (_, name) in zip(sorted(indices), sorted(source_names[parent]))
     }
     return [
-        at._replace(
-            atom_name=(renamed[at.index] if at.index in renamed else at.atom_name)
-        )
-        for at in atom_types
+        at._replace(atom_name=renamed.get(at.index, at.atom_name)) for at in atom_types
     ]
 
 
@@ -407,13 +401,7 @@ def _rename_atoms_to_cif(
             pipeline_to_cif[pipeline_idx] = names[cif_idx]
 
     return [
-        at._replace(
-            atom_name=(
-                pipeline_to_cif[at.index]
-                if at.index in pipeline_to_cif
-                else at.atom_name
-            )
-        )
+        at._replace(atom_name=pipeline_to_cif.get(at.index, at.atom_name))
         for at in atom_types
     ]
 
@@ -687,11 +675,7 @@ def _prepare_polymer_residue(
     if backbone_renames_to_canonical:
         atom_array = atom_array.copy()
         for i, name in enumerate(atom_array.atom_name):
-            atom_array.atom_name[i] = (
-                backbone_renames_to_canonical[str(name)]
-                if str(name) in backbone_renames_to_canonical
-                else name
-            )
+            atom_array.atom_name[i] = backbone_renames_to_canonical.get(str(name), name)
         atom_aliases = tuple(
             AtomAlias(name=canonical, alt_name=actual)
             for actual, canonical in sorted(backbone_renames_to_canonical.items())
@@ -750,12 +734,8 @@ def _prepare_polymer_residue(
     )
     default_elements = {at.name: at.element for at in param_db.chemical.atom_types}
     elements = {
-        a.name: (
-            (prep.atom_type_elements or {})[a.atom_type]
-            if a.atom_type in (prep.atom_type_elements or {})
-            else (
-                default_elements[a.atom_type] if a.atom_type in default_elements else ""
-            )
+        a.name: (prep.atom_type_elements or {}).get(
+            a.atom_type, default_elements.get(a.atom_type, "")
         )
         for a in prep.residue_type.atoms
     }
@@ -796,9 +776,9 @@ def _prepare_polymer_residue(
         prep.residue_type, profile, elements, cap_names
     )
     charges = {
-        (renamed[name] if name in renamed else name): charge
+        renamed.get(name, name): charge
         for name, charge in prep.partial_charges.items()
-        if (renamed[name] if name in renamed else name) in kept
+        if renamed.get(name, name) in kept
     }
     # measure cartbonded off the polymer residue's own icoors, so the backbone
     #    terms follow the transplanted geometry rather than the conformer's
@@ -1131,7 +1111,7 @@ def _conjugation_atoms(lig, polymer_ports, any_instance=False):
     partners = lig.connection_partners
     if not partners:
         return frozenset()
-    own = polymer_ports[lig.res_name] if lig.res_name in polymer_ports else {}
+    own = polymer_ports.get(lig.res_name, {})
     conjugations = set()
     for atom, far_side in partners.items():
         links = [
@@ -1456,17 +1436,9 @@ def _canonical_conjugation_parameters(
             connections = {conn.atom: conn.name for conn in residue_type.connections}
             for atom in sorted(partners):
                 count = hydrogen_counts.get((res_name, atom))
-                leaving = (
-                    heavy_leaving[(res_name, atom)]
-                    if (res_name, atom) in heavy_leaving
-                    else ()
-                )
+                leaving = heavy_leaving.get((res_name, atom), ())
                 distance = lengths.get((res_name, atom))
-                order = (
-                    bond_types[(res_name, atom)]
-                    if (res_name, atom) in bond_types
-                    else "SINGLE"
-                )
+                order = bond_types.get((res_name, atom), "SINGLE")
                 geometry = open_geometries.get((res_name, atom))
                 terminal_type = next(
                     (
@@ -2176,10 +2148,8 @@ def prepare_ligands(  # noqa: C901
                 #    with every atom and hydrogen its copies may resolve
                 source = lig
                 bonded_out = (lig.connection_atom_names or frozenset()) | (
-                    (coordinating_atoms or {})[lig.res_name]
-                    if lig.res_name in (coordinating_atoms or {})
-                    else frozenset()
-                )
+                    coordinating_atoms or {}
+                ).get(lig.res_name, frozenset())
                 if (
                     _covalently_bonded_copy(lig, atom_array)
                     or not np.isfinite(lig.atom_array.coord).all()
@@ -2283,22 +2253,8 @@ def prepare_ligands(  # noqa: C901
                 param_db.chemical,
                 bond_lengths,
                 {atom: hydrogen_counts.get((name, atom)) for atom in atoms},
-                {
-                    atom: (
-                        bond_types[(name, atom)]
-                        if (name, atom) in bond_types
-                        else "SINGLE"
-                    )
-                    for atom in atoms
-                },
-                {
-                    atom: (
-                        heavy_leaving[(name, atom)]
-                        if (name, atom) in heavy_leaving
-                        else ()
-                    )
-                    for atom in atoms
-                },
+                {atom: bond_types.get((name, atom), "SINGLE") for atom in atoms},
+                {atom: heavy_leaving.get((name, atom), ()) for atom in atoms},
                 {atom: open_geometries.get((name, atom)) for atom in atoms},
             )
         preparations = list(prepared_by_name.values())

@@ -178,10 +178,7 @@ class LigandVariantDOFs:
             atom_map={
                 **self.atom_map,
                 block_type_index: torch.tensor(
-                    [
-                        (local[name] if name in local else -1)
-                        for name in self.atom_names
-                    ],
+                    [local.get(name, -1) for name in self.atom_names],
                     dtype=torch.int64,
                     device=device,
                 ),
@@ -189,10 +186,7 @@ class LigandVariantDOFs:
             torsion_map={
                 **self.torsion_map,
                 block_type_index: torch.tensor(
-                    [
-                        (held[name] if name in held else -1)
-                        for name in self.torsion_names
-                    ],
+                    [held.get(name, -1) for name in self.torsion_names],
                     dtype=torch.int64,
                     device=device,
                 ),
@@ -310,7 +304,7 @@ def merge_ligand_variant_dofs(
             )
         local = {name: i for i, name in enumerate(names)}
         atom_map[index] = torch.tensor(
-            [(local[name] if name in local else -1) for name in atom_names],
+            [local.get(name, -1) for name in atom_names],
             dtype=torch.int64,
             device=device,
         )
@@ -322,7 +316,7 @@ def merge_ligand_variant_dofs(
                 f"{sorted(missing)}"
             )
         torsion_map[index] = torch.tensor(
-            [(held[name] if name in held else -1) for name in torsion_names],
+            [held.get(name, -1) for name in torsion_names],
             dtype=torch.int64,
             device=device,
         )
@@ -691,7 +685,7 @@ def _resolve_ligand_ring_controllers(
     nodes = ligand_nodes[0]
     ids, parents = torch.stack((nodes, kmd.forest.parent[nodes].long())).cpu().tolist()
     by_id = {node: atom for atom, node in enumerate(ids)}
-    local_parents = [(by_id[parent] if parent in by_id else -1) for parent in parents]
+    local_parents = [by_id.get(parent, -1) for parent in parents]
     # Keep the established controller when it rotates a whole chemical
     # component. An opposite outer atom inside a ring may instead tear that
     # ring; the child-central phi_p can rotate the intact opposite component.

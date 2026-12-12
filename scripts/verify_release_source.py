@@ -70,10 +70,8 @@ def api(path, key=None):
 
 
 def main():
-    source_run = (
-        os.environ["CANDIDATE_RUN_ID"] if "CANDIDATE_RUN_ID" in os.environ else ""
-    )
-    requested_tag = os.environ["RELEASE_TAG"] if "RELEASE_TAG" in os.environ else ""
+    source_run = os.environ.get("CANDIDATE_RUN_ID", "")
+    requested_tag = os.environ.get("RELEASE_TAG", "")
     manual = bool(source_run or requested_tag)
     if manual:
         if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or (

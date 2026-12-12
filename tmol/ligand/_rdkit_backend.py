@@ -205,14 +205,7 @@ def _eem_partial_charges(mol: Chem.Mol) -> Optional[list[float]]:
     n = mol.GetNumAtoms()
     xyz = mol.GetConformer().GetPositions()
     a, b = np.array(
-        [
-            (
-                _EEM_PARAMETERS[atom.GetSymbol()]
-                if atom.GetSymbol() in _EEM_PARAMETERS
-                else _EEM_DEFAULT
-            )
-            for atom in mol.GetAtoms()
-        ]
+        [_EEM_PARAMETERS.get(atom.GetSymbol(), _EEM_DEFAULT) for atom in mol.GetAtoms()]
     ).T
     distance = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
     np.fill_diagonal(distance, 1.0)
@@ -364,11 +357,7 @@ def _carbon_type(atom: Chem.Atom) -> str:
         and any(n.GetFormalCharge() > 0 for n in nitrogens)
     ):
         return "C.cat"
-    return "C." + (
-        _HYBRIDIZATION_SUFFIX[atom.GetHybridization()]
-        if atom.GetHybridization() in _HYBRIDIZATION_SUFFIX
-        else "3"
-    )
+    return "C." + _HYBRIDIZATION_SUFFIX.get(atom.GetHybridization(), "3")
 
 
 def _nitrogen_type(atom: Chem.Atom) -> str:
@@ -511,20 +500,11 @@ def _sybyl_bond_type(bond: Chem.Bond) -> str:
         nitrogen = begin if begin.GetAtomicNum() == 7 else end
         if nitrogen.GetFormalCharge() == 0:
             return "am"
-    return (
-        {
-            Chem.BondType.SINGLE: "1",
-            Chem.BondType.DOUBLE: "2",
-            Chem.BondType.TRIPLE: "3",
-        }[bond.GetBondType()]
-        if bond.GetBondType()
-        in {
-            Chem.BondType.SINGLE: "1",
-            Chem.BondType.DOUBLE: "2",
-            Chem.BondType.TRIPLE: "3",
-        }
-        else "1"
-    )
+    return {
+        Chem.BondType.SINGLE: "1",
+        Chem.BondType.DOUBLE: "2",
+        Chem.BondType.TRIPLE: "3",
+    }.get(bond.GetBondType(), "1")
 
 
 def _generic_atom_names(mol: Chem.Mol) -> list[str]:
@@ -533,7 +513,7 @@ def _generic_atom_names(mol: Chem.Mol) -> list[str]:
     names = []
     for atom in mol.GetAtoms():
         symbol = atom.GetSymbol()
-        counts[symbol] = (counts[symbol] if symbol in counts else 0) + 1
+        counts[symbol] = counts.get(symbol, 0) + 1
         names.append(f"{symbol}{counts[symbol]}")
     return names
 

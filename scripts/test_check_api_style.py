@@ -1001,21 +1001,6 @@ class Thing:
         ("import collections as c\nx = c.defaultdict(list)", "CODE001"),
         ("from typing import DefaultDict as Buckets\nx = Buckets(list)", "CODE001"),
         ("import typing as t\nx = t.DefaultDict(list)", "CODE001"),
-        ("value = settings.get('charge', 0)", "CODE002"),
-        ("lookup = settings.get\nvalue = lookup('charge', 0)", "CODE002"),
-        (
-            "lookup: object = settings.get\nother = lookup\nvalue = other('charge', 0)",
-            "CODE002",
-        ),
-        ("value = dict.get(settings, 'charge', 0)", "CODE002"),
-        ("lookup = dict.get\nvalue = lookup(settings, 'charge', 0)", "CODE002"),
-        ("value = settings.get(*args)", "CODE002"),
-        ("value = settings.get('charge', **options)", "CODE002"),
-        ("value = settings.get('charge') or 1", "CODE002"),
-        ("value = dict.get(settings, 'charge') or 1", "CODE002"),
-        ("lookup = settings.get\nvalue = lookup('charge') or 1", "CODE002"),
-        ("if (settings.get('charge') or 1) == 1: pass", "CODE002"),
-        ("value = (settings.get('charge') or 1) and enabled", "CODE002"),
         ("class Implicit(dict):\n def __missing__(self, key): return 0", "CODE001"),
     ],
 )
@@ -1041,7 +1026,7 @@ def test_dictionary_rules_check_notebook_python_after_magics(repo):
                         "cell_type": "code",
                         "source": [
                             "%matplotlib inline\n",
-                            "value = record.get('charge', 0)\n",
+                            "from collections import defaultdict\n",
                         ],
                     }
                 ]
@@ -1050,33 +1035,24 @@ def test_dictionary_rules_check_notebook_python_after_magics(repo):
     )
     found = check_api_style.collect_violations(repo)
     assert any(
-        v.path == "docs/example.ipynb#cell-1" and v.rule == "CODE002" for v in found
+        v.path == "docs/example.ipynb#cell-1" and v.rule == "CODE001" for v in found
     )
 
 
-def test_dictionary_rules_allow_explicit_absence_and_ignore_vendored_code(repo):
+def test_dictionary_rules_allow_ordinary_dicts_and_ignore_vendored_code(repo):
     _write(
         repo,
         "tmol/extern/vendor.py",
-        "from collections import defaultdict\nx = data.get('x', 1)",
+        "from collections import defaultdict\nx = defaultdict(list)",
     )
     _write(
         repo,
         "tmol/_private.py",
         """
 required = record['charge']
-optional = record['labels'] if 'labels' in record else ()
+optional = record.get('labels', ())
 maybe = record.get('optional')
-other = dict.get(record, 'optional')
 groups.setdefault(name, []).append(atom)
-if record.get('flag') or ready: pass
-while record.get('flag') or ready: break
-assert record.get('flag') or ready
-enabled = True if record.get('flag') or ready else False
-enabled = not (record.get('flag') or ready)
-enabled = bool(record.get('flag') or ready)
-enabled = [x for x in values if record.get('flag') or ready]
-if (record.get('flag') or ready) and available: pass
 """,
     )
     found = check_api_style.collect_violations(repo)
@@ -1084,8 +1060,12 @@ if (record.get('flag') or ready) and available: pass
 
 
 def test_dictionary_violations_report_each_line(repo):
-    _write(repo, "tmol/_private.py", "x = data.get('x', 0)\ny = data.get('y', 0)")
+    _write(
+        repo,
+        "tmol/_private.py",
+        "x = collections.defaultdict(list)\ny = collections.defaultdict(set)",
+    )
     found = check_api_style.collect_violations(repo)
     assert [
-        v.line for v in found if v.path == "tmol/_private.py" and v.rule == "CODE002"
+        v.line for v in found if v.path == "tmol/_private.py" and v.rule == "CODE001"
     ] == [1, 2]

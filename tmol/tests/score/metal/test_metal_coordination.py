@@ -228,11 +228,7 @@ def test_site_pairing_matches_detection(built, stem, default_database):
                 f"{metal['chain']}/{metal['comp']}/{metal['res']}"
             ]
         }
-        assert (
-            found[(metal["chain"], metal["res"])]
-            if (metal["chain"], metal["res"]) in found
-            else set()
-        ) == expected
+        assert found.get((metal["chain"], metal["res"]), set()) == expected
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
@@ -531,7 +527,7 @@ def test_rotamer_scores_match_oracle(
                     torch.tensor(params, dtype=torch.float64),
                 )
                 key = (pose, min(rm, rd), max(rm, rd))
-                expected[key] = (expected[key] if key in expected else 0.0) + float(e)
+                expected[key] = expected.get(key, 0.0) + float(e)
     for (pose, block, a, b), params in zip(fan_rows, fan_params):
         for rm in rots(pose, block):
             e = metal_oracle.fan_energies(
@@ -540,7 +536,7 @@ def test_rotamer_scores_match_oracle(
                 torch.tensor(params, dtype=torch.float64),
             )
             key = (pose, rm, rm)
-            expected[key] = (expected[key] if key in expected else 0.0) + float(e)
+            expected[key] = expected.get(key, 0.0) + float(e)
 
     assert max(donor_rot_counts) > 1, "no metal donor was given rotamers"
     assert got.keys() == expected.keys()

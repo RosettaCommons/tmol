@@ -1080,11 +1080,7 @@ def _note_atoms_present_and_absent_from_variants(co, pbt: PackedBlockTypes):
         # added by termini patches so we can mark them as present
         for variant in bt.name.split(":")[1:]:
             bt_at_names.difference_update(
-                (
-                    co.termini_patch_added_atoms[(bt.base_name, variant)]
-                    if (bt.base_name, variant) in co.termini_patch_added_atoms
-                    else ()
-                )
+                co.termini_patch_added_atoms.get((bt.base_name, variant), ())
             )
 
         for at_name in bt_at_names:

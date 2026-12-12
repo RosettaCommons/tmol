@@ -309,9 +309,7 @@ def test_all_release_builds_checkout_verified_source():
             checkouts = [
                 step
                 for step in child["steps"]
-                if (step["uses"] if "uses" in step else "").startswith(
-                    "actions/checkout@"
-                )
+                if step.get("uses", "").startswith("actions/checkout@")
             ]
             assert len(checkouts) == 1
             assert checkouts[0]["with"]["ref"] == "${{ inputs.source-ref }}"

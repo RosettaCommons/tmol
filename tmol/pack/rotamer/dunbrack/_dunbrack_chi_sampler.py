@@ -144,13 +144,7 @@ class DunbrackChiSampler(ChiSampler):
     def _library_index(self, lib_name: str):
         """Index of a rotamer library by name, or -1 if there is none."""
         self._annotation_key()
-        return int(
-            (
-                self._library_indices[lib_name]
-                if lib_name in self._library_indices
-                else -1
-            )
-        )
+        return int(self._library_indices.get(lib_name, -1))
 
     def annotate_residue_type(  # noqa: C901
         self, restype: RefinedResidueType

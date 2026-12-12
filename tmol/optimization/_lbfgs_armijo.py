@@ -749,17 +749,11 @@ class LBFGS_Armijo(Optimizer):
             # Host mirrors of predicates already synchronized in the previous
             # iteration. Reusing them avoids repeating identical device-to-host
             # checks at the start of the next iteration.
-            any_needs_reset=(
-                state["any_needs_reset"] if "any_needs_reset" in state else False
-            ),
+            any_needs_reset=state.get("any_needs_reset", False),
             # Old state dictionaries lack this host mirror. Clear their mask
             # once conservatively instead of trusting its contents.
-            any_was_reset=(
-                state["any_was_reset"]
-                if "any_was_reset" in state
-                else "was_reset" in state
-            ),
-            any_inactive=(state["any_inactive"] if "any_inactive" in state else False),
+            any_was_reset=state.get("any_was_reset", "was_reset" in state),
+            any_inactive=state.get("any_inactive", False),
             gtd_seg=None,
             # current eval
             orig_loss=orig_loss,

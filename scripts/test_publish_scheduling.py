@@ -21,7 +21,7 @@ JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
 
 
 def dependencies(job):
-    needs = JOBS[job]["needs"] if "needs" in JOBS[job] else []
+    needs = JOBS[job].get("needs", [])
     return [needs] if isinstance(needs, str) else needs
 
 
@@ -34,7 +34,7 @@ def allows(
     case supplies a skipped build ancestor even when every direct gate passed.
     The live fixture below independently checks that scheduler behavior.
     """
-    expression = JOBS[job]["if"] if "if" in JOBS[job] else "success()"
+    expression = JOBS[job].get("if", "success()")
     expression = expression.removeprefix("${{").removesuffix("}}").strip()
     if not re.search(r"\b(?:success|failure|cancelled|always)\(", expression):
         expression = f"success() && ({expression})"

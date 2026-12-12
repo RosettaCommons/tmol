@@ -27,7 +27,7 @@ def test_cpu_ci_runs_on_hosted_runners_without_requesting_gpu():
         not row["runs-on"].startswith("self-hosted")
         for row in jobs["cpu"]["strategy"]["matrix"]["include"]
     )
-    assert "gpu" not in (jobs["cpu"]["needs"] if "needs" in jobs["cpu"] else [])
+    assert "gpu" not in jobs["cpu"].get("needs", [])
     # The aggregate must accept a deliberately skipped GPU lane, while failing
     # a requested run that did not succeed.
     check = jobs["ci"]["steps"][0]["run"]

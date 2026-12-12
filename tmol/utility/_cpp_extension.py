@@ -136,7 +136,7 @@ def _select_cuda_architecture(arch_list, device_capability):
 if torch.cuda.is_available():
     import os
 
-    arch_list = os.environ.get("TORCH_CUDA_ARCH_LIST")
+    arch_list = os.environ.get("TORCH_CUDA_ARCH_LIST", None)
     # If not given, determine what's needed for the GPU that can be found
     _major, _minor = _select_cuda_architecture(
         arch_list, torch.cuda.get_device_capability()
@@ -178,23 +178,19 @@ _default_cuda_flags = ["-O3"]
 def _augment_kwargs(name, sources, **kwargs):
     kwargs["extra_cflags"] = (
         _default_flags
-        + list((kwargs["extra_cflags"] if "extra_cflags" in kwargs else []))
+        + list(kwargs.get("extra_cflags", []))
         + _required_flags
         + _openmp_cflags
     )
     kwargs["extra_cuda_cflags"] = (
         _default_cuda_flags
-        + list((kwargs["extra_cuda_cflags"] if "extra_cuda_cflags" in kwargs else []))
+        + list(kwargs.get("extra_cuda_cflags", []))
         + _required_cuda_flags
     )
     kwargs["extra_include_paths"] = (
-        list((kwargs["extra_include_paths"] if "extra_include_paths" in kwargs else []))
-        + _default_include_paths
+        list(kwargs.get("extra_include_paths", [])) + _default_include_paths
     )
-    kwargs["extra_ldflags"] = (
-        list((kwargs["extra_ldflags"] if "extra_ldflags" in kwargs else []))
-        + _openmp_ldflags
-    )
+    kwargs["extra_ldflags"] = list(kwargs.get("extra_ldflags", [])) + _openmp_ldflags
 
     if kwargs.get("with_cuda") is None:
         with_cuda = any(map(_is_cuda_file, sources))

@@ -230,7 +230,7 @@ def build_rotamer_gene_library(
     column_group = torch.empty((len(mappings),), dtype=torch.int64, device=device)
     within_block: dict[int, int] = {}
     for column, mapping in enumerate(mappings):
-        index = within_block[mapping.block] if mapping.block in within_block else 0
+        index = within_block.get(mapping.block, 0)
         within_block[mapping.block] = index + 1
         rotamer_chis = chis[mapping.block][:, index].to(base_genes.dtype)
         genes = _wrap_angle(
