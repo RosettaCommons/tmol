@@ -57,7 +57,7 @@
     <link rel="icon" href="../_static/favicon.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="Nucleic acids" href="../workflows/nucleic_acids.html" />
+    <link rel="next" title="Ligand docking" href="../workflows/ligand_docking.html" />
     <link rel="prev" title="Protein-interface analysis" href="../workflows/protein_interfaces.html" />
   
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -414,6 +414,7 @@
 <li class="toctree-l2"><a class="reference internal" href="optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Ligand Preparation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../workflows/ligand_docking.html">Ligand docking</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/nucleic_acids.html">Nucleic acids</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../workflows/extending_tmol.html">Extending TMol</a></li>
 <li class="toctree-l2"><a class="reference internal" href="benchmarking.html">Benchmarking</a></li>
@@ -742,7 +743,7 @@ lists the currently supported exports.</p>
 </section>
 <section id="examples-and-reference">
 <h2>Examples and reference<a class="headerlink" href="#examples-and-reference" title="Link to this heading">#</a></h2>
-<p><a class="reference internal" href="../tutorial/01_tmol_tutorial.html#4.-Ligands-and-NCAAs"><span class="std std-ref">Ligand tutorial</span></a> · <a class="reference internal" href="../api/ligand.html"><span class="doc">Ligand API</span></a> · <a class="reference internal" href="scoring.html"><span class="doc">Scoring</span></a></p>
+<p><a class="reference internal" href="../tutorial/01_tmol_tutorial.html#4.-Ligands-and-NCAAs"><span class="std std-ref">Ligand tutorial</span></a> · <a class="reference internal" href="../api/ligand.html"><span class="doc">Ligand API</span></a> · <a class="reference internal" href="scoring.html"><span class="doc">Scoring</span></a> · <a class="reference internal" href="../workflows/ligand_docking.html"><span class="doc">Ligand docking</span></a></p>
 <section id="hypervalent-phosphorus">
 <h3>Hypervalent phosphorus<a class="headerlink" href="#hypervalent-phosphorus" title="Link to this heading">#</a></h3>
 <p>AtomWorks 3.1.2 is the minimum supported release. TMol preserves declared
@@ -753,6 +754,22 @@ without moving the supplied atoms. Distorted finite shells are accepted so
 minimization can improve their geometry. Coincident, non-finite or directionally
 ambiguous neighbors raise an error. This compatibility path does not infer hydrogen counts or
 change phosphorus bond orders, and needs no unreleased AtomWorks installation.</p>
+</section>
+<section id="metal-bound-ligand-charges">
+<h3>Metal-bound ligand charges<a class="headerlink" href="#metal-bound-ligand-charges" title="Link to this heading">#</a></h3>
+<p>Removing a donor proton changes the residue’s net charge by −1, including when
+partial charges were supplied by the caller. TMol transfers the departing
+hydrogen’s charge offset to its donor and preserves the other supplied offsets.
+Multiple deprotonated donors use charges for their combined molecular state;
+individual donor patches are not independent charge tables that can be overlaid.</p>
+<p>Charge differences use MMFF94 when both states conserve their formal charges.
+Otherwise TMol reports use of its existing EEM model for both states, evaluated on
+the same reference geometry. It validates finite charges and the net charge
+change. Reference chemistry is part of scoring-cache identity, and joint states
+are calculated only when requested rather than enumerating all donor subsets.
+Complete caller-supplied charges for the exact compound variant take precedence.
+If individual donor charge tables were customized, supply the complete compound
+variant explicitly so their intended combined charges are unambiguous.</p>
 </section>
 </section>
 </section>
@@ -851,11 +868,11 @@ change phosphorus bond orders, and needs no unreleased AtomWorks installation.</
       </div>
     </a>
     <a class="right-next"
-       href="../workflows/nucleic_acids.html"
+       href="../workflows/ligand_docking.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">Nucleic acids</p>
+        <p class="prev-next-title">Ligand docking</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
@@ -889,6 +906,7 @@ change phosphorus bond orders, and needs no unreleased AtomWorks installation.</
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#public-api">Public API</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples-and-reference">Examples and reference</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hypervalent-phosphorus">Hypervalent phosphorus</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#metal-bound-ligand-charges">Metal-bound ligand charges</a></li>
 </ul>
 </li>
 </ul>

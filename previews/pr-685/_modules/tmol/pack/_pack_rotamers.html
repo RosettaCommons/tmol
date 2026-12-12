@@ -512,8 +512,7 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._prepared_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">PreparedOptHTask</span>
 
     <span class="n">prepared_task</span> <span class="o">=</span> <span class="n">task</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">PreparedOptHTask</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">prepared_task</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">bound_task</span> <span class="o">=</span> <span class="n">prepared_task</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span> <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
     <span class="n">max_poses_per_chunk</span> <span class="o">=</span> <span class="n">_max_poses_per_packing_chunk</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">&gt;</span> <span class="n">max_poses_per_chunk</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -537,16 +536,14 @@
         <span class="n">combined_pose_stack</span> <span class="o">=</span> <span class="n">PoseStackBuilder</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span>
             <span class="n">packed_chunks</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">combined_pose_stack</span>
+        <span class="k">return</span> <span class="n">_in_caller_dtype</span><span class="p">(</span><span class="n">combined_pose_stack</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">start_time</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
 
     <span class="n">task</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">prepared_task</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">prepared_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="k">else</span> <span class="n">SetPackerTask</span><span class="o">.</span><span class="n">from_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+        <span class="n">bound_task</span> <span class="k">if</span> <span class="n">bound_task</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">SetPackerTask</span><span class="o">.</span><span class="n">from_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
 
@@ -620,8 +617,19 @@
             <span class="o">+</span> <span class="sa">f</span><span class="s2">" run SA: </span><span class="si">{</span><span class="n">end_time5</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">end_time4</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2"> pose ctor: </span><span class="si">{</span><span class="n">end_time6</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">end_time5</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">new_pose_stack</span></div>
+    <span class="k">return</span> <span class="n">_in_caller_dtype</span><span class="p">(</span><span class="n">new_pose_stack</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_in_caller_dtype</span><span class="p">(</span><span class="n">packed</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">original</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Rotamer building is float32 only; give the caller back its precision.</span>
+
+<span class="sd">    A packed pose is combined with poses that were never packed, and an</span>
+<span class="sd">    indexed assignment between the two rejects a dtype mismatch.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">packed</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">original</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">packed</span>
+    <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">packed</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="n">packed</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">original</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">))</span>
 
 
 <span class="n">_SMALL_PACKING_POSE_CHUNK</span> <span class="o">=</span> <span class="mi">25</span>

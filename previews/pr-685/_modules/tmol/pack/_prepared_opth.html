@@ -432,12 +432,15 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
+
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._packer_task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">PackerPalette</span><span class="p">,</span> <span class="n">SetPackerTask</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._opth_sampler</span><span class="w"> </span><span class="kn">import</span> <span class="n">OptHSampler</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._build_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_annotate_everything</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_cuda_devices</span><span class="p">,</span>
     <span class="n">_record_cuda_readiness</span><span class="p">,</span>
     <span class="n">_wait_for_cuda_readiness</span><span class="p">,</span>
 <span class="p">)</span>
@@ -559,6 +562,29 @@
             <span class="nb">tuple</span><span class="p">(</span><span class="n">values</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">values</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotations</span><span class="p">)</span>
         <span class="p">)</span>
 
+    <span class="n">_required_snapshot_keys</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span>
+        <span class="p">{</span>
+            <span class="s2">"protocol"</span><span class="p">,</span>
+            <span class="s2">"packed_block_types"</span><span class="p">,</span>
+            <span class="s2">"topology"</span><span class="p">,</span>
+            <span class="s2">"bondsep"</span><span class="p">,</span>
+            <span class="s2">"coordinate_shape"</span><span class="p">,</span>
+            <span class="s2">"flip_NHQ"</span><span class="p">,</span>
+            <span class="s2">"sampler_id"</span><span class="p">,</span>
+            <span class="s2">"annotations"</span><span class="p">,</span>
+        <span class="p">}</span>
+    <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_topology_versions</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span> <span class="o">!=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared OptH topology changed: inter_block_bondsep"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">version</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">tensor</span><span class="o">.</span><span class="n">_version</span> <span class="o">!=</span> <span class="n">version</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Prepared OptH topology changed: </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
 <div class="viewcode-block" id="PreparedOptHTask.snapshot">
 <a class="viewcode-back" href="../../../api/pack.html#tmol.pack.PreparedOptHTask.snapshot">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">snapshot</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -569,6 +595,7 @@
 <span class="sd">        serialization of TMol chemical objects; this is not a portable model</span>
 <span class="sd">        file or a cache for coordinate-dependent conformers/energies.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_topology_versions</span><span class="p">()</span>
         <span class="n">_wait_for_cuda_readiness</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_readiness</span><span class="p">)</span>
         <span class="k">return</span> <span class="p">{</span>
             <span class="s2">"protocol"</span><span class="p">:</span> <span class="s2">"prepared_opth_annotations_v1"</span><span class="p">,</span>
@@ -585,31 +612,56 @@
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_validate_state</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">flip_NHQ</span><span class="p">):</span>
         <span class="k">if</span> <span class="p">(</span>
-            <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"protocol"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"prepared_opth_annotations_v1"</span>
+            <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_required_snapshot_keys</span> <span class="o">&lt;=</span> <span class="n">state</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="n">state</span><span class="p">[</span><span class="s2">"protocol"</span><span class="p">]</span> <span class="o">!=</span> <span class="s2">"prepared_opth_annotations_v1"</span>
             <span class="ow">or</span> <span class="n">state</span><span class="p">[</span><span class="s2">"packed_block_types"</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span>
             <span class="ow">or</span> <span class="n">state</span><span class="p">[</span><span class="s2">"bondsep"</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">pose</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
             <span class="ow">or</span> <span class="n">state</span><span class="p">[</span><span class="s2">"coordinate_shape"</span><span class="p">]</span> <span class="o">!=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
             <span class="ow">or</span> <span class="n">state</span><span class="p">[</span><span class="s2">"flip_NHQ"</span><span class="p">]</span> <span class="o">!=</span> <span class="n">flip_NHQ</span>
+            <span class="ow">or</span> <span class="nb">type</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"sampler_id"</span><span class="p">])</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">int</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"Prepared OptH snapshot has different chemistry, topology or settings"</span>
             <span class="p">)</span>
+        <span class="n">topology</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"topology"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">topology</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">topology</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_pose_fields</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared OptH snapshot topology is incomplete"</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_pose_fields</span><span class="p">:</span>
-            <span class="n">actual</span><span class="p">,</span> <span class="n">expected</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="n">state</span><span class="p">[</span><span class="s2">"topology"</span><span class="p">][</span><span class="n">name</span><span class="p">]</span>
+            <span class="n">actual</span><span class="p">,</span> <span class="n">expected</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="n">topology</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
             <span class="k">if</span> <span class="p">(</span>
-                <span class="n">actual</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">expected</span><span class="o">.</span><span class="n">device</span>
+                <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span>
+                <span class="ow">or</span> <span class="n">actual</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">expected</span><span class="o">.</span><span class="n">device</span>
                 <span class="ow">or</span> <span class="n">actual</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">expected</span><span class="o">.</span><span class="n">dtype</span>
                 <span class="ow">or</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">actual</span><span class="p">,</span> <span class="n">expected</span><span class="p">)</span>
             <span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Prepared OptH snapshot topology differs: </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="n">owners</span> <span class="o">=</span> <span class="p">[</span><span class="n">rt</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">]</span> <span class="o">+</span> <span class="p">[</span>
-            <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="n">owners</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="o">*</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_residue_fields</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span>
+            <span class="p">),</span>
+            <span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_packed_fields</span><span class="p">),</span>
         <span class="p">]</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"annotations"</span><span class="p">])</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">owner</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">expected</span>
-            <span class="k">for</span> <span class="n">owner</span><span class="p">,</span> <span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">_</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"annotations"</span><span class="p">])</span>
-        <span class="p">):</span>
+        <span class="n">annotations</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"annotations"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">owners</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">annotations</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared OptH snapshot annotations have different owners"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">owner</span><span class="p">,</span> <span class="n">allowed</span><span class="p">),</span> <span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">values</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">annotations</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">owner</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">expected</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Prepared OptH snapshot annotations have different owners"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">allowed</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">values</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Prepared OptH snapshot contains an unsupported annotation attribute"</span>
+                <span class="p">)</span>
+        <span class="n">cuda_devices</span> <span class="o">=</span> <span class="n">_cuda_devices</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">values</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">values</span> <span class="ow">in</span> <span class="n">annotations</span><span class="p">))</span>
+        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">device</span> <span class="o">!=</span> <span class="n">pose</span><span class="o">.</span><span class="n">device</span> <span class="k">for</span> <span class="n">device</span> <span class="ow">in</span> <span class="n">cuda_devices</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Prepared OptH snapshot annotations are on a different device"</span>
+            <span class="p">)</span>
 
 <div class="viewcode-block" id="PreparedOptHTask.bind">
 <a class="viewcode-back" href="../../../api/pack.html#tmol.pack.PreparedOptHTask.bind">[docs]</a>
@@ -625,13 +677,9 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"Prepared OptH requires its original topology, coordinate layout and device"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep_versions</span> <span class="o">!=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">near_blocks</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Prepared OptH topology changed: inter_block_bondsep"</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">version</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span><span class="p">:</span>
-            <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">tensor</span> <span class="ow">or</span> <span class="n">tensor</span><span class="o">.</span><span class="n">_version</span> <span class="o">!=</span> <span class="n">version</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_topology_versions</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">tensor</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_topology</span><span class="p">:</span>
+            <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">tensor</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Prepared OptH topology changed: </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_task</span></div>
 
