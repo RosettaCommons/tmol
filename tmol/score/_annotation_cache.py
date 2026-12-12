@@ -213,21 +213,7 @@ class _AnnotationLRU:
         Call on a fresh cache. Rebuild weak keys and the source index using the
         restored identities, in original LRU order. Do not retain the snapshot.
         """
-        if len(self):
-            raise ValueError("Restore host annotations into a fresh cache")
-        for sources, settings, value, attributes, bindings in snapshot:
-            if _cuda_devices((value, attributes, tuple(v for _, _, v in bindings))):
-                raise ValueError("Only host annotations can be restored")
-            # The host-only validation above has already traversed this graph.
-            # No CUDA event is needed; do not traverse the same graph again in
-            # store(). Keep ordinary stores on the stream-aware path.
-            self._publish(
-                AnnotationKey.from_sources(*sources, settings=settings),
-                value,
-                attributes,
-                tuple((weakref.ref(target), name, v) for target, name, v in bindings),
-                (),
-            )
+        restore_annotation_caches(((self, snapshot),))
 
     def _invalidate_matching(self, key):
         # Called with the lock held. Settings need not be hashable.
@@ -249,6 +235,45 @@ def _cache(owner, attribute):
         cache = _AnnotationLRU()
         setattr(owner, attribute, cache)
     return cache
+
+
+def restore_annotation_caches(caches_and_snapshots, *, device=None):
+    """Restore a shared, fully decoded annotation graph in one validated pass.
+
+    By default only CPU annotations are allowed. A trusted device archive may
+    explicitly name its destination device after transporting packed tensors
+    and device settings. All keys and payloads are validated before publishing;
+    caches remain weakly keyed and retain their original LRU limits/order.
+    """
+    rows = tuple((cache, tuple(snapshot)) for cache, snapshot in caches_and_snapshots)
+    if len({id(cache) for cache, _ in rows}) != len(rows):
+        raise ValueError("Restore each annotation cache only once")
+    if any(len(cache) for cache, _ in rows):
+        raise ValueError("Restore annotations into a fresh cache")
+    payloads = tuple(
+        (value, attributes, tuple(v for _, _, v in bindings))
+        for _, snapshot in rows
+        for sources, settings, value, attributes, bindings in snapshot
+    )
+    devices = _cuda_devices(payloads)
+    if device is None and devices:
+        raise ValueError("Only host annotations can be restored")
+    if device is not None and devices - {resolve_device(device)}:
+        raise ValueError("Packed annotations contain a different CUDA device")
+    prepared = tuple(
+        (
+            cache,
+            AnnotationKey.from_sources(*sources, settings=settings),
+            value,
+            attributes,
+            tuple((weakref.ref(target), name, v) for target, name, v in bindings),
+        )
+        for cache, snapshot in rows
+        for sources, settings, value, attributes, bindings in snapshot
+    )
+    readiness = _record_cuda_readiness(payloads) if devices else ()
+    for cache, key, value, attributes, bindings in prepared:
+        cache._publish(key, value, attributes, bindings, readiness)
 
 
 def _cached_annotation(owner, attribute, key):
