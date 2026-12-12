@@ -56,6 +56,51 @@ def test_preparation_preserves_mapping_and_geometry_failures():
         )
 
 
+def test_stale_prepared_indices_are_rejected():
+    plan = (MethylBranch("VAL", (0, 1, 2, 3), 1),)
+    mapping = torch.arange(4)
+    prepared = prepare_methyl_branch_indices(mapping, plan)
+    xyz = torch.tensor(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    )
+    # Identical cloned mapping still succeeds cleanly.
+    out, _ = normalize_methyl_branches(xyz, mapping.clone(), plan, prepared=prepared)
+    torch.testing.assert_close(out, xyz, rtol=0, atol=0)
+    # Different plan (sign, packed indices, or empty) rejects stale prepared indices.
+    for other_plan in (
+        (MethylBranch("VAL", (0, 1, 2, 3), -1),),
+        (MethylBranch("VAL", (0, 1, 3, 2), 1),),
+        (),
+    ):
+        with pytest.raises(ValueError, match="plan"):
+            normalize_methyl_branches(xyz, mapping, other_plan, prepared=prepared)
+    # Reordered same-length mapping rejects stale prepared indices.
+    with pytest.raises(ValueError, match="mapping"):
+        normalize_methyl_branches(
+            xyz, torch.tensor([0, 1, 3, 2]), plan, prepared=prepared
+        )
+    # In-place mutation of the original mapping tensor invalidates prepared indices.
+    mutated = mapping.clone()
+    prepared_mut = prepare_methyl_branch_indices(mutated, plan)
+    mutated[2], mutated[3] = 3, 2
+    with pytest.raises(ValueError, match="mapping"):
+        normalize_methyl_branches(xyz, mutated, plan, prepared=prepared_mut)
+    # Manually constructed PreparedMethylBranchIndices still validates against plan/mapping.
+    from tmol.io._methyl_branches import PreparedMethylBranchIndices
+
+    manual = PreparedMethylBranchIndices(
+        torch.tensor([[0, 1, 2, 3]]), torch.tensor([1]), 4
+    )
+    with pytest.raises(ValueError, match="mapping"):
+        normalize_methyl_branches(
+            xyz, torch.tensor([0, 1, 3, 2]), plan, prepared=manual
+        )
+    with pytest.raises(ValueError, match="plan"):
+        normalize_methyl_branches(
+            xyz, mapping, (MethylBranch("VAL", (0, 1, 2, 3), -1),), prepared=manual
+        )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates():
     mapping = torch.arange(4)

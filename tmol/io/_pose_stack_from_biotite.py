@@ -77,7 +77,11 @@ class _PreparedAtom37PoseTopology:
     mapped_is_nonleaf: torch.Tensor
     mapped_has_sibling: torch.Tensor
     mapped_sibling: torch.Tensor
-    methyl_branch_is_equivalent: torch.Tensor | None
+    methyl_def_mapping: torch.Tensor
+    methyl_desired_sign: torch.Tensor
+    methyl_swap_block: torch.Tensor
+    methyl_swap_rows: torch.Tensor
+    methyl_swap_canonical_atom: torch.Tensor
     canonical_atom_occupancy: numpy.ndarray | None
     canonical_atom_b_factor: numpy.ndarray | None
 
@@ -131,6 +135,46 @@ class _PreparedAtom37PoseTopology:
             len(canonical_atom_mapping), device=pose_stack.device
         )
         sibling_mapping = pose_to_mapping[pose_ind, (offsets + sibling).clamp_min(0)]
+        from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+
+        definitions, desired_signs, swaps = _methyl_type_tables(pbt)
+        btypes = pose_stack.block_type_ind64
+        safe_btypes = btypes.clamp_min(0)
+        eligible = (btypes >= 0) & (desired_signs[safe_btypes] != 0)
+        if methyl_branch_is_equivalent is not None:
+            eligible = eligible & methyl_branch_is_equivalent
+        epi, ebi = torch.nonzero(eligible, as_tuple=True)
+        dev = pose_stack.device
+        if len(epi):
+            ebt = btypes[epi, ebi]
+            def_pose_atoms = (
+                pose_stack.block_coord_offset64[epi, ebi].unsqueeze(-1)
+                + definitions[ebt]
+            )
+            def_map = pose_to_mapping[epi.unsqueeze(-1), def_pose_atoms]
+            all_mapped = (def_map >= 0).all(dim=-1)
+            epi, ebi, def_map = epi[all_mapped], ebi[all_mapped], def_map[all_mapped]
+            desired_for_blocks = desired_signs[btypes[epi, ebi]]
+        else:
+            def_map = torch.empty((0, 4), dtype=torch.int64, device=dev)
+            desired_for_blocks = torch.empty((0,), dtype=torch.int64, device=dev)
+        if len(epi):
+            block_slot = torch.full(btypes.shape, -1, dtype=torch.int64, device=dev)
+            block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
+            row_slot = block_slot[pose_ind, block_ind]
+            swapped_block_atom = swaps[block_type, block_atom]
+            is_swap_row = (row_slot >= 0) & (swapped_block_atom != block_atom)
+            swap_rows = torch.nonzero(is_swap_row, as_tuple=True)[0]
+            swap_block = row_slot[swap_rows]
+            swap_canonical = (
+                pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+                    block_type[swap_rows], swapped_block_atom[swap_rows]
+                ]
+            )
+        else:
+            swap_block = torch.empty((0,), dtype=torch.int64, device=dev)
+            swap_rows = torch.empty((0,), dtype=torch.int64, device=dev)
+            swap_canonical = torch.empty((0,), dtype=torch.int64, device=dev)
         pose_template = _clone_pose_topology(pose_stack)
         return cls(
             pose_stack=pose_template,
@@ -143,7 +187,11 @@ class _PreparedAtom37PoseTopology:
             mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
             mapped_has_sibling=(sibling >= 0) & (sibling_mapping >= 0),
             mapped_sibling=sibling_mapping.clamp_min(0),
-            methyl_branch_is_equivalent=methyl_branch_is_equivalent,
+            methyl_def_mapping=def_map,
+            methyl_desired_sign=desired_for_blocks,
+            methyl_swap_block=swap_block,
+            methyl_swap_rows=swap_rows,
+            methyl_swap_canonical_atom=swap_canonical,
             canonical_atom_occupancy=atom_occupancy,
             canonical_atom_b_factor=atom_b_factor,
         )
@@ -162,30 +210,35 @@ class _PreparedAtom37PoseTopology:
         block_atom = (
             pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
         )
-        from tmol.io.details._methyl_branch_construction import (
-            _normalize_methyl_block_coords,
-        )
+        if len(self.methyl_desired_sign):
+            from tmol.io._methyl_branches import (
+                _ORIENTATION_ROUNDOFF_BOUND,
+                _normalized_methyl_volume,
+            )
 
-        block_coords = canonical_coords.new_full(
-            (*self.block_leaf_atom_is_missing.shape, 3), torch.nan
-        )
-        block_coords[pose_ind, block_ind, block_atom] = source_coords
-        _, permutation = _normalize_methyl_block_coords(
-            self.pose_stack.packed_block_types,
-            self.pose_stack.block_type_ind64,
-            block_coords,
-            ~torch.isfinite(block_coords).all(dim=-1),
-            self.methyl_branch_is_equivalent,
-        )
-        mapping = mapping.clone()
-        mapping[:, 2] = (
-            self.pose_stack.packed_block_types.canonical_ordering_annotation.bt_canonical_atom_ind_map[
-                self.pose_stack.block_type_ind64[pose_ind, block_ind],
-                permutation[pose_ind, block_ind, block_atom],
-            ]
-        )
-        source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
-        finite = torch.isfinite(source_coords).all(dim=-1)
+            defining = source_coords[self.methyl_def_mapping]
+            present = torch.isfinite(defining).all(dim=(-1, -2))
+            if bool(present.any()):
+                volume = _normalized_methyl_volume(
+                    defining[present].detach().to(torch.float64)
+                )
+                if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
+                    raise ValueError(
+                        "Cannot canonically name a planar or numerically unresolved methyl-branch center"
+                    )
+                swap_present = volume * self.methyl_desired_sign[present] < 0
+                if bool(swap_present.any()):
+                    swapped = torch.zeros_like(present)
+                    swapped[present] = swap_present
+                    active = swapped[self.methyl_swap_block]
+                    mapping = mapping.clone()
+                    mapping[self.methyl_swap_rows[active], 2] = (
+                        self.methyl_swap_canonical_atom[active]
+                    )
+                    source_coords = canonical_coords[
+                        mapping[:, 0], mapping[:, 1], mapping[:, 2]
+                    ]
+                    finite = torch.isfinite(source_coords).all(dim=-1)
         block_leaf_atom_is_missing = self.block_leaf_atom_is_missing.clone()
         block_leaf_atom_is_missing[
             pose_ind[~finite], block_ind[~finite], block_atom[~finite]

@@ -1,7 +1,5 @@
 """Equivalent methyl naming before native atom completion."""
 
-from types import SimpleNamespace
-
 import attr
 import biotite.structure as struc
 import numpy as np
@@ -9,9 +7,9 @@ import torch
 
 from tmol.chemical._bond_orders import _chemical_bond_orders
 from tmol.io._methyl_branches import (
+    _MIN_IDEAL_NORMALIZED_VOLUME,
     _normalized_methyl_volume,
     _ORIENTATION_ROUNDOFF_BOUND,
-    build_methyl_branch_plan,
 )
 
 _SOURCE_EQUIVALENT = "tmol_equivalent_methyls"
@@ -108,48 +106,49 @@ def _methyl_type_tables(pbt):
     for type_id, bt in enumerate(pbt.active_block_types):
         if bt.base_name not in _DEFINITIONS or bt.io_equiv_class != bt.base_name:
             continue
-        native = struc.AtomArray(bt.n_atoms)
-        native.atom_name = np.array([a.name for a in bt.atoms])
-        native.element = np.array([elements[a.atom_type] for a in bt.atoms])
-        native.res_name[:] = bt.base_name
-        native.chain_id[:] = "A"
-        native.res_id[:] = 1
-        orders = _chemical_bond_orders(bt, pbt.chem_db)
-        order_ids = {"SINGLE": 1, "DOUBLE": 2, "TRIPLE": 3, "AROMATIC": 9}
-        native.bonds = struc.BondList(
-            bt.n_atoms,
-            np.array(
-                [
-                    [bt.atom_to_idx[a], bt.atom_to_idx[b], order_ids[order]]
-                    for pair, order in orders.items()
-                    for a, b in [tuple(pair)]
-                ],
-                dtype=np.uint32,
-            ),
-        )
-        pose = SimpleNamespace(
-            block_type_ind64=torch.tensor([[0]]),
-            block_coord_offset=torch.tensor([[0]]),
-            packed_block_types=SimpleNamespace(active_block_types=[bt]),
-        )
-        plan = build_methyl_branch_plan(native, pose)
-        if not plan:
+        names = _DEFINITIONS[bt.base_name]
+        if any(name not in bt.atom_to_idx for name in names):
             continue
-        branch = plan[0]
-        center, _, left, right = branch.packed_indices
-        # Atom-specific typing can distinguish otherwise identical graphs.
+        center, inward, left, right, h = (int(bt.atom_to_idx[name]) for name in names)
+        atom_elements = [elements[a.atom_type].upper() for a in bt.atoms]
+        if [atom_elements[i] for i in (center, inward, left, right, h)] != [
+            "C",
+            "C",
+            "C",
+            "C",
+            "H",
+        ]:
+            continue
         neighbors = [set() for _ in bt.atoms]
-        for a, b, _ in native.bonds.as_array():
-            neighbors[a].add(int(b))
-            neighbors[b].add(int(a))
-        lhs = [
-            left,
-            *sorted(neighbors[left] - {center}, key=lambda i: bt.atoms[i].name),
-        ]
-        rhs = [
-            right,
-            *sorted(neighbors[right] - {center}, key=lambda i: bt.atoms[i].name),
-        ]
+        orders = {}
+        for pair, order in _chemical_bond_orders(bt, pbt.chem_db).items():
+            a, b = (int(bt.atom_to_idx[name]) for name in pair)
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+            orders[frozenset((a, b))] = order
+        if neighbors[center] != {inward, left, right, h} or neighbors[h] != {center}:
+            continue
+        child_h = []
+        valid = True
+        for branch in (left, right):
+            children = neighbors[branch] - {center}
+            if len(children) != 3 or any(
+                atom_elements[j] != "H" or neighbors[j] != {branch} for j in children
+            ):
+                valid = False
+                break
+            child_h.append(sorted(children, key=lambda i: bt.atoms[i].name))
+        if not valid:
+            continue
+        relevant_edges = (
+            [(center, j) for j in (inward, left, right, h)]
+            + [(left, j) for j in child_h[0]]
+            + [(right, j) for j in child_h[1]]
+        )
+        if any(orders[frozenset(e)] != "SINGLE" for e in relevant_edges):
+            continue
+        lhs = [left, *child_h[0]]
+        rhs = [right, *child_h[1]]
         if any(
             attr.evolve(bt.atoms[a], name="") != attr.evolve(bt.atoms[b], name="")
             for a, b in zip(lhs, rhs)
@@ -160,8 +159,15 @@ def _methyl_type_tables(pbt):
             for c in bt.connections
         ):
             continue
-        definitions[type_id] = branch.packed_indices
-        signs[type_id] = branch.desired_sign
+        icoor_indices = [int(bt.icoors_index[name]) for name in names[:4]]
+        ideal = torch.as_tensor(
+            np.asarray(bt.ideal_coords)[icoor_indices], dtype=torch.float64
+        )
+        volume = float(_normalized_methyl_volume(ideal))
+        if abs(volume) < _MIN_IDEAL_NORMALIZED_VOLUME:
+            raise ValueError("Native ideal branch convention is degenerate")
+        definitions[type_id] = (center, inward, left, right)
+        signs[type_id] = 1 if volume > 0 else -1
         swaps[type_id, lhs] = rhs
         swaps[type_id, rhs] = lhs
     result = tuple(
