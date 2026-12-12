@@ -387,18 +387,19 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     block_coords, methyl_permutation = _normalize_methyl_block_coords(
         pbt, block_types64, block_coords, missing_atoms, methyl_branch_is_equivalent
     )
-    missing_atoms = torch.gather(missing_atoms, 2, methyl_permutation)
-    canonical_indices = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
-        block_types64.clamp_min(0)
-    ]
-    real_canonical_atom_inds = torch.gather(canonical_indices, 2, methyl_permutation)[
-        real_atoms
-    ]
-    for metadata in (atom_occupancy, atom_b_factor):
-        if metadata is not None:
-            metadata[:] = numpy.take_along_axis(
-                metadata, methyl_permutation.cpu().numpy(), axis=2
-            )
+    if methyl_permutation is not None:
+        missing_atoms = torch.gather(missing_atoms, 2, methyl_permutation)
+        canonical_indices = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+            block_types64.clamp_min(0)
+        ]
+        real_canonical_atom_inds = torch.gather(
+            canonical_indices, 2, methyl_permutation
+        )[real_atoms]
+        if atom_occupancy is not None or atom_b_factor is not None:
+            perm_np = methyl_permutation.cpu().numpy()
+            for metadata in (atom_occupancy, atom_b_factor):
+                if metadata is not None:
+                    metadata[:] = numpy.take_along_axis(metadata, perm_np, axis=2)
 
     # 6a: a free ion's site virtuals have no frame to build from; orient them
     #     from the fitted geometry

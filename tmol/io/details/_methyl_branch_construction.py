@@ -188,21 +188,24 @@ def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=No
     # A missing defining atom remains the missing-atom builder's responsibility.
     eligible = eligible & ~torch.gather(missing, 2, rows).any(dim=-1)
     pi, bi = torch.nonzero(eligible, as_tuple=True)
+    if not len(pi):
+        return coords, None
+    defining = coords[pi[:, None], bi[:, None], rows[pi, bi]]
+    volume = _normalized_methyl_volume(defining.detach().to(torch.float64))
+    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
+        raise ValueError(
+            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
+        )
+    swap = volume * desired[types[pi, bi]] < 0
+    pi, bi = pi[swap], bi[swap]
+    if not len(pi):
+        return coords, None
     permutation = (
         torch.arange(coords.shape[2], device=coords.device)
         .expand(coords.shape[:3])
         .clone()
     )
-    if len(pi):
-        defining = coords[pi[:, None], bi[:, None], rows[pi, bi]]
-        volume = _normalized_methyl_volume(defining.detach().to(torch.float64))
-        if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-            raise ValueError(
-                "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-            )
-        swap = volume * desired[types[pi, bi]] < 0
-        pi, bi = pi[swap], bi[swap]
-        permutation[pi, bi] = swaps[types[pi, bi]]
+    permutation[pi, bi] = swaps[types[pi, bi]]
     return (
         torch.gather(coords, 2, permutation[..., None].expand_as(coords)),
         permutation,
