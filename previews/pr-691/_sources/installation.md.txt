@@ -127,7 +127,7 @@ when GPU execution is required.
 ## Google Colab and notebooks
 
 Select a GPU runtime in Colab, then run the tutorial's setup cell. The shared
-bootstrap installs TMol 1.0.0 with the matching `cu12` or `cu13`
+bootstrap installs TMol 1.1.0 with the matching `cu12` or `cu13`
 extra and preserves Colab's installed PyTorch. The requirements above still
 apply. No Python- or PyTorch-specific wheel URL is needed.
 
