@@ -296,6 +296,31 @@ def test_a_hydroxyl_donates_with_its_hydrogen_and_a_thiol_or_phenol_does_not(
         assert (donor in got.donor_atoms) == (donates or hydrogen not in atoms)
 
 
+@pytest.mark.parametrize(
+    "hydrogens, donates",
+    [
+        ((), True),
+        (("HZ1",), True),
+        (("HZ1", "HZ2"), True),
+        (("HZ3",), False),
+        (("HZ1", "HZ2", "HZ3"), False),
+    ],
+)
+def test_neutral_lysine_hydrogens_preserve_metal_donation(
+    default_database, hydrogens, donates
+):
+    # Neutral NZ has two H also present in ammonium. Their names alone cannot
+    # exclude the valid neutral donor; ammonium's extra H must still exclude it.
+    co = canonical_ordering(default_database)
+    donor = (1, co.restypes_atom_index_mapping["LYS"]["NZ"])
+    atoms = {"NZ": [2.2, 0.0, 0.0]}
+    atoms.update({name: [2.6, 0.9, 0.1 * i] for i, name in enumerate(hydrogens)})
+    _, ((_, got),) = find(
+        default_database, [("ZN", {"ZN": [0.0, 0.0, 0.0]}), ("LYS", atoms)]
+    )
+    assert (donor in got.donor_atoms) == donates
+
+
 def test_geometry_is_carried_as_a_res_type_variant(
     default_database: tmol.database.ParameterDatabase,
 ):

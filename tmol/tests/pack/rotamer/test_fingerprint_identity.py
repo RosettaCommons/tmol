@@ -189,6 +189,7 @@ def test_fingerprint_chemical_identity_and_source_expiry(
         ),
     )
     observed = []
+    objects = []
     for database in (chemical, changed, chemical):
         _annotate_residue_type_with_sampler_fingerprints(rt, (sampler,), database)
         cached = rt.mc_fingerprints[sampler.sampler_name()]
@@ -198,6 +199,9 @@ def test_fingerprint_chemical_identity_and_source_expiry(
         numpy.testing.assert_array_equal(cached.mc_ats, atoms)
         assert cached.fingerprint == tuple(sorted(fingerprints))
         observed.append(cached.fingerprint)
+        objects.append(cached)
+    assert objects[0] is objects[2]
+    assert objects[0] is not objects[1]
     assert observed[0] != observed[1]
     assert observed[0] == observed[2]
     private = attr.evolve(chemical)

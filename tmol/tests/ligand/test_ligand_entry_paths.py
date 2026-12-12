@@ -623,6 +623,49 @@ def test_prepare_ligands_writes_params_output(tmp_path) -> None:
     assert ordering is not None
 
 
+@pytest.mark.parametrize("entrypoint", ["context", "pose"])
+def test_public_atom_array_entrypoints_write_reusable_params(tmp_path, entrypoint):
+    """Context-normalized preparation is the same path for saved parameters."""
+    import numpy as np
+    import torch
+    from tmol import pose_stack_from_atom_array
+    from tmol.io import build_context_from_atom_array
+
+    array = _load_full_array(CIF_INPUTS / "ada.ligand.cif")
+    original = array.copy()
+    output = tmp_path / "prepared.tmol"
+    options = dict(
+        prepare_ligands=True,
+        ligand_seed=42,
+        ligand_params_output=str(output),
+    )
+    device = torch.device("cpu")
+    if entrypoint == "context":
+        context = build_context_from_atom_array(array, device, **options)
+        pose = pose_stack_from_atom_array(array, device, context=context, no_optH=True)
+    else:
+        pose = pose_stack_from_atom_array(array, device, no_optH=True, **options)
+    assert output.is_file() and output.stat().st_size > 0
+    reloaded = pose_stack_from_atom_array(
+        array,
+        device,
+        prepare_ligands=True,
+        ligand_seed=42,
+        ligand_params_files=[str(output)],
+        no_optH=True,
+    )
+    torch.testing.assert_close(pose.coords, reloaded.coords, rtol=0, atol=0)
+    assert [bt.name for bt in pose.packed_block_types.active_block_types] == [
+        bt.name for bt in reloaded.packed_block_types.active_block_types
+    ]
+    np.testing.assert_array_equal(array.coord, original.coord)
+    np.testing.assert_array_equal(array.bonds.as_array(), original.bonds.as_array())
+    for category in original.get_annotation_categories():
+        np.testing.assert_array_equal(
+            array.get_annotation(category), original.get_annotation(category)
+        )
+
+
 def test_prepare_ligands_accepts_single_model_stack() -> None:
     """An AtomArrayStack with one model is accepted (and default db resolved)."""
     import biotite.structure as struc

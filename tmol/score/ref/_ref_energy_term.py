@@ -53,8 +53,21 @@ class RefEnergyTerm(EnergyTerm):
     def _annotation_key(self, *, packed=False):
         source = self._override_annotation_source or self._default_annotation_source
         signature = tuple(sorted(self._resolved_weights().items()))
+        if not packed:
+            cached = getattr(self, "_block_annotation_key", None)
+            if (
+                cached is not None
+                and cached.sources[0]() is source
+                and cached.settings == (signature,)
+            ):
+                return cached
         settings = (signature, self.device) if packed else (signature,)
-        return AnnotationKey.from_sources(source, settings=settings)
+        key = AnnotationKey.from_sources(source, settings=settings)
+        if not packed:
+            # Keep only a weak source reference. Recompute the weight signature
+            # above so even an in-place override edit invalidates this key.
+            self._block_annotation_key = key
+        return key
 
     def _resolved_weights(self) -> dict:
         """The ref-weight map this term scores with (override beats the db default)."""

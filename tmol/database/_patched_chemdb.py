@@ -689,6 +689,10 @@ def _only_adds_connections(variant):
 #    newmarked - updated list of modified atoms in new residue
 def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     added, modded, deleted = _get_modified_atoms(variant)
+    # Connection-only patches may follow a retyping patch, but must not apply
+    # twice or replace a connection already supplied by another patch.
+    if {c.name for c in variant.add_connections} & {c.name for c in res.connections}:
+        return [], []
     assert len(modded) + len(deleted) > 0, (
         "Patch " + variant.name + " does not modify any atoms!"
     )
@@ -720,13 +724,20 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
             if j in deleted and i not in deleted:
                 modded.append(i)
 
+        # A non-kinematic connection does not overwrite an earlier atom retyping
+        # (e.g. the neutral NH2 terminus). It may attach after that patch too.
+        connection_only = _only_adds_connections(variant)
+        nonkinematic_only = connection_only and all(
+            not connection.kinematic for connection in variant.add_connections
+        )
         # 0. check if we've already modified any of these atoms; a patch only adding
         #    connections may attach to an atom another created (1YJO) or anchored (2G8F)
         blocking = {
             x.lstrip(CREATED + ANCHORED)
             for x in newmark
             if not (
-                x.startswith((CREATED, ANCHORED)) and _only_adds_connections(variant)
+                nonkinematic_only
+                or (x.startswith((CREATED, ANCHORED)) and connection_only)
             )
         }
         if set(modded) & blocking:
