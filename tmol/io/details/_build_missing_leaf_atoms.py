@@ -203,7 +203,7 @@ def _build_missing_leaf_atoms(
 
 def _packer_atom_mask(pbt, block_types64, packer_atoms):
     """[n_poses, max_n_blocks, max_n_atoms]: the atoms packer_atoms marks."""
-    table = torch.zeros((pbt.n_types, pbt.max_n_atoms), dtype=torch.bool)
+    table = torch.zeros((pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device="cpu")
     for t in torch.unique(block_types64[block_types64 >= 0]).tolist():
         bt = pbt.active_block_types[t]
         table[t, : bt.n_atoms] = torch.from_numpy(
@@ -366,10 +366,13 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
         return
 
     # annotate the block types, then concatenate
-    is_leaf_atom = torch.zeros((pbt.n_types, pbt.max_n_atoms), dtype=torch.bool)
+    is_leaf_atom = torch.zeros(
+        (pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device="cpu"
+    )
+    atom_is_hydrogen_cpu = pbt.atom_is_hydrogen.cpu()
 
     for i, block_type in enumerate(pbt.active_block_types):
-        _annotate_block_type_atom_is_leaf_atom(block_type, pbt.atom_is_hydrogen[i, :])
+        _annotate_block_type_atom_is_leaf_atom(block_type, atom_is_hydrogen_cpu[i, :])
         is_leaf_atom[i, : block_type.n_atoms] = torch.from_numpy(
             block_type.leaf_atom_ann.is_leaf
         )
@@ -402,17 +405,21 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
     ]
     pbt.has_conformer_frames = any(conformer_types)
     if pbt.has_conformer_frames:
-        rebuildable = torch.zeros((pbt.n_types, pbt.max_n_atoms), dtype=torch.bool)
+        rebuildable = torch.zeros(
+            (pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device="cpu"
+        )
         for i, bt in enumerate(pbt.active_block_types):
             if conformer_types[i]:
                 mainchain = set(bt.properties.polymer.mainchain_atoms or ())
                 rebuildable[i, : bt.n_atoms] = torch.tensor(
-                    [atom.name not in mainchain for atom in bt.atoms]
+                    [atom.name not in mainchain for atom in bt.atoms],
+                    dtype=torch.bool,
+                    device="cpu",
                 )
                 if small_components[i]:
                     # Do not broaden missing-heavy-atom reconstruction. Water
                     # is canonical, but its hydrogens are not icoor leaves.
-                    rebuildable[i] &= pbt.atom_is_hydrogen[i].cpu().bool()
+                    rebuildable[i] &= atom_is_hydrogen_cpu[i].bool()
                 elif bt.properties.is_canonical:
                     rebuildable[i] &= is_leaf_atom[i]
                 # A retained 5′ phosphate can be unresolved after a backbone

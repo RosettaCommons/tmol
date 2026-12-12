@@ -161,7 +161,9 @@ def _methyl_type_tables(pbt):
             continue
         icoor_indices = [int(bt.icoors_index[name]) for name in names[:4]]
         ideal = torch.as_tensor(
-            np.asarray(bt.ideal_coords)[icoor_indices], dtype=torch.float64
+            np.asarray(bt.ideal_coords)[icoor_indices],
+            dtype=torch.float64,
+            device="cpu",
         )
         volume = float(_normalized_methyl_volume(ideal))
         if abs(volume) < _MIN_IDEAL_NORMALIZED_VOLUME:

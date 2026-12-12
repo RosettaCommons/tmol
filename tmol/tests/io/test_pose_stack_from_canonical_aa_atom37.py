@@ -185,6 +185,9 @@ def test_padded_batch_round_trip(ubq_atomworks, torch_device):
 
 def test_all_20_amino_acids(torch_device):
     """Test that all 20 standard amino acids can be round-tripped."""
+    from tmol.io._methyl_branches import _normalized_methyl_volume
+    from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+
     torch.manual_seed(42)
 
     n_res = 20
@@ -212,6 +215,27 @@ def test_all_20_amino_acids(torch_device):
 
     assert torch.equal(residue_type, rt_residue_type)
 
+    # Equivalent VAL/LEU methyl branches are canonically ordered during pose
+    # construction; already-canonical coordinates round-trip without swaps.
+    _, desired_signs, _ = _methyl_type_tables(ps.packed_block_types)
+    methyl_defs = {
+        "VAL": ("CB", "CA", "CG1", "CG2"),
+        "LEU": ("CG", "CB", "CD1", "CD2"),
+    }
+    expected_coords = coords.clone()
+    for r in range(n_res):
+        name3 = ATOMWORKS_NAME3S[residue_type[0, r].item()]
+        if name3 in methyl_defs:
+            atoms = ATOMWORKS_ATOM37_NAMES[name3]
+            slots = [atoms.index(name) for name in methyl_defs[name3]]
+            desired = int(desired_signs[ps.block_type_ind64[0, r]].item())
+            volume = float(
+                _normalized_methyl_volume(coords[0, r, slots].to(torch.float64)).item()
+            )
+            if volume * desired < 0:
+                b1, b2 = slots[2], slots[3]
+                expected_coords[0, r, [b1, b2]] = expected_coords[0, r, [b2, b1]]
+
     for r in range(n_res):
         rt_idx = residue_type[0, r].item()
         name3 = ATOMWORKS_NAME3S[rt_idx]
@@ -220,8 +244,13 @@ def test_all_20_amino_acids(torch_device):
             if at_name == "" or at_name == "OXT":
                 continue
             torch.testing.assert_close(
-                coords[0, r, a], rt_coords[0, r, a], atol=1e-4, rtol=1e-4
+                expected_coords[0, r, a], rt_coords[0, r, a], atol=1e-4, rtol=1e-4
             )
+
+    rt2_coords, _, _ = atomworks_from_pose_stack(
+        pose_stack_from_canonical_aa_atom37(rt_coords, residue_type, chain_iid)
+    )
+    torch.testing.assert_close(rt_coords, rt2_coords, atol=1e-4, rtol=1e-4)
 
 
 def test_memoization_of_paramdb():
