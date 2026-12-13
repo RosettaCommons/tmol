@@ -497,9 +497,14 @@
 function, or construct <a class="reference internal" href="top_level.html#tmol.ScoreFunction" title="tmol.ScoreFunction"><code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.ScoreFunction</span></code></a> and set individual
 <a class="reference internal" href="top_level.html#tmol.ScoreType" title="tmol.ScoreType"><code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.ScoreType</span></code></a> weights. These, and
 <a class="reference internal" href="top_level.html#tmol.calculate_fragment_interactions" title="tmol.calculate_fragment_interactions"><code class="xref py py-func docutils literal notranslate"><span class="pre">tmol.calculate_fragment_interactions()</span></code></a>, are imported from the top-level
-package and documented in <a class="reference internal" href="top_level.html"><span class="doc">Top-level API</span></a>. The energy-term classes,
-constraint helpers, and <a class="reference internal" href="score_terms.html#tmol.score.ScoreTermFactory" title="tmol.score.ScoreTermFactory"><code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.score.ScoreTermFactory</span></code></a> exported by
-<a class="reference internal" href="#module-tmol.score" title="tmol.score"><code class="xref py py-mod docutils literal notranslate"><span class="pre">tmol.score</span></code></a> are documented in <a class="reference internal" href="score_terms.html"><span class="doc">Score Terms</span></a>.</p>
+package and documented in <a class="reference internal" href="top_level.html"><span class="doc">Top-level API</span></a>. For offline dataset-scale or
+single-structure precompilation of fixed-topology completion, <code class="docutils literal notranslate"><span class="pre">OptH</span></code> and
+whole-pose scoring, use <code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.score.EnergyTensorStore</span></code>,
+<code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.score.EnergyTensorPlan</span></code>, and
+<code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.score.ScoringTensorParameters</span></code> (see
+<a class="reference internal" href="../workflows/tensor_energy.html"><span class="doc">Precompiling fixed-topology energy datasets for fast training</span></a>). The energy-term classes, constraint helpers,
+and <a class="reference internal" href="score_terms.html#tmol.score.ScoreTermFactory" title="tmol.score.ScoreTermFactory"><code class="xref py py-class docutils literal notranslate"><span class="pre">tmol.score.ScoreTermFactory</span></code></a> exported by <a class="reference internal" href="#module-tmol.score" title="tmol.score"><code class="xref py py-mod docutils literal notranslate"><span class="pre">tmol.score</span></code></a> are
+documented in <a class="reference internal" href="score_terms.html"><span class="doc">Score Terms</span></a>.</p>
 <p id="module-tmol.score">Score functions, energy terms, and standard weight sets.</p>
 </section>
 

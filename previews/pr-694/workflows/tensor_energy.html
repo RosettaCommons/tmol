@@ -7,7 +7,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Precompiling fixed-topology energy plans for training &#8212; TMol</title>
+    <title>Precompiling fixed-topology energy datasets for fast training &#8212; TMol</title>
   
   
   
@@ -435,7 +435,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/scoring.html">Scoring and analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="packing.html">Packing</a></li>
 <li class="toctree-l2"><a class="reference internal" href="prepared_opth.html">Reusing OptH preparation</a></li>
-<li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Precompiling fixed-topology energy plans for training</a></li>
+<li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Precompiling fixed-topology energy datasets for fast training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/optimization.html">Minimization and FastRelax</a></li>
 <li class="toctree-l2"><a class="reference internal" href="protein_interfaces.html">Protein-interface analysis</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/ligands.html">Ligand Preparation</a></li>
@@ -491,7 +491,7 @@
     
     <li class="breadcrumb-item"><a href="index.html" class="nav-link">Workflow reference</a></li>
     
-    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Precompiling fixed-topology energy plans for training</span></li>
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Precompiling fixed-topology energy datasets for fast training</span></li>
   </ul>
 </nav>
 </div>
@@ -509,103 +509,105 @@
 <div id="searchbox"></div>
                 <article class="bd-article">
                   
-  <section id="precompiling-fixed-topology-energy-plans-for-training">
-<h1>Precompiling fixed-topology energy plans for training<a class="headerlink" href="#precompiling-fixed-topology-energy-plans-for-training" title="Link to this heading">#</a></h1>
+  <section id="precompiling-fixed-topology-energy-datasets-for-fast-training">
+<h1>Precompiling fixed-topology energy datasets for fast training<a class="headerlink" href="#precompiling-fixed-topology-energy-datasets-for-fast-training" title="Link to this heading">#</a></h1>
 <p>When training or sampling generative models against TMol <code class="docutils literal notranslate"><span class="pre">beta2016</span></code> energies,
-constructing <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> objects, resolving residue/force-field tables, and
-rendering scorers inside every training step dominates runtime and GPU memory.
-<code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code> and <code class="docutils literal notranslate"><span class="pre">ScoringTensorParameters</span></code> move all topology-only
-preparation offline into compact, version-bound <code class="docutils literal notranslate"><span class="pre">zstandard</span></code> tensor records
-while still running leaf/virtual-site completion, seeded <code class="docutils literal notranslate"><span class="pre">OptH</span></code> hydrogen
-optimization, <code class="docutils literal notranslate"><span class="pre">float64</span></code> whole-pose scoring, and exact fixed-H heavy-atom
-gradients on live model coordinates at every step.</p>
-<section id="minimal-offline-to-training-workflow">
-<h2>Minimal offline-to-training workflow<a class="headerlink" href="#minimal-offline-to-training-workflow" title="Link to this heading">#</a></h2>
-<section id="preprocess-structures-once-offline">
-<span id="1-preprocess-structures-once-offline"></span><h3>1. Preprocess structures once offline<a class="headerlink" href="#preprocess-structures-once-offline" title="Link to this heading">#</a></h3>
-<p>Global force-field tables and canonical biopolymer/metal <code class="docutils literal notranslate"><span class="pre">PackedBlockTypes</span></code>
-residue tables are deduplicated once into <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> (~60 MiB), keeping
-per-structure <code class="docutils literal notranslate"><span class="pre">.bin</span></code> records compact (~66 KiB compressed for canonical poses;
-custom-ligand residue tables remain local to their <code class="docutils literal notranslate"><span class="pre">.bin</span></code> record):</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
+reconstructing <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> objects, resolving residue/force-field tables, and
+rendering scorers inside every training step dominates step latency and GPU
+memory. <code class="docutils literal notranslate"><span class="pre">tmol.score.EnergyTensorStore</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol.score.EnergyTensorPlan</span></code> move
+all topology-only preparation offline into compact, version-bound <code class="docutils literal notranslate"><span class="pre">zstandard</span></code>
+tensor records while running leaf/virtual-site completion, seeded <code class="docutils literal notranslate"><span class="pre">OptH</span></code>
+hydrogen optimization, <code class="docutils literal notranslate"><span class="pre">float64</span></code> whole-pose scoring, and exact fixed-H
+heavy-atom gradients on live model coordinates at every step.</p>
+<section id="whole-dataset-workflow-energytensorstore">
+<h2>Whole-dataset workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>)<a class="headerlink" href="#whole-dataset-workflow-energytensorstore" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> deduplicates global force-field and canonical residue
+tables once into <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> (~60 MiB), shards per-structure <code class="docutils literal notranslate"><span class="pre">.bin</span></code> plans
+into <code class="docutils literal notranslate"><span class="pre">records/00..ff/</span></code>, indexes large datasets (<code class="docutils literal notranslate"><span class="pre">&gt;</span> <span class="pre">4,096</span></code> structures) in a
+read-only <code class="docutils literal notranslate"><span class="pre">rows.sqlite</span></code> database, retains hot plans in a byte-bounded GPU LRU
+cache (<code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code>), and prefetches upcoming batches asynchronously
+via background CPU <code class="docutils literal notranslate"><span class="pre">zstandard</span></code> decode into pinned memory + a dedicated side
+CUDA stream.</p>
+<section id="preprocess-a-dataset-of-pdb-cif-files-once-offline">
+<span id="1-preprocess-a-dataset-of-pdbcif-files-once-offline"></span><h3>1. Preprocess a dataset of PDB/CIF files once offline<a class="headerlink" href="#preprocess-a-dataset-of-pdb-cif-files-once-offline" title="Link to this heading">#</a></h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="n">out</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"prepared_energy"</span><span class="p">)</span>
-<span class="p">(</span><span class="n">out</span> <span class="o">/</span> <span class="s2">"records"</span><span class="p">)</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="c1"># Directory, list of paths, or {key: path} mapping of .pdb / .cif / .bcif files</span>
+<span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_files</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="s2">"raw_structures/"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>For large clusters or custom <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> pipelines (such as Biotite / custom
+ligands), write shards in parallel and seal once:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="n">runtime_id</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">tensor_runtime_id</span><span class="p">()</span>
-<span class="n">params</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">ScoringTensorParameters</span><span class="p">(</span><span class="n">runtime_id</span><span class="p">)</span>
+<span class="c1"># In each parallel worker (0 &lt;= shard_index &lt; shard_count):</span>
+<span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">writer</span><span class="p">(</span>
+    <span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="n">shard_index</span><span class="o">=</span><span class="n">shard_index</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="n">shard_count</span>
+<span class="p">)</span> <span class="k">as</span> <span class="n">writer</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">pdb_path</span> <span class="ow">in</span> <span class="n">my_shard_items</span><span class="p">:</span>
+        <span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span>
+            <span class="n">pdb_path</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span>
+        <span class="p">)</span>
+        <span class="n">writer</span><span class="o">.</span><span class="n">add_pose</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">pose</span><span class="p">)</span>
 
-<span class="n">manifest</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"runtime_id"</span><span class="p">:</span> <span class="n">runtime_id</span><span class="p">,</span> <span class="s2">"records"</span><span class="p">:</span> <span class="p">{}}</span>
-<span class="k">for</span> <span class="n">pdb_path</span> <span class="ow">in</span> <span class="p">[</span><span class="n">Path</span><span class="p">(</span><span class="s2">"structure_0.pdb"</span><span class="p">),</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"structure_1.pdb"</span><span class="p">)]:</span>
-    <span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span>
-        <span class="n">pdb_path</span><span class="p">,</span>
-        <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">plan</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">parameters</span><span class="o">=</span><span class="n">params</span><span class="p">)</span>
-    <span class="n">manifest</span><span class="p">[</span><span class="s2">"records"</span><span class="p">][</span><span class="n">pdb_path</span><span class="o">.</span><span class="n">stem</span><span class="p">]</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">save</span><span class="p">(</span>
-        <span class="n">out</span> <span class="o">/</span> <span class="s2">"records"</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">pdb_path</span><span class="o">.</span><span class="n">stem</span><span class="si">}</span><span class="s2">.bin"</span>
-    <span class="p">)</span>
-
-<span class="n">params</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">out</span> <span class="o">/</span> <span class="s2">"parameters.pt"</span><span class="p">)</span>
-<span class="p">(</span><span class="n">out</span> <span class="o">/</span> <span class="s2">"manifest.json"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">manifest</span><span class="p">,</span> <span class="n">indent</span><span class="o">=</span><span class="mi">2</span><span class="p">))</span>
+<span class="c1"># Once after all shards finish:</span>
+<span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">seal</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">)</span>
 </pre></div>
 </div>
 </section>
-<section id="score-and-differentiate-predicted-heavy-coordinates-in-training">
-<span id="2-score-and-differentiate-predicted-heavy-coordinates-in-training"></span><h3>2. Score and differentiate predicted heavy coordinates in training<a class="headerlink" href="#score-and-differentiate-predicted-heavy-coordinates-in-training" title="Link to this heading">#</a></h3>
-<p>Load <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> once per GPU process, stage each batch’s topology <code class="docutils literal notranslate"><span class="pre">.bin</span></code>
-plans, and call <code class="docutils literal notranslate"><span class="pre">bound.score(predicted_heavy_coords,</span> <span class="pre">seed=...)</span></code>:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
+<section id="stream-prefetch-and-differentiate-batches-in-training">
+<span id="2-stream-prefetch-and-differentiate-batches-in-training"></span><h3>2. Stream, prefetch, and differentiate batches in training<a class="headerlink" href="#stream-prefetch-and-differentiate-batches-in-training" title="Link to this heading">#</a></h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="n">out</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"prepared_energy"</span><span class="p">)</span>
-<span class="n">manifest</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">((</span><span class="n">out</span> <span class="o">/</span> <span class="s2">"manifest.json"</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">())</span>
-<span class="n">runtime_id</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">tensor_runtime_id</span><span class="p">()</span>
-
-<span class="c1"># Load shared force-field and canonical residue tables once per GPU</span>
-<span class="n">params</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">ScoringTensorParameters</span><span class="o">.</span><span class="n">load</span><span class="p">(</span>
-    <span class="n">out</span> <span class="o">/</span> <span class="s2">"parameters.pt"</span><span class="p">,</span> <span class="n">runtime_id</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span>
+<span class="n">store</span> <span class="o">=</span> <span class="n">EnergyTensorStore</span><span class="p">(</span>
+    <span class="s2">"energy_dataset"</span><span class="p">,</span>
+    <span class="n">max_cached_gpu_bytes</span><span class="o">=</span><span class="mi">512</span> <span class="o">*</span> <span class="mi">2</span><span class="o">**</span><span class="mi">20</span><span class="p">,</span>
+    <span class="n">prefetch_workers</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+    <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">,</span>
 <span class="p">)</span>
 
-<span class="n">spec</span> <span class="o">=</span> <span class="n">manifest</span><span class="p">[</span><span class="s2">"records"</span><span class="p">][</span><span class="s2">"structure_0"</span><span class="p">]</span>
-<span class="n">bound</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span>
-    <span class="n">out</span> <span class="o">/</span> <span class="s2">"records"</span><span class="p">,</span> <span class="n">spec</span><span class="p">,</span> <span class="n">runtime_id</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span>
-<span class="p">)</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">params</span><span class="p">)</span>
-
-<span class="c1"># predicted_heavy_coords: [n_heavy, 3] float32 or float64 tensor with requires_grad=True</span>
-<span class="n">energy</span> <span class="o">=</span> <span class="n">bound</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">predicted_heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
-<span class="n">energy</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">store</span><span class="o">.</span><span class="n">prefetch_loader</span><span class="p">(</span><span class="n">dataloader</span><span class="p">,</span> <span class="n">batch_keys</span><span class="o">=</span><span class="k">lambda</span> <span class="n">b</span><span class="p">:</span> <span class="n">b</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">]):</span>
+    <span class="c1"># batch["heavy_coords"]: list of [n_heavy_i, 3] tensors or [B, max_n_heavy, 3] tensor</span>
+    <span class="n">energies</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">score_batch</span><span class="p">(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">],</span> <span class="n">batch</span><span class="p">[</span><span class="s2">"heavy_coords"</span><span class="p">],</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
+    <span class="n">loss</span> <span class="o">=</span> <span class="n">model_loss</span> <span class="o">+</span> <span class="mf">1e-4</span> <span class="o">*</span> <span class="n">energies</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+    <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
+<p>Individual structures can also be fetched directly via <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">store[key]</span></code>
+(forked per call so multiple scoring heads in one backward pass never share
+mutable autograd buffers).</p>
 </section>
 </section>
-<section id="multi-head-scoring-and-async-side-stream-prefetching">
-<h2>Multi-head scoring and async side-stream prefetching<a class="headerlink" href="#multi-head-scoring-and-async-side-stream-prefetching" title="Link to this heading">#</a></h2>
-<ul class="simple">
-<li><p><strong>Independent scoring heads (<code class="docutils literal notranslate"><span class="pre">bound.fork()</span></code>):</strong> When scoring multiple
-coordinate predictions for the same topology in one backward pass (for
-example intermediate and final decoder layers), call <code class="docutils literal notranslate"><span class="pre">head_b</span> <span class="pre">=</span> <span class="pre">bound.fork()</span></code>
-so immutable topology/parameter tensors are shared while mutable autograd
-scoring buffers remain isolated per head.</p></li>
-<li><p><strong>Background CPU decode + side CUDA stream DMA:</strong> Decode <code class="docutils literal notranslate"><span class="pre">.bin</span></code> records on
-background CPU threads into page-locked host memory with
-<code class="docutils literal notranslate"><span class="pre">parsed</span> <span class="pre">=</span> <span class="pre">tmol.EnergyTensorPlan.load_host(records_dir,</span> <span class="pre">spec,</span> <span class="pre">runtime_id,</span> <span class="pre">pin_memory=True)</span></code>,
-then transfer asynchronously on a dedicated <code class="docutils literal notranslate"><span class="pre">torch.cuda.Stream</span></code> with
-<code class="docutils literal notranslate"><span class="pre">plan</span> <span class="pre">=</span> <span class="pre">tmol.EnergyTensorPlan.from_host(parsed,</span> <span class="pre">runtime_id,</span> <span class="pre">non_blocking=True,</span> <span class="pre">device=device)</span></code>
-while the current training step executes on the default stream.</p></li>
-</ul>
+<section id="single-structure-workflow-energytensorplan">
+<h2>Single-structure workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code>)<a class="headerlink" href="#single-structure-workflow-energytensorplan" title="Link to this heading">#</a></h2>
+<p>For one or a few structures without a dataset directory:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span><span class="p">,</span> <span class="n">ScoringTensorParameters</span>
+
+<span class="c1"># Offline</span>
+<span class="n">params</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span><span class="p">()</span>
+<span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+<span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"plans/1ubq.bin"</span><span class="p">)</span>
+<span class="n">params</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"plans/parameters.pt"</span><span class="p">)</span>
+
+<span class="c1"># Training</span>
+<span class="n">params</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"plans/parameters.pt"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+<span class="n">scorer</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"plans/1ubq.bin"</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span>
+
+<span class="n">loss</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">predicted_heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+<span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+</pre></div>
+</div>
+<p><em>(Omitting <code class="docutils literal notranslate"><span class="pre">params</span></code> in <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_pose(pose)</span></code> embeds tables inline
+for a single self-contained <code class="docutils literal notranslate"><span class="pre">.bin</span></code> file.)</em></p>
 </section>
 <section id="artifact-contract">
 <h2>Artifact contract<a class="headerlink" href="#artifact-contract" title="Link to this heading">#</a></h2>
-<p>Tensor records are version-bound runtime caches (<code class="docutils literal notranslate"><span class="pre">weights_only</span></code>-safe aligned
-tensor blobs verified by SHA-256 and <code class="docutils literal notranslate"><span class="pre">runtime_id</span></code>), not a cross-version
-chemical interchange format. Regenerate <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> and <code class="docutils literal notranslate"><span class="pre">.bin</span></code> records
-whenever upgrading TMol or changing force-field parameters.</p>
+<p>Tensor plans and stores are version-bound runtime caches (<code class="docutils literal notranslate"><span class="pre">weights_only</span></code>-safe
+aligned tensor blobs verified by SHA-256 and TMol runtime digest), not a
+cross-version chemical interchange format. Regenerate the store whenever
+upgrading TMol or changing force-field parameters.</p>
 </section>
 </section>
 
@@ -730,12 +732,12 @@ whenever upgrading TMol or changing force-field parameters.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#minimal-offline-to-training-workflow">Minimal offline-to-training workflow</a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preprocess-structures-once-offline">1. Preprocess structures once offline</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#score-and-differentiate-predicted-heavy-coordinates-in-training">2. Score and differentiate predicted heavy coordinates in training</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#whole-dataset-workflow-energytensorstore">Whole-dataset workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>)</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preprocess-a-dataset-of-pdb-cif-files-once-offline">1. Preprocess a dataset of PDB/CIF files once offline</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stream-prefetch-and-differentiate-batches-in-training">2. Stream, prefetch, and differentiate batches in training</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#multi-head-scoring-and-async-side-stream-prefetching">Multi-head scoring and async side-stream prefetching</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#single-structure-workflow-energytensorplan">Single-structure workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code>)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#artifact-contract">Artifact contract</a></li>
 </ul>
   </nav></div>
