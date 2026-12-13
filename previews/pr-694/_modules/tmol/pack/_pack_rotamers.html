@@ -1309,10 +1309,10 @@
 
     <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">max_cached_entry_bytes</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">int</span> <span class="ow">or</span> <span class="n">max_cached_entry_bytes</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The sparse entry cache budget must be a nonnegative integer"</span><span class="p">)</span>
+    <span class="n">native_rsm</span> <span class="o">=</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rotamer_scoring_module</span><span class="p">,</span> <span class="n">RotamerScoringModule</span><span class="p">)</span>
     <span class="n">kw</span> <span class="o">=</span> <span class="p">(</span>
         <span class="p">{</span><span class="s2">"max_dispatch_cache_bytes"</span><span class="p">:</span> <span class="n">max_cached_entry_bytes</span><span class="p">}</span>
-        <span class="k">if</span> <span class="n">max_cached_entry_bytes</span> <span class="o">&gt;</span> <span class="mi">0</span>
-        <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rotamer_scoring_module</span><span class="p">,</span> <span class="n">RotamerScoringModule</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">max_cached_entry_bytes</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">native_rsm</span>
         <span class="k">else</span> <span class="p">{}</span>
     <span class="p">)</span>
     <span class="n">cached</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1337,7 +1337,9 @@
                 <span class="n">size</span> <span class="o">+=</span> <span class="n">idx</span><span class="o">.</span><span class="n">nbytes</span> <span class="o">+</span> <span class="n">val</span><span class="o">.</span><span class="n">nbytes</span>
                 <span class="k">if</span> <span class="n">size</span> <span class="o">&lt;=</span> <span class="n">max_cached_entry_bytes</span><span class="p">:</span>
                     <span class="k">if</span> <span class="n">idx</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-                        <span class="n">pages</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">idx</span><span class="o">.</span><span class="n">clone</span><span class="p">(),</span> <span class="n">val</span><span class="o">.</span><span class="n">clone</span><span class="p">()))</span>
+                        <span class="n">pages</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                            <span class="p">(</span><span class="n">idx</span><span class="p">,</span> <span class="n">val</span><span class="p">)</span> <span class="k">if</span> <span class="n">native_rsm</span> <span class="k">else</span> <span class="p">(</span><span class="n">idx</span><span class="o">.</span><span class="n">clone</span><span class="p">(),</span> <span class="n">val</span><span class="o">.</span><span class="n">clone</span><span class="p">())</span>
+                        <span class="p">)</span>
                 <span class="k">else</span><span class="p">:</span>
                     <span class="k">yield from</span> <span class="n">pages</span>
                     <span class="n">pages</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
@@ -1348,16 +1350,15 @@
                 <span class="k">yield</span> <span class="n">idx</span><span class="p">,</span> <span class="n">val</span>
             <span class="k">del</span> <span class="n">idx</span><span class="p">,</span> <span class="n">val</span>
         <span class="k">if</span> <span class="n">retain</span><span class="p">:</span>
-            <span class="n">cached</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="p">[</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">pages</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="n">cached</span> <span class="o">=</span> <span class="p">[</span>
                     <span class="p">(</span>
                         <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">([</span><span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">pages</span><span class="p">],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span>
                         <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">([</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">pages</span><span class="p">]),</span>
                     <span class="p">)</span>
                 <span class="p">]</span>
-                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">pages</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span>
-                <span class="k">else</span> <span class="nb">list</span><span class="p">(</span><span class="n">pages</span><span class="p">)</span>
-            <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">cached</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">pages</span><span class="p">)</span>
             <span class="n">pages</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
             <span class="k">yield from</span> <span class="n">cached</span>
 

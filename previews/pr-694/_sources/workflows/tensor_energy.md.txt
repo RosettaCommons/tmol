@@ -34,36 +34,26 @@ Or from custom in-memory `PoseStack` objects (`{key: pose_stack}` or `[(key, pos
 EnergyTensorStore.from_poses("energy_dataset", {"id_1": pose_1, "id_2": pose_2})
 ```
 
-For multi-node cluster jobs, write shards in parallel (`0 <= shard_index < shard_count`) and seal once:
-
-```python
-with EnergyTensorStore.writer(
-    "energy_dataset", shard_index=shard_index, shard_count=shard_count
-) as writer:
-    for key, pdb_path in my_shard_items:
-        writer.add_file(key, pdb_path, device="cuda")  # or writer.add_pose(key, pose)
-
-EnergyTensorStore.seal("energy_dataset")
-```
+For multi-node cluster jobs, pass `shard_index=i, shard_count=N, seal=False` to
+`from_files` / `from_poses` (or use `EnergyTensorStore.writer(...)` directly),
+then call `EnergyTensorStore.seal("energy_dataset")` once.
 
 ### 2. Stream, prefetch, and differentiate batches in training
 
 ```python
 from tmol.score import EnergyTensorStore
 
-store = EnergyTensorStore(
+with EnergyTensorStore(
     "energy_dataset",
     max_cached_gpu_bytes=512 * 2**20,
     prefetch_workers=4,
     cuda_streams=4,
     device="cuda",
-)
-
-for batch in store.prefetch_loader(dataloader, "ids"):
-    # batch["heavy_coords"]: list of [n_heavy_i, 3] tensors or [B, max_n_heavy, 3] tensor
-    energies = store(batch["ids"], batch["heavy_coords"], seed=42)
-    loss = model_loss + 1e-4 * energies.mean()
-    loss.backward()
+) as store:
+    for batch in store.prefetch_loader(dataloader):  # auto-detects keys / ids
+        energies = store(batch["ids"], batch["heavy_coords"], seed=42)
+        loss = model_loss + 1e-4 * energies.mean()
+        loss.backward()
 ```
 
 ## Single-structure workflow (`EnergyTensorPlan`)
@@ -71,15 +61,17 @@ for batch in store.prefetch_loader(dataloader, "ids"):
 For single-structure optimization or bespoke loops without a dataset store:
 
 ```python
+import tmol
 from tmol.score import EnergyTensorPlan
 
-# Offline once (self-contained single .bin file; pass ScoringTensorParameters to share tables)
+# Offline once (self-contained .bin; pass ScoringTensorParameters to share tables)
 EnergyTensorPlan.from_file("1ubq.pdb", device="cuda").save("1ubq.bin")
 
-# Online scoring + gradient
+# Online scoring + gradient (or call EnergyTensorPlan.from_file(...).bind() in memory)
 scorer = EnergyTensorPlan.load("1ubq.bin", device="cuda")
-loss = scorer(predicted_heavy_coords, seed=42).sum()
-loss.backward()
+pose = tmol.pose_stack_from_file("1ubq.pdb", optimize_hydrogens=False, device="cuda")
+heavy = scorer.heavy_coords(pose).clone().requires_grad_(True)  # [scorer.n_heavy, 3]
+scorer(heavy, seed=42).backward()
 ```
 
 ## Artifact contract

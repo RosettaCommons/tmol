@@ -539,34 +539,25 @@ background CPU <code class="docutils literal notranslate"><span class="pre">zsta
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"id_1"</span><span class="p">:</span> <span class="n">pose_1</span><span class="p">,</span> <span class="s2">"id_2"</span><span class="p">:</span> <span class="n">pose_2</span><span class="p">})</span>
 </pre></div>
 </div>
-<p>For multi-node cluster jobs, write shards in parallel (<code class="docutils literal notranslate"><span class="pre">0</span> <span class="pre">&lt;=</span> <span class="pre">shard_index</span> <span class="pre">&lt;</span> <span class="pre">shard_count</span></code>) and seal once:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">writer</span><span class="p">(</span>
-    <span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="n">shard_index</span><span class="o">=</span><span class="n">shard_index</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="n">shard_count</span>
-<span class="p">)</span> <span class="k">as</span> <span class="n">writer</span><span class="p">:</span>
-    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">pdb_path</span> <span class="ow">in</span> <span class="n">my_shard_items</span><span class="p">:</span>
-        <span class="n">writer</span><span class="o">.</span><span class="n">add_file</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">pdb_path</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>  <span class="c1"># or writer.add_pose(key, pose)</span>
-
-<span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">seal</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">)</span>
-</pre></div>
-</div>
+<p>For multi-node cluster jobs, pass <code class="docutils literal notranslate"><span class="pre">shard_index=i,</span> <span class="pre">shard_count=N,</span> <span class="pre">seal=False</span></code> to
+<code class="docutils literal notranslate"><span class="pre">from_files</span></code> / <code class="docutils literal notranslate"><span class="pre">from_poses</span></code> (or use <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.writer(...)</span></code> directly),
+then call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;energy_dataset&quot;)</span></code> once.</p>
 </section>
 <section id="stream-prefetch-and-differentiate-batches-in-training">
 <span id="2-stream-prefetch-and-differentiate-batches-in-training"></span><h3>2. Stream, prefetch, and differentiate batches in training<a class="headerlink" href="#stream-prefetch-and-differentiate-batches-in-training" title="Link to this heading">#</a></h3>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="n">store</span> <span class="o">=</span> <span class="n">EnergyTensorStore</span><span class="p">(</span>
+<span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="p">(</span>
     <span class="s2">"energy_dataset"</span><span class="p">,</span>
     <span class="n">max_cached_gpu_bytes</span><span class="o">=</span><span class="mi">512</span> <span class="o">*</span> <span class="mi">2</span><span class="o">**</span><span class="mi">20</span><span class="p">,</span>
     <span class="n">prefetch_workers</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
     <span class="n">cuda_streams</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
     <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">,</span>
-<span class="p">)</span>
-
-<span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">store</span><span class="o">.</span><span class="n">prefetch_loader</span><span class="p">(</span><span class="n">dataloader</span><span class="p">,</span> <span class="s2">"ids"</span><span class="p">):</span>
-    <span class="c1"># batch["heavy_coords"]: list of [n_heavy_i, 3] tensors or [B, max_n_heavy, 3] tensor</span>
-    <span class="n">energies</span> <span class="o">=</span> <span class="n">store</span><span class="p">(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">],</span> <span class="n">batch</span><span class="p">[</span><span class="s2">"heavy_coords"</span><span class="p">],</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
-    <span class="n">loss</span> <span class="o">=</span> <span class="n">model_loss</span> <span class="o">+</span> <span class="mf">1e-4</span> <span class="o">*</span> <span class="n">energies</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
-    <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">store</span><span class="o">.</span><span class="n">prefetch_loader</span><span class="p">(</span><span class="n">dataloader</span><span class="p">):</span>  <span class="c1"># auto-detects keys / ids</span>
+        <span class="n">energies</span> <span class="o">=</span> <span class="n">store</span><span class="p">(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">],</span> <span class="n">batch</span><span class="p">[</span><span class="s2">"heavy_coords"</span><span class="p">],</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
+        <span class="n">loss</span> <span class="o">=</span> <span class="n">model_loss</span> <span class="o">+</span> <span class="mf">1e-4</span> <span class="o">*</span> <span class="n">energies</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+        <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
 </section>
@@ -574,15 +565,17 @@ background CPU <code class="docutils literal notranslate"><span class="pre">zsta
 <section id="single-structure-workflow-energytensorplan">
 <h2>Single-structure workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code>)<a class="headerlink" href="#single-structure-workflow-energytensorplan" title="Link to this heading">#</a></h2>
 <p>For single-structure optimization or bespoke loops without a dataset store:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span>
 
-<span class="c1"># Offline once (self-contained single .bin file; pass ScoringTensorParameters to share tables)</span>
+<span class="c1"># Offline once (self-contained .bin; pass ScoringTensorParameters to share tables)</span>
 <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">)</span>
 
-<span class="c1"># Online scoring + gradient</span>
+<span class="c1"># Online scoring + gradient (or call EnergyTensorPlan.from_file(...).bind() in memory)</span>
 <span class="n">scorer</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">loss</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">predicted_heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-<span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+<span class="n">heavy</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>  <span class="c1"># [scorer.n_heavy, 3]</span>
+<span class="n">scorer</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
 </section>
