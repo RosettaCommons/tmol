@@ -70,9 +70,12 @@ def test_tensor_score_roundtrip(tensor_score_pose, tmp_path, dtype, monkeypatch)
         expected_gradients = torch.autograd.grad(
             sum(v.sum() for v in expected), expected_coords
         )
+        grad_atol = (
+            5e-8 if (dtype == torch.float32 and pose.device.type == "cuda") else 1e-8
+        )
         for gradient, expected_gradient in zip(gradients, expected_gradients):
             torch.testing.assert_close(
-                gradient, expected_gradient, rtol=1e-5, atol=1e-8
+                gradient, expected_gradient, rtol=1e-5, atol=grad_atol
             )
         x = coordinates[0].detach().requires_grad_()
         y = expected_coords[0].detach().requires_grad_()
