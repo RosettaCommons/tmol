@@ -1291,7 +1291,7 @@ def _project_sources(root: Path):
         if (
             path.suffix not in {".py", ".ipynb"}
             or not path.is_file()
-            or relative.parts[:2] == ("tmol", "extern")
+            or relative.parts[:2] in {("tmol", "extern"), ("tmol_core", "extern")}
             or any(
                 part in {".git", ".venv", "__pycache__", "node_modules", "_build"}
                 for part in relative.parts

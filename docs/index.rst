@@ -18,6 +18,8 @@ The tutorials contain runnable notebooks for more detailed workflows.
 
    Installation <installation>
    Quickstart <quickstart>
+   JAX frontend <jax>
+   Shared core <shared_core>
    Glossary <terminology>
    Tutorials <examples_index>
    API reference <api_reference>

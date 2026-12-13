@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tmol-jax"
+dynamic = ["version"]
+description = "JAX molecular scoring frontend for TMol"
+readme = "README.md"
+license = "Apache-2.0 AND BSD-3-Clause"
+requires-python = ">=3.12"
+dependencies = [
+    # Independent JAX frontend: do not add tmol or torch as runtime dependencies.
+    "tmol-core==1.1.0", "jax>=0.11.2", "numpy>=2.1", "scipy>=1.13.1", "attrs>=21",
+    "pyyaml>=6", "networkx>=3", "pandas>=2.2", "biotite==2.0.0",
+]
+
+[project.optional-dependencies]
+cu12 = ["jax[cuda12]>=0.11.2"]
+cu13 = ["jax[cuda13]>=0.11.2"]
+native = ["tmol-jax-native==1.1.0"]
+native-cuda = ["tmol-jax-native==1.1.0"]
+
+[project.urls]
+Repository = "https://github.com/RosettaCommons/tmol"
+Documentation = "https://rosettacommons.github.io/tmol/"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["tmol_jax*"]
+
+[tool.setuptools.package-data]
+tmol_jax = ["NOTICE", "database/default/**/*.yaml", "database/default/**/*.npz", "database/default/score_functions/*.sfxn"]
