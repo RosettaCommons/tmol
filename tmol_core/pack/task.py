@@ -1,0 +1,539 @@
+"""Concrete packing task, palette, and sampling policy over ``Backend``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields as dataclass_fields
+import operator
+from typing import TYPE_CHECKING, Any, Sequence
+
+import attr
+import numpy as np
+
+from tmol_core.pack.chi import (
+    DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
+    DEFAULT_CHI_SAMPLE_LIMIT,
+)
+from tmol_core.pack.palette import (  # noqa: F401 (legacy helper reexports)
+    _backbone_signatures as _core_backbone_signatures,
+    _exchangeable as _exchangeable,
+    _mainchain_elements as _mainchain_elements,
+    _set_compare as _set_compare,
+    prepare_packer_palette,
+)
+from tmol_core.runtime import (
+    Array,
+    Backend,
+    backend_for_array,
+    backend_for_pose,
+    to_numpy as _runtime_to_numpy,
+)
+
+if TYPE_CHECKING:
+    from tmol_core.pack.samplers import ConformerSampler
+    from tmol_core.pose.packed_block_types import PackedBlockTypes
+    from tmol_core.pose.pose_stack import PoseStack
+
+_PALETTE_ANNOTATION_ATTRS = {
+    False: "default_packer_palette_annotations",
+    True: "noncanonical_packer_palette_annotations",
+}
+
+
+def chi_sample_budget(expanded_limit: int, limit: int) -> tuple[int, int]:
+    """Validate the two positive integer limits without coercing real values."""
+    try:
+        if isinstance(expanded_limit, bool) or isinstance(limit, bool):
+            raise TypeError
+        expanded_limit, limit = operator.index(expanded_limit), operator.index(limit)
+    except TypeError:
+        raise ValueError("chi sample budget limits must be positive integers") from None
+    if expanded_limit < 1 or limit < 1:
+        raise ValueError("chi sample budget limits must be positive integers")
+    return expanded_limit, limit
+
+
+@dataclass(frozen=True)
+class PackingTaskRows:
+    real_block_pose: np.ndarray
+    real_block_block: np.ndarray
+    cons_bt_pose: np.ndarray
+    cons_bt_block: np.ndarray
+    cons_bt_which_block_type: np.ndarray
+    cons_bt_block_type: np.ndarray
+    global_block_ind_for_considered_block_types: np.ndarray
+    allowed_bt_pose: np.ndarray
+    allowed_bt_block: np.ndarray
+    allowed_bt_which_block_type: np.ndarray
+    allowed_bt_block_type: np.ndarray
+    is_cons_bt_allowed: np.ndarray
+    allowed_cons_bt: np.ndarray
+
+
+def prepare_packing_task_rows(
+    is_real_block: np.ndarray, considered: np.ndarray, allowed: np.ndarray
+) -> PackingTaskRows:
+    """Map padded choices to stable pose/block/slot-ordered concrete rows."""
+    real_pose, real_block = np.nonzero(is_real_block)
+    pose, block, slot = np.nonzero(considered != -1)
+    allowed_pose, allowed_block, allowed_slot = np.nonzero(allowed)
+    selected = allowed[pose, block, slot]
+    return PackingTaskRows(
+        real_pose,
+        real_block,
+        pose,
+        block,
+        slot,
+        considered[pose, block, slot],
+        considered.shape[1] * pose + block,
+        allowed_pose,
+        allowed_block,
+        allowed_slot,
+        considered[allowed_pose, allowed_block, allowed_slot],
+        selected,
+        np.flatnonzero(selected),
+    )
+
+
+@attr.define(slots=True, frozen=True)
+class PackerPalleteAnnotation:
+    """Cached residue-type compatibility arrays for a packer palette."""
+
+    max_n_allowed: int
+    n_allowed_block_types_for_block_type: Array
+    allowed_block_types_for_block_type: Array
+    allowed_block_type_is_orig: Array
+    restrict_to_repacking_masks: Array
+
+
+def _backbone_signatures(pbt: PackedBlockTypes) -> list[Any]:
+    return _core_backbone_signatures(pbt.chem_db, pbt.active_block_types)
+
+
+def _annotate_packed_block_types_for_default_packer_palette(
+    pbt: PackedBlockTypes, noncanonical_design: bool = False
+) -> PackerPalleteAnnotation:
+    attr_name = _PALETTE_ANNOTATION_ATTRS[bool(noncanonical_design)]
+    cached = getattr(pbt, attr_name, None)
+    if cached is not None:
+        return cached
+    be = backend_for_array(pbt.n_atoms)
+    data = prepare_packer_palette(
+        pbt.chem_db, pbt.active_block_types, noncanonical_design
+    )
+    annotation = PackerPalleteAnnotation(
+        max_n_allowed=data.max_n_allowed,
+        n_allowed_block_types_for_block_type=be.from_numpy(
+            data.n_allowed, device=pbt.device, dtype=be.idx_dtype
+        ),
+        allowed_block_types_for_block_type=be.from_numpy(
+            data.allowed_types, device=pbt.device, dtype=be.idx_dtype
+        ),
+        allowed_block_type_is_orig=be.from_numpy(
+            data.is_original, device=pbt.device, dtype=be.dtype("bool")
+        ),
+        restrict_to_repacking_masks=be.from_numpy(
+            data.repack_mask, device=pbt.device, dtype=be.dtype("bool")
+        ),
+    )
+    setattr(pbt, attr_name, annotation)
+    return annotation
+
+
+class PackerPalette:
+    """Define which residue types may replace each original residue type.
+
+    Args:
+        noncanonical_design: Also offer noncanonical residue types (such as AIB)
+            and opposite-chirality amino acids (L <-> D) as replacements for
+            other residues. Off by default, so a noncanonical type is considered
+            only where the input already has it.
+    """
+
+    def __init__(self, *, noncanonical_design: bool = False) -> None:
+        self.noncanonical_design = bool(noncanonical_design)
+
+    def _prepare(
+        self, pbt: PackedBlockTypes, orig: Array
+    ) -> tuple[Backend, PackerPalleteAnnotation, Array]:
+        be = backend_for_array(pbt.n_atoms)
+        if be.is_array(orig):
+            be.same_device(("pbt", pbt.device), ("orig", orig))
+        if be.name == "jax":
+            indices = be.to_numpy(orig)
+            if indices.ndim != 2 or not np.issubdtype(indices.dtype, np.integer):
+                raise ValueError(
+                    "original block types must be a two-dimensional integer array"
+                )
+            if np.any(indices < -1) or np.any(indices >= pbt.n_types):
+                raise ValueError("original block type index is outside the palette")
+            if not be.is_array(orig):
+                orig = be.from_numpy(indices, device=pbt.device, dtype=be.idx_dtype)
+        ann = _annotate_packed_block_types_for_default_packer_palette(
+            pbt, self.noncanonical_design
+        )
+        return be, ann, orig
+
+    def block_types_from_original(
+        self, pbt: PackedBlockTypes, orig: Array
+    ) -> tuple[Array, Array, Array]:
+        """Return residue-type choices allowed by the default palette."""
+        be, ann, orig = self._prepare(pbt, orig)
+        with be.device_scope(pbt.device):
+            if ann.n_allowed_block_types_for_block_type.shape[0] == 0:
+                return (
+                    be.zeros(orig.shape, dtype=be.idx_dtype, device=pbt.device),
+                    be.full(
+                        (*orig.shape, ann.max_n_allowed),
+                        -1,
+                        dtype=be.idx_dtype,
+                        device=pbt.device,
+                    ),
+                    be.zeros(
+                        (*orig.shape, ann.max_n_allowed),
+                        dtype=be.dtype("bool"),
+                        device=pbt.device,
+                    ),
+                )
+            real = orig >= 0
+            safe = be.clip_min(orig, 0)
+            n_allowed = be.where(
+                real, ann.n_allowed_block_types_for_block_type[safe], 0
+            )
+            allowed = be.where(
+                real[..., None], ann.allowed_block_types_for_block_type[safe], -1
+            )
+            is_orig = real[..., None] & ann.allowed_block_type_is_orig[safe]
+            return n_allowed, allowed, is_orig
+
+    def create_restrict_to_repacking_mask(
+        self, pbt: PackedBlockTypes, orig: Array
+    ) -> Array:
+        """Return choices that preserve each block's original residue name."""
+        be, ann, orig = self._prepare(pbt, orig)
+        with be.device_scope(pbt.device):
+            if ann.restrict_to_repacking_masks.shape[0] == 0:
+                return be.zeros(
+                    (*orig.shape, ann.max_n_allowed),
+                    dtype=be.dtype("bool"),
+                    device=pbt.device,
+                )
+            return (orig >= 0)[..., None] & ann.restrict_to_repacking_masks[
+                be.clip_min(orig, 0)
+            ]
+
+    def default_conformer_samplers(self) -> list[ConformerSampler]:
+        """Return the default fallback sampler covering uncovered positions."""
+        from tmol_core.pack.samplers import FallbackSampler
+
+        return [FallbackSampler()]
+
+
+class PackerTask:
+    """Configure residue identities, conformers, and movable sites for packing."""
+
+    def __init__(
+        self, pose_stack: PoseStack, palette: PackerPalette | None = None
+    ) -> None:
+        palette = PackerPalette() if palette is None else palette
+        be = backend_for_pose(pose_stack)
+        self._backend = be
+        self.pose_stack = pose_stack
+        self.pbt = pose_stack.packed_block_types
+        self.device = pose_stack.device
+        self._coordinate_shape = pose_stack.coords.shape
+        self._topology = (
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+        )
+        orig_block_type = (
+            be.clone(be.detach(pose_stack.block_type_ind64))
+            if be.name == "torch"
+            else pose_stack.block_type_ind
+        )
+        self.per_block_orig_block_type = orig_block_type
+        self.is_real_block = orig_block_type >= 0
+        (
+            self.per_block_n_considered_block_types,
+            self.per_block_considered_block_types,
+            self.per_block_considered_block_types_is_orig,
+        ) = palette.block_types_from_original(self.pbt, orig_block_type)
+        self.restrict_to_repacking_masks = palette.create_restrict_to_repacking_mask(
+            self.pbt, orig_block_type
+        )
+        self.conformer_samplers = list(
+            {id(s): s for s in palette.default_conformer_samplers()}.values()
+        )
+        self.conformer_sampler_index = {
+            id(sampler): i for i, sampler in enumerate(self.conformer_samplers)
+        }
+        considered_shape = self.per_block_considered_block_types.shape
+        self.per_block_is_block_type_allowed = be.ones(
+            considered_shape, dtype=be.dtype("bool"), device=self.device
+        )
+        self.per_block_conformer_sampler_allowed = be.ones(
+            (*self.is_real_block.shape, len(self.conformer_samplers)),
+            dtype=be.dtype("bool"),
+            device=self.device,
+        )
+        self.per_block_chi_expansion = be.zeros(
+            (*considered_shape, 4), dtype=be.dtype("int32"), device=self.device
+        )
+        self._bump_check = False
+        self.chi_sample_expanded_limit = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
+        self.chi_sample_limit = DEFAULT_CHI_SAMPLE_LIMIT
+        self.chi_sample_budget: tuple[int, int] | None = None
+        if be.name == "torch":
+            self.real_block_pose, self.real_block_block = be.nonzero_tuple(
+                self.is_real_block
+            )
+
+    def _validate_block_mask(
+        self, block_mask: Array, *, name: str = "block_mask"
+    ) -> Array:
+        be = self._backend
+        if be.is_array(block_mask):
+            be.same_device(("task", self.device), (name, block_mask))
+            if be.name == "jax":
+                if (
+                    block_mask.shape != self.is_real_block.shape
+                    or not be.is_bool_dtype(block_mask)
+                ):
+                    raise ValueError(
+                        "block mask must be boolean with the pose/block shape"
+                    )
+            else:
+                assert block_mask.shape == self.is_real_block.shape
+            return block_mask
+        arr = _runtime_to_numpy(block_mask)
+        if arr.shape != self.is_real_block.shape or arr.dtype != np.bool_:
+            raise ValueError("block mask must be boolean with the pose/block shape")
+        return be.from_numpy(arr, device=self.device, dtype=be.dtype("bool"))
+
+    def _validate_pose(self, pose_stack: PoseStack) -> None:
+        be = self._backend
+        if (
+            pose_stack.packed_block_types is not self.pbt
+            or pose_stack.coords.shape != self._coordinate_shape
+            or pose_stack.device != self.device
+            or any(
+                expected is not actual
+                and not np.array_equal(be.to_numpy(expected), be.to_numpy(actual))
+                for expected, actual in zip(
+                    self._topology,
+                    (
+                        pose_stack.block_type_ind,
+                        pose_stack.block_coord_offset,
+                        pose_stack.inter_residue_connections,
+                    ),
+                )
+            )
+        ):
+            raise ValueError(
+                "sampling task belongs to a different pose layout or device"
+            )
+
+    def set_chi_sample_budget(self, expanded_limit: int, limit: int) -> None:
+        """Set expansion/fallback budgets without mutating reusable samplers."""
+        expanded_limit, limit = chi_sample_budget(expanded_limit, limit)
+        self.chi_sample_expanded_limit = expanded_limit
+        self.chi_sample_limit = limit
+        self.chi_sample_budget = (expanded_limit, limit)
+
+    def or_bump_check(self, setting: bool = True) -> None:
+        """Enable bump checking without allowing later calls to disable it."""
+        self._bump_check |= bool(setting)
+
+    @property
+    def bump_check(self) -> bool:
+        """Whether bump checking eliminates high-energy background rotamers."""
+        return self._bump_check
+
+    def restrict_to_repacking(self, block_mask: Array | None = None) -> None:
+        """Restrict selected blocks (or all blocks if omitted) to original name."""
+        restriction = self.restrict_to_repacking_masks
+        if block_mask is not None:
+            restriction = (
+                restriction | ~self._validate_block_mask(block_mask)[..., None]
+            )
+        self.per_block_is_block_type_allowed = (
+            self.per_block_is_block_type_allowed & restriction
+        )
+
+    def restrict_absent_name3s(
+        self, name3s: Sequence[str], block_mask: Array | None = None
+    ) -> None:
+        """Restrict selected blocks monotonically to block types in ``name3s``."""
+        be = self._backend
+        names = frozenset(name3s)
+        mask = self._validate_block_mask(block_mask) if block_mask is not None else None
+        matches = be.from_numpy(
+            [bt.name3 in names for bt in self.pbt.active_block_types],
+            device=self.device,
+            dtype=be.dtype("bool"),
+        )
+        considered = self.per_block_considered_block_types
+        restriction = (considered >= 0) & matches[be.clip_min(considered, 0)]
+        if mask is not None:
+            restriction = restriction | ~mask[..., None]
+        previous = self.per_block_is_block_type_allowed
+        allowed = previous & restriction
+        if mask is not None:
+            emptied = mask & be.any(previous, axis=-1) & ~be.any(allowed, axis=-1)
+            if bool(be.any(emptied)):
+                pose, block = map(int, np.argwhere(be.to_numpy(emptied))[0])
+                original = self.pbt.active_block_types[
+                    int(self.per_block_orig_block_type[pose, block])
+                ]
+                raise ValueError(
+                    f"pose {pose} block {block} ({original.name}): no allowed block type "
+                    f"has a name3 in {sorted(names)}"
+                )
+        self.per_block_is_block_type_allowed = allowed
+
+    def disable_packing_by_block_mask(self, block_mask: Array) -> None:
+        """Disable packing at selected pose/block entries."""
+        mask = self._validate_block_mask(block_mask, name="block_type_mask")
+        self.per_block_is_block_type_allowed = (
+            self.per_block_is_block_type_allowed & ~mask[..., None]
+        )
+
+    def add_conformer_sampler(self, sampler: Any) -> None:
+        """Enable this sampler everywhere, expanding sampler bundles if supported."""
+        expand = getattr(sampler, "expand_into_task", None)
+        if expand is not None:
+            expand(self)
+            return
+        be = self._backend
+        self.add_conformer_sampler_by_block_mask(
+            sampler,
+            be.ones(
+                self.is_real_block.shape, dtype=be.dtype("bool"), device=self.device
+            ),
+        )
+
+    def add_conformer_sampler_by_block_mask(
+        self, sampler: Any, block_mask: Array
+    ) -> None:
+        """Enable this sampler in the mask, extending any existing selection."""
+        be = self._backend
+        mask = self._validate_block_mask(block_mask)
+        index = self.conformer_sampler_index.get(id(sampler))
+        if index is None:
+            self.conformer_sampler_index[id(sampler)] = len(self.conformer_samplers)
+            self.conformer_samplers.append(sampler)
+            self.per_block_conformer_sampler_allowed = be.concatenate(
+                (self.per_block_conformer_sampler_allowed, mask[..., None]), axis=-1
+            )
+        else:
+            cur = self.per_block_conformer_sampler_allowed
+            if be.is_mutable:
+                cur[:, :, index] |= mask
+            else:
+                self.per_block_conformer_sampler_allowed = be.scatter_set(
+                    cur, (slice(None), slice(None), index), cur[:, :, index] | mask
+                )
+
+    def disable_sampler_by_block_mask(self, sampler: Any, block_mask: Array) -> None:
+        """Stop one sampler building rotamers for the masked blocks."""
+        be = self._backend
+        index = self.conformer_sampler_index[id(sampler)]
+        mask = self._validate_block_mask(block_mask)
+        cur = self.per_block_conformer_sampler_allowed
+        if be.is_mutable:
+            cur[:, :, index] &= ~mask
+        else:
+            self.per_block_conformer_sampler_allowed = be.scatter_set(
+                cur, (slice(None), slice(None), index), cur[:, :, index] & ~mask
+            )
+
+    def or_expand_chi(self, chi_ind: int) -> None:
+        """Request one extra standard-deviation sample for a chi torsion."""
+        self.or_expand_chi_to(chi_ind, 1)
+
+    def or_expand_chi_to(self, chi_ind: int, sample_level: int) -> None:
+        """Raise a chi torsion's expansion level without lowering it."""
+        be = self._backend
+        if be.name == "jax" and (not 0 <= chi_ind < 4 or not 0 <= sample_level <= 1):
+            raise ValueError("native sampling supports chi indices 0-3 and levels 0-1")
+        cur = self.per_block_chi_expansion
+        self.per_block_chi_expansion = be.scatter_set(
+            cur,
+            (slice(None), slice(None), slice(None), chi_ind),
+            be.clip_min(cur[:, :, :, chi_ind], sample_level),
+        )
+
+
+PackerTaskBase = PackerTask
+
+
+def finalize_packer_task_fields(
+    target: Any,
+    task: PackerTask,
+    *,
+    to_numpy: Any,
+    to_device: Any,
+    copy_containers: bool = False,
+) -> Any:
+    """Populate a concrete SetPackerTask from a mutable PackerTask."""
+    be = task._backend
+    for name, value in task.__dict__.items():
+        if be.is_mutable and be.is_array(value) and hasattr(value, "clone"):
+            value = value.clone()
+        setattr(target, name, value)
+    target.bump_check = task.bump_check
+    target.conformer_samplers = list(task.conformer_samplers)
+    target.conformer_sampler_index = dict(task.conformer_sampler_index)
+    rows = prepare_packing_task_rows(
+        to_numpy(task.is_real_block),
+        to_numpy(task.per_block_considered_block_types),
+        to_numpy(task.per_block_is_block_type_allowed),
+    )
+    prepared = {
+        field.name: getattr(rows, field.name) for field in dataclass_fields(rows)
+    }
+    target.__dict__.update(to_device(prepared))
+    return target
+
+
+def _check_int32(array: np.ndarray, message: str) -> np.ndarray:
+    arr = np.asarray(array)
+    if arr.size and (int(arr.min()) < -(1 << 31) or int(arr.max()) > (1 << 31) - 1):
+        raise OverflowError(message)
+    return arr.astype(np.int32, copy=False)
+
+
+class SetPackerTask:
+    """Snapshot of task masks with canonical concrete row identities."""
+
+    _validate_pose = PackerTask._validate_pose
+
+    @classmethod
+    def from_packer_task(cls, task: PackerTask) -> SetPackerTask:
+        """Freeze a mutable ``PackerTask`` into concrete indexed packing rows."""
+        be = task._backend
+        narrow = be.name == "jax"
+
+        def to_device(rows: dict[str, np.ndarray]) -> dict[str, Array]:
+            out: dict[str, Array] = {}
+            for name, value in rows.items():
+                if value.dtype.kind in "iu":
+                    arr = (
+                        _check_int32(value, "packing row indices exceed int32")
+                        if narrow
+                        else value
+                    )
+                    out[name] = be.from_numpy(
+                        arr, device=task.device, dtype=be.idx_dtype
+                    )
+                else:
+                    out[name] = be.from_numpy(value, device=task.device)
+            return out
+
+        return finalize_packer_task_fields(
+            cls(),
+            task,
+            to_numpy=be.to_numpy,
+            to_device=to_device,
+            copy_containers=True,
+        )
