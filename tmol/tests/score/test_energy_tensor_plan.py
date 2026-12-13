@@ -220,19 +220,20 @@ def test_energy_tensor_store_whole_dataset_sharded_sqlite_and_prefetch(
             heavy_by_key[key] = pose.coords[0, idx].detach()
 
         batches = [
-            {"ids": ["ubq_a", "rna_a"]},
+            {"ids": ["ubq_a", "rna_a", "ubq_a"]},
             {"ids": ["ubq_b", "ubq_a"]},
         ]
         seen = 0
         for batch in store.prefetch_loader(batches, batch_keys=lambda b: b["ids"]):
             coords = [
-                (heavy_by_key[k] + 0.01 * heavy_by_key[k].sin())
+                (heavy_by_key[k] + (0.01 + 0.003 * j) * heavy_by_key[k].sin())
                 .detach()
                 .requires_grad_()
-                for k in batch["ids"]
+                for j, k in enumerate(batch["ids"])
             ]
             energies = store.score_batch(batch["ids"], coords, seed=19)
-            assert energies.shape == (2,) and energies.dtype == torch.float64
+            assert energies.shape == (len(batch["ids"]),)
+            assert energies.dtype == torch.float64
             grads = torch.autograd.grad(energies.sum(), coords)
             for k, c, e, g in zip(batch["ids"], coords, energies, grads):
                 c_ref = c.detach().clone().requires_grad_()
@@ -244,6 +245,19 @@ def test_energy_tensor_store_whole_dataset_sharded_sqlite_and_prefetch(
         assert seen == 2
         assert store.stats()["loads"] == 3
         assert store.stats()["cache_hits"] >= 1
+
+        # Multi-head backward on a single BoundEnergyTensors instance without .fork()
+        single = store["ubq_a"]
+        h1 = (heavy_by_key["ubq_a"] + 0.01).detach().requires_grad_()
+        h2 = (heavy_by_key["ubq_a"] - 0.02).detach().requires_grad_()
+        combined = 0.7 * single(h1, seed=19) + 1.3 * single(h2, seed=19)
+        g1, g2 = torch.autograd.grad(combined.sum(), (h1, h2))
+        h1_ref = h1.detach().clone().requires_grad_()
+        h2_ref = h2.detach().clone().requires_grad_()
+        g1_ref = torch.autograd.grad((0.7 * single(h1_ref, seed=19)).sum(), h1_ref)[0]
+        g2_ref = torch.autograd.grad((1.3 * single(h2_ref, seed=19)).sum(), h2_ref)[0]
+        torch.testing.assert_close(g1, g1_ref, rtol=0, atol=0)
+        torch.testing.assert_close(g2, g2_ref, rtol=0, atol=0)
 
     # Also verify 1-line EnergyTensorStore.from_files on a directory of PDB files.
     pdb_dir = tmp_path / "raw_pdbs"

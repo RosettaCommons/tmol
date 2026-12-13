@@ -234,12 +234,85 @@ class _BoundTensorOptH:
         ].long()  # type: ignore[union-attr]
 
     @torch.no_grad()
-    def __call__(
-        self, coords: torch.Tensor, *, seed: int, n_anneal_trajectories: int
+    def _run_seeded(
+        self,
+        coords: torch.Tensor,
+        *,
+        seed: int,
+        n_anneal_trajectories: int,
     ) -> torch.Tensor:
         from tmol.pack._impose_rotamers import _chosen_rotamer_for_block
         from tmol.pack._pack_rotamers import _anneal_on, _calculate_packer_energies
 
+        cuda = coords.device.type == "cuda"
+        torch.random.default_generator.manual_seed(seed)
+        if cuda:
+            with torch.cuda.device(coords.device):
+                torch.cuda.manual_seed(seed)
+        rotamers = self.plan.conformers.build(coords)
+        (
+            tables,
+            fixed,
+            molten_count,
+            offsets,
+            to_original,
+            collapse,
+            _background,
+            _time2,
+            _time3,
+        ) = _calculate_packer_energies(
+            self.topology,
+            None,
+            rotamers,
+            _PackingProtocol(),
+            rotamer_scoring_module=self.scorer,
+            max_cached_entry_bytes=self.max_cached_entry_bytes,
+            _static_base=self._static_base,
+        )
+        if collapse is not None:
+            raise ValueError("Tensor OptH unexpectedly produced correlated groups")
+        _, assignment = _anneal_on(
+            tables, coords.device, coords.device, n_anneal_trajectories
+        )
+        if self._static_base is not None:
+            top = assignment[:, 0, :]
+            bc_global = (
+                top[self._real_molten_pose_idx, self._real_molten_slot_idx]
+                + self._real_molten_offsets
+            )
+            chosen = fixed.clone()
+            chosen[self._molten_pose_idx, self._molten_block_idx] = to_original[
+                bc_global
+            ]
+        else:
+            chosen = _chosen_rotamer_for_block(
+                self.topology,
+                fixed,
+                molten_count,
+                offsets,
+                to_original,
+                assignment[:, 0, :],
+            )
+        plan = self.plan
+        source = (
+            self._coord_offset_for_rot_long[
+                chosen[plan.pose_for_atom, plan.block_for_atom]
+            ]
+            + plan.atom_in_block
+        )
+        result = torch.zeros(coords.shape, dtype=torch.float32, device=coords.device)
+        result.reshape(-1, 3)[plan.destination] = rotamers.coords[source]
+        return result
+
+    @torch.no_grad()
+    def __call__(
+        self,
+        coords: torch.Tensor,
+        *,
+        seed: int,
+        n_anneal_trajectories: int,
+        _fork_rng: bool = True,
+    ) -> torch.Tensor:
         if not self._has_molten_blocks:
             if (
                 tuple(coords.shape) != self.plan.conformers.coordinate_shape
@@ -251,65 +324,16 @@ class _BoundTensorOptH:
                 )
             return coords.clone()
 
+        if not _fork_rng:
+            return self._run_seeded(
+                coords,
+                seed=seed,
+                n_anneal_trajectories=n_anneal_trajectories,
+            )
         cuda = coords.device.type == "cuda"
         with torch.random.fork_rng(devices=[coords.device] if cuda else []):
-            torch.random.default_generator.manual_seed(seed)
-            if cuda:
-                with torch.cuda.device(coords.device):
-                    torch.cuda.manual_seed(seed)
-            rotamers = self.plan.conformers.build(coords)
-            (
-                tables,
-                fixed,
-                molten_count,
-                offsets,
-                to_original,
-                collapse,
-                _background,
-                _time2,
-                _time3,
-            ) = _calculate_packer_energies(
-                self.topology,
-                None,
-                rotamers,
-                _PackingProtocol(),
-                rotamer_scoring_module=self.scorer,
-                max_cached_entry_bytes=self.max_cached_entry_bytes,
-                _static_base=self._static_base,
+            return self._run_seeded(
+                coords,
+                seed=seed,
+                n_anneal_trajectories=n_anneal_trajectories,
             )
-            if collapse is not None:
-                raise ValueError("Tensor OptH unexpectedly produced correlated groups")
-            _, assignment = _anneal_on(
-                tables, coords.device, coords.device, n_anneal_trajectories
-            )
-            if self._static_base is not None:
-                top = assignment[:, 0, :]
-                bc_global = (
-                    top[self._real_molten_pose_idx, self._real_molten_slot_idx]
-                    + self._real_molten_offsets
-                )
-                chosen = fixed.clone()
-                chosen[self._molten_pose_idx, self._molten_block_idx] = to_original[
-                    bc_global
-                ]
-            else:
-                chosen = _chosen_rotamer_for_block(
-                    self.topology,
-                    fixed,
-                    molten_count,
-                    offsets,
-                    to_original,
-                    assignment[:, 0, :],
-                )
-            plan = self.plan
-            source = (
-                self._coord_offset_for_rot_long[
-                    chosen[plan.pose_for_atom, plan.block_for_atom]
-                ]
-                + plan.atom_in_block
-            )
-            result = torch.zeros(
-                coords.shape, dtype=torch.float32, device=coords.device
-            )
-            result.reshape(-1, 3)[plan.destination] = rotamers.coords[source]
-            return result

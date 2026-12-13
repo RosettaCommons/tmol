@@ -320,6 +320,7 @@ class EnergyTensorPlan:
         parameters: ScoringTensorParameters | None = None,
         *,
         max_bytes: int = 256 * 2**20,
+        dtype: torch.dtype | None = None,
         device: torch.device | None = None,
     ) -> BoundEnergyTensors:
         """Load a saved ``.bin`` plan from ``path`` and return a bound callable scorer.
@@ -330,6 +331,7 @@ class EnergyTensorPlan:
                 plan was exported with one). When provided and ``device`` is
                 omitted, stages directly onto ``parameters.device``.
             max_bytes: Maximum allowed compressed or decoded record size.
+            dtype: Final whole-pose scoring precision (defaults to ``torch.float64``).
             device: Target torch device when ``parameters`` is omitted or on a
                 different device.
         """
@@ -367,16 +369,20 @@ class EnergyTensorPlan:
         active_params = parameters
         if active_params is not None and active_params.device != target_device:
             active_params = active_params.to(target_device)
-        return cls(state).bind(active_params, device=target_device)
+        return cls(state).bind(active_params, dtype=dtype, device=target_device)
 
     def bind(
         self,
         parameters: ScoringTensorParameters | None = None,
         max_cached_opth_entry_bytes: int = 32 * 2**20,
         *,
+        dtype: torch.dtype | None = None,
         device: torch.device | None = None,
     ) -> BoundEnergyTensors:
         """Bind parameters and return a callable :class:`BoundEnergyTensors` scorer."""
+        score_dtype = torch.float64 if dtype is None else dtype
+        if score_dtype not in (torch.float32, torch.float64):
+            raise ValueError("dtype must be torch.float32 or torch.float64")
         state = self._state
         if parameters is None:
             inline = state.get("inline_tables")
@@ -403,9 +409,7 @@ class EnergyTensorPlan:
             raise ValueError("Energy tensor schema or runtime differs")
         target = parameters.device
         leaf = _TensorLeafPlan(**_move_tensor_state(state["leaf"], target))
-        scorer = TensorScoringPlan(state["scoring"]).bind(
-            parameters, dtype=torch.float64
-        )
+        scorer = TensorScoringPlan(state["scoring"]).bind(parameters, dtype=score_dtype)
         if not isinstance(scorer, BoundTensorScorer):
             raise ValueError("Whole-pose tensor scorer expected")
         packing = state["packing"]
@@ -420,6 +424,30 @@ class EnergyTensorPlan:
                 parameters, max_cached_entry_bytes=max_cached_opth_entry_bytes
             )
         return BoundEnergyTensors(leaf, opth, scorer, state["hydrogen"].to(target))
+
+
+class _AttachHeavyGrad(torch.autograd.Function):
+    """Own eager first-order heavy-atom derivatives without retaining term graphs."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        heavy: torch.Tensor,
+        energy: torch.Tensor,
+        grad_heavy: torch.Tensor,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(grad_heavy)
+        ctx.input_dtype = heavy.dtype
+        return energy.clone()
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(
+        ctx: Any, grad_output: torch.Tensor
+    ) -> tuple[torch.Tensor, None, None]:
+        (grad_heavy,) = ctx.saved_tensors
+        scaled = grad_heavy * grad_output.to(grad_heavy.dtype).reshape(())
+        return scaled.to(ctx.input_dtype), None, None
 
 
 class BoundEnergyTensors:
@@ -472,6 +500,68 @@ class BoundEnergyTensors:
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return result
 
+    def _normalize_heavy(self, heavy_coords: torch.Tensor) -> torch.Tensor:
+        heavy = (
+            heavy_coords.squeeze(0)
+            if heavy_coords.ndim == 3 and heavy_coords.shape[0] == 1
+            else heavy_coords
+        )
+        if (
+            heavy.ndim != 2
+            or heavy.shape != (self.source_heavy_to_packed.numel(), 3)
+            or heavy.device != self.source_heavy_to_packed.device
+            or heavy.dtype not in (torch.float32, torch.float64)
+        ):
+            raise ValueError(
+                "heavy_coords must match [n_heavy, 3] on the bound device in float32/float64"
+            )
+        return heavy
+
+    def _score_pose_unchecked(
+        self,
+        heavy: torch.Tensor,
+        seed: int,
+        *,
+        sum_terms: bool = True,
+        apply_weights: bool = True,
+        _fork_rng: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Execute completion + OptH + score with zero host synchronizations."""
+        from tmol.pack._simulated_annealing import DEFAULT_ANNEAL_TRAJECTORIES
+
+        with torch.no_grad():
+            completed = self._leaf(
+                heavy.detach().to(torch.float32), _check_finite=False
+            )
+            if self._opth is None:
+                oriented = completed
+            else:
+                packed = self._opth(
+                    completed,
+                    seed=seed,
+                    n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
+                    _fork_rng=_fork_rng,
+                )
+                oriented = completed.clone()
+                oriented[0, self._hydrogen] = packed[0, self._hydrogen]
+
+        target_dtype = self.scorer._dtype
+        needs_grad = torch.is_grad_enabled() and heavy.requires_grad
+        if needs_grad and sum_terms:
+            with torch.enable_grad():
+                heavy_leaf = heavy.detach().to(target_dtype).requires_grad_(True)
+                live = oriented.to(target_dtype).index_copy(
+                    1, self.source_heavy_to_packed, heavy_leaf.unsqueeze(0)
+                )
+                energy = self.scorer(live, sum_terms=True, apply_weights=apply_weights)
+                (grad_heavy,) = torch.autograd.grad(energy.sum(), heavy_leaf)
+            return energy.detach(), grad_heavy.detach()
+
+        live = oriented.to(target_dtype).index_copy(
+            1, self.source_heavy_to_packed, heavy.to(target_dtype).unsqueeze(0)
+        )
+        return self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights), None
+
     def score(
         self,
         heavy_coords: torch.Tensor,
@@ -490,29 +580,23 @@ class BoundEnergyTensors:
                 per-term energies.
             apply_weights: Multiply by score-function weights when ``True``.
         """
-        heavy = (
-            heavy_coords.squeeze(0)
-            if heavy_coords.ndim == 3 and heavy_coords.shape[0] == 1
-            else heavy_coords
+        heavy = self._normalize_heavy(heavy_coords)
+        energy, grad_heavy = self._score_pose_unchecked(
+            heavy,
+            int(seed),
+            sum_terms=sum_terms,
+            apply_weights=apply_weights,
+            _fork_rng=True,
         )
-        if (
-            heavy.ndim != 2
-            or heavy.shape != (self.source_heavy_to_packed.numel(), 3)
-            or heavy.device != self.source_heavy_to_packed.device
-            or heavy.dtype not in (torch.float32, torch.float64)
-        ):
+        finite = torch.isfinite(heavy).all() & torch.isfinite(energy).all()
+        if grad_heavy is not None:
+            finite = finite & torch.isfinite(grad_heavy).all()
+        if not bool(finite):
             raise ValueError(
-                "heavy_coords must match [n_heavy, 3] on the bound device in float32/float64"
+                "Nonfinite coordinates, energy, or gradient in tensor score"
             )
-        with torch.no_grad():
-            completed = self.complete(heavy.detach().to(torch.float32))
-            oriented = self.optimize_hydrogens(completed, seed=seed)
-        target_dtype = self.scorer._dtype
-        pose_idx = torch.zeros_like(self.source_heavy_to_packed)
-        live = oriented.to(target_dtype).index_put(
-            (pose_idx, self.source_heavy_to_packed),
-            heavy.to(target_dtype),
-        )
-        return self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights)
+        if grad_heavy is not None:
+            return _AttachHeavyGrad.apply(heavy, energy, grad_heavy)
+        return energy
 
     __call__ = score

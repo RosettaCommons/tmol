@@ -436,6 +436,10 @@ class TensorScoringPlan:
                         term["cutoff"],
                         term["score_only_in_no_grad"],
                     )
+                    if dtype == torch.float64:
+                        module._static_tail_for_coords(
+                            torch.empty(0, dtype=torch.float64, device=device)
+                        )
                 module.n_score_types = term["n_score_types"]
             modules.append(module)
         weights = decode(state["weights"])

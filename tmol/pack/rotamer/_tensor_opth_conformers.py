@@ -255,9 +255,10 @@ class _OptHConformerPlan:
         original = flat_coords[self._original_ids_long]  # type: ignore[attr-defined]
         original[0] = 0
         measured = _inverse_kin(original, parent, x, y, z, doftype)
-        dofs = torch.zeros(
+        dofs = torch.empty(
             (len(self.dof_source) + 1, 9), dtype=torch.float32, device=coords.device
         )
+        dofs[0].zero_()
         dofs[1:] = measured[self.dof_source]
         dofs[self.chi_target, 3] = self.chi_initial
 
