@@ -1,10 +1,19 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    ["compiled.ops.cpp", "na_torsion_pose_score.cuda.cu"],
-    "tmol_na_torsion",
-)
+_bridge = _load_bridge()
 
-_na_torsion_pose_score = _ops.na_torsion_pose_score
+
+def _na_torsion_pose_score(coords, *rest):
+    return tuple(_bridge.na_torsion_pose(coords, list(rest[:-2]), rest[-2], rest[-1]))
+
+
+def _na_torsion_native_score(coords, *rest):
+    return tuple(
+        _bridge.na_torsion_native(
+            coords, list(rest[:-4]), rest[-4], rest[-3], rest[-2], bool(rest[-1])
+        )
+    )
+
+
+def _na_rotamer_topology(*args):
+    return tuple(_bridge.na_rotamer_topology(list(args)))

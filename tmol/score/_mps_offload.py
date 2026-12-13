@@ -84,7 +84,7 @@ def to_mps(obj, _memo=None):
             value = getattr(obj, field.name)
             new = _MPS if field.name == "device" else to_mps(value, _memo)
             if new is not value:
-                changes[field.name] = new
+                changes[field.alias] = new
         moved = attr.evolve(obj, **changes) if changes else obj
     else:
         moved = obj
@@ -161,25 +161,39 @@ class OffloadedWholePoseScoringModule:
             *(host_module.term_modules if host_module else ()),
             *gpu_module.term_modules,
         )
-        self._synced_weights_version = None
+        self._synced_weights_key = None
 
     def _sync_weights(self):
-        version = self.weights._version
-        if version == self._synced_weights_version:
+        weights = self.weights
+        version = weights._version
+        cached = self._synced_weights_key
+        if cached is not None and cached[0] is weights and cached[1] == version:
             return
         with torch.no_grad():
             if self.host is not None:
-                self.host.weights.copy_(self.weights[self.plan.host_lanes])
-            self.gpu.weights.copy_(self.weights[self.plan.gpu_lanes])
+                self.host.weights.copy_(weights[self.plan.host_lanes])
+            self.gpu.weights.copy_(weights[self.plan.gpu_lanes])
             if self._host_twin is not None:
-                self._host_twin.weights.copy_(self.weights[self.plan.gpu_lanes])
-        self._synced_weights_version = version
+                self._host_twin.weights.copy_(weights[self.plan.gpu_lanes])
+        self._synced_weights_key = (weights, version)
 
     def _run(self, coords, call_gpu, call_host):
-        if coords.dtype != torch.float32:
+        if coords.dtype != torch.float32 or (
+            torch.is_grad_enabled() and self.weights.requires_grad
+        ):
             if self._host_twin is None:
                 self._host_twin = self._render_host_twin()
-                self._synced_weights_version = None
+                self._synced_weights_key = None
+            if torch.is_grad_enabled() and self.weights.requires_grad:
+                # Propagate weight gradients cleanly on host by multiplying
+                # unweighted host/twin scores with live self.weights lanes.
+                host = (
+                    self.host.unweighted_scores(coords)
+                    if self.host is not None
+                    else None
+                )
+                gpu = self._host_twin.unweighted_scores(coords)
+                return host, gpu
             self._sync_weights()
             host = call_host(self.host, coords) if self.host is not None else None
             return host, call_host(self._host_twin, coords)
@@ -190,6 +204,12 @@ class OffloadedWholePoseScoringModule:
         return host, gpu.to(coords.device)
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
+        if torch.is_grad_enabled() and self.weights.requires_grad:
+            scores = self.unweighted_scores(coords)
+            if apply_weights:
+                scores = scores * self.weights
+            return scores.sum(dim=0) if sum_terms else scores
+
         def call(module, c):
             return module(c, sum_terms=sum_terms, apply_weights=apply_weights)
 

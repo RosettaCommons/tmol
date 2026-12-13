@@ -1,26 +1,26 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "../../common/whole_pose_scoring.cuda.cu",
-        "backbone_torsion_pose_score.cpu.cpp",
-        "backbone_torsion_pose_score.cuda.cu",
-    ],
-    "tmol_bb_torsion",
-)
+_bridge = _load_bridge()
 
-_backbone_torsion_pose_score = _ops.backbone_torsion_pose_score
-_backbone_torsion_rotamer_score = _ops.backbone_torsion_rotamer_score
+
+def _backbone_torsion_pose_score(rot_coords, *rest):
+    return _bridge.exact_pose_score(
+        rot_coords, list(rest[:11]) + list(rest[12:-1]), 0, bool(rest[-1])
+    )
+
+
+def _backbone_torsion_rotamer_score(rot_coords, *rest):
+    return _bridge.exact_rotamer_score(
+        rot_coords, list(rest[:12]) + list(rest[13:-1]), 0, bool(rest[-1]), False
+    )
 
 
 def _iter_packing_rotamer_scores(*args):
-    *score_args, topology_only = args
-    op = (
-        _ops.backbone_torsion_rotamer_score_topology
-        if topology_only
-        else _backbone_torsion_rotamer_score
+    rot_coords, *rest, topology_only = args
+    yield _bridge.exact_rotamer_score(
+        rot_coords,
+        list(rest[:12]) + list(rest[13:-1]),
+        0,
+        bool(rest[-1]),
+        bool(topology_only),
     )
-    yield op(*score_args)

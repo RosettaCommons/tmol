@@ -1,24 +1,43 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "compiled.cpu.cpp",
-        "compiled.cuda.cu",
-    ],
-    "tmol_pack",
-)
+_bridge = _load_bridge()
 
-_pack_anneal = _ops.pack_anneal
-_validate_energies = _ops.validate_energies
-_build_interaction_graph = _ops.build_interaction_graph
-_initialize_interaction_graph_topology = _ops.initialize_interaction_graph_topology
-_note_interaction_graph_topology = _ops.note_interaction_graph_topology
-_finalize_interaction_graph_topology = _ops.finalize_interaction_graph_topology
-_note_interaction_graph_chunk_topology = _ops.note_interaction_graph_chunk_topology
-_finalize_interaction_graph_chunk_topology = (
-    _ops.finalize_interaction_graph_chunk_topology
-)
-_accumulate_interaction_graph_entries = _ops.accumulate_interaction_graph_entries
+
+def _pack_anneal(max_n_rots, *rest):
+    return _bridge.pack_anneal(
+        int(max_n_rots), int(rest[6]), int(rest[13]), list(rest[:6]) + list(rest[7:13])
+    )
+
+
+def _validate_energies(n_rots, oneb, chunk_size, *rest):
+    return _bridge.pack_validate_energies(int(chunk_size), [n_rots, oneb, *rest])
+
+
+def _build_interaction_graph(bump_check, chunk_size, max_n_block_types, *rest):
+    return _bridge.pack_build_ig(
+        int(bump_check), int(chunk_size), int(rest[9]), list(rest[:9])
+    )
+
+
+def _initialize_interaction_graph_topology(*args):
+    return _bridge.pack_stream_ig(0, 0, list(args))
+
+
+def _note_interaction_graph_topology(*args):
+    return _bridge.pack_stream_ig(1, 0, list(args))
+
+
+def _finalize_interaction_graph_topology(chunk_size, *args):
+    return _bridge.pack_stream_ig(2, int(chunk_size), list(args))
+
+
+def _note_interaction_graph_chunk_topology(chunk_size, *args):
+    return _bridge.pack_stream_ig(3, int(chunk_size), list(args))
+
+
+def _finalize_interaction_graph_chunk_topology(chunk_size, *args):
+    return _bridge.pack_stream_ig(4, int(chunk_size), list(args))
+
+
+def _accumulate_interaction_graph_entries(chunk_size, *args):
+    return _bridge.pack_stream_ig(5, int(chunk_size), list(args))

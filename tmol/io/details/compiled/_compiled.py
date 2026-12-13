@@ -1,17 +1,7 @@
-from tmol._load_ext import _load_ops
+"""Compatibility imports for shared pose-construction native operators."""
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "gen_pose_leaf_atoms.cpu.cpp",
-        "gen_pose_leaf_atoms.cuda.cu",
-        "resolve_his_taut.cpu.cpp",
-        "resolve_his_taut.cuda.cu",
-    ],
-    "tmol_io",
+from tmol._construction_ops import (  # noqa: F401
+    _ops,
+    _gen_pose_leaf_atoms,
+    _resolve_his_taut,
 )
-
-_gen_pose_leaf_atoms = _ops.gen_pose_leaf_atoms
-_resolve_his_taut = _ops.resolve_his_taut

@@ -1,26 +1,26 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "../../common/whole_pose_scoring.cuda.cu",
-        "cartbonded_pose_score.cpu.cpp",
-        "cartbonded_pose_score.cuda.cu",
-    ],
-    "tmol_cartbonded",
-)
+_bridge = _load_bridge()
 
-_cartbonded_pose_scores = _ops.cartbonded_pose_scores
-_cartbonded_rotamer_scores = _ops.cartbonded_rotamer_scores
+
+def _cartbonded_pose_scores(rot_coords, *rest):
+    return _bridge.exact_pose_score(
+        rot_coords, list(rest[:11]) + list(rest[12:-1]), 1, bool(rest[-1])
+    )
+
+
+def _cartbonded_rotamer_scores(rot_coords, *rest):
+    return _bridge.exact_rotamer_score(
+        rot_coords, list(rest[:12]) + list(rest[13:-1]), 1, bool(rest[-1]), False
+    )
 
 
 def _iter_packing_rotamer_scores(*args):
-    *score_args, topology_only = args
-    op = (
-        _ops.cartbonded_rotamer_scores_topology
-        if topology_only
-        else _cartbonded_rotamer_scores
+    rot_coords, *rest, topology_only = args
+    yield _bridge.exact_rotamer_score(
+        rot_coords,
+        list(rest[:12]) + list(rest[13:-1]),
+        1,
+        bool(rest[-1]),
+        bool(topology_only),
     )
-    yield op(*score_args)

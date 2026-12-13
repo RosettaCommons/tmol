@@ -68,6 +68,9 @@ class CapturedScoringGraph(torch.nn.Module):
         self._graph_training_state = module.training
         self._coords = example_coords
         self._parameters_for_capture = tuple(module.parameters())
+        self._captured_param_requires_grad = tuple(
+            p.requires_grad for p in self._parameters_for_capture
+        )
         inputs = (example_coords,) + self._parameters_for_capture
         differentiable = tuple(value for value in inputs if value.requires_grad)
 
@@ -114,7 +117,28 @@ class CapturedScoringGraph(torch.nn.Module):
                 for value in inputs
             )
 
+    def matches_trainable(self) -> bool:
+        return (
+            tuple(p.requires_grad for p in self._parameters_for_capture)
+            == self._captured_param_requires_grad
+        )
+
     def forward(self, coords: torch.Tensor) -> torch.Tensor:
         if self.module.training != self._graph_training_state:
             return self.module(coords)
+        if coords.shape != self._coords.shape:
+            raise ValueError(
+                "CUDA graph coordinates must have shape "
+                f"{tuple(self._coords.shape)}; got {tuple(coords.shape)}"
+            )
+        if coords.dtype != self._coords.dtype:
+            raise TypeError(
+                "CUDA graph coordinates must have dtype "
+                f"{self._coords.dtype}; got {coords.dtype}"
+            )
+        if coords.device != self._coords.device:
+            raise ValueError(
+                "CUDA graph coordinates must be on "
+                f"{self._coords.device}; got {coords.device}"
+            )
         return _ReplayScoringGraph.apply(self, coords, *self._parameters_for_capture)

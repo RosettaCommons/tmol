@@ -117,13 +117,12 @@ class TermPoseScoringModule(TermScoringModule):
         pose_stack,
         term_parameters,
         term_score_poses,
+        block_neighbor_cutoff=None,
+        block_pair_scoring=False,
     ):
-        super(TermPoseScoringModule, self).__init__(
-            classname, term_parameters, term_score_poses
-        )
+        super().__init__(classname, term_parameters, term_score_poses)
 
         self.common_parameters = []
-
         self.add_parameters(
             self.common_parameters,
             [
@@ -143,6 +142,7 @@ class TermPoseScoringModule(TermScoringModule):
         )
         self.n_poses = pose_stack.first_rot_for_block.shape[0]
         self.max_n_blocks = pose_stack.first_rot_for_block.shape[1]
+        self.block_neighbor_cutoff = block_neighbor_cutoff
         self._neighbor_block_type_n_atoms = pose_stack.packed_block_types.n_atoms
         self.register_buffer(
             "_empty_block_neighbors",
@@ -152,6 +152,7 @@ class TermPoseScoringModule(TermScoringModule):
             "_empty_movable_blocks",
             torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device),
         )
+        self._build_static_tails(block_pair_scoring)
 
     def build_compact_block_neighbors(self, coords, reach, movable_blocks=None):
         """Build a common compact list of conservative block-neighbor pairs.
@@ -176,6 +177,19 @@ class TermPoseScoringModule(TermScoringModule):
             reach,
         )[0]
 
+    def _score_flat(self, coords, flat, shared_block_neighbors=None):
+        tail = self._static_tail_for_coords(coords)
+        if self.block_neighbor_cutoff is not None:
+            neighbors = (
+                self._empty_block_neighbors
+                if shared_block_neighbors is None
+                else shared_block_neighbors
+            )
+            scores, _ = self.term_score_poses(flat, *tail, neighbors)
+            return scores
+        scores, _ = self.term_score_poses(flat, *tail)
+        return scores
+
 
 class TermWholePoseScoringModule(TermPoseScoringModule):
     def __init__(
@@ -187,20 +201,17 @@ class TermWholePoseScoringModule(TermPoseScoringModule):
         block_neighbor_cutoff=None,
         score_only_in_no_grad=False,
     ):
-        super(TermWholePoseScoringModule, self).__init__(
-            classname, pose_stack, term_parameters, term_score_poses
+        super().__init__(
+            classname,
+            pose_stack,
+            term_parameters,
+            term_score_poses,
+            block_neighbor_cutoff=block_neighbor_cutoff,
+            block_pair_scoring=False,
         )
-        self.block_neighbor_cutoff = block_neighbor_cutoff
         self.score_only_in_no_grad = score_only_in_no_grad
-        self._build_static_tails(False)
 
-    def forward(
-        self,
-        coords,
-        shared_block_neighbors=None,
-        *,
-        flat_coords=None,
-    ):
+    def forward(self, coords, shared_block_neighbors=None, *, flat_coords=None):
         flat = (
             coords.flatten(start_dim=0, end_dim=-2)
             if flat_coords is None
@@ -212,19 +223,7 @@ class TermWholePoseScoringModule(TermPoseScoringModule):
             and flat.requires_grad
         ):
             flat = flat.detach()
-        tail = self._static_tail_for_coords(coords)
-        if self.block_neighbor_cutoff is not None:
-            if shared_block_neighbors is None:
-                shared_block_neighbors = self._empty_block_neighbors
-            scores, _ = self.term_score_poses(
-                flat,
-                *tail,
-                shared_block_neighbors,
-            )
-            return scores
-        # ignore the dispatch_indices return tensor
-        scores, _ = self.term_score_poses(flat, *tail)
-        return scores
+        return self._score_flat(coords, flat, shared_block_neighbors)
 
 
 class TermBlockPairScoringModule(TermPoseScoringModule):
@@ -236,30 +235,19 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
         term_score_poses,
         block_neighbor_cutoff=None,
     ):
-        super(TermBlockPairScoringModule, self).__init__(
-            classname, pose_stack, term_parameters, term_score_poses
+        super().__init__(
+            classname,
+            pose_stack,
+            term_parameters,
+            term_score_poses,
+            block_neighbor_cutoff=block_neighbor_cutoff,
+            block_pair_scoring=True,
         )
-        self.block_neighbor_cutoff = block_neighbor_cutoff
-        self._build_static_tails(True)
 
-    def forward(
-        self,
-        coords,
-        shared_block_neighbors=None,
-    ):
-        flat = coords.flatten(start_dim=0, end_dim=-2)
-        tail = self._static_tail_for_coords(coords)
-        if self.block_neighbor_cutoff is not None:
-            if shared_block_neighbors is None:
-                shared_block_neighbors = self._empty_block_neighbors
-            scores, _ = self.term_score_poses(
-                flat,
-                *tail,
-                shared_block_neighbors,
-            )
-            return scores
-        scores, _ = self.term_score_poses(flat, *tail)
-        return scores
+    def forward(self, coords, shared_block_neighbors=None):
+        return self._score_flat(
+            coords, coords.flatten(start_dim=0, end_dim=-2), shared_block_neighbors
+        )
 
 
 class TermRotamerScoringModule(TermScoringModule):

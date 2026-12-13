@@ -1,16 +1,15 @@
-from tmol._load_ext import _load_ops
+from tmol._load_ext import _load_bridge
 
-_ops = _load_ops(
-    __name__,
-    __file__,
-    [
-        "compiled.ops.cpp",
-        "../../common/whole_pose_scoring.cuda.cu",
-        "dunbrack_pose_score.cpu.cpp",
-        "dunbrack_pose_score.cuda.cu",
-    ],
-    "tmol_dunbrack",
-)
+_bridge = _load_bridge()
 
-_dunbrack_pose_scores = _ops.dunbrack_pose_scores
-_dunbrack_rotamer_scores = _ops.dunbrack_rotamer_scores
+
+def _dunbrack_pose_scores(rot_coords, *rest):
+    return _bridge.exact_pose_score(
+        rot_coords, list(rest[:11]) + list(rest[12:-1]), 3, bool(rest[-1])
+    )
+
+
+def _dunbrack_rotamer_scores(rot_coords, *rest):
+    return _bridge.exact_rotamer_score(
+        rot_coords, list(rest[:11]) + list(rest[13:-1]), 3, bool(rest[-1]), False
+    )

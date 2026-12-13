@@ -1,12 +1,7 @@
 """Side-chain packing tasks, energy tables, and annealing."""
 
-from . import _datatypes  # noqa: F401
-from ._packer_task import SetPackerTask  # noqa: F401
-from . import _simulated_annealing  # noqa: F401
-from . import _impose_rotamers  # noqa: F401
+from tmol_core.pack.task import SetPackerTask  # noqa: F401
 from . import _pack_rotamers  # noqa: F401
-from . import _build_missing_sidechains  # noqa: F401
-from . import _mutate  # noqa: F401
 
 __all__ = [
     "ChiSampler",
@@ -25,23 +20,20 @@ __all__ = [
     "create_dunbrack_sampler_from_database",
 ]
 
-
-# API names defined in modules this package does not otherwise import; they
-# load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
-    "ChiSampler": "tmol.pack.rotamer._chi_sampler",
-    "ConjugatedSCSampler": "tmol.pack.rotamer._sidechain_sampler",
-    "DunbrackChiSampler": "tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler",
-    "FallbackSampler": "tmol.pack.rotamer._fallback_sampler",
-    "FixedAAChiSampler": "tmol.pack.rotamer._fixed_aa_chi_sampler",
-    "IncludeCurrentSampler": "tmol.pack.rotamer._include_current_sampler",
-    "NaChiRotamerSampler": "tmol.pack.rotamer._na_chi_sampler",
-    "OptHSampler": "tmol.pack.rotamer._opth_sampler",
+    "ChiSampler": "tmol_core.pack.samplers",
+    "ConjugatedSCSampler": "tmol_core.pack.samplers",
+    "DunbrackChiSampler": "tmol.pack.rotamer._samplers",
+    "FallbackSampler": "tmol_core.pack.samplers",
+    "FixedAAChiSampler": "tmol_core.pack.samplers",
+    "IncludeCurrentSampler": "tmol_core.pack.samplers",
+    "NaChiRotamerSampler": "tmol.pack.rotamer._samplers",
+    "OptHSampler": "tmol.pack.rotamer._samplers",
     "PreparedOptHTask": "tmol.pack._prepared_opth",
-    "RotamerSet": "tmol.pack.rotamer._rotamer_set",
-    "SidechainSampler": "tmol.pack.rotamer._sidechain_sampler",
+    "RotamerSet": "tmol_core.pack.rotamer_set",
+    "SidechainSampler": "tmol_core.pack.samplers",
     "build_rotamers": "tmol.pack.rotamer._build_rotamers",
-    "create_dunbrack_sampler_from_database": "tmol.pack.rotamer.dunbrack._dunbrack_chi_sampler",
+    "create_dunbrack_sampler_from_database": "tmol.pack.rotamer._samplers",
 }
 
 

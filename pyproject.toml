@@ -23,6 +23,7 @@ classifiers = [
 version = "1.1.0"
 
 dependencies = [
+    "tmol-core==1.1.0",
     # Core ML framework.
     # Stable native C ABI; no PyTorch minor-specific wheels.
     "torch>=2.11",

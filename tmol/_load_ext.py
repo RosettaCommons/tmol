@@ -81,6 +81,22 @@ def _load_ops(module_name: str, file: str, sources, ops_name: str):
     return getattr(torch.ops, ops_name)
 
 
+def _load_bridge():
+    """Return the unified ``torch.ops.tmol_bridge`` namespace."""
+    from pathlib import Path
+
+    return _load_ops(
+        "tmol.backends.torch",
+        str(Path(__file__).parent / "backends/torch/_bridge.py"),
+        [
+            "torch_bridge.cpp",
+            "torch_bridge_exact.cuda.cu",
+            "torch_bridge_nonbonded.cuda.cu",
+        ],
+        "tmol_bridge",
+    )
+
+
 def _load_module(module_name: str, file: str, sources, precompiled_path: str):
     """JIT-compile or import a precompiled pybind11 module.
 
