@@ -392,3 +392,107 @@ def test_gradcheck(fixture, request, torch_device):
 def test_wrap_degrees_range(delta):
     w = float(_wrap_degrees(torch.tensor(delta)))
     assert -180.0 <= w < 180.0
+
+
+@pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])
+def test_resolve_uaids_without_connection_slots(torch_device, pose_slots, type_slots):
+    """Compact isolated types preserve local atoms without dummy connections."""
+    from tmol.score.na_torsion._na_torsion_energy_term import _resolve_uaids
+
+    device = torch_device
+    uaids = (
+        torch.tensor(
+            [[0, -1, 0], [2, -1, 0], [-1, 0, 0], [-1, -1, -1]],
+            dtype=torch.int32,
+            device=device,
+        )
+        .reshape(1, 1, 1, 4, 3)
+        .expand(2, 2, 1, 4, 3)
+    )
+    types = torch.tensor([[0, 0], [0, -1]], dtype=torch.int32, device=device)
+    offsets = torch.tensor([[0, 3], [0, -1]], dtype=torch.int32, device=device)
+
+    def resolve(n_pose_slots, n_type_slots):
+        return _resolve_uaids(
+            uaids,
+            types,
+            offsets,
+            torch.full((2, 2, n_pose_slots, 2), -1, dtype=torch.int32, device=device),
+            torch.full((1, n_type_slots, 3), -1, dtype=torch.int32, device=device),
+        )
+
+    pose, atoms, valid = resolve(pose_slots, type_slots)
+    expected_pose, expected_atoms, expected_valid = resolve(1, 1)
+    torch.testing.assert_close(valid, expected_valid, rtol=0, atol=0)
+    torch.testing.assert_close(pose[valid], expected_pose[valid], rtol=0, atol=0)
+    torch.testing.assert_close(atoms[valid], expected_atoms[valid], rtol=0, atol=0)
+    assert int(valid.sum()) == 6
+    assert not bool(valid[..., 2:].any())
+    assert not bool(valid[1, 1].any())
+
+
+@pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])
+def test_pose_and_rotamer_indices_without_connections(
+    torch_device, pose_slots, type_slots
+):
+    from tmol.score.na_torsion._na_torsion_energy_term import (
+        _pose_indices,
+        _rotamer_indices,
+    )
+
+    def ints(value):
+        return torch.tensor(value, dtype=torch.int32, device=torch_device)
+
+    base, types, offsets = ints([0]), ints([[0]]), ints([[0]])
+    uaids = ints(
+        [
+            [
+                [[0, -1, 0], [1, -1, 0], [2, -1, 0], [0, -1, 0]],
+                [[0, -1, 0], [-1, 0, 0], [1, -1, 0], [2, -1, 0]],
+            ]
+        ]
+    )
+    ring, down = ints([[0, 1, 2, 0, 1]]), ints([-1])
+
+    def indices(n_pose_slots, n_type_slots):
+        connections = torch.full(
+            (1, 1, n_pose_slots, 2), -1, dtype=torch.int32, device=torch_device
+        )
+        downstream = torch.full(
+            (1, n_type_slots, 3), -1, dtype=torch.int32, device=torch_device
+        )
+        pose = _pose_indices(
+            types.flatten(),
+            base,
+            uaids,
+            ring,
+            down,
+            downstream,
+            offsets,
+            connections,
+            3,
+        )
+        rot = _rotamer_indices(
+            types.flatten(),
+            ints([0]),
+            ints([0]),
+            ints([0]),
+            ints([[0]]),
+            types,
+            connections,
+            downstream,
+            base,
+            uaids,
+            ring,
+            down,
+        )
+        return pose, rot
+
+    actual = indices(pose_slots, type_slots)
+    expected = indices(1, 1)
+    for a, e in zip(actual, expected):
+        for tensor, reference in zip(a, e):
+            torch.testing.assert_close(tensor, reference, rtol=0, atol=0)
+        assert bool((a[-1] == -1).all())
+    assert actual[0][3].tolist() == [[[True, False]]]
+    assert actual[1][4].tolist() == [[True, False]]
