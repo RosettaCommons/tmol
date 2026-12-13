@@ -58,6 +58,7 @@ store = EnergyTensorStore(
     "energy_dataset",
     max_cached_gpu_bytes=512 * 2**20,
     prefetch_workers=4,
+    cuda_streams=4,
     device="cuda",
 )
 
@@ -68,9 +69,12 @@ for batch in store.prefetch_loader(dataloader, batch_keys=lambda b: b["ids"]):
     loss.backward()
 ```
 
-Individual structures can also be fetched directly via `scorer = store[key]`
-(forked per call so multiple scoring heads in one backward pass never share
-mutable autograd buffers).
+`score_batch` overlaps distinct topologies across persistent CUDA streams
+(`cuda_streams=4`), captures eager first-order heavy-atom derivatives so native
+term buffers are released immediately (making multi-head losses like
+`scorer(head_1) + scorer(head_2)` safe without `.fork()`), and performs a
+single finiteness check at the end of the batch. Individual structures can also
+be scored via `store.score(key, coords, seed=42)` or `scorer = store[key]`.
 
 ## Single-structure workflow (`EnergyTensorPlan`)
 
