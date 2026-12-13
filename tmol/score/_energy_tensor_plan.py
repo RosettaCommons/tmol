@@ -12,6 +12,7 @@ import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan
 from tmol.pack._prepared_opth import PreparedOptHTask
+from tmol.pack._simulated_annealing import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol.pack._tensor_opth import _BoundTensorOptH, _TensorOptHPlan
 from tmol.pack.rotamer._tensor_opth_conformers import (
     _OptHConformerPlan,
@@ -244,7 +245,7 @@ class EnergyTensorPlan:
         return write_tensor_record(target, self._state)
 
     @classmethod
-    def load_host(
+    def _load_host(
         cls,
         root: str | Path,
         spec: dict[str, Any],
@@ -268,10 +269,8 @@ class EnergyTensorPlan:
             raise ValueError("Energy tensor schema or runtime differs")
         return parsed
 
-    _load_host = load_host
-
     @classmethod
-    def from_host(
+    def _from_host(
         cls,
         parsed: tuple[
             object, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor
@@ -290,8 +289,6 @@ class EnergyTensorPlan:
         if state["schema"] != _SCHEMA or state["runtime_id"] != expected_rid:
             raise ValueError("Energy tensor schema or runtime differs")
         return cls(state)
-
-    _from_host = from_host
 
     @classmethod
     def _load_plan(
@@ -479,8 +476,6 @@ class BoundEnergyTensors:
     @torch.no_grad()
     def optimize_hydrogens(self, coords: torch.Tensor, *, seed: int) -> torch.Tensor:
         """Run the existing seeded OptH search, preserving every heavy atom."""
-        from tmol.pack._simulated_annealing import DEFAULT_ANNEAL_TRAJECTORIES
-
         if (
             tuple(coords.shape) != self.coordinate_shape
             or coords.device != self.source_heavy_to_packed.device
@@ -527,8 +522,8 @@ class BoundEnergyTensors:
         _fork_rng: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Execute completion + OptH + score with zero host synchronizations."""
-        from tmol.pack._simulated_annealing import DEFAULT_ANNEAL_TRAJECTORIES
-
+        target_dtype = self.scorer._dtype
+        needs_grad = torch.is_grad_enabled() and heavy.requires_grad
         with torch.no_grad():
             completed = self._leaf(
                 heavy.detach().to(torch.float32), _check_finite=False
@@ -544,22 +539,19 @@ class BoundEnergyTensors:
                 )
                 oriented = completed.clone()
                 oriented[0, self._hydrogen] = packed[0, self._hydrogen]
+            live = oriented.to(target_dtype)
+            live[0, self.source_heavy_to_packed] = heavy.detach().to(target_dtype)
 
-        target_dtype = self.scorer._dtype
-        needs_grad = torch.is_grad_enabled() and heavy.requires_grad
         if needs_grad and sum_terms:
             with torch.enable_grad():
-                heavy_leaf = heavy.detach().to(target_dtype).requires_grad_(True)
-                live = oriented.to(target_dtype).index_copy(
-                    1, self.source_heavy_to_packed, heavy_leaf.unsqueeze(0)
+                live_leaf = live.requires_grad_(True)
+                energy = self.scorer(
+                    live_leaf, sum_terms=True, apply_weights=apply_weights
                 )
-                energy = self.scorer(live, sum_terms=True, apply_weights=apply_weights)
-                (grad_heavy,) = torch.autograd.grad(energy.sum(), heavy_leaf)
+                (grad_live,) = torch.autograd.grad(energy.sum(), live_leaf)
+            grad_heavy = grad_live[0].index_select(0, self.source_heavy_to_packed)
             return energy.detach(), grad_heavy.detach()
 
-        live = oriented.to(target_dtype).index_copy(
-            1, self.source_heavy_to_packed, heavy.to(target_dtype).unsqueeze(0)
-        )
         return self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights), None
 
     def score(

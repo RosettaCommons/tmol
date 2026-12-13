@@ -232,6 +232,9 @@ class _BoundTensorOptH:
         self._coord_offset_for_rot_long = rot_idx[
             "coord_offset_for_rot"
         ].long()  # type: ignore[union-attr]
+        self._unpadded_destination = plan.destination.numel() == int(
+            plan.conformers.coordinate_shape[0] * plan.conformers.coordinate_shape[1]
+        )
 
     @torch.no_grad()
     def _run_seeded(
@@ -300,7 +303,8 @@ class _BoundTensorOptH:
             ]
             + plan.atom_in_block
         )
-        result = torch.zeros(coords.shape, dtype=torch.float32, device=coords.device)
+        alloc = torch.empty if self._unpadded_destination else torch.zeros
+        result = alloc(coords.shape, dtype=torch.float32, device=coords.device)
         result.reshape(-1, 3)[plan.destination] = rotamers.coords[source]
         return result
 

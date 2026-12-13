@@ -196,7 +196,9 @@ def test_energy_tensor_store_whole_dataset_sharded_sqlite_and_prefetch(
             store_dir, shard_index=shard_idx, shard_count=2
         ) as writer:
             for key, pose in dataset_items[shard_idx::2]:
-                row = writer.add_pose(key, pose, metadata={"tag": key})
+                with writer.lock(key):
+                    row = writer.add_pose(key, pose, metadata={"tag": key})
+                    writer.update_metadata(key, {"reentrant_lock_ok": True})
                 # Canonical residue tables are shared in parameters, keeping records compact.
                 assert row["record"]["decoded_bytes"] < 1_000_000
 
@@ -224,14 +226,14 @@ def test_energy_tensor_store_whole_dataset_sharded_sqlite_and_prefetch(
             {"ids": ["ubq_b", "ubq_a"]},
         ]
         seen = 0
-        for batch in store.prefetch_loader(batches, batch_keys=lambda b: b["ids"]):
+        for batch in store.prefetch_loader(batches, "ids"):
             coords = [
                 (heavy_by_key[k] + (0.01 + 0.003 * j) * heavy_by_key[k].sin())
                 .detach()
                 .requires_grad_()
                 for j, k in enumerate(batch["ids"])
             ]
-            energies = store.score_batch(batch["ids"], coords, seed=19)
+            energies = store(batch["ids"], coords, seed=19)
             assert energies.shape == (len(batch["ids"]),)
             assert energies.dtype == torch.float64
             grads = torch.autograd.grad(energies.sum(), coords)
