@@ -6,6 +6,7 @@ import torch
 from tmol.io._methyl_branches import (
     MethylBranch,
     normalize_methyl_branches,
+    normalize_methyl_branches_batch,
     prepare_methyl_branch_indices,
 )
 
@@ -110,3 +111,86 @@ def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates():
     actual = normalize_methyl_branches(xyz, mapping, plan)
     for a, b in zip(actual, expected, strict=True):
         torch.testing.assert_close(a.cpu(), b, rtol=0, atol=0)
+
+
+def test_batched_methyl_normalization_matches_per_pose_values_and_gradients():
+    plan_a = (MethylBranch("VAL", (0, 1, 2, 3), 1),)
+    plan_b = ()
+    plan_c = (
+        MethylBranch("VAL", (0, 1, 2, 3), -1),
+        MethylBranch("LEU", (4, 5, 6, 7), 1),
+    )
+    map_a = torch.arange(5)
+    map_b = torch.arange(3)
+    map_c = torch.arange(8)
+    prep_a = prepare_methyl_branch_indices(map_a, plan_a)
+    prep_b = prepare_methyl_branch_indices(map_b, plan_b)
+    prep_c = prepare_methyl_branch_indices(map_c, plan_c)
+
+    xyz_a = torch.tensor(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 2.0, 2.0],
+        ]
+    )
+    xyz_b = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+    xyz_c = torch.tensor(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [5.0, 0.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [5.0, 0.0, 1.0],
+            [5.0, 1.0, 0.0],
+        ]
+    )
+
+    live_single = [t.clone().requires_grad_(True) for t in (xyz_a, xyz_b, xyz_c)]
+    live_batch = [t.clone().requires_grad_(True) for t in (xyz_a, xyz_b, xyz_c)]
+    plans = (plan_a, plan_b, plan_c)
+    maps = (map_a, map_b, map_c)
+    preps = (prep_a, prep_b, prep_c)
+
+    single_outs, single_perms = [], []
+    for h, m, p, pr in zip(live_single, maps, plans, preps, strict=True):
+        out, perm = normalize_methyl_branches(h, m, p, prepared=pr)
+        single_outs.append(out)
+        single_perms.append(perm)
+
+    batch_outs, batch_perms = normalize_methyl_branches_batch(
+        live_batch, maps, plans, prepared=preps, return_permutations=True
+    )
+    assert batch_perms is not None
+    for so, bo, sp, bp in zip(
+        single_outs, batch_outs, single_perms, batch_perms, strict=True
+    ):
+        torch.testing.assert_close(bo, so, rtol=0, atol=0)
+        torch.testing.assert_close(bp, sp, rtol=0, atol=0)
+
+    weights = [torch.randn_like(o) for o in single_outs]
+    loss_single = sum((o * w).sum() for o, w in zip(single_outs, weights, strict=True))
+    loss_batch = sum((o * w).sum() for o, w in zip(batch_outs, weights, strict=True))
+    grads_single = torch.autograd.grad(loss_single, live_single)
+    grads_batch = torch.autograd.grad(loss_batch, live_batch)
+    for gs, gb in zip(grads_single, grads_batch, strict=True):
+        torch.testing.assert_close(gb, gs, rtol=0, atol=0)
+
+    no_perms_outs, no_perms = normalize_methyl_branches_batch(
+        [xyz_a, xyz_b, xyz_c], maps, plans, prepared=preps, return_permutations=False
+    )
+    assert no_perms is None
+    for bo, npo in zip(batch_outs, no_perms_outs, strict=True):
+        torch.testing.assert_close(npo, bo.detach(), rtol=0, atol=0)
+
+    with pytest.raises(ValueError, match="coincident"):
+        normalize_methyl_branches_batch(
+            [torch.zeros_like(xyz_a), xyz_b],
+            (map_a, map_b),
+            (plan_a, plan_b),
+            prepared=(prep_a, prep_b),
+        )
