@@ -62,19 +62,22 @@ store = EnergyTensorStore(
     device="cuda",
 )
 
-for batch in store.prefetch_loader(dataloader, batch_keys=lambda b: b["ids"]):
+for batch in store.prefetch_loader(dataloader, "ids"):
     # batch["heavy_coords"]: list of [n_heavy_i, 3] tensors or [B, max_n_heavy, 3] tensor
-    energies = store.score_batch(batch["ids"], batch["heavy_coords"], seed=42)
+    energies = store(batch["ids"], batch["heavy_coords"], seed=42)
     loss = model_loss + 1e-4 * energies.mean()
     loss.backward()
 ```
 
-`score_batch` overlaps distinct topologies across persistent CUDA streams
-(`cuda_streams=4`), captures eager first-order heavy-atom derivatives so native
-term buffers are released immediately (making multi-head losses like
-`scorer(head_1) + scorer(head_2)` safe without `.fork()`), and performs a
-single finiteness check at the end of the batch. Individual structures can also
-be scored via `store.score(key, coords, seed=42)` or `scorer = store[key]`.
+`store(...)` (alias for `store.score_batch(...)`) overlaps distinct topologies
+across persistent CUDA streams (`cuda_streams=4`), captures eager first-order
+heavy-atom derivatives so native term buffers are released immediately (making
+multi-head losses like `scorer(head_1) + scorer(head_2)` safe without
+`.fork()`), and performs a single batched finiteness check at the end of the
+batch. `prefetch_loader` accepts a batch key name (e.g. `"ids"`), a callable
+`batch_keys=lambda b: ...`, or `None` (auto-detecting `"keys"`/`"ids"`).
+Individual structures can also be scored via `store.score(key, coords, seed=42)`
+or `scorer = store[key]`.
 
 ## Single-structure workflow (`EnergyTensorPlan`)
 
