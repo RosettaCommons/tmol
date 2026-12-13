@@ -13,6 +13,8 @@ on:
       - pyproject.toml
       - packages/**
       - tmol/**
+      - tmol_core/**
+      - tmol_jax/**
       - scripts/**
       - .github/workflows/**
       - .github/ci/**

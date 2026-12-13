@@ -58,7 +58,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip pytest packaging build scikit-build-core pyyaml 'cmake>=3.24,<4' ninja
       - name: Test index installs, ABI constraints, hashes and source metadata
-        run: python -m pytest -o addopts= scripts/test_release_artifacts.py scripts/test_release_matrix.py scripts/test_native_packages.py scripts/test_ci_workflows.py scripts/test_pypi_sdist.py scripts/test_cuda13_arm64_metadata.py scripts/test_release_source.py scripts/test_publish_scheduling.py scripts/test_compare_benchmark.py scripts/test_check_api_style.py .github/scripts/test_colab_release_config.py -v
+        run: python -m pytest -o addopts= scripts/test_release_artifacts.py scripts/test_release_matrix.py scripts/test_native_packages.py scripts/test_ci_workflows.py scripts/test_pypi_sdist.py scripts/test_cuda13_arm64_metadata.py scripts/test_release_source.py scripts/test_publish_scheduling.py scripts/test_compare_benchmark.py scripts/test_check_api_style.py .github/scripts/test_colab_release_config.py tests/release/test_jax_release.py -v
 
   cpu:
     name: pytest (cpu, ${{ matrix.platform }})
@@ -212,6 +212,30 @@ jobs:
         with:
           paths: testing.cuda.junit.xml
 
+  jax-pure:
+    if: github.event.action != 'closed'
+    uses: ./.github/workflows/_build_jax_pure.yml
+
+  jax-cpu:
+    name: pytest (jax-cpu)
+    if: github.event.action != 'closed'
+    needs: jax-pure
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tmol-jax-pure
+          path: jax-dist
+      - name: Build native CPU plugin and test Torch-free JAX wheel
+        run: .github/ci/test_jax_cpu.sh
+
   coverage:
     name: Upload coverage reports
     needs: [cpu, gpu]
@@ -255,13 +279,14 @@ jobs:
     name: ci
     runs-on: ubuntu-latest
     if: always() && !cancelled() && github.event.action != 'closed'
-    needs: [lint, packaging, cpu, gpu]
+    needs: [lint, packaging, cpu, jax-cpu, gpu]
     steps:
       - name: require every CI lane
         run: |
           test "${{ needs.lint.result }}" = success
           test "${{ needs.packaging.result }}" = success
           test "${{ needs.cpu.result }}" = success
+          test "${{ needs.jax-cpu.result }}" = success
           if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.gpu }}" = true ]; then
             test "${{ needs.gpu.result }}" = success
           else

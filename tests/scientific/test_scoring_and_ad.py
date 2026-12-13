@@ -1,0 +1,315 @@
+"""Parametrized scoring, AD, cross-backend parity, and 1.1.0 scoring contracts."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from .execution import both_backends
+from .molecules import (
+    BACKBONE_CASES,
+    DISULFIDE_CASES,
+    DOMAIN_CASES,
+    DUNBRACK_CASES,
+    HBOND_CASES,
+    METAL_CASES,
+    NA_CASES,
+)
+
+DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
+BETA2016_CHANNELS = set(
+    "fa_ljatr fa_ljrep fa_lk fa_elec hbond lk_ball_iso lk_ball lk_bridge lk_bridge_uncpl "
+    "rama omega disulfide metal_coordination cart_lengths cart_angles cart_torsions "
+    "cart_impropers cart_hxltorsions dunbrack_rot dunbrack_rotdev dunbrack_semirot ref "
+    "gen_torsions na_torsion na_torsion_well".split()
+)
+PRESET_CASES = {
+    **DOMAIN_CASES,
+    "hydrogen_bonded_mixed": HBOND_CASES["mixed_batch"],
+    "disulfide_mixed": DISULFIDE_CASES["mixed_batch"],
+    "metal_site": METAL_CASES["zinc_site"],
+    "cyclic_peptide": BACKBONE_CASES["cyclic"],
+}
+NONZERO = {
+    "ligand": ("gen_torsions", 1e-3, False),
+    "connected_noncanonical": ("gen_torsions", 1e-3, False),
+    "mixed_batch": ("gen_torsions", 1e-3, False),
+    "hydrogen_bonded_mixed": ("hbond", 1.0, True),
+    "disulfide_mixed": ("disulfide", 1e-3, True),
+    "metal_site": ("metal_coordination", 1e-4, True),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PRESET_CASES))
+def test_beta2016_all_channels_and_derivatives(backend, name):
+    """Verify all 25 beta2016 channels, totals, jacrev grads, and finite-diff AD."""
+    backend.molecule(PRESET_CASES[name], terms=())
+    channels, weights = backend.use_beta2016()
+    assert len(channels) == 25 and set(channels) == BETA2016_CHANNELS
+    coords = backend.coords()
+    values, gradients = backend.channel_values_and_gradients(coords)
+    assert (
+        values.shape == (25, len(coords))
+        and np.isfinite(values).all()
+        and np.isfinite(gradients).all()
+    )
+    total, gradient = backend.value_and_grad(coords)
+    np.testing.assert_allclose(
+        total, (weights[:, None] * values).sum(axis=0), rtol=3e-6, atol=3e-5
+    )
+    np.testing.assert_allclose(
+        gradient, np.einsum("c,cpai->pai", weights, gradients), rtol=3e-5, atol=3e-5
+    )
+    backend.assert_directional_derivative(
+        coords, gradients, seed=910, rtol=2e-3, atol=2e-3
+    )
+    if name in NONZERO:
+        ch, thresh, check_all = NONZERO[name]
+        v = np.abs(values[channels.index(ch)])
+        assert np.all(v > thresh) if check_all else np.max(v) > thresh
+
+
+@pytest.mark.parametrize(
+    "family,case,terms",
+    [
+        ("backbone_variants", BACKBONE_CASES["variants"], ("rama", "omega")),
+        ("disulfide_ll", DISULFIDE_CASES["ll"], ("disulfide",)),
+        (
+            "dunbrack_l",
+            DUNBRACK_CASES["l_peptide"],
+            ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
+        ),
+        (
+            "dunbrack_d",
+            DUNBRACK_CASES["d_peptide"],
+            ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
+        ),
+        ("hbond_ligand", HBOND_CASES["ligand_pair"], ("hbond",)),
+        ("hbond_mod_dna", HBOND_CASES["modified_dna"], ("hbond",)),
+        ("metal_bridge", METAL_CASES["bridging_donor"], ("metal_coordination",)),
+        (
+            "metal_cluster_bridge",
+            METAL_CASES["cluster_bridge"],
+            ("metal_coordination",),
+        ),
+        ("na_termini", NA_CASES["termini"], ("na_torsion", "na_torsion_well")),
+        ("na_mixed", NA_CASES["mixed_batch"], ("na_torsion", "na_torsion_well")),
+    ],
+)
+def test_specialized_term_families_and_ad(backend, family, case, terms):
+    """Each score family evaluates finitely and matches finite-difference AD."""
+    backend.molecule(case, terms=terms)
+    coords = backend.coords()
+    values, grads = backend.channel_values_and_gradients(coords)
+    assert np.isfinite(values).all() and np.isfinite(grads).all()
+    backend.assert_directional_derivative(coords, grads, seed=417, rtol=3e-3, atol=3e-3)
+
+
+def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
+    """Test 1.1.0 movable_blocks parity, soft_rep, weight updates, constraints, and batching."""
+    if backend.framework != "jax":
+        pytest.skip("JAX ScoreFunction contracts")
+    import jax.numpy as jnp
+    import tmol_jax as tj
+    from tmol_jax.pose.constraint_set import ConstraintSet
+    from tmol_jax.score.constraint import harmonic
+    from tmol_jax.score.score_types import ScoreType
+
+    with backend.device_ctx():
+        pose = tj.pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"), residue_start=0, residue_end=12
+        )
+        sfxn = tj.beta2016_score_function()
+        full_v, full_g = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
+            pose.coords
+        )
+
+        movable = np.zeros(pose.block_type_ind.shape, dtype=bool)
+        movable[0, 3:7] = True
+        part_v, part_g = sfxn.render_whole_pose_scoring_module(
+            pose, movable_blocks=movable
+        ).value_and_grad()(pose.coords)
+        np.testing.assert_allclose(
+            np.asarray(part_v), np.asarray(full_v), rtol=1e-4, atol=2e-3
+        )
+        bti, off, na = map(
+            np.asarray,
+            (
+                pose.block_type_ind,
+                pose.block_coord_offset,
+                pose.packed_block_types.n_atoms,
+            ),
+        )
+        for b in range(3, 7):
+            s = int(off[0, b])
+            np.testing.assert_allclose(
+                np.asarray(part_g)[0, s : s + int(na[bti[0, b]])],
+                np.asarray(full_g)[0, s : s + int(na[bti[0, b]])],
+                rtol=2e-4,
+                atol=5e-3,
+            )
+
+        sfxn.set_weight(ScoreType.fa_ljrep, 0.25)
+        rew = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+        assert np.isfinite(rew).all() and not np.allclose(rew, np.asarray(full_v))
+
+        soft = tj.beta2016_score_function()
+        soft.set_options({"soft_rep": True})
+        assert np.isfinite(
+            np.asarray(soft.render_whole_pose_scoring_module(pose)(pose.coords))
+        ).all()
+
+        cs = ConstraintSet.create_empty(
+            pose.n_poses, device=pose.device
+        ).add_constraints(
+            harmonic,
+            jnp.array([[[0, 0, 0], [0, 1, 0]]], jnp.int32),
+            jnp.array([[2.5, 1.0]], pose.coords.dtype),
+        )
+        c_sfxn = tj.beta2016_score_function()
+        c_sfxn.set_weight(ScoreType.constraint, 1.0)
+        cv, cg = c_sfxn.render_whole_pose_scoring_module(
+            pose, constraint_set=cs
+        ).value_and_grad()(pose.coords)
+        assert np.isfinite(np.asarray(cv)).all() and np.isfinite(np.asarray(cg)).all()
+        assert np.isfinite(
+            np.asarray(sfxn.render_block_pair_scoring_module(pose)(pose.coords))
+        ).all()
+        batched = tj.PoseStackBuilder.from_poses([pose, pose], device=pose.device)
+        assert (
+            batched.n_poses == 2
+            and batched[0].n_poses == 1
+            and pose.to(backend.device).device == backend.device
+        )
+
+
+def test_cross_backend_torch_jax_scoring_and_grad_parity():
+    """Exact value & gradient parity between Torch and JAX when both are installed."""
+    torch, t_mod, t_dev, jax, tj, j_dev = both_backends()
+    for rel in (
+        "pdb/1ubq.pdb",
+        "disulfide/6dmz_3_47_ld.cif",
+        "metal_fixtures/zn_tetrahedral_3ks3.cif.zst",
+        "pdb/cyclic_peptide_1jbl.pdb",
+        "pdb/1bna.pdb",
+    ):
+        path = str(DATA / rel)
+        t_pose = t_mod.pose_stack_from_file(path, device=t_dev)
+        t_x = t_pose.coords.detach().clone().requires_grad_(True)
+        t_val = t_mod.beta2016_score_function(
+            device=t_dev
+        ).render_whole_pose_scoring_module(t_pose)(t_x)
+        t_grad = torch.autograd.grad(t_val.sum(), t_x)[0]
+        with jax.default_device(j_dev):
+            j_pose = tj.pose_stack_from_file(path)
+            j_val, j_grad = (
+                tj.beta2016_score_function()
+                .render_whole_pose_scoring_module(j_pose)
+                .value_and_grad()(j_pose.coords)
+            )
+        np.testing.assert_allclose(
+            np.asarray(j_val), t_val.detach().cpu().numpy(), rtol=2e-4, atol=2e-2
+        )
+        np.testing.assert_allclose(
+            np.asarray(j_grad), t_grad.detach().cpu().numpy(), rtol=5e-3, atol=5e-2
+        )
+
+
+def test_redteam_scoring_edges_and_live_weights(backend):
+    """Cover single-term plans, float64 coords, zero-movable blocks, and live weight edits."""
+    mod = backend.api()
+    with backend.device_ctx():
+        pose = mod.pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"),
+            residue_start=0,
+            residue_end=8,
+            device=backend.device,
+        )
+        for subset in (
+            ("lk_ball",),
+            ("hbond",),
+            ("cart_lengths",),
+            ("dunbrack_rot",),
+            ("rama",),
+            ("ref", "hbond"),
+        ):
+            backend.molecule(DOMAIN_CASES["ligand"], terms=subset)
+            coords = backend.coords()
+            w = np.array(
+                [
+                    float(backend.score_function.get_weight(st))
+                    for st in backend.score_function.all_score_types()
+                ]
+            )
+            vals, grads = backend.channel_values_and_gradients(coords)
+            total, grad = backend.value_and_grad(coords)
+            assert np.isfinite(vals).all() and np.isfinite(grads).all()
+            np.testing.assert_allclose(
+                total, (w[:, None] * vals).sum(axis=0), rtol=3e-5, atol=3e-4
+            )
+            np.testing.assert_allclose(
+                grad, np.einsum("c,cpai->pai", w, grads), rtol=3e-5, atol=3e-4
+            )
+
+        sfxn = mod.beta2016_score_function(device=backend.device)
+        frozen = np.zeros(pose.block_type_ind.shape, dtype=bool)
+        if backend.framework == "torch":
+            torch = backend.module
+            frozen_t = torch.zeros(
+                pose.block_type_ind.shape, dtype=torch.bool, device=backend.device
+            )
+            for inc in (False, True):
+                sc = sfxn.render_whole_pose_scoring_module(
+                    pose, movable_blocks=frozen_t, include_frozen_energy=inc
+                )
+                x = pose.coords.detach().clone().requires_grad_(True)
+                v = sc(x)
+                g = torch.autograd.grad(v.sum(), x)[0]
+                assert torch.isfinite(v).all() and torch.all(g == 0)
+            sc = sfxn.render_whole_pose_scoring_module(pose)
+            x64 = pose.coords.detach().to(torch.float64).requires_grad_(True)
+            v64 = sc(x64)
+            g64 = torch.autograd.grad(v64.sum(), x64)[0]
+            assert v64.dtype == torch.float64 and torch.isfinite(v64).all()
+            assert g64.dtype == torch.float64 and torch.isfinite(g64).all()
+            e0 = sc(pose.coords).detach().clone()
+            with torch.no_grad():
+                sc.weights.mul_(2.0)
+            e1 = sc(pose.coords).detach().clone()
+            torch.testing.assert_close(e1, 2.0 * e0, rtol=1e-4, atol=1e-2)
+            if backend.requested_device == "cuda":
+                sc.enable_cuda_graphs(pose.coords, mode="forward")
+                g0 = sc(pose.coords).detach().clone()
+                with torch.no_grad():
+                    sc.weights.mul_(0.5)
+                g1 = sc(pose.coords).detach().clone()
+                torch.testing.assert_close(g1, 0.5 * g0, rtol=1e-4, atol=1e-2)
+        else:
+            jax = backend.module
+            jnp = jax.numpy
+            for inc in (False, True):
+                sc = sfxn.render_whole_pose_scoring_module(
+                    pose, movable_blocks=frozen, include_frozen_energy=inc
+                )
+                v, g = sc.value_and_grad()(pose.coords)
+                assert np.isfinite(np.asarray(v)).all() and np.all(np.asarray(g) == 0)
+            sc = sfxn.render_whole_pose_scoring_module(pose)
+            if jax.config.x64_enabled:
+                x64 = jnp.asarray(pose.coords, dtype=jnp.float64)
+                v64, g64 = sc.value_and_grad()(x64)
+                assert v64.dtype == jnp.float64 and np.isfinite(np.asarray(v64)).all()
+                assert g64.dtype == jnp.float64 and np.isfinite(np.asarray(g64)).all()
+            e0 = np.asarray(sc(pose.coords))
+            sfxn2 = mod.beta2016_score_function(device=backend.device)
+            for st in sfxn2.all_score_types():
+                sfxn2.set_weight(st, 2.0 * float(sfxn2.get_weight(st)))
+            sc2 = sc.with_weights(sfxn2)
+            np.testing.assert_allclose(
+                np.asarray(sc2(pose.coords)), 2.0 * e0, rtol=1e-4, atol=1e-2
+            )
+            sfxn_soft = mod.beta2016_score_function(device=backend.device)
+            sfxn_soft.set_options({"soft_rep": True})
+            sc_soft = sc.with_weights(sfxn_soft)
+            assert np.isfinite(np.asarray(sc_soft(pose.coords))).all()

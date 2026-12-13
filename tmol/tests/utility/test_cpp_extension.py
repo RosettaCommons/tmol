@@ -20,14 +20,14 @@ from tmol.utility import _cpp_extension
             "tests/score/common/warp_stride_reduce.cuda.cu",
         ),
         (
-            "kinematics/compiled",
-            "compiled.cpu.cpp",
-            "backends/cpu/kinematics/compiled/compiled.cpu.cpp",
+            "dock",
+            "lbfgs_compiled.cpu.cpp",
+            "backends/cpu/dock/lbfgs_compiled.cpu.cpp",
         ),
         (
-            "kinematics/compiled",
-            "compiled.cuda.cu",
-            "backends/cuda/kinematics/compiled/compiled.cuda.cu",
+            "dock",
+            "lbfgs_compiled.cuda.cu",
+            "backends/cuda/dock/lbfgs_compiled.cuda.cu",
         ),
         (
             "score/ljlk/potentials",

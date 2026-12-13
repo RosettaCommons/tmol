@@ -125,3 +125,51 @@ def test_portable_matrix_matches_eigen(tmp_path):
     assert proc.returncode == 0, proc.stderr
     run = subprocess.run([str(binary)], capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+@requires_cxx
+@pytest.mark.parametrize("stable", [False, True])
+def test_native_gradient_copy_compiles_for_both_torch_abis(tmp_path, stable):
+    flags = _torch_flags()
+    if not stable:
+        flags = [f for f in flags if not f.startswith("-DTORCH_TARGET_VERSION")] + [
+            "-std=c++20"
+        ]
+    proc = _compile(HERE / "native_copy.cc", tmp_path / "copy", defines=flags)
+    assert proc.returncode == 0, proc.stderr
+
+
+@requires_cxx
+@pytest.mark.parametrize(
+    "filename,run",
+    [("native_headers_freestanding.cc", False), ("dihedral_precision.cc", True)],
+)
+def test_native_headers_and_dihedral_without_frameworks(tmp_path, filename, run):
+    """Freestanding native headers compile and dihedral precision runs without Torch."""
+    out = tmp_path / Path(filename).stem
+    proc = _compile(HERE / filename, out, run=run)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    if run:
+        res = subprocess.run([str(out)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+
+
+@pytest.mark.skipif(shutil.which("nvcc") is None, reason="no nvcc compiler available")
+def test_native_load_balance_workspace_cuda(tmp_path):
+    """Compile and execute CUDA load-balance workspace checks without a GPU."""
+    binary = tmp_path / "load_balance_workspace"
+    cmd = [
+        shutil.which("nvcc"),
+        "-std=c++17",
+        "-O1",
+        "--expt-relaxed-constexpr",
+        "--extended-lambda",
+        f"-I{ROOT}",
+        f"-I{ROOT / 'tmol' / 'extern'}",
+        str(HERE / "native_load_balance_workspace.cu"),
+        "-o",
+        str(binary),
+    ]
+    for step in (cmd, [str(binary)]):
+        res = subprocess.run(step, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr

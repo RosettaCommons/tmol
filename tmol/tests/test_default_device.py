@@ -122,7 +122,7 @@ def test_generated_constructors_infer_and_validate_device(
     )
     for original in objects:
         values = {
-            field.name: getattr(original, field.name)
+            field.alias: getattr(original, field.name)
             for field in attr.fields(type(original))
             if field.init and field.name != "device"
         }

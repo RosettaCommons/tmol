@@ -2,11 +2,13 @@
 """Install release candidates through a temporary package index and score."""
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import venv
 
@@ -36,6 +38,11 @@ def main():
         type=Path,
         help="Matching tmol wheel for a CUDA operator candidate",
     )
+    parser.add_argument(
+        "--core-wheel",
+        type=Path,
+        help="Matching tmol-core wheel (built from this checkout if omitted)",
+    )
     parser.add_argument("--torch-version", required=True)
     parser.add_argument("--torch-index", default="https://pypi.org/simple")
     parser.add_argument("--default-torch", action="store_true")
@@ -64,6 +71,40 @@ def main():
             "tmol" not in packages or packages["tmol"][0] != version
         ):
             parser.error("CUDA operators require --base-wheel at the same version")
+        core_wheel = args.core_wheel
+        if core_wheel is None and (ROOT / "scripts/build_core.py").is_file():
+            core_dist = work / "core-dist"
+            if importlib.util.find_spec("build") is not None:
+                builder = sys.executable
+            else:
+                venv.EnvBuilder(with_pip=True).create(work / "core-build-env")
+                builder = work / "core-build-env/bin/python"
+                check(
+                    builder,
+                    "-m",
+                    "pip",
+                    "--isolated",
+                    "install",
+                    "build",
+                    "setuptools>=77",
+                    "wheel",
+                    cwd=work,
+                )
+            check(
+                builder,
+                ROOT / "scripts/build_core.py",
+                "--no-isolation",
+                "--outdir",
+                core_dist,
+                cwd=ROOT,
+            )
+            core_wheel = next(core_dist.glob("tmol_core-*.whl"))
+        core_packages = {}
+        if core_wheel is not None:
+            core_name, core_version, _, _ = parse_wheel_filename(core_wheel.name)
+            core_artifact = files / core_wheel.name
+            shutil.copy2(core_wheel, core_artifact)
+            core_packages[core_name] = (core_version, core_artifact)
         venv.EnvBuilder(with_pip=True).create(work / "env")
         python = work / "env/bin/python"
         pip = [python, "-m", "pip", "--isolated"]
@@ -89,14 +130,23 @@ def main():
                 cwd=work,
             )
         with serve(work) as url:
-            for name, (_, artifact) in packages.items():
+            all_packages = {**packages, **core_packages}
+            for name, (_, artifact) in all_packages.items():
                 write_index(
                     [artifact], work / f"simple/{name}/index.html", f"{url}/files"
                 )
             build = (
-                ["--no-binary=tmol", "--no-build-isolation"]
+                [
+                    "--no-binary=tmol",
+                    "--no-build-isolation",
+                    *(
+                        ["--only-binary=" + ",".join(core_packages)]
+                        if core_packages
+                        else []
+                    ),
+                ]
                 if args.sdist
-                else ["--only-binary=" + ",".join(packages)]
+                else ["--only-binary=" + ",".join(all_packages)]
             )
             check(
                 *pip,
@@ -117,7 +167,7 @@ def main():
                 canonicalize_name(item["metadata"]["name"]): item
                 for item in json.loads((work / "install.json").read_text())["install"]
             }
-            for name, (expected, _) in packages.items():
+            for name, (expected, _) in all_packages.items():
                 assert installed[name]["download_info"]["url"].startswith(
                     f"{url}/files/"
                 )

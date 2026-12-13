@@ -60,7 +60,11 @@ def _brute_force_closest_ca_pair(pose_stack, chain_a, chain_b):
                     )
         return torch.stack(coords)
 
-    distances = torch.cdist(ca_coords(chain_a), ca_coords(chain_b))
+    distances = torch.cdist(
+        ca_coords(chain_a),
+        ca_coords(chain_b),
+        compute_mode="donot_use_mm_for_euclid_dist",
+    )
     return float(distances.min())
 
 

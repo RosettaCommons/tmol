@@ -1,0 +1,103 @@
+"""Package namespace, native license staging, and release-manifest contracts."""
+
+import json
+from pathlib import Path
+import sys
+import tomllib
+import zipfile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from build_jax_native import stage_native  # noqa: E402
+import jax_release_manifest as release  # noqa: E402
+
+
+def test_frontends_require_matching_core_and_own_separate_namespaces():
+    torch = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    jax = tomllib.loads((ROOT / "packages/jax/pyproject.toml").read_text())
+    core = tomllib.loads((ROOT / "packages/core/pyproject.toml").read_text())
+    dep = f'tmol-core=={torch["project"]["version"]}'
+    native_dep = f'tmol-jax-native=={torch["project"]["version"]}'
+    assert dep in torch["project"]["dependencies"]
+    assert dep in jax["project"]["dependencies"]
+    assert native_dep in jax["project"]["optional-dependencies"]["native"]
+    assert native_dep in jax["project"]["optional-dependencies"]["native-cuda"]
+    assert torch["tool"]["scikit-build"]["wheel"]["packages"] == ["tmol"]
+    assert jax["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_jax*"]
+    assert core["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_core*"]
+    assert "ligand" not in torch["project"]["optional-dependencies"]
+    assert all(
+        "torch" not in r and "jax" not in r for r in core["project"]["dependencies"]
+    )
+
+
+def test_native_license_files_and_metadata(tmp_path):
+    stage_native(ROOT, tmp_path)
+    proj = tomllib.loads((ROOT / "packages/jax-native/pyproject.toml").read_text())[
+        "project"
+    ]
+    assert set(proj["license"].split(" AND ")) == {
+        "BSD-3-Clause",
+        "Apache-2.0",
+        "MPL-2.0",
+        "BSD-2-Clause",
+        "0BSD",
+    }
+    assert proj["urls"]["Repository"] == "https://github.com/RosettaCommons/tmol"
+    declared = {
+        p.relative_to(tmp_path)
+        for pat in proj["license-files"]
+        for p in tmp_path.glob(pat)
+        if p.is_file()
+    }
+    staged = {
+        p.relative_to(tmp_path)
+        for p in (tmp_path / "licenses").rglob("*")
+        if p.is_file()
+    } | {Path("LICENSE"), Path("NOTICE")}
+    assert declared == staged
+    for src in (ROOT / "tmol/extern/Eigen").glob("COPYING.*"):
+        assert (tmp_path / "licenses/Eigen" / src.name).read_bytes() == src.read_bytes()
+    assert (tmp_path / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
+    assert (tmp_path / "licenses/moderngpu-LICENSE.md").read_bytes() == (
+        ROOT / "tmol/extern/moderngpu/LICENSE.md"
+    ).read_bytes()
+    notice = (tmp_path / "NOTICE").read_text()
+    assert "Copyright 2023 The OpenXLA Authors" in notice
+    assert "Copyright (c) Fabian Giesen, 2016" in notice
+
+
+def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
+    rev = "a" * 40
+
+    def wheel(pkg, source_rev=rev, binary=b"native"):
+        path = tmp_path / f"{pkg}-0.2.0-py3-none-any.whl"
+        with zipfile.ZipFile(path, "w") as arc:
+            arc.writestr(
+                f"{pkg}/source.json",
+                json.dumps(dict(revision=source_rev, dirty=False, sha256={})),
+            )
+            if pkg == "tmol_jax_native":
+                arc.writestr(f"{pkg}/_tmol_cpu.so", binary)
+                arc.writestr(
+                    f"{pkg}/build-cpu.json",
+                    json.dumps(dict(library_sha256=release.digest(b"native"))),
+                )
+        return path
+
+    wheels = {pkg: wheel(pkg) for pkg in release.PACKAGES}
+    manifest = dict(
+        revision=rev,
+        wheels={p: release.wheel_record(w, p, rev) for p, w in wheels.items()},
+    )
+    release.verify_artifacts(manifest, wheels)
+    wheel("tmol_core", "b" * 40)
+    with pytest.raises(ValueError, match="source identity"):
+        release.verify_artifacts(manifest, wheels)
+    wheel("tmol_core")
+    wheel("tmol_jax_native", binary=b"different")
+    with pytest.raises(ValueError, match="binary digest mismatch"):
+        release.verify_artifacts(manifest, wheels)

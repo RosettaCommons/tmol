@@ -1,0 +1,133 @@
+"""Parametrized kinematics, AD, Cartesian/kinematic minimizers, and FastRelax tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from .execution import assert_fd
+from .molecules import BACKBONE_CASES, DOMAIN_CASES
+
+DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
+
+
+@pytest.mark.parametrize(
+    "name,case",
+    [
+        ("canonical", BACKBONE_CASES["canonical"]),
+        ("cyclic", BACKBONE_CASES["cyclic"]),
+        ("ligand", DOMAIN_CASES["ligand"]),
+        ("mixed_batch", DOMAIN_CASES["mixed_batch"]),
+    ],
+)
+def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
+    """Verify inverse -> forward roundtrip and DOF gradient matching finite differences."""
+    if backend.framework != "jax":
+        pytest.skip("JAX KinematicForest direct AD test")
+    import jax
+    import tmol_jax as tj
+    from tmol_jax.kinematics.pose import PoseStackKinematics
+
+    backend.molecule(case, terms=())
+    backend.use_beta2016()
+    pose = backend.pose
+    with backend.device_ctx():
+        kin = PoseStackKinematics(pose, tj.FoldForest.reasonable_fold_forest(pose))
+        mm = tj.MoveMap.from_pose_stack(pose)
+        mm.move_all_sc = True
+        mask = kin.resolve_move_map(mm)
+        assert mask.shape[1] == 6 and kin.forest.n_nodes > 0
+        bound = kin.bind()
+        dofs = bound.initial_dofs
+        np.testing.assert_allclose(
+            np.asarray(bound(dofs)), np.asarray(pose.coords), rtol=1e-4, atol=2e-3
+        )
+        scorer = backend.score_function.render_whole_pose_scoring_module(pose)
+        loss = lambda x: scorer(bound(x)).sum()  # noqa: E731
+        val, grad = jax.jit(jax.value_and_grad(loss))(dofs)
+        g_np = np.asarray(grad)
+        assert np.isfinite(float(val)) and np.isfinite(g_np).all()
+        if np.linalg.norm(g_np) > 1e-4:
+            active = np.asarray(mask) & (np.abs(g_np) > 0)
+            assert_fd(
+                loss,
+                dofs,
+                grad,
+                seed=77,
+                step=2e-3,
+                device=backend.device,
+                mask=active if active.any() else (np.abs(g_np) > 0),
+            )
+
+
+@pytest.mark.parametrize("optimizer", ("armijo", "strong_wolfe"))
+def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
+    """Verify full and masked Cartesian minimization lowers energy & preserves frozen atoms."""
+    if backend.framework != "jax" and optimizer != "armijo":
+        pytest.skip("Torch public run_cart_min uses Armijo")
+    mod = backend.api()
+    with backend.device_ctx():
+        pose = mod.pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"),
+            device=backend.device,
+            residue_start=0,
+            residue_end=10,
+        )
+        sfxn = mod.beta2016_score_function(device=backend.device)
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        e0 = float(scorer(pose.coords).sum())
+        kw = (
+            {"max_iter": 10}
+            if optimizer == "strong_wolfe"
+            else {"optimizer_kwargs": {"max_iter": 10}}
+        )
+        if backend.framework == "torch":
+            e1 = float(scorer(mod.run_cart_min(pose, sfxn, **kw).coords).sum())
+            assert np.isfinite(e1) and e1 <= e0 + 1e-3
+            return
+        full_pose, res = mod.run_cart_min(
+            pose, sfxn, optimizer=optimizer, return_result=True, **kw
+        )
+        e1 = float(scorer(full_pose.coords).sum())
+        assert np.isfinite(e1) and e1 <= e0 + 1e-3 and np.isfinite(float(res["fun"]))
+        mask = np.zeros(pose.coords.shape, dtype=bool)
+        mask[0, :30, :] = True
+        part = mod.run_cart_min(pose, sfxn, coord_mask=mask, optimizer=optimizer, **kw)
+        assert float(scorer(part.coords).sum()) <= e0 + 1e-3
+        np.testing.assert_array_equal(
+            np.asarray(part.coords)[~mask], np.asarray(pose.coords)[~mask]
+        )
+
+
+@pytest.mark.parametrize("relpath", ("pdb/1ubq.pdb", "pdb/cyclic_peptide_1jbl.pdb"))
+def test_kinematic_minimization_and_fast_relax(backend, relpath):
+    """Verify run_kin_min and fast_relax on linear and cyclic poses."""
+    mod = backend.api()
+    kw = {"residue_start": 0, "residue_end": 10} if "1ubq" in relpath else {}
+    with backend.device_ctx():
+        pose = mod.pose_stack_from_file(
+            str(DATA / relpath), device=backend.device, **kw
+        )
+        sfxn = mod.beta2016_score_function(device=backend.device)
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        e0 = float(scorer(pose.coords).sum())
+        mm = mod.MoveMap.from_pose_stack(pose)
+        mm.move_all_sc = True
+        kin_out = mod.run_kin_min(
+            pose,
+            sfxn,
+            mod.FoldForest.reasonable_fold_forest(pose),
+            mm,
+            optimizer_kwargs={"max_iter": 8},
+        )
+        e_kin = float(scorer(kin_out.coords).sum())
+        assert np.isfinite(e_kin) and e_kin <= e0 + 1e-2
+        if "1ubq" in relpath:
+            rel = mod.fast_relax(
+                pose, sfxn, seed=11, num_repeats=1, schedule=[0.5, 1.0]
+            )
+            assert np.isfinite(
+                float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
+            )

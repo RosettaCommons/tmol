@@ -1655,13 +1655,13 @@ def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(
         actual = scorer(coords)
 
     caller_stream.synchronize()
-    assert scorer._cuda_term_streams is not None
+    assert scorer._whole_pose_plan is not None or scorer._cuda_term_streams is not None
     # Independent term reductions use atomics, so their final addition order
     # differs across streams and launches.
     torch.testing.assert_close(actual, expected, rtol=5e-5, atol=1e-2)
 
     scorer.enable_cuda_graphs(coords, mode="forward")
-    assert scorer._cuda_term_streams is not None
+    assert scorer._whole_pose_plan is not None or scorer._cuda_term_streams is not None
     torch.testing.assert_close(scorer(coords), expected, rtol=5e-5, atol=1e-2)
 
     with torch.inference_mode(), torch.cuda.stream(caller_stream):

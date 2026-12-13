@@ -1,0 +1,288 @@
+"""Minimal execution adapters for the common Torch/JAX scientific test contract."""
+
+from contextlib import nullcontext
+import os
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+_RESTYPE_SET_CACHE = {}
+
+
+def unit_direction(shape, seed, *, dtype=None, mask=None):
+    """Deterministic unit-norm Gaussian perturbation direction."""
+    direction = np.random.default_rng(seed).normal(size=shape)
+    if mask is not None:
+        direction = np.where(mask, direction, 0.0)
+    if dtype is not None:
+        direction = direction.astype(dtype)
+    return direction / max(float(np.linalg.norm(direction)), 1e-12)
+
+
+def assert_fd(fn, x, grad, *, seed, step, device, mask=None, rtol=3e-2, atol=5e-2):
+    """Compare analytic gradient projection against central finite differences."""
+    import jax
+
+    g_np = np.asarray(grad)
+    d = unit_direction(g_np.shape, seed, dtype=g_np.dtype, mask=mask)
+    d_dev = jax.device_put(d, device)
+    fd = (float(fn(x + step * d_dev)) - float(fn(x - step * d_dev))) / (2.0 * step)
+    analytic = float(
+        np.sum(np.where(mask, g_np * d, 0.0) if mask is not None else g_np * d)
+    )
+    np.testing.assert_allclose(analytic, fd, rtol=rtol, atol=atol)
+
+
+def both_backends():
+    """Return (torch, t_mod, t_dev, jax, tj, j_dev) when both frontends are installed."""
+    torch = pytest.importorskip("torch")
+    tmol = pytest.importorskip("tmol")
+    jax = pytest.importorskip("jax")
+    import tmol_jax as tj
+
+    if not hasattr(tmol, "get_backend"):
+        pytest.skip("tmol Torch frontend unavailable")
+    t_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    j_dev = next(
+        (d for d in jax.devices() if d.platform == "gpu"), jax.devices("cpu")[0]
+    )
+    return torch, tmol.get_backend("torch"), t_dev, jax, tj, j_dev
+
+
+class Execution:
+    def __init__(self, name):
+        self.framework, device = name.split("-")
+        self.name = name
+        self.requested_device = device
+        if self.framework == "torch":
+            self.module = pytest.importorskip("torch")
+            torch = self.module
+            available = (
+                device == "cpu"
+                or (device == "cuda" and torch.cuda.is_available())
+                or (device == "mps" and torch.backends.mps.is_available())
+            )
+            if not available:
+                pytest.skip(f"{name} device unavailable")
+            if device == "mps":
+                from tmol._cpp_lib import has_mps
+
+                if not has_mps():
+                    raise RuntimeError(
+                        "torch-mps lane requires a native TMol Metal build"
+                    )
+            self.device = (
+                torch.device("cuda", torch.cuda.current_device())
+                if device == "cuda"
+                else torch.device("cpu")
+            )
+        elif self.framework == "jax":
+            self.module = pytest.importorskip("jax")
+            try:
+                self.device = self.module.devices(device)[0]
+            except RuntimeError:
+                pytest.skip(f"{name} device unavailable")
+        else:
+            raise ValueError(f"unknown scientific test backend: {name}")
+
+    def api(self):
+        if self.framework == "torch":
+            import tmol
+
+            return tmol.get_backend("torch") if hasattr(tmol, "get_backend") else tmol
+        import tmol_jax
+
+        return tmol_jax
+
+    def device_ctx(self):
+        return (
+            self.module.default_device(self.device)
+            if self.framework == "jax"
+            else nullcontext()
+        )
+
+    def _render_torch(self):
+        from tmol.score._mps_offload import WHOLE_POSE_SCORE_TYPES
+
+        with patch.dict(
+            os.environ,
+            {"TMOL_MPS_OFFLOAD": "1" if self.requested_device == "mps" else "0"},
+        ):
+            self.scorer = self.score_function.render_whole_pose_scoring_module(
+                self.pose
+            )
+        if self.requested_device == "mps":
+            plan = getattr(self.scorer, "plan", None)
+            gpu = (
+                set(st for term in plan.gpu_terms for st in term.score_types())
+                if plan
+                else set()
+            )
+            expected = (
+                set(self.score_function.all_score_types()) & WHOLE_POSE_SCORE_TYPES
+            )
+            if expected != gpu:
+                raise AssertionError(
+                    f"requested Metal terms were not offloaded: {expected - gpu}"
+                )
+
+    def coords(self):
+        return self.numpy(self.pose.coords)
+
+    def numpy(self, value):
+        return (
+            value.detach().cpu().numpy()
+            if self.framework == "torch"
+            else np.asarray(value)
+        )
+
+    def molecule(self, case, terms=("gen_torsions",)):
+        mod = self.api()
+        db = case.database(mod.ParameterDatabase.get_default())
+        if self.framework == "torch":
+            from tmol.chemical._restypes import ResidueTypeSet
+
+            cached = _RESTYPE_SET_CACHE.get(id(db.chemical))
+            restypes = (
+                cached[1]
+                if cached is not None and cached[0] is db.chemical
+                else _RESTYPE_SET_CACHE.setdefault(
+                    id(db.chemical),
+                    (db.chemical, ResidueTypeSet.from_database(db.chemical)),
+                )[1]
+            )
+            by_name = {rt.name: rt for rt in restypes.residue_types}
+            names = dict.fromkeys(name for row in case.sequences for name in row)
+            pbt = mod.PackedBlockTypes.from_restype_list(
+                db.chemical, restypes, [by_name[n] for n in names], device=self.device
+            )
+            sequences = [list(row) for row in case.sequences]
+            for row, edges in zip(sequences, case.extra_connections()):
+                for i, (l_i, l_p, r_i, r_p) in enumerate(edges):
+                    row[l_i] += f"--{l_p}-edge{i}"
+                    row[r_i] += f"--{r_p}-edge{i}"
+            self.pose = mod.PoseStackBuilder.from_block_type_names(
+                pbt, sequences, [list(r) for r in case.chain_lengths]
+            )
+            coords = np.zeros(self.pose.coords.shape, np.float32)
+            for p, row in enumerate(case.blocks(db)):
+                xyz = np.concatenate([r[2] for r in row])
+                coords[p, : len(xyz)] = xyz
+            self.pose.coords = self.module.as_tensor(coords, device=self.device)
+            self.score_function = mod.ScoreFunction(db, device=self.device)
+        else:
+            with self.device_ctx():
+                self.pose = mod.pose_stack_from_residue_blocks(
+                    [[mod.ResidueBlock(*b) for b in row] for row in case.blocks(db)],
+                    parameter_database=db,
+                    connections=case.connections(),
+                )
+            self.pose = self.pose.to(self.device)
+            self.score_function = mod.ScoreFunction(db)
+        self.parameter_database = db
+        for term in terms:
+            self.score_function.set_weight(mod.ScoreType[term], 1.0)
+        if self.framework == "torch":
+            self._render_torch()
+        return self
+
+    def use_beta2016(self):
+        mod = self.api()
+        kwargs = {"device": self.device} if self.framework == "torch" else {}
+        self.score_function = mod.beta2016_score_function(
+            self.parameter_database, **kwargs
+        )
+        if self.framework == "torch":
+            self._render_torch()
+        channels = self.score_function.all_score_types()
+        return tuple(st.name for st in channels), np.array(
+            [float(self.score_function.get_weight(st)) for st in channels]
+        )
+
+    def score_and_grad(self, pose, sfxn):
+        if self.framework == "torch":
+            scorer = sfxn.render_whole_pose_scoring_module(pose)
+            x = pose.coords.detach().clone().requires_grad_(True)
+            val = scorer(x)
+            (grad,) = self.module.autograd.grad(val.sum(), x)
+            return self.numpy(val), self.numpy(grad)
+        with self.device_ctx():
+            val, grad = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
+                pose.coords
+            )
+            return self.numpy(val), self.numpy(grad)
+
+    def value_and_grad(self, coords):
+        if self.framework == "torch":
+            x = self.module.tensor(coords, device=self.device, requires_grad=True)
+            vals = self.scorer(x)
+            (grad,) = self.module.autograd.grad(vals.sum(), x)
+            return self.numpy(vals), self.numpy(grad)
+        with self.device_ctx():
+            x = self.module.device_put(coords, self.device)
+            vals, grad = self.score_function.jitted_value_and_grad(self.pose)(x)
+            return self.numpy(vals), self.numpy(grad)
+
+    def channel_values_and_gradients(self, coords):
+        if self.framework == "torch":
+            x = self.module.tensor(coords, device=self.device, requires_grad=True)
+            vals = self.scorer(x, sum_terms=False, apply_weights=False)
+            grads = self.module.stack(
+                [
+                    self.module.autograd.grad(v.sum(), x, retain_graph=True)[0]
+                    for v in vals
+                ]
+            )
+            return self.numpy(vals), self.numpy(grads)
+        with self.device_ctx():
+            x = self.module.device_put(coords, self.device)
+            score = self.score_function.render_whole_pose_scoring_module(
+                self.pose, sum_terms=False, apply_weights=False
+            )
+            return self.numpy(self.module.jit(score)(x)), self.numpy(
+                self.module.jit(self.module.jacrev(lambda c: score(c).sum(axis=1)))(x)
+            )
+
+    def assert_directional_derivative(
+        self, coords, gradients, *, seed, step=1e-4, rtol=3e-3, atol=3e-3
+    ):
+        direction = unit_direction(coords.shape, seed)
+        x, delta = np.asarray(coords, np.float64), step * np.asarray(
+            direction, np.float64
+        )
+
+        def score_f64(value):
+            if self.framework == "jax":
+                with self.module.default_device(self.device):
+                    s = self.score_function.render_whole_pose_scoring_module(
+                        self.pose, sum_terms=False, apply_weights=False
+                    )
+                    return self.numpy(
+                        self.module.jit(s)(self.module.device_put(value, self.device))
+                    )
+            if self.requested_device == "mps":
+                with patch.dict(os.environ, {"TMOL_MPS_OFFLOAD": "0"}):
+                    ref = self.score_function.render_whole_pose_scoring_module(
+                        self.pose
+                    )
+                return self.numpy(
+                    ref(
+                        self.module.as_tensor(value, device="cpu"),
+                        sum_terms=False,
+                        apply_weights=False,
+                    )
+                )
+            return self.numpy(
+                self.scorer(
+                    self.module.as_tensor(value, device=self.device),
+                    sum_terms=False,
+                    apply_weights=False,
+                )
+            )
+
+        ctx = self.module.enable_x64() if self.framework == "jax" else nullcontext()
+        with ctx:
+            numeric = (score_f64(x + delta) - score_f64(x - delta)) / (2.0 * step)
+        analytic = (gradients * direction).sum(axis=(-2, -1))
+        np.testing.assert_allclose(analytic, numeric, rtol=rtol, atol=atol)

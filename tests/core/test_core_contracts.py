@@ -1,0 +1,312 @@
+"""Host contracts and framework-isolation proof for ``tmol_core``."""
+
+from __future__ import annotations
+
+import gc
+import os
+from pathlib import Path
+import subprocess
+import sys
+import weakref
+
+import numpy as np
+import pytest
+
+from tmol_core import backend as backend_registry, relax
+from tmol_core.cache import AnnotationKey, PreparationCache
+from tmol_core.chemical import default as chem_default, packed, restypes
+from tmol_core.database.scoring import load_scoring_parameters
+from tmol_core.io import (
+    atom37,
+    atomworks_encoding,
+    canonical_ordering,
+    disulfides,
+    metal_detection,
+    protonation,
+)
+from tmol_core.kinematics import fold_forest, scan_ordering
+from tmol_core.ligand import load_params_file
+from tmol_core.optimization.armijo import armijo_linesearch_segmented
+from tmol_core.pack import annealing, streaming
+from tmol_core.pose.bond_separation import compact_dense_bondsep
+from tmol_core.scoring import (
+    atom_types,
+    cartbonded,
+    channels,
+    count_pair,
+    disulfide,
+    elec,
+    genbonded,
+    ljlk,
+    metal,
+)
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "tmol/tests/data"
+BLOCKED = ("torch", "jax", "jaxlib", "tmol", "tmol_jax")
+
+
+@pytest.fixture(scope="session")
+def chemistry():
+    return chem_default.default_patched_chemical_database()
+
+
+@pytest.fixture(scope="session")
+def ordering(chemistry):
+    return canonical_ordering.CanonicalOrdering.from_chemdb(chemistry)
+
+
+def test_entire_tmol_core_package_is_framework_free():
+    """Every single module in ``tmol_core`` must import without Torch or JAX."""
+    script = (
+        f"import importlib, pkgutil, sys\n"
+        f"BLOCKED = {BLOCKED!r}\n"
+        "class Blocker:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in BLOCKED:\n"
+        "            raise ModuleNotFoundError(f'blocked {name}')\n"
+        "sys.meta_path.insert(0, Blocker())\n"
+        "import tmol_core\n"
+        "names = [m.name for m in pkgutil.walk_packages(tmol_core.__path__, 'tmol_core.')]\n"
+        "assert len(names) >= 100\n"
+        "for n in names: importlib.import_module(n)\n"
+        "from tmol_core.chemical.default import default_patched_chemical_database\n"
+        "from tmol_core.io.canonical_ordering import CanonicalOrdering\n"
+        "co = CanonicalOrdering.from_chemdb(default_patched_chemical_database())\n"
+        "assert len(co.restype_io_equiv_classes) > 0\n"
+        "assert not any(m.split('.')[0] in BLOCKED for m in sys.modules)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=dict(os.environ, PYTHONPATH=str(ROOT)),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_backend_registry_and_caches(monkeypatch):
+    assert backend_registry.BACKENDS == ("torch", "jax")
+    assert backend_registry._normalize(" JAX ") == "jax"
+    with pytest.raises(ValueError, match="unknown TMol backend"):
+        backend_registry._normalize("cupy")
+    with pytest.raises(TypeError, match="backend name must be a string"):
+        backend_registry._normalize(42)
+    monkeypatch.setenv(backend_registry.ENV_VAR, "jax")
+    assert backend_registry._initial_backend() == "jax"
+    monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
+    assert backend_registry._initial_backend() == "torch"
+
+    o1, o2 = type("O", (), {})(), type("O", (), {})()
+    it = iter(range(1, 9))
+    cache = PreparationCache(max_entries=2)
+    k1, k1s, k1d, k2 = (
+        AnnotationKey.from_sources(o1, settings=(1,)),
+        AnnotationKey.from_sources(o1, settings=(1,)),
+        AnnotationKey.from_sources(o1, settings=(2,)),
+        AnnotationKey.from_sources(o2, settings=(1,)),
+    )
+    assert k1.matches(k1s) and not k1.matches(k1d) and not k1.matches(k2)
+    assert cache.get_or_create("a", k1, lambda: next(it)) == 1
+    assert cache.get_or_create("a", k1s, lambda: next(it)) == 1
+    assert cache.get_or_create("a", k1d, lambda: next(it)) == 2
+    assert cache.get_or_create("b", k2, lambda: next(it)) == 3
+    assert cache.get_or_create("c", k2, lambda: next(it)) == 4
+    assert "a" not in cache._entries
+    cache.clear()
+    with pytest.raises(TypeError):
+        PreparationCache(max_entries=True)
+    with pytest.raises(ValueError):
+        PreparationCache(max_entries=0)
+
+    lru, eph = WeakIdentityLRU(capacity=2), type("O", (), {})()
+    ref = weakref.ref(eph)
+    assert lru.get_or_create(eph, ("cfg",), lambda: "ok") == "ok"
+    del eph
+    gc.collect()
+    assert ref() is None and len(lru) == 0
+
+
+def test_chemical_and_scoring_host_contracts(chemistry):
+    scoring = load_scoring_parameters(
+        str(ROOT / "tmol/database/default/scoring"),
+        dun_loader=lambda _: None,
+        rama_loader=lambda _: None,
+        omega_loader=lambda _: None,
+    )
+    raw = {r.name: r for r in chemistry.residues}
+    names = ("ALA", "CYD", "HIS_D", "PRO", "DALA", "DA", "RA", "ZN_tetrahedral")
+    refined = tuple(restypes.refined_from_raw(raw[n]) for n in names)
+    pbt = packed.PackedBlockTypesData.from_restypes(chemistry, refined)
+    assert pbt.n_types == len(names)
+    assert np.isfinite(pbt.ideal_coords[pbt.atom_is_real]).all()
+    assert (
+        sum(len(v) for k, v in channels.TERM_CHANNELS.items() if k != "constraint")
+        >= 25
+    )
+
+    bts = tuple(restypes.refined_from_raw(raw[n]) for n in ("ALA", "CYD", "ASP", "HIS"))
+    max_at, max_c = max(len(b.atoms) for b in bts), max(
+        2, *(len(b.connections) for b in bts)
+    )
+    anames, flags = atom_types.atom_type_parameters(chemistry.atom_types)
+    assert ljlk.ljlk_type_parameters(anames, scoring["ljlk"]).native_parameters(
+        flags
+    ).shape[0] == len(anames)
+    assert (
+        ljlk.native_ljlk_global_parameters(scoring["ljlk"].global_parameters).shape[1]
+        >= 1
+    )
+    assert elec.prepare_electrostatic_parameters(
+        bts,
+        max_at,
+        scoring["elec"],
+        scoring["genbonded"].rosetta_typed,
+        chem_db=chemistry,
+    ).charges.shape == (len(bts), max_at)
+    paths, generic = count_pair.packed_ljlk_distances(
+        bts, max_at, scoring["genbonded"].rosetta_typed
+    )
+    assert paths.shape == (len(bts), max_at, max_at) and generic.shape == (len(bts),)
+    assert cartbonded.CartBondedPreparation(
+        scoring["cartbonded"], scoring["genbonded"].rosetta_typed
+    ).prepare_packed(bts).atom_unique_ids.shape[0] == len(bts)
+    gen = genbonded.GenBondedPreparation(chemistry, scoring["genbonded"])
+    assert (
+        len(gen.prepare_packed(bts, [gen.prepare_block(b) for b in bts])) >= 7
+        and len(gen.inter_tables()) > 0
+    )
+    dslf_c, mir = disulfide.pack_disulfide_connections(bts, max_n_conn=max_c)
+    assert dslf_c.shape == (len(bts), max_c)
+    assert (
+        disulfide.native_disulfide_parameters(
+            scoring["disulfide"].global_parameters, mir
+        ).ndim
+        >= 1
+    )
+    assert "metal_coordination_conn_metal" in metal.MetalCoordinationPreparation(
+        scoring["metal_coordination"]
+    ).prepare_packed(bts, chemistry.atom_types, max_n_conn=max_c)
+
+
+def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, ordering):
+    amap = atomworks_encoding.atomworks_restype_map(ordering)
+    assert (
+        len(atomworks_encoding.ATOMWORKS_NAME3S) >= 20
+        and amap[0] == -1
+        and (amap[1:21] >= 0).all()
+    )
+    assert (
+        atom37.atom37_slot_map_for_ordering(ordering, {"ALA": ["N", "CA", "C"]}).shape[
+            1
+        ]
+        == 3
+    )
+    ala_idx = ordering.restype_io_equiv_classes.index("ALA")
+    assert atom37.prepare_atom37_routing(
+        np.array([[ala_idx, -1]], np.int32), None, 37, ordering
+    ).canonical_shape[:2] == (1, 2)
+    with pytest.raises(ValueError, match="outside the canonical slot map"):
+        atom37.prepare_atom37_routing(
+            np.array([[999999]], np.int32), None, 37, ordering
+        )
+    exp = atom37.expand_host_canonical_template(
+        {
+            "coords": np.zeros((1, 2, 4, 3), np.float32),
+            "res_types": np.array([[ala_idx, ala_idx]], np.int32),
+            "disulfides": np.array([[0, 0, 1]], np.int32),
+        },
+        3,
+    )
+    assert exp["coords"].shape == (3, 2, 4, 3) and exp["disulfides"][:, 0].tolist() == [
+        0,
+        1,
+        2,
+    ]
+
+    ala = restypes.refined_from_raw({r.name: r for r in chemistry.residues}["ALA"])
+    z, leaves = np.zeros((1, 1), np.int32), np.zeros((1, len(ala.atoms)), bool)
+    leaves[0, -1] = True
+    c_idx, p_idx, l_arr = atom37.build_atom37_replay_indices(
+        z,
+        z,
+        np.array([[ala_idx]], np.int32),
+        (ala,),
+        len(ala.atoms),
+        np.arange(len(ala.atoms), dtype=np.int32)[None],
+        leaves,
+    )
+    assert (
+        c_idx.shape == (3, len(ala.atoms))
+        and p_idx.shape == (4, len(ala.atoms))
+        and int(l_arr.sum()) == 1
+    )
+    assert atom37.build_atom37_frozen_indices(
+        z, z, z, z, (ala,), (ala,), np.array([[True]])
+    ).shape == (3, len(ala.atoms))
+
+    cys_idx, sg = (
+        ordering.cys_inds.cys_co_aa_inds[0],
+        ordering.cys_inds.sg_atom_for_co_cys,
+    )
+    types = np.array([[cys_idx, cys_idx]], np.int32)
+    coords = np.full((1, 2, ordering.max_n_canonical_atoms, 3), np.nan, np.float32)
+    coords[0, 0, sg], coords[0, 1, sg] = [0.0, 0.0, 0.0], [2.05, 0.0, 0.0]
+    plan = disulfides.prepare_disulfide_search(
+        ordering.cys_inds.cys_co_aa_inds,
+        types,
+        None,
+        True,
+        sg_atoms=ordering.cys_inds.sg_atoms_for_co_cys,
+    )
+    dslf, variants = disulfides.resolve_disulfides(plan, coords, sg)
+    assert dslf.shape == (1, 3) and bool((variants != 0).all())
+    assert canonical_ordering.histidine_atom_indices(ordering.his_inds).shape[1] >= 7
+    assert metal_detection.declared_metal_sites(None, None) == ({}, {})
+    assert (
+        metal_detection.find_metal_geometries(
+            ordering, chemistry, types, coords, find_additional=False
+        )[0].shape
+        == types.shape
+    )
+    assert not protonation.neutral_terminus_patches(
+        ordering, chemistry, types, np.full_like(types, -1)
+    )
+
+    dense = np.full((1, 3, 3, 2, 2), 6, np.int32)
+    dense[0, 0, 1, 1, 0] = dense[0, 1, 0, 0, 1] = 1
+    near, sep = compact_dense_bondsep(dense)
+    assert near.shape[:2] == (1, 3) and sep.dtype == np.int8 and (sep == 1).any()
+    assert (
+        fold_forest.FoldForest.from_edges(
+            np.array([[[0, 0, 3, -1]]], np.int32)
+        ).edges.shape[0]
+        == 1
+    )
+    order = scan_ordering.scan_ordering_from_forward(
+        np.array([0, 0, 1, 2], np.int32),
+        np.array([0, 1, 2, 3], np.int32),
+        np.array([0], np.int32),
+        np.array([[0, 0], [4, 1]], np.int32),
+    )
+    assert order.forward.nodes.shape == (4,) and order.backward.nodes.shape == (4,)
+    assert (
+        annealing.annealer_trajectory_counts(128)[0]
+        >= annealing.annealer_trajectory_counts(128)[-1]
+        >= 1
+    )
+    assert streaming.should_stream_interaction_graph(
+        "cuda", (), False
+    ) and not streaming.should_stream_interaction_graph("cpu", (), False)
+    assert (
+        callable(armijo_linesearch_segmented) and len(relax.DEFAULT_RELAX_SCHEDULE) >= 4
+    )
+    assert (
+        load_params_file(DATA / "protein_ligand_test/hsp90.xtal-lig.mmff94.tmol")[
+            0
+        ].residue_type.name
+        == "LG1"
+    )

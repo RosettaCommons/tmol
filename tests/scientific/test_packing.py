@@ -1,0 +1,302 @@
+"""Parametrized packing, sparse rotamer scoring, streaming IG, and annealing tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from .molecules import DOMAIN_CASES, fragment_fixture
+
+DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
+
+
+def _independent_annealer_tables(counts, baseline=5.0):
+    n_res, n_rots = len(counts), sum(counts)
+    oneb_off = np.zeros((2, n_res), np.int32)
+    oneb_off[1] = np.cumsum([0, *counts[:-1]], dtype=np.int32)
+    e1b = np.full((n_rots,), baseline, np.float32)
+    for r, c in enumerate(counts):
+        if c > 1:
+            e1b[oneb_off[1, r] + 1 : oneb_off[1, r] + c] += 10.0
+    return (
+        np.array([0, n_res], np.int32),
+        np.array([0, n_rots], np.int32),
+        np.array([0, 0], np.int32),
+        np.array([[0] * n_res, counts], np.int32),
+        oneb_off,
+        np.repeat(np.arange(n_res, dtype=np.int32), counts),
+        np.zeros((2 * n_res + 1,), np.int64),
+        np.zeros((0,), np.int32),
+        np.zeros((0,), np.int64),
+        np.zeros((0,), np.int64),
+        e1b,
+        np.zeros((0,), np.float32),
+    )
+
+
+@pytest.mark.parametrize("counts", ([0, 0], [2, 3]))
+def test_annealer_determinism_and_empty_pose(backend, counts):
+    """Verify CPU/CUDA annealer determinism, seed reproducibility, and empty-pose handling."""
+    if backend.framework != "jax":
+        pytest.skip("JAX native annealer contract")
+    import jax
+    from tmol_jax._ffi import encode_i64
+    from tmol_jax.pack.annealing import anneal_cpu, anneal_cuda, cuda_phase_seeds
+
+    tables = _independent_annealer_tables(counts)
+    with backend.device_ctx():
+        args = tuple(
+            jax.device_put(encode_i64(a) if a.dtype == np.int64 else a, backend.device)
+            for a in tables
+        )
+        if backend.requested_device == "cuda":
+            seeds = jax.device_put(cuda_phase_seeds(42, 0), backend.device)
+            max_rot = int(tables[1].max(initial=0))
+
+            def run():
+                return anneal_cuda(
+                    *args,
+                    chunk_size=2,
+                    phase_seeds=seeds,
+                    max_rotamers=max_rot,
+                    n_trajectories=16,
+                )
+
+        else:
+
+            def run():
+                return anneal_cpu(*args, chunk_size=2, n_trajectories=16, seed=42)
+
+        s1, c1 = run()
+        s2, c2 = run()
+    np.testing.assert_array_equal(np.asarray(s1), np.asarray(s2))
+    np.testing.assert_array_equal(np.asarray(c1), np.asarray(c2))
+    np.testing.assert_array_equal(np.asarray(s1)[0], 0.0)
+    np.testing.assert_allclose(
+        np.asarray(s1)[1], 5.0 * sum(c > 0 for c in counts), atol=1e-5
+    )
+
+
+def _repack_task(backend, pose, sfxn, *, bump=False):
+    mod = backend.api()
+    if backend.framework == "torch":
+        from tmol.pack import (
+            IncludeCurrentSampler,
+            create_dunbrack_sampler_from_database,
+        )
+
+        task = mod.PackerTask(pose, mod.PackerPalette())
+        task.restrict_to_repacking()
+        task.add_conformer_sampler(IncludeCurrentSampler())
+        task.add_conformer_sampler(
+            create_dunbrack_sampler_from_database(sfxn.param_db, device=backend.device)
+        )
+        if bump:
+            task.or_bump_check(True)
+        return task
+    from tmol_jax.pack import (
+        DunbrackChiSampler,
+        IncludeCurrentSampler,
+        NaChiRotamerSampler,
+        PackerPalette,
+        PackerTask,
+    )
+
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(IncludeCurrentSampler())
+    task.add_conformer_sampler(DunbrackChiSampler.from_database(sfxn.param_db))
+    task.add_conformer_sampler(NaChiRotamerSampler.from_database(sfxn.param_db))
+    if bump:
+        task.or_bump_check(True)
+    return task
+
+
+def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
+    """Verify sparse rotamer scoring matches whole-pose beta2016 and imposition AD is finite."""
+    if backend.framework != "jax":
+        pytest.skip("JAX rotamer scorer & imposition AD contract")
+    import jax
+    import jax.numpy as jnp
+    from tmol_jax.pack import IncludeCurrentSampler, PackerPalette, PackerTask
+    from tmol_jax.pack.imposition import prepare_pose_imposition
+    from tmol_jax.pack.interaction_graph import build_interaction_graph
+    from tmol_jax.pack.rotamers import build_rotamers
+
+    backend.molecule(DOMAIN_CASES["mixed_batch"], terms=())
+    backend.use_beta2016()
+    pose, sfxn = backend.pose, backend.score_function
+    with backend.device_ctx():
+        task = PackerTask(pose, PackerPalette())
+        task.restrict_to_repacking()
+        task.add_conformer_sampler(IncludeCurrentSampler())
+        _, rotamers = build_rotamers(pose, task)
+        vals, idx = sfxn.render_rotamer_scoring_module(pose, rotamers)(rotamers.coords)
+        assert np.isfinite(np.asarray(vals)).all()
+        wp = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+        np.testing.assert_allclose(
+            np.bincount(
+                np.asarray(idx[0]), weights=np.asarray(vals), minlength=pose.n_poses
+            ),
+            wp,
+            rtol=2e-4,
+            atol=5e-3,
+        )
+
+        graph = build_interaction_graph(rotamers, vals, idx, chunk_size=16)
+        plan = prepare_pose_imposition(
+            pose,
+            rotamers,
+            graph["retained"],
+            jnp.zeros(
+                (pose.n_poses, 1, graph["retained"]["block_rotamer_counts"].shape[1]),
+                jnp.int32,
+            ),
+        )
+        val, grad = jax.value_and_grad(
+            lambda c: sfxn.render_whole_pose_scoring_module(pose)(
+                plan.coordinates(c)
+            ).sum()
+        )(rotamers.coords)
+        assert np.isfinite(float(val)) and np.isfinite(np.asarray(grad)).all()
+
+
+@pytest.mark.parametrize(
+    "name,bump,soft_rep",
+    [
+        ("ligand", False, False),
+        ("connected_noncanonical", False, False),
+        ("d_peptide", False, False),
+        ("dna", False, False),
+        ("mixed_batch", False, False),
+        ("mixed_batch", True, False),
+        ("d_peptide", False, True),
+    ],
+)
+def test_end_to_end_packing_and_streaming_ig(
+    backend, monkeypatch, name, bump, soft_rep
+):
+    """Verify pack_rotamers across diverse molecules, bump-check, soft_rep, and streaming IG."""
+    backend.molecule(DOMAIN_CASES[name], terms=())
+    backend.use_beta2016()
+    sfxn, mod = backend.score_function, backend.api()
+    if soft_rep:
+        sfxn.set_options({"soft_rep": True})
+    with backend.device_ctx():
+        task = _repack_task(backend, backend.pose, sfxn, bump=bump)
+        packed = mod.pack_rotamers(
+            backend.pose,
+            sfxn,
+            task,
+            **({"seed": 19} if backend.framework == "jax" else {}),
+        )
+        assert np.isfinite(
+            backend.numpy(sfxn.render_whole_pose_scoring_module(packed)(packed.coords))
+        ).all()
+        if (
+            backend.framework == "jax"
+            and name == "mixed_batch"
+            and not bump
+            and not soft_rep
+        ):
+            import tmol_core.pack.streaming as policy
+            from tmol_jax.pack import graph as streaming
+
+            orig_fit = streaming.use_complete_table
+            for force_pages in (False, True):
+                with monkeypatch.context() as mp:
+                    mp.setattr(
+                        policy, "should_stream_interaction_graph", lambda *_: True
+                    )
+                    mp.setattr(
+                        streaming,
+                        "use_complete_table",
+                        lambda sc, c: orig_fit(
+                            sc, c, **({"score_window": 1} if force_pages else {})
+                        ),
+                    )
+                    st = mod.pack_rotamers(backend.pose, sfxn, task, seed=19)
+                    assert np.isfinite(
+                        np.asarray(sfxn.render_whole_pose_scoring_module(st)(st.coords))
+                    ).all()
+
+
+def test_repack_metal_and_fragment_complexes(backend):
+    """Verify packing on metal + fragmented complexes."""
+    if backend.framework != "jax":
+        pytest.skip("JAX metal + fragment repack check")
+    import tmol_jax as tj
+
+    with backend.device_ctx():
+        zn, zctx = tj.pose_stack_from_file(
+            str(DATA / "metal_fixtures/zn_tetrahedral_3ks3.cif.zst"),
+            prepare_ligands=True,
+            return_context=True,
+        )
+        zsfxn = tj.beta2016_score_function(zctx.parameter_database)
+        e0 = float(zsfxn.render_whole_pose_scoring_module(zn)(zn.coords).sum())
+        zp = tj.pack_rotamers(zn, zsfxn, _repack_task(backend, zn, zsfxn), seed=7)
+        e1 = float(zsfxn.render_whole_pose_scoring_module(zp)(zp.coords).sum())
+        assert np.isfinite(e0) and np.isfinite(e1) and e1 <= e0 + 1.0
+
+        _, annotated, params = fragment_fixture()
+        fp, fctx = tj.pose_stack_from_atom_array(
+            annotated,
+            ligand_params_files=[str(params)],
+            prepare_ligands=True,
+            return_context=True,
+        )
+        assert fp.split_block_mapping is not None
+        fsfxn = tj.beta2016_score_function(fctx.parameter_database)
+        fp_out = tj.pack_rotamers(fp, fsfxn, _repack_task(backend, fp, fsfxn), seed=7)
+        assert np.isfinite(
+            float(fsfxn.render_whole_pose_scoring_module(fp_out)(fp_out.coords).sum())
+        )
+
+
+def test_packer_task_mutation_isolation(backend):
+    """Mutating a PackerTask after building rotamers must not corrupt prior snapshots."""
+    mod = backend.api()
+    with backend.device_ctx():
+        pose = mod.pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"),
+            residue_start=0,
+            residue_end=6,
+            device=backend.device,
+        )
+        sfxn = mod.beta2016_score_function(device=backend.device)
+        task = _repack_task(backend, pose, sfxn)
+        from tmol_core.pack.task import SetPackerTask
+
+        snap = SetPackerTask.from_packer_task(task)
+        allowed_before = backend.numpy(snap.per_block_is_block_type_allowed).copy()
+        n_samplers = len(snap.conformer_samplers)
+        mask = np.zeros(pose.block_type_ind.shape, dtype=bool)
+        mask[0, 1] = True
+        if backend.framework == "torch":
+            from tmol.pack.rotamer._build_rotamers import build_rotamers
+
+            poses_before, rotamers = build_rotamers(pose, snap, sfxn.param_db.chemical)
+            n_rots = int(rotamers.coords.shape[1])
+            task.per_block_is_block_type_allowed[0, 1] = False
+            task.conformer_samplers.clear()
+            np.testing.assert_array_equal(
+                backend.numpy(snap.per_block_is_block_type_allowed), allowed_before
+            )
+            assert len(snap.conformer_samplers) == n_samplers
+            assert int(rotamers.coords.shape[1]) == n_rots
+            assert poses_before.n_poses == pose.n_poses
+        else:
+            from tmol_jax.pack.rotamers import build_rotamers
+
+            _, rotamers = build_rotamers(pose, task)
+            n_rots = int(rotamers.coords.shape[1])
+            task.disable_packing_by_block_mask(mask)
+            task.conformer_samplers.clear()
+            np.testing.assert_array_equal(
+                backend.numpy(snap.per_block_is_block_type_allowed), allowed_before
+            )
+            assert len(snap.conformer_samplers) == n_samplers
+            assert int(rotamers.coords.shape[1]) == n_rots
