@@ -303,11 +303,17 @@ def _resolve_uaids(
     )
 
     # partner block/connection for every inter-residue uaid
-    conn_idx = conn.clamp_min(0).reshape(n_poses, max_n_blocks, -1)
-    other_block = torch.gather(inter_res_conn[..., 0].to(torch.int64), 2, conn_idx)
-    other_conn = torch.gather(inter_res_conn[..., 1].to(torch.int64), 2, conn_idx)
-    other_block = other_block.reshape(atom.shape)
-    other_conn = other_conn.reshape(atom.shape)
+    if inter_res_conn.shape[2] == 0:
+        # An isolated ligand can have no connection slots at all. Local atom
+        # ids remain valid; inter-residue ids resolve to an absent partner.
+        other_block = torch.full_like(atom, -1)
+        other_conn = torch.full_like(atom, -1)
+    else:
+        conn_idx = conn.clamp_min(0).reshape(n_poses, max_n_blocks, -1)
+        other_block = torch.gather(inter_res_conn[..., 0].to(torch.int64), 2, conn_idx)
+        other_conn = torch.gather(inter_res_conn[..., 1].to(torch.int64), 2, conn_idx)
+        other_block = other_block.reshape(atom.shape)
+        other_conn = other_conn.reshape(atom.shape)
 
     target_block = torch.where(is_inter, other_block, self_block)
     # an inter-residue uaid carries atom == -1; its atom index comes from the
@@ -320,9 +326,12 @@ def _resolve_uaids(
     ).reshape(*shape)
     ok = ok & (target_bt >= 0)
 
-    local_inter = atom_downstream_of_conn.to(torch.int64)[
-        target_bt.clamp_min(0), other_conn.clamp_min(0), sep.clamp_min(0)
-    ]
+    if atom_downstream_of_conn.shape[1] == 0:
+        local_inter = torch.full_like(atom, -1)
+    else:
+        local_inter = atom_downstream_of_conn.to(torch.int64)[
+            target_bt.clamp_min(0), other_conn.clamp_min(0), sep.clamp_min(0)
+        ]
     local = torch.where(is_inter, local_inter, atom)
     ok = ok & (local >= 0)
 
@@ -501,11 +510,14 @@ def _pose_indices(
     ring_ok = (ring_local >= 0) & is_na.unsqueeze(-1)
 
     down = bt_down.to(torch.int64)[bt_safe]
-    prev_block = torch.gather(
-        inter_residue_connections[..., 0].to(torch.int64),
-        2,
-        down.clamp_min(0)[..., None],
-    ).squeeze(-1)
+    if inter_residue_connections.shape[2] == 0:
+        prev_block = torch.full_like(down, -1)
+    else:
+        prev_block = torch.gather(
+            inter_residue_connections[..., 0].to(torch.int64),
+            2,
+            down.clamp_min(0)[..., None],
+        ).squeeze(-1)
     has_prev = (down >= 0) & (prev_block >= 0)
     pose_ind = torch.arange(n_poses, device=block_type.device).view(n_poses, 1)
     prev = torch.where(
@@ -795,9 +807,13 @@ def _resolve_rotamer_uaids(
     pose = pose_ind_for_rot.to(torch.int64).view(view).expand_as(atom)
     block = block_ind_for_rot.to(torch.int64).view(view).expand_as(atom)
 
-    other = inter_res_conn.to(torch.int64)[pose, block, conn.clamp_min(0)]
-    other_block = other[..., 0]
-    other_conn = other[..., 1]
+    if inter_res_conn.shape[2] == 0:
+        other_block = torch.full_like(atom, -1)
+        other_conn = torch.full_like(atom, -1)
+    else:
+        other = inter_res_conn.to(torch.int64)[pose, block, conn.clamp_min(0)]
+        other_block = other[..., 0]
+        other_conn = other[..., 1]
     ok = torch.where(is_inter, other_block >= 0, atom >= 0)
 
     other_safe = other_block.clamp_min(0)
@@ -805,9 +821,12 @@ def _resolve_rotamer_uaids(
     other_bt = first_rot_block_type.to(torch.int64)[pose, other_safe]
     ok = ok & (~is_inter | ((other_rot >= 0) & (other_bt >= 0)))
 
-    local_inter = atom_downstream_of_conn.to(torch.int64)[
-        other_bt.clamp_min(0), other_conn.clamp_min(0), sep.clamp_min(0)
-    ]
+    if atom_downstream_of_conn.shape[1] == 0:
+        local_inter = torch.full_like(atom, -1)
+    else:
+        local_inter = atom_downstream_of_conn.to(torch.int64)[
+            other_bt.clamp_min(0), other_conn.clamp_min(0), sep.clamp_min(0)
+        ]
     local = torch.where(is_inter, local_inter, atom)
     ok = ok & (local >= 0)
 
@@ -857,9 +876,12 @@ def _rotamer_indices(
     # A candidate's beta term reads the BI/BII state of the preceding
     # nucleotide from that block's first (background) rotamer.
     down = bt_down.to(torch.int64)[bt_safe]
-    prev_block = inter_residue_connections.to(torch.int64)[
-        pose, block, down.clamp_min(0), 0
-    ]
+    if inter_residue_connections.shape[2] == 0:
+        prev_block = torch.full_like(down, -1)
+    else:
+        prev_block = inter_residue_connections.to(torch.int64)[
+            pose, block, down.clamp_min(0), 0
+        ]
     has_prev = (down >= 0) & (prev_block >= 0)
     prev = torch.where(
         has_prev,
