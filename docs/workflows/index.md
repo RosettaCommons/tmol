@@ -23,6 +23,7 @@ gpu_batching
 ../user_guide/scoring
 packing
 prepared_opth
+tensor_energy
 ../user_guide/optimization
 protein_interfaces
 ../user_guide/ligands

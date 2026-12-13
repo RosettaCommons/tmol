@@ -86,6 +86,7 @@ __all__ = [
     "run_kin_min",
     "selection_gallery",
     "switchable_view",
+    "tensor_runtime_id",
     "view",
 ]
 
@@ -161,7 +162,7 @@ for _module, _names in (
     ("tmol.score._score_function", ("ScoreFunction",)),
     ("tmol.score._score_types", ("ScoreType",)),
     ("tmol.score._tensor_scoring", ("ScoringTensorParameters", "TensorScoringPlan")),
-    ("tmol.score._energy_tensor_plan", ("EnergyTensorPlan",)),
+    ("tmol.score._energy_tensor_plan", ("EnergyTensorPlan", "tensor_runtime_id")),
 ):
     _LAZY_ATTRS.update(dict.fromkeys(_names, _module))
 del _module, _names

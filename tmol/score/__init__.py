@@ -102,6 +102,7 @@ __all__ = [
     "EnergyTensorPlan",
     "ScoringTensorParameters",
     "TensorScoringPlan",
+    "tensor_runtime_id",
 ]
 
 
@@ -127,6 +128,7 @@ _LAZY_ATTRS = {
     "EnergyTensorPlan": "tmol.score._energy_tensor_plan",
     "ScoringTensorParameters": "tmol.score._tensor_scoring",
     "TensorScoringPlan": "tmol.score._tensor_scoring",
+    "tensor_runtime_id": "tmol.score._energy_tensor_plan",
 }
 
 

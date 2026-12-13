@@ -9,6 +9,7 @@ from tmol import (
     beta2016_score_function,
     pack_rotamers,
     pose_stack_from_file,
+    tensor_runtime_id,
 )
 from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
 from tmol.pack import PreparedOptHTask
@@ -178,3 +179,55 @@ def test_energy_plan_shares_canonical_residue_tables_and_stages_async(
         want = scorer(live)
         got = staged.scorer(live)
         torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-8)
+
+
+def test_general_user_one_line_from_pose_and_differentiable_score(
+    ubq_pdb, torch_device, tmp_path
+):
+    pose = pose_stack_from_file(
+        ubq_pdb,
+        residue_end=12,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+        device=torch_device,
+    )
+    rid = tensor_runtime_id()
+    assert len(rid) == 64 and rid == tensor_runtime_id()
+
+    params = ScoringTensorParameters(rid)
+    plan = EnergyTensorPlan.from_pose(pose, parameters=params)
+    spec = plan.save(tmp_path / "ubq.bin")
+    params.save(tmp_path / "parameters.pt")
+
+    loaded_params = ScoringTensorParameters.load(
+        tmp_path / "parameters.pt", rid, device=torch_device
+    )
+    pin = torch_device.type == "cuda"
+    parsed = EnergyTensorPlan.load_host(tmp_path, spec, rid, pin_memory=pin)
+    bound = EnergyTensorPlan.from_host(
+        parsed, rid, non_blocking=pin, device=torch_device
+    ).bind(loaded_params)
+    if pin:
+        torch.cuda.synchronize(torch_device)
+
+    source = bound.source_heavy_to_packed
+    heavy = (
+        (pose.coords[0, source] + 0.02 * pose.coords[0, source].sin())
+        .detach()
+        .requires_grad_()
+    )
+    energy = bound.score(heavy, seed=73)
+    grad = torch.autograd.grad(energy.sum(), heavy)[0]
+
+    # Compare against explicit complete -> optimize_hydrogens -> float64 scorer
+    with torch.no_grad():
+        completed = bound.complete(heavy.detach())
+        oriented = bound.optimize_hydrogens(completed, seed=73)
+    ref_heavy = heavy.detach().clone().requires_grad_()
+    pose_idx = torch.zeros_like(source)
+    ref_live = oriented.double().index_put((pose_idx, source), ref_heavy.double())
+    ref_energy = bound.fork().scorer(ref_live)
+    ref_grad = torch.autograd.grad(ref_energy.sum(), ref_heavy)[0]
+
+    torch.testing.assert_close(energy, ref_energy, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(grad, ref_grad, rtol=1e-5, atol=1e-8)

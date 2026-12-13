@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import fields
+from functools import cache
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,98 @@ from tmol.utility._tensor_record import (
 )
 
 _SCHEMA = "tmol.energy-tensors.v1"
+_OPTH_CONSTANT_TERMS = (
+    "disulfide",
+    "omega",
+    "rama",
+    "ref",
+    "na_torsion",
+    "na_torsion_well",
+)
+
+
+@cache
+def tensor_runtime_id() -> str:
+    """Return a deterministic SHA-256 digest of the active TMol scoring runtime.
+
+    Covers TMol Python sources (excluding tests/extern), packaged default
+    parameter-database files, and the loaded native C++/CUDA extension binary.
+    Pass this identifier to :class:`ScoringTensorParameters` and
+    :class:`EnergyTensorPlan` so stale artifacts from an older build are
+    rejected automatically at load time.
+    """
+    pkg_root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256(b"tmol.tensor-runtime.v1\0")
+    for py_path in sorted(pkg_root.rglob("*.py")):
+        rel = py_path.relative_to(pkg_root)
+        if rel.parts[0] in {"tests", "extern"}:
+            continue
+        digest.update(rel.as_posix().encode())
+        digest.update(b"\0")
+        digest.update(py_path.read_bytes())
+        digest.update(b"\0")
+    db_root = pkg_root / "database" / "default"
+    if db_root.is_dir():
+        for db_file in sorted(p for p in db_root.rglob("*") if p.is_file()):
+            rel = db_file.relative_to(pkg_root)
+            digest.update(rel.as_posix().encode())
+            digest.update(b"\0")
+            digest.update(db_file.read_bytes())
+            digest.update(b"\0")
+    try:
+        from tmol import _cpp_lib
+
+        native = getattr(_cpp_lib, "_C", None)
+        native_file = getattr(native, "__file__", None)
+        if native_file and Path(native_file).is_file():
+            digest.update(b"native\0")
+            digest.update(Path(native_file).read_bytes())
+    except Exception:
+        pass
+    return digest.hexdigest()
+
+
+def _default_physical_heavy_indices(pose_stack: PoseStack) -> torch.Tensor:
+    """Return packed indices of all real non-hydrogen, non-virtual atoms in pose 0."""
+    if pose_stack.coords.shape[0] != 1:
+        raise ValueError(
+            "EnergyTensorPlan requires a singleton PoseStack (n_poses == 1)"
+        )
+    pbt = pose_stack.packed_block_types
+    types = pose_stack.block_type_ind64
+    atom = torch.arange(pbt.max_n_atoms, device=pose_stack.device)
+    real = (types >= 0)[..., None] & (atom < pbt.n_atoms[types.clamp_min(0)][..., None])
+    block_h = pbt.atom_is_hydrogen[types.clamp_min(0)].bool() & real
+    block_virtual = torch.zeros_like(real)
+    for block_idx, type_idx in enumerate(types[0].tolist()):
+        if type_idx < 0:
+            continue
+        bt = pbt.active_block_types[type_idx]
+        for vname in bt.properties.virtual:
+            block_virtual[0, block_idx, bt.atom_to_idx[vname]] = True
+    keep_real = ~(block_h | block_virtual)[real]
+    packed_real = torch.where(pose_stack.real_atoms[0])[0]
+    return packed_real[keep_real]
+
+
+def _default_opth_score_function(
+    pose_stack: PoseStack, base_score: ScoreFunction | None = None
+) -> ScoreFunction:
+    """Build an OptH orientation ScoreFunction matching ``pose_stack``'s database."""
+    from tmol.database import ParameterDatabase
+    from tmol.score import beta2016_score_function
+    from tmol.score._score_types import ScoreType
+
+    param_db = (
+        base_score._param_db
+        if base_score is not None
+        else ParameterDatabase.get_default()
+    )
+    sfxn = beta2016_score_function(param_db, device=pose_stack.device)
+    for name in _OPTH_CONSTANT_TERMS:
+        if hasattr(ScoreType, name):
+            sfxn.set_weight(getattr(ScoreType, name), 0.0)
+    return sfxn
 
 
 class EnergyTensorPlan:
@@ -50,12 +144,39 @@ class EnergyTensorPlan:
     def from_pose(
         cls,
         pose_stack: PoseStack,
-        source_heavy_to_packed: torch.Tensor,
-        scorer: WholePoseScoringModule,
-        orientation_score: ScoreFunction,
-        parameters: ScoringTensorParameters,
+        source_heavy_to_packed: torch.Tensor | None = None,
+        scorer: WholePoseScoringModule | None = None,
+        orientation_score: ScoreFunction | None = None,
+        parameters: ScoringTensorParameters | None = None,
     ) -> EnergyTensorPlan:
-        """Export an already prepared pose using its exact score functions."""
+        """Export an already prepared pose into a compact, version-bound tensor plan.
+
+        For general usage, only ``pose_stack`` and ``parameters`` are required:
+        ``source_heavy_to_packed`` defaults to all physical heavy atoms in
+        packed order, ``scorer`` defaults to ``beta2016_score_function`` rendered
+        on ``pose_stack``, and ``orientation_score`` defaults to ``beta2016``
+        with heavy-atom-only OptH-constant terms zeroed.
+        """
+        if parameters is None:
+            raise ValueError(
+                "EnergyTensorPlan.from_pose requires a ScoringTensorParameters bundle"
+            )
+        if source_heavy_to_packed is None:
+            source_heavy_to_packed = _default_physical_heavy_indices(pose_stack)
+        base_sfxn: ScoreFunction | None = None
+        if scorer is None:
+            from tmol.score import beta2016_score_function
+
+            base_sfxn = (
+                beta2016_score_function(
+                    orientation_score._param_db, device=pose_stack.device
+                )
+                if orientation_score is not None
+                else beta2016_score_function(device=pose_stack.device)
+            )
+            scorer = base_sfxn.render_whole_pose_scoring_module(pose_stack)
+        if orientation_score is None:
+            orientation_score = _default_opth_score_function(pose_stack, base_sfxn)
         leaf = _TensorLeafPlan.from_pose(pose_stack, source_heavy_to_packed)
         task = PreparedOptHTask(pose_stack, flip_NHQ=False)
         opth = (
@@ -112,7 +233,7 @@ class EnergyTensorPlan:
         return write_tensor_record(Path(path), self._state)
 
     @classmethod
-    def _load_host(
+    def load_host(
         cls,
         root: str | Path,
         spec: dict[str, Any],
@@ -135,24 +256,29 @@ class EnergyTensorPlan:
             raise ValueError("Energy tensor schema or runtime differs")
         return parsed
 
+    _load_host = load_host
+
     @classmethod
-    def _from_host(
+    def from_host(
         cls,
         parsed: tuple[
             object, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor
         ],
         runtime_id: str,
         *,
-        device: torch.device,
         non_blocking: bool = False,
+        device: torch.device | None = None,
     ) -> EnergyTensorPlan:
         """Stage a validated host record onto ``device`` in one copy."""
+        resolved = resolve_device(device)
         state = _materialize_tensor_record(
-            parsed, device=device, non_blocking=non_blocking
+            parsed, device=resolved, non_blocking=non_blocking
         )
         if state["schema"] != _SCHEMA or state["runtime_id"] != runtime_id:
             raise ValueError("Energy tensor schema or runtime differs")
         return cls(state)
+
+    _from_host = from_host
 
     @classmethod
     def load(
@@ -257,3 +383,50 @@ class BoundEnergyTensors:
         if not bool(torch.isfinite(coords).all() & torch.isfinite(result).all()):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return result
+
+    def score(
+        self,
+        heavy_coords: torch.Tensor,
+        seed: int = 0,
+        *,
+        sum_terms: bool = True,
+        apply_weights: bool = True,
+    ) -> torch.Tensor:
+        """Complete atoms, run detached seeded OptH, and return differentiable score.
+
+        Args:
+            heavy_coords: Live heavy-atom coordinates of shape ``[n_heavy, 3]``
+                or ``[1, n_heavy, 3]`` on the bound device. Gradients flow back
+                to ``heavy_coords`` with hydrogen placements treated as fixed
+                at the OptH minimum for the current geometry.
+            seed: Deterministic simulated-annealing seed for OptH.
+            sum_terms: Sum across score terms when ``True``; otherwise return
+                per-term energies.
+            apply_weights: Multiply by score-function weights when ``True``.
+        """
+        heavy = (
+            heavy_coords.squeeze(0)
+            if heavy_coords.ndim == 3 and heavy_coords.shape[0] == 1
+            else heavy_coords
+        )
+        if (
+            heavy.ndim != 2
+            or heavy.shape != (self.source_heavy_to_packed.numel(), 3)
+            or heavy.device != self.source_heavy_to_packed.device
+            or heavy.dtype not in (torch.float32, torch.float64)
+        ):
+            raise ValueError(
+                "heavy_coords must match [n_heavy, 3] on the bound device in float32/float64"
+            )
+        with torch.no_grad():
+            completed = self.complete(heavy.detach().to(torch.float32))
+            oriented = self.optimize_hydrogens(completed, seed=seed)
+        target_dtype = self.scorer._dtype
+        pose_idx = torch.zeros_like(self.source_heavy_to_packed)
+        live = oriented.to(target_dtype).index_put(
+            (pose_idx, self.source_heavy_to_packed),
+            heavy.to(target_dtype),
+        )
+        return self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights)
+
+    __call__ = score
