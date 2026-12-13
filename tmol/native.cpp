@@ -1,6 +1,16 @@
 #include <tmol/utility/tensor/native_library.hh>
 #include <tmol/score/common/whole_pose_scoring.hh>
 
+namespace tmol::kernels {
+std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
+    std::vector<tmol::native::Tensor> inputs,
+    int64_t term_mask,
+    int64_t flags,
+    double shared_reach,
+    bool compute_grad,
+    bool precise);
+}
+
 namespace tmol::native {
 namespace {
 struct Exchange {
@@ -97,28 +107,33 @@ std::vector<Tensor> from_python_tensors(py::handle objects) {
   }
   py::list inputs;
   std::vector<size_t> pending;
+  std::vector<uint8_t> pending_is_neg;
+  pending.reserve(result.size());
+  pending_is_neg.reserve(result.size());
   for (size_t i = 0; i < result.size(); ++i) {
     auto object = sequence[i];
     if (object.is_none()) continue;
+    bool const neg = py::cast<bool>(call_one(api.is_neg, object));
     inputs.append(
-        py::cast<bool>(call_one(api.is_neg, object))
-            ? call_one(api.resolve_neg, object)
+        neg ? call_one(api.resolve_neg, object)
             : py::reinterpret_borrow<py::object>(object));
     pending.push_back(i);
+    pending_is_neg.push_back(neg ? 1 : 0);
   }
   if (!pending.empty()) {
     Exchange exchange;
     exchange_python(exchange, inputs);
+    bool const grad_enabled = GradMode::is_enabled();
     for (size_t j = 0; j < pending.size(); ++j) {
       size_t i = pending[j];
       auto& tensor = result[i];
       tensor = Tensor(std::move(exchange.inputs[j]));
-      if (py::cast<bool>(call_one(api.is_neg, sequence[i]))) {
+      if (pending_is_neg[j]) {
         tensor.original = std::make_shared<PythonOwner>();
         own_python(*tensor.original, sequence[i]);
       }
       tensor.needs_grad =
-          GradMode::is_enabled()
+          grad_enabled
           && py::cast<bool>(sequence[i].attr(api.requires_grad));
     }
   }
@@ -225,11 +240,18 @@ PYBIND11_MODULE(_C, m) {
       .def("__exit__", [](ScoreCapture& self, py::args) {
         tmol::native::autograd::score_capture = self.previous;
       });
+  static tmol::native::Library plan_lib(TMOL_INTEROP_NAMESPACE);
+  plan_lib.def(
+      "whole_pose_plan",
+      TMOL_FN(&tmol::kernels::torch_whole_pose_plan_forward));
+  m.attr("_whole_pose_plan") = py::module_::import("torch")
+                                   .attr("ops")
+                                   .attr(TMOL_INTEROP_NAMESPACE)
+                                   .attr("whole_pose_plan");
 #ifdef WITH_CUDA
   // The dispatcher imports the complete tensor list directly, including on
   // older runtimes without the Python tensor C API.
-  static tmol::native::Library gradients(TMOL_INTEROP_NAMESPACE);
-  gradients.def(
+  plan_lib.def(
       "score_gradient",
       TMOL_FN(&tmol::score::common::accumulate_score_gradients_cuda));
   m.attr("_score_gradient") = py::module_::import("torch")

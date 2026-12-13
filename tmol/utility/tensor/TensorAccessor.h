@@ -39,7 +39,7 @@ inline void handler(int sig, char* file, int line) {
 }
 
 // Boundary assertions
-#if !defined __CUDACC__
+#if !defined(__CUDACC__) && !defined(NDEBUG)
 #define BOUNDARY_ASSERT(array_ptr, index) \
   if (index < 0) {                        \
     handler(1, __FILE__, __LINE__);       \

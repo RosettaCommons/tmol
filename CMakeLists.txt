@@ -229,8 +229,12 @@ set(TMOL_INCLUDE_DIRS
   ${_TMOL_PYTHON_INCLUDE_DIRS}
 )
 
-# NVTX includes (from pip nvidia-nvtx package or CUDA toolkit)
+# CUDA toolkit and NVTX includes (from CUDA toolkit and optional pip nvidia-nvtx)
 if(TMOL_HAS_CUDA)
+  find_package(CUDAToolkit QUIET)
+  if(CUDAToolkit_FOUND)
+    list(APPEND TMOL_INCLUDE_DIRS "${CUDAToolkit_INCLUDE_DIRS}")
+  endif()
   execute_process(
     COMMAND ${Python_EXECUTABLE} -c
       "import nvidia.nvtx, os; print(os.path.join(nvidia.nvtx.__path__[0], 'include'))"
@@ -241,11 +245,6 @@ if(TMOL_HAS_CUDA)
   )
   if(_NVTX_RESULT EQUAL 0 AND EXISTS "${_NVTX_INCLUDE}")
     list(APPEND TMOL_INCLUDE_DIRS "${_NVTX_INCLUDE}")
-  else()
-    find_package(CUDAToolkit QUIET)
-    if(CUDAToolkit_FOUND)
-      list(APPEND TMOL_INCLUDE_DIRS "${CUDAToolkit_INCLUDE_DIRS}")
-    endif()
   endif()
 endif()
 
@@ -353,34 +352,10 @@ endfunction()
 
 set(_C_SOURCES
   tmol/native.cpp
+  tmol/backends/torch/torch_bridge.cpp
   # dock
   tmol/dock/lbfgs_compiled.ops.cpp
   tmol/backends/cpu/dock/lbfgs_compiled.cpu.cpp
-  # optimization
-  tmol/optimization/armijo_compiled.ops.cpp
-  tmol/backends/cpu/optimization/armijo_compiled.cpu.cpp
-  # io/details/compiled
-  tmol/io/details/compiled/compiled.ops.cpp
-  tmol/backends/cpu/io/details/compiled/gen_pose_leaf_atoms.cpu.cpp
-  tmol/backends/cpu/io/details/compiled/resolve_his_taut.cpu.cpp
-  # kinematics/compiled
-  tmol/kinematics/compiled/compiled_ops.cpp
-  tmol/backends/cpu/kinematics/compiled/compiled.cpu.cpp
-  # pack/compiled
-  tmol/pack/compiled/compiled.ops.cpp
-  tmol/backends/cpu/pack/compiled/compiled.cpu.cpp
-  # pack/rotamer/dunbrack
-  tmol/pack/rotamer/dunbrack/compiled.ops.cpp
-  tmol/backends/cpu/pack/rotamer/dunbrack/compiled.cpu.cpp
-  # score/backbone_torsion
-  tmol/score/backbone_torsion/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/backbone_torsion/potentials/backbone_torsion_pose_score.cpu.cpp
-  # score/cartbonded
-  tmol/score/cartbonded/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/cartbonded/potentials/cartbonded_pose_score.cpu.cpp
-  # score/genbonded
-  tmol/score/genbonded/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/genbonded/potentials/genbonded_pose_score.cpu.cpp
   # score/gridscore
   tmol/score/gridscore/potentials/compiled.ops.cpp
   tmol/backends/cpu/score/gridscore/potentials/grid_interp_pose_score.cpu.cpp
@@ -388,77 +363,25 @@ set(_C_SOURCES
   tmol/backends/cpu/score/gridscore/potentials/live_lk_ball.cpu.cpp
   tmol/backends/cpu/score/gridscore/potentials/grid_score.cpu.cpp
   tmol/backends/cpu/score/gridscore/potentials/grid_build.cpu.cpp
-  # score/constraint
-  tmol/score/constraint/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/constraint/potentials/constraint_score.cpu.cpp
-  # score/disulfide
-  tmol/score/disulfide/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/disulfide/potentials/disulfide_pose_score.cpu.cpp
-  # score/dunbrack
-  tmol/score/dunbrack/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/dunbrack/potentials/dunbrack_pose_score.cpu.cpp
-  # score/elec
-  tmol/score/elec/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/elec/potentials/elec_pose_score.cpu.cpp
-  # score/hbond
-  tmol/score/hbond/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/hbond/potentials/hbond_pose_score.cpu.cpp
-  tmol/backends/cpu/score/hbond/potentials/gen_hbond_bases.cpu.cpp
-  # score/ljlk
-  tmol/score/ljlk/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/ljlk/potentials/ljlk_pose_score.cpu.cpp
-  tmol/backends/cpu/score/ljlk/potentials/ljlk_elec_pose_score.cpu.cpp
-  # score/lk_ball
-  tmol/score/lk_ball/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/lk_ball/potentials/lk_ball_pose_score.cpu.cpp
-  tmol/backends/cpu/score/lk_ball/potentials/gen_pose_waters.cpu.cpp
-  # score/metal
-  tmol/score/metal/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/metal/potentials/metal_coordination_pose_score.cpu.cpp
-  # score/na_torsion (CUDA implementation registered separately below)
-  tmol/score/na_torsion/potentials/compiled.ops.cpp
 )
 
 if(TMOL_HAS_CUDA)
   list(APPEND _C_SOURCES
+    tmol/backends/torch/torch_bridge_exact.cuda.cu
+    tmol/backends/torch/torch_bridge_nonbonded.cuda.cu
     tmol/backends/cuda/score/common/whole_pose_scoring.cuda.cu
-    tmol/backends/cuda/optimization/armijo_compiled.cuda.cu
     tmol/backends/cuda/dock/lbfgs_compiled.cuda.cu
-    tmol/backends/cuda/io/details/compiled/gen_pose_leaf_atoms.cuda.cu
-    tmol/backends/cuda/io/details/compiled/resolve_his_taut.cuda.cu
-    tmol/backends/cuda/kinematics/compiled/compiled.cuda.cu
-    tmol/backends/cuda/pack/compiled/compiled.cuda.cu
-    tmol/backends/cuda/pack/rotamer/dunbrack/compiled.cuda.cu
-    tmol/backends/cuda/score/backbone_torsion/potentials/backbone_torsion_pose_score.cuda.cu
-    tmol/backends/cuda/score/cartbonded/potentials/cartbonded_pose_score.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/grid_interp_pose_score.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/live_hbond.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/live_lk_ball.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/grid_score.cuda.cu
     tmol/backends/cuda/score/gridscore/potentials/grid_build.cuda.cu
-    tmol/backends/cuda/score/genbonded/potentials/genbonded_pose_score.cuda.cu
-    tmol/backends/cuda/score/constraint/potentials/constraint_score.cuda.cu
-    tmol/backends/cuda/score/disulfide/potentials/disulfide_pose_score.cuda.cu
-    tmol/backends/cuda/score/dunbrack/potentials/dunbrack_pose_score.cuda.cu
-    tmol/backends/cuda/score/elec/potentials/elec_pose_score.cuda.cu
-    tmol/backends/cuda/score/hbond/potentials/hbond_pose_score.cuda.cu
-    tmol/backends/cuda/score/hbond/potentials/gen_hbond_bases.cuda.cu
-    tmol/backends/cuda/score/ljlk/potentials/ljlk_pose_score.cuda.cu
-    tmol/backends/cuda/score/ljlk/potentials/ljlk_elec_pose_score.cuda.cu
-    tmol/backends/cuda/score/lk_ball/potentials/lk_ball_pose_score.cuda.cu
-    tmol/backends/cuda/score/lk_ball/potentials/gen_pose_waters.cuda.cu
-    tmol/backends/cuda/score/metal/potentials/metal_coordination_pose_score.cuda.cu
-    tmol/backends/cuda/score/na_torsion/potentials/na_torsion_pose_score.cuda.cu
   )
   # Approximate CUDA math is accurate for the pairwise nonbonded terms and
   # materially improves their throughput. Keep every other term exact:
   # torsion-heavy gradients are substantially more sensitive to approximation.
   set_source_files_properties(
-    tmol/backends/cuda/score/elec/potentials/elec_pose_score.cuda.cu
-    tmol/backends/cuda/score/hbond/potentials/hbond_pose_score.cuda.cu
-    tmol/backends/cuda/score/ljlk/potentials/ljlk_pose_score.cuda.cu
-    tmol/backends/cuda/score/ljlk/potentials/ljlk_elec_pose_score.cuda.cu
-    tmol/backends/cuda/score/lk_ball/potentials/lk_ball_pose_score.cuda.cu
+    tmol/backends/torch/torch_bridge_nonbonded.cuda.cu
     PROPERTIES COMPILE_OPTIONS "--use_fast_math"
   )
 endif()
@@ -505,14 +428,7 @@ if(TMOL_ENABLE_MPS)
 
   list(APPEND _C_SOURCES
     tmol/backends/metal/score/common/mps_launch.cpp
-    tmol/backends/metal/score/elec/potentials/elec_pose_score.mps.cpp
-    tmol/backends/metal/score/ljlk/potentials/ljlk_pose_score.mps.cpp
-    tmol/backends/metal/score/ljlk/potentials/ljlk_elec_pose_score.mps.cpp
-    tmol/backends/metal/pack/compiled/streaming_interaction_graph.mps.cpp
-    tmol/backends/metal/score/lk_ball/potentials/lk_ball_pose_score.mps.cpp
-    tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters.mps.cpp
-    tmol/backends/metal/score/hbond/potentials/hbond_pose_score.mps.cpp
-    tmol/backends/metal/score/hbond/potentials/gen_hbond_bases.mps.cpp
+    tmol/backends/metal/mps_dispatch.cpp
     tmol/backends/metal/score/gridscore/potentials/grid_score.mps.cpp
   )
 endif()
