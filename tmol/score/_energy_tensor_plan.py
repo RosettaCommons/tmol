@@ -23,14 +23,17 @@ from tmol.score._tensor_scoring import (
     BoundTensorScorer,
     ScoringTensorParameters,
     TensorScoringPlan,
+    _tensor_key,
 )
 from tmol.utility import resolve_device
 from tmol.utility._tensor_record import (
     _materialize_tensor_record,
     _read_tensor_record_host,
+    decode_tensor_record,
     read_tensor_record,
     write_tensor_record,
 )
+import zstandard
 
 _SCHEMA = "tmol.energy-tensors.v1"
 _OPTH_CONSTANT_TERMS = (
@@ -44,15 +47,8 @@ _OPTH_CONSTANT_TERMS = (
 
 
 @cache
-def tensor_runtime_id() -> str:
-    """Return a deterministic SHA-256 digest of the active TMol scoring runtime.
-
-    Covers TMol Python sources (excluding tests/extern), packaged default
-    parameter-database files, and the loaded native C++/CUDA extension binary.
-    Pass this identifier to :class:`ScoringTensorParameters` and
-    :class:`EnergyTensorPlan` so stale artifacts from an older build are
-    rejected automatically at load time.
-    """
+def _tensor_runtime_id() -> str:
+    """Return a deterministic SHA-256 digest of the active TMol scoring runtime."""
     pkg_root = Path(__file__).resolve().parents[1]
     digest = hashlib.sha256(b"tmol.tensor-runtime.v1\0")
     for py_path in sorted(pkg_root.rglob("*.py")):
@@ -128,12 +124,12 @@ def _default_opth_score_function(
 
 
 class EnergyTensorPlan:
-    """A fixed-chemistry plan with no stored reference coordinates.
+    """Precompiled fixed-topology atom completion, OptH and scoring plan.
 
-    Export after validating chemistry. Bind before generating coordinates, then
-    complete and optimize hydrogens afresh for every prediction. Only the
-    singleton, fixed-H, no-NHQ-flip protocol is supported. Unresolved context
-    geometry raises during export instead of falling back to online chemistry.
+    Use :class:`EnergyTensorPlan` directly for a single structure, or
+    :class:`EnergyTensorStore` to preprocess and stream an entire dataset with
+    shared parameter tables, bounded GPU LRU caching, and async side-stream
+    DMA prefetching.
     """
 
     def __init__(self, state: dict[str, Any]) -> None:
@@ -144,23 +140,33 @@ class EnergyTensorPlan:
     def from_pose(
         cls,
         pose_stack: PoseStack,
+        parameters: ScoringTensorParameters | None = None,
         source_heavy_to_packed: torch.Tensor | None = None,
         scorer: WholePoseScoringModule | None = None,
         orientation_score: ScoreFunction | None = None,
-        parameters: ScoringTensorParameters | None = None,
+        *,
+        optimize_hydrogens: bool = True,
     ) -> EnergyTensorPlan:
-        """Export an already prepared pose into a compact, version-bound tensor plan.
+        """Export a prepared singleton ``PoseStack`` into a compact tensor plan.
 
-        For general usage, only ``pose_stack`` and ``parameters`` are required:
-        ``source_heavy_to_packed`` defaults to all physical heavy atoms in
-        packed order, ``scorer`` defaults to ``beta2016_score_function`` rendered
-        on ``pose_stack``, and ``orientation_score`` defaults to ``beta2016``
-        with heavy-atom-only OptH-constant terms zeroed.
+        Args:
+            pose_stack: Singleton ``PoseStack`` defining fixed chemistry.
+            parameters: Optional shared :class:`ScoringTensorParameters` bundle.
+                When omitted, shared tables are embedded inline so the saved
+                record is self-contained.
+            source_heavy_to_packed: Optional ``Tensor[int64]`` of shape
+                ``[n_heavy]`` mapping input heavy-atom rows into packed pose
+                coordinates. Defaults to all physical non-hydrogen, non-virtual
+                atoms in packed order.
+            scorer: Optional rendered :class:`WholePoseScoringModule`. Defaults
+                to ``beta2016_score_function`` rendered on ``pose_stack``.
+            orientation_score: Optional :class:`ScoreFunction` for ``OptH``.
+                Defaults to ``beta2016`` with heavy-atom-only terms zeroed.
+            optimize_hydrogens: Run detached ``OptH`` before scoring when
+                ``True`` (default).
         """
-        if parameters is None:
-            raise ValueError(
-                "EnergyTensorPlan.from_pose requires a ScoringTensorParameters bundle"
-            )
+        inline_params = parameters is None
+        active_params = ScoringTensorParameters() if parameters is None else parameters
         if source_heavy_to_packed is None:
             source_heavy_to_packed = _default_physical_heavy_indices(pose_stack)
         base_sfxn: ScoreFunction | None = None
@@ -175,19 +181,24 @@ class EnergyTensorPlan:
                 else beta2016_score_function(device=pose_stack.device)
             )
             scorer = base_sfxn.render_whole_pose_scoring_module(pose_stack)
-        if orientation_score is None:
+        if orientation_score is None and optimize_hydrogens:
             orientation_score = _default_opth_score_function(pose_stack, base_sfxn)
         leaf = _TensorLeafPlan.from_pose(pose_stack, source_heavy_to_packed)
-        task = PreparedOptHTask(pose_stack, flip_NHQ=False)
-        opth = (
-            _TensorOptHPlan.from_pose(pose_stack, orientation_score, parameters)
-            if task.enabled
-            else None
-        )
+        opth = None
+        if optimize_hydrogens:
+            task = PreparedOptHTask(pose_stack, flip_NHQ=False)
+            if task.enabled:
+                assert orientation_score is not None
+                opth = _TensorOptHPlan.from_pose(
+                    pose_stack, orientation_score, active_params
+                )
         from tmol.database import ParameterDatabase
 
         pbt = pose_stack.packed_block_types
-        share_block_types = pbt.chem_db is ParameterDatabase.get_default().chemical
+        share_block_types = (
+            not inline_params
+            and pbt.chem_db is ParameterDatabase.get_default().chemical
+        )
         block_h = pbt.atom_is_hydrogen[pose_stack.block_type_ind64.clamp_min(0)].bool()
         atom = torch.arange(pbt.max_n_atoms, device=pose_stack.device)
         real = (pose_stack.block_type_ind64 >= 0)[..., None] & (
@@ -204,18 +215,20 @@ class EnergyTensorPlan:
                     if f.name not in ("conformers", "scoring")
                 },
             }
-        state = {
+        scoring_state = TensorScoringPlan.from_scorer(
+            scorer,
+            coordinate_shape=tuple(pose_stack.coords.shape),
+            parameters=active_params,
+            share_block_types=share_block_types,
+        )._state
+        state: dict[str, Any] = {
             "schema": _SCHEMA,
-            "runtime_id": parameters.runtime_id,
-            "scoring": TensorScoringPlan.from_scorer(
-                scorer,
-                coordinate_shape=tuple(pose_stack.coords.shape),
-                parameters=parameters,
-                share_block_types=share_block_types,
-            )._state,
+            "runtime_id": active_params.runtime_id,
+            "scoring": scoring_state,
             "packing": packing,
             "leaf": {f.name: getattr(leaf, f.name) for f in fields(leaf)},
             "hydrogen": torch.where(block_h[real])[0],
+            "inline_tables": (dict(active_params._tables) if inline_params else None),
         }
         return cls(_move_tensor_state(state, torch.device("cpu")))
 
@@ -225,24 +238,23 @@ class EnergyTensorPlan:
         return type(self)(_move_tensor_state(self._state, target))
 
     def save(self, path: str | Path) -> dict[str, Any]:
-        """Write a compact record and return its checksum/size specification.
-
-        Keep the returned specification in the qualified dataset manifest.
-        Records are runtime artifacts; they are not a portable chemistry format.
-        """
-        return write_tensor_record(Path(path), self._state)
+        """Write a compressed ``zstandard`` tensor record and return its spec."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return write_tensor_record(target, self._state)
 
     @classmethod
     def load_host(
         cls,
         root: str | Path,
         spec: dict[str, Any],
-        runtime_id: str,
+        runtime_id: str | None = None,
         max_bytes: int = 256 * 2**20,
         *,
         pin_memory: bool = False,
     ) -> tuple[object, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor]:
-        """Decode and validate one record on CPU (optionally into pinned memory)."""
+        """Decode and validate one manifest-described record on CPU."""
+        expected_rid = _tensor_runtime_id() if runtime_id is None else runtime_id
         parsed = _read_tensor_record_host(
             Path(root), spec, max_bytes=max_bytes, pin_memory=pin_memory
         )
@@ -251,7 +263,7 @@ class EnergyTensorPlan:
             type(tree) is not dict
             or type(tree.get("dict")) is not dict
             or tree["dict"].get("schema") != _SCHEMA
-            or tree["dict"].get("runtime_id") != runtime_id
+            or tree["dict"].get("runtime_id") != expected_rid
         ):
             raise ValueError("Energy tensor schema or runtime differs")
         return parsed
@@ -264,57 +276,133 @@ class EnergyTensorPlan:
         parsed: tuple[
             object, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor
         ],
-        runtime_id: str,
+        runtime_id: str | None = None,
         *,
         non_blocking: bool = False,
         device: torch.device | None = None,
     ) -> EnergyTensorPlan:
         """Stage a validated host record onto ``device`` in one copy."""
+        expected_rid = _tensor_runtime_id() if runtime_id is None else runtime_id
         resolved = resolve_device(device)
         state = _materialize_tensor_record(
             parsed, device=resolved, non_blocking=non_blocking
         )
-        if state["schema"] != _SCHEMA or state["runtime_id"] != runtime_id:
+        if state["schema"] != _SCHEMA or state["runtime_id"] != expected_rid:
             raise ValueError("Energy tensor schema or runtime differs")
         return cls(state)
 
     _from_host = from_host
 
     @classmethod
-    def load(
+    def _load_plan(
         cls,
         root: str | Path,
         spec: dict[str, Any],
-        runtime_id: str,
+        runtime_id: str | None = None,
         max_bytes: int = 256 * 2**20,
         *,
         device: torch.device | None = None,
     ) -> EnergyTensorPlan:
-        """Verify and stage one record with a single device transfer.
-
-        Use the device of the shared parameter bundle to avoid per-tensor
-        transfers during bind. The caller must authenticate the manifest and
-        qualify its exact chemistry, native runtime and scoring protocol.
-        """
+        """Load an unbound plan verified against a manifest ``spec`` dict."""
+        expected_rid = _tensor_runtime_id() if runtime_id is None else runtime_id
         resolved = resolve_device(device)
         state = read_tensor_record(
             Path(root), spec, device=resolved, max_bytes=max_bytes
         )
-        if state["schema"] != _SCHEMA or state["runtime_id"] != runtime_id:
+        if state["schema"] != _SCHEMA or state["runtime_id"] != expected_rid:
             raise ValueError("Energy tensor schema or runtime differs")
         return cls(state)
 
+    @classmethod
+    def load(
+        cls,
+        path: str | Path,
+        parameters: ScoringTensorParameters | None = None,
+        *,
+        max_bytes: int = 256 * 2**20,
+        device: torch.device | None = None,
+    ) -> BoundEnergyTensors:
+        """Load a saved ``.bin`` plan from ``path`` and return a bound callable scorer.
+
+        Args:
+            path: Path to the ``.bin`` plan written by :meth:`save`.
+            parameters: Shared :class:`ScoringTensorParameters` bundle (if the
+                plan was exported with one). When provided and ``device`` is
+                omitted, stages directly onto ``parameters.device``.
+            max_bytes: Maximum allowed compressed or decoded record size.
+            device: Target torch device when ``parameters`` is omitted or on a
+                different device.
+        """
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(file_path)
+        if device is not None:
+            target_device = resolve_device(device)
+        elif parameters is not None:
+            target_device = parameters.device
+        else:
+            target_device = resolve_device(None)
+        expected_rid = (
+            parameters.runtime_id if parameters is not None else _tensor_runtime_id()
+        )
+        size = file_path.stat().st_size
+        if not 0 < size <= max_bytes:
+            raise ValueError("Tensor record exceeds its byte budget")
+        compressed = file_path.read_bytes()
+        try:
+            frame = zstandard.get_frame_parameters(compressed)
+            if (
+                not 8 <= frame.content_size <= max_bytes
+                or frame.window_size > max_bytes
+            ):
+                raise ValueError("Tensor record decoded size or window differs")
+            raw = zstandard.ZstdDecompressor().decompress(
+                compressed, max_output_size=frame.content_size, allow_extra_data=False
+            )
+        except zstandard.ZstdError as error:
+            raise ValueError("Invalid compressed tensor record") from error
+        state = decode_tensor_record(raw, device=target_device, max_bytes=max_bytes)
+        if state.get("schema") != _SCHEMA or state.get("runtime_id") != expected_rid:
+            raise ValueError("Energy tensor schema or runtime differs")
+        active_params = parameters
+        if active_params is not None and active_params.device != target_device:
+            active_params = active_params.to(target_device)
+        return cls(state).bind(active_params, device=target_device)
+
     def bind(
         self,
-        parameters: ScoringTensorParameters,
+        parameters: ScoringTensorParameters | None = None,
         max_cached_opth_entry_bytes: int = 32 * 2**20,
+        *,
+        device: torch.device | None = None,
     ) -> BoundEnergyTensors:
-        """Stage one topology and bind a float64 final scorer before forward."""
+        """Bind parameters and return a callable :class:`BoundEnergyTensors` scorer."""
         state = self._state
+        if parameters is None:
+            inline = state.get("inline_tables")
+            if inline is None:
+                raise ValueError(
+                    "Plan was exported with shared ScoringTensorParameters; pass parameters to bind/load"
+                )
+            target_device = (
+                resolve_device(device)
+                if device is not None
+                else state["hydrogen"].device
+            )
+            parameters = ScoringTensorParameters(state["runtime_id"])
+            for key, tensor in inline.items():
+                if type(tensor) is not torch.Tensor or _tensor_key(tensor) != key:
+                    raise ValueError("Corrupt inline scoring tensor")
+                parameters._tables[key] = tensor.to(target_device)
+            parameters.device = target_device
+            parameters._sealed = True
+        elif device is not None and parameters.device != resolve_device(device):
+            parameters = parameters.to(resolve_device(device))
+
         if state["schema"] != _SCHEMA or state["runtime_id"] != parameters.runtime_id:
             raise ValueError("Energy tensor schema or runtime differs")
-        device = parameters.device
-        leaf = _TensorLeafPlan(**_move_tensor_state(state["leaf"], device))
+        target = parameters.device
+        leaf = _TensorLeafPlan(**_move_tensor_state(state["leaf"], target))
         scorer = TensorScoringPlan(state["scoring"]).bind(
             parameters, dtype=torch.float64
         )
@@ -324,18 +412,18 @@ class EnergyTensorPlan:
         opth = None
         if packing is not None:
             plan = _TensorOptHPlan(
-                _OptHConformerPlan(**packing["conformers"]).to(device),
+                _OptHConformerPlan(**packing["conformers"]).to(target),
                 TensorScoringPlan(packing["scoring"]),
-                **_move_tensor_state(packing["topology"], device),
+                **_move_tensor_state(packing["topology"], target),
             )
             opth = plan.bind(
                 parameters, max_cached_entry_bytes=max_cached_opth_entry_bytes
             )
-        return BoundEnergyTensors(leaf, opth, scorer, state["hydrogen"].to(device))
+        return BoundEnergyTensors(leaf, opth, scorer, state["hydrogen"].to(target))
 
 
 class BoundEnergyTensors:
-    """Live-coordinate operations with separate scoring state for each head."""
+    """Callable fixed-topology completion, OptH and differentiable scorer."""
 
     def __init__(
         self,
@@ -395,10 +483,8 @@ class BoundEnergyTensors:
         """Complete atoms, run detached seeded OptH, and return differentiable score.
 
         Args:
-            heavy_coords: Live heavy-atom coordinates of shape ``[n_heavy, 3]``
-                or ``[1, n_heavy, 3]`` on the bound device. Gradients flow back
-                to ``heavy_coords`` with hydrogen placements treated as fixed
-                at the OptH minimum for the current geometry.
+            heavy_coords: ``Tensor[float32 | float64]`` of shape ``[n_heavy, 3]``
+                or ``[1, n_heavy, 3]`` on the bound device.
             seed: Deterministic simulated-annealing seed for OptH.
             sum_terms: Sum across score terms when ``True``; otherwise return
                 per-term energies.

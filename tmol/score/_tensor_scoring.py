@@ -96,7 +96,11 @@ class ScoringTensorParameters:
     the corresponding plan, keeping GPU memory independent of dataset size.
     """
 
-    def __init__(self, runtime_id: str) -> None:
+    def __init__(self, runtime_id: str | None = None) -> None:
+        if runtime_id is None:
+            from tmol.score._energy_tensor_plan import _tensor_runtime_id
+
+            runtime_id = _tensor_runtime_id()
         if not runtime_id:
             raise ValueError("An explicit qualified runtime identity is required")
         self.runtime_id = runtime_id
@@ -158,11 +162,17 @@ class ScoringTensorParameters:
     def load(
         cls,
         path: str | Path,
-        runtime_id: str,
+        runtime_id: str | None = None,
         *,
         device: torch.device | None = None,
     ) -> ScoringTensorParameters:
         """Validate and load the shared tables once on the target rank/device."""
+        if runtime_id is None:
+            from tmol.score._energy_tensor_plan import _tensor_runtime_id
+
+            runtime_id = _tensor_runtime_id()
+        if not runtime_id:
+            raise ValueError("An explicit qualified runtime identity is required")
         resolved = resolve_device(device)
         if resolved.type not in ("cpu", "cuda"):
             raise ValueError("Tensor scoring currently supports CPU and CUDA")

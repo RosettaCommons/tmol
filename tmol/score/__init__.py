@@ -100,9 +100,8 @@ __all__ = [
     "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
     "EnergyTensorPlan",
+    "EnergyTensorStore",
     "ScoringTensorParameters",
-    "TensorScoringPlan",
-    "tensor_runtime_id",
 ]
 
 
@@ -126,9 +125,8 @@ _LAZY_ATTRS = {
     "constrain_closest_interchain_ca_pair": "tmol.score.constraint._utility",
     "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
     "EnergyTensorPlan": "tmol.score._energy_tensor_plan",
+    "EnergyTensorStore": "tmol.score._energy_tensor_store",
     "ScoringTensorParameters": "tmol.score._tensor_scoring",
-    "TensorScoringPlan": "tmol.score._tensor_scoring",
-    "tensor_runtime_id": "tmol.score._energy_tensor_plan",
 }
 
 

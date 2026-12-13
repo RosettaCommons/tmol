@@ -4,16 +4,18 @@ import pytest
 import torch
 
 from tmol import (
-    EnergyTensorPlan,
     ScoreFunction,
     beta2016_score_function,
     pack_rotamers,
     pose_stack_from_file,
-    tensor_runtime_id,
 )
 from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
 from tmol.pack import PreparedOptHTask
-from tmol.score._tensor_scoring import ScoringTensorParameters
+from tmol.score import (
+    EnergyTensorPlan,
+    EnergyTensorStore,
+    ScoringTensorParameters,
+)
 from tmol.tests.pack.test_tensor_opth_conformers import _orientation_score
 
 
@@ -40,16 +42,23 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
     ).render_whole_pose_scoring_module(pose)
     orientation = _orientation_score(torch_device)
     params = ScoringTensorParameters("energy-plan-test")
-    plan = EnergyTensorPlan.from_pose(pose, source, scorer, orientation, params)
+    plan = EnergyTensorPlan.from_pose(
+        pose,
+        params,
+        source_heavy_to_packed=source,
+        scorer=scorer,
+        orientation_score=orientation,
+    )
     assert plan.to(torch_device)._state["schema"] == "tmol.energy-tensors.v1"
-    spec = plan.save(tmp_path / "topology.bin")
+    bin_path = tmp_path / "topology.bin"
+    spec = plan.save(bin_path)
     params.save(tmp_path / "parameters.pt")
     params = ScoringTensorParameters.load(
         tmp_path / "parameters.pt", "energy-plan-test", device=torch_device
     )
     with pytest.raises(ValueError, match="runtime"):
-        EnergyTensorPlan.load(tmp_path, spec, "different")
-    bound = EnergyTensorPlan.load(
+        EnergyTensorPlan.load(bin_path, ScoringTensorParameters("different"))
+    bound = EnergyTensorPlan._load_plan(
         tmp_path, spec, params.runtime_id, device=torch_device
     ).bind(params)
     other_head = bound.fork()
@@ -114,120 +123,168 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
         bound.optimize_hydrogens(actual.double(), seed=73)
 
 
-def test_energy_plan_shares_canonical_residue_tables_and_stages_async(
-    ubq_pdb, rna_pdb, torch_device, tmp_path
-):
-    pose_a = pose_stack_from_file(
+def test_minimal_single_file_and_self_contained_plan(ubq_pdb, torch_device, tmp_path):
+    pose = pose_stack_from_file(
         ubq_pdb,
         residue_end=10,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
         device=torch_device,
     )
-    pose_b = pose_stack_from_file(
-        ubq_pdb,
-        residue_start=11,
-        residue_end=22,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        device=torch_device,
-    )
-    orientation = _orientation_score(torch_device)
-    sfxn = beta2016_score_function(device=torch_device)
-    params = ScoringTensorParameters("shared-canonical-runtime")
-
-    specs = []
-    for i, pose in enumerate((pose_a, pose_b)):
-        pbt = pose.packed_block_types
-        types = pose.block_type_ind64
-        atom = torch.arange(pbt.max_n_atoms, device=pose.device)
-        real = (types >= 0)[..., None] & (atom < pbt.n_atoms[types][..., None])
-        missing = pbt.atom_is_hydrogen[types].bool() & real
-        source = torch.where(~missing[real])[0]
-        scorer = sfxn.render_whole_pose_scoring_module(pose)
-        plan = EnergyTensorPlan.from_pose(pose, source, scorer, orientation, params)
-        spec = plan.save(tmp_path / f"pose_{i}.bin")
-        # Canonical residue tables live in params, keeping per-record plans compact.
-        assert spec["decoded_bytes"] < 1_000_000
-        specs.append((pose, source, scorer, spec))
-        if i == 0:
-            params_after_first = params.nbytes
-        else:
-            assert params.nbytes == params_after_first
-
-    params.save(tmp_path / "parameters.pt")
-    loaded_params = ScoringTensorParameters.load(
-        tmp_path / "parameters.pt", "shared-canonical-runtime", device=torch_device
-    )
-    pin = torch_device.type == "cuda"
-    for pose, source, scorer, spec in specs:
-        parsed = EnergyTensorPlan._load_host(
-            tmp_path, spec, loaded_params.runtime_id, pin_memory=pin
-        )
-        staged = EnergyTensorPlan._from_host(
-            parsed,
-            loaded_params.runtime_id,
-            device=torch_device,
-            non_blocking=pin,
-        ).bind(loaded_params)
-        if pin:
-            torch.cuda.synchronize(torch_device)
-        heavy = pose.coords[0, source]
-        completed = staged.complete(heavy)
-        packed = staged.optimize_hydrogens(completed, seed=43)
-        live = packed.double().requires_grad_()
-        want = scorer(live)
-        got = staged.scorer(live)
-        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-8)
-
-
-def test_general_user_one_line_from_pose_and_differentiable_score(
-    ubq_pdb, torch_device, tmp_path
-):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        residue_end=12,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        device=torch_device,
-    )
-    rid = tensor_runtime_id()
-    assert len(rid) == 64 and rid == tensor_runtime_id()
-
-    params = ScoringTensorParameters(rid)
-    plan = EnergyTensorPlan.from_pose(pose, parameters=params)
-    spec = plan.save(tmp_path / "ubq.bin")
+    # 1. Shared-parameters 2-line pattern (automatic runtime_id, direct path load)
+    params = ScoringTensorParameters()
+    EnergyTensorPlan.from_pose(pose, params).save(tmp_path / "1ubq.bin")
     params.save(tmp_path / "parameters.pt")
 
     loaded_params = ScoringTensorParameters.load(
-        tmp_path / "parameters.pt", rid, device=torch_device
+        tmp_path / "parameters.pt", device=torch_device
     )
-    pin = torch_device.type == "cuda"
-    parsed = EnergyTensorPlan.load_host(tmp_path, spec, rid, pin_memory=pin)
-    bound = EnergyTensorPlan.from_host(
-        parsed, rid, non_blocking=pin, device=torch_device
-    ).bind(loaded_params)
-    if pin:
-        torch.cuda.synchronize(torch_device)
+    scorer = EnergyTensorPlan.load(tmp_path / "1ubq.bin", loaded_params)
 
-    source = bound.source_heavy_to_packed
+    # 2. Self-contained single-file pattern (no separate parameters.pt)
+    EnergyTensorPlan.from_pose(pose).save(tmp_path / "standalone.bin")
+    standalone = EnergyTensorPlan.load(tmp_path / "standalone.bin", device=torch_device)
+
+    source = scorer.source_heavy_to_packed
     heavy = (
-        (pose.coords[0, source] + 0.02 * pose.coords[0, source].sin())
+        (pose.coords[0, source] + 0.015 * pose.coords[0, source].sin())
         .detach()
         .requires_grad_()
     )
-    energy = bound.score(heavy, seed=73)
-    grad = torch.autograd.grad(energy.sum(), heavy)[0]
+    heavy_2 = heavy.detach().clone().requires_grad_()
 
-    # Compare against explicit complete -> optimize_hydrogens -> float64 scorer
-    with torch.no_grad():
-        completed = bound.complete(heavy.detach())
-        oriented = bound.optimize_hydrogens(completed, seed=73)
-    ref_heavy = heavy.detach().clone().requires_grad_()
-    pose_idx = torch.zeros_like(source)
-    ref_live = oriented.double().index_put((pose_idx, source), ref_heavy.double())
-    ref_energy = bound.fork().scorer(ref_live)
-    ref_grad = torch.autograd.grad(ref_energy.sum(), ref_heavy)[0]
+    e1 = scorer(heavy, seed=42)
+    e2 = standalone(heavy_2, seed=42)
+    g1 = torch.autograd.grad(e1.sum(), heavy)[0]
+    g2 = torch.autograd.grad(e2.sum(), heavy_2)[0]
+    torch.testing.assert_close(e1, e2, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(g1, g2, rtol=1e-5, atol=1e-8)
 
-    torch.testing.assert_close(energy, ref_energy, rtol=1e-5, atol=1e-8)
-    torch.testing.assert_close(grad, ref_grad, rtol=1e-5, atol=1e-8)
+
+def test_energy_tensor_store_whole_dataset_sharded_sqlite_and_prefetch(
+    ubq_pdb, rna_pdb, torch_device, tmp_path
+):
+    # Prepare 3 distinct structures across 2 shards, seal with SQLite index,
+    # stream via prefetch_loader, and backprop through score_batch.
+    pose_0 = pose_stack_from_file(
+        ubq_pdb,
+        residue_end=8,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+        device=torch_device,
+    )
+    pose_1 = pose_stack_from_file(
+        ubq_pdb,
+        residue_start=9,
+        residue_end=18,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+        device=torch_device,
+    )
+    pose_2 = pose_stack_from_file(
+        rna_pdb,
+        residue_end=6,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+        device=torch_device,
+    )
+    dataset_items = [("ubq_a", pose_0), ("ubq_b", pose_1), ("rna_a", pose_2)]
+    store_dir = tmp_path / "dataset_store"
+
+    for shard_idx in (0, 1):
+        with EnergyTensorStore.writer(
+            store_dir, shard_index=shard_idx, shard_count=2
+        ) as writer:
+            for key, pose in dataset_items[shard_idx::2]:
+                row = writer.add_pose(key, pose, metadata={"tag": key})
+                # Canonical residue tables are shared in parameters, keeping records compact.
+                assert row["record"]["decoded_bytes"] < 1_000_000
+
+    manifest = EnergyTensorStore.seal(store_dir, sqlite_threshold=2)
+    assert "rows_sqlite" in manifest and manifest["rows_sqlite"]["count"] == 3
+    # Sealing again is idempotent.
+    assert EnergyTensorStore.seal(store_dir, sqlite_threshold=2) == manifest
+
+    with EnergyTensorStore(
+        store_dir,
+        max_cached_gpu_bytes=64 * 2**20,
+        prefetch_workers=2,
+        device=torch_device,
+    ) as store:
+        assert len(store) == 3
+        assert "ubq_a" in store and store.metadata("ubq_a")["tag"] == "ubq_a"
+
+        heavy_by_key = {}
+        for key, pose in dataset_items:
+            idx = store[key].source_heavy_to_packed
+            heavy_by_key[key] = pose.coords[0, idx].detach()
+
+        batches = [
+            {"ids": ["ubq_a", "rna_a"]},
+            {"ids": ["ubq_b", "ubq_a"]},
+        ]
+        seen = 0
+        for batch in store.prefetch_loader(batches, batch_keys=lambda b: b["ids"]):
+            coords = [
+                (heavy_by_key[k] + 0.01 * heavy_by_key[k].sin())
+                .detach()
+                .requires_grad_()
+                for k in batch["ids"]
+            ]
+            energies = store.score_batch(batch["ids"], coords, seed=19)
+            assert energies.shape == (2,) and energies.dtype == torch.float64
+            grads = torch.autograd.grad(energies.sum(), coords)
+            for k, c, e, g in zip(batch["ids"], coords, energies, grads):
+                c_ref = c.detach().clone().requires_grad_()
+                e_ref = store[k](c_ref, seed=19).squeeze(0)
+                g_ref = torch.autograd.grad(e_ref.sum(), c_ref)[0]
+                torch.testing.assert_close(e, e_ref, rtol=1e-5, atol=1e-8)
+                torch.testing.assert_close(g, g_ref, rtol=1e-5, atol=1e-8)
+            seen += 1
+        assert seen == 2
+        assert store.stats()["loads"] == 3
+        assert store.stats()["cache_hits"] >= 1
+
+    # Also verify 1-line EnergyTensorStore.from_files on a directory of PDB files.
+    pdb_dir = tmp_path / "raw_pdbs"
+    pdb_dir.mkdir()
+    (pdb_dir / "short_ubq.pdb").write_text(
+        "\n".join(
+            line
+            for line in ubq_pdb.splitlines()
+            if not line.startswith("ATOM") or int(line[22:26]) <= 5
+        )
+        + "\n"
+    )
+    files_store_dir = EnergyTensorStore.from_files(
+        tmp_path / "from_files_store", pdb_dir, device=torch_device
+    )
+    with EnergyTensorStore(
+        files_store_dir, prefetch_workers=0, device=torch_device
+    ) as fstore:
+        assert "short_ubq" in fstore
+        sc = fstore["short_ubq"]
+        n_h = sc.source_heavy_to_packed.numel()
+        # Re-use real heavy coords in the leading n_h slice
+        real_pose = pose_stack_from_file(
+            pdb_dir / "short_ubq.pdb",
+            optimize_hydrogens=False,
+            device=torch_device,
+        )
+        padded_input = (
+            torch.cat(
+                [
+                    real_pose.coords[0, sc.source_heavy_to_packed],
+                    torch.zeros((4, 3), device=torch_device),
+                ],
+                dim=0,
+            )
+            .unsqueeze(0)
+            .detach()
+            .requires_grad_()
+        )
+        eb = fstore.score_batch(["short_ubq"], padded_input, seed=7)
+        assert eb.shape == (1,) and torch.isfinite(eb).all()
+        gb = torch.autograd.grad(eb.sum(), padded_input)[0]
+        assert gb[0, :n_h].abs().sum() > 0
+        assert gb[0, n_h:].abs().max() == 0

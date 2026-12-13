@@ -55,9 +55,6 @@ __all__ = [
     "PoseStackBuilder",
     "ScoreFunction",
     "ScoreType",
-    "ScoringTensorParameters",
-    "TensorScoringPlan",
-    "EnergyTensorPlan",
     "atom_array_from_file",
     "atom_array_from_pose_stack",
     "atom_for_residue_label",
@@ -86,7 +83,6 @@ __all__ = [
     "run_kin_min",
     "selection_gallery",
     "switchable_view",
-    "tensor_runtime_id",
     "view",
 ]
 
@@ -161,8 +157,6 @@ for _module, _names in (
     ("tmol.score._fragment_interactions", ("calculate_fragment_interactions",)),
     ("tmol.score._score_function", ("ScoreFunction",)),
     ("tmol.score._score_types", ("ScoreType",)),
-    ("tmol.score._tensor_scoring", ("ScoringTensorParameters", "TensorScoringPlan")),
-    ("tmol.score._energy_tensor_plan", ("EnergyTensorPlan", "tensor_runtime_id")),
 ):
     _LAZY_ATTRS.update(dict.fromkeys(_names, _module))
 del _module, _names

@@ -34,9 +34,6 @@ Core objects
    PoseStackBuilder
    ScoreFunction
    ScoreType
-   ScoringTensorParameters
-   TensorScoringPlan
-   EnergyTensorPlan
 
 Structure input, output, and visualization
 ------------------------------------------
@@ -82,7 +79,6 @@ Scoring, packing, and optimization
    pack_rotamers
    run_cart_min
    run_kin_min
-   tensor_runtime_id
 
 Environment
 -----------
