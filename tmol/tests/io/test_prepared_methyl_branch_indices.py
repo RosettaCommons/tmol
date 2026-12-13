@@ -86,7 +86,7 @@ def test_stale_prepared_indices_are_rejected():
     mutated[2], mutated[3] = 3, 2
     with pytest.raises(ValueError, match="mapping"):
         normalize_methyl_branches(xyz, mutated, plan, prepared=prepared_mut)
-    # Manually constructed PreparedMethylBranchIndices still validates against plan/mapping.
+    # Manually built PreparedMethylBranchIndices still validates plan/mapping.
     from tmol.io._methyl_branches import PreparedMethylBranchIndices
 
     manual = PreparedMethylBranchIndices(

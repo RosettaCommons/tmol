@@ -126,7 +126,7 @@ _LAZY_ATTRS = {
     "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
     "EnergyTensorPlan": "tmol.score._energy_tensor_plan",
     "EnergyTensorStore": "tmol.score._energy_tensor_store",
-    "ScoringTensorParameters": "tmol.score._tensor_scoring",
+    "ScoringTensorParameters": "tmol.score._energy_tensor_plan",
 }
 
 

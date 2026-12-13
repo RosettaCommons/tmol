@@ -846,15 +846,13 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs, verbose):
 
 
 def _streaming_entry_source(
-    rotamer_scoring_module,
-    coords: torch.Tensor,
-    max_cached_entry_bytes: int,
+    rotamer_scoring_module, coords: torch.Tensor, max_cached_entry_bytes: int
 ):
     from tmol.score._score_function import RotamerScoringModule
 
     if type(max_cached_entry_bytes) is not int or max_cached_entry_bytes < 0:
         raise ValueError("The sparse entry cache budget must be a nonnegative integer")
-    dispatch_kwargs = (
+    kw = (
         {"max_dispatch_cache_bytes": max_cached_entry_bytes}
         if max_cached_entry_bytes > 0
         and isinstance(rotamer_scoring_module, RotamerScoringModule)
@@ -872,44 +870,37 @@ def _streaming_entry_source(
         attempted = True
         pages: list[tuple[torch.Tensor, torch.Tensor]] = []
         size = 0
-        for (
-            _name,
-            indices,
-            values,
-        ) in rotamer_scoring_module._iter_weighted_sparse_entries(
+        for _, idx, val in rotamer_scoring_module._iter_weighted_sparse_entries(
             coords,
             retain_shared_dispatch=False,
             topology_only=topology_only and not retain,
-            **dispatch_kwargs,
+            **kw,
         ):
             if retain:
-                size += indices.nbytes + values.nbytes
+                size += idx.nbytes + val.nbytes
                 if size <= max_cached_entry_bytes:
-                    if indices.shape[1] > 0:
-                        # Producers may yield views or recycle their own buffers.
-                        pages.append((indices.clone(), values.clone()))
+                    if idx.shape[1] > 0:
+                        pages.append((idx.clone(), val.clone()))
                 else:
-                    for buffered_indices, buffered_values in pages:
-                        yield buffered_indices, buffered_values
+                    yield from pages
                     pages.clear()
                     retain = False
-                    if indices.shape[1] > 0:
-                        yield indices, values
-            elif indices.shape[1] > 0:
-                yield indices, values
-            del indices, values
+                    if idx.shape[1] > 0:
+                        yield idx, val
+            elif idx.shape[1] > 0:
+                yield idx, val
+            del idx, val
         if retain:
-            if not pages:
-                cached = []
-            elif len(pages) == 1:
-                cached = list(pages)
-            else:
-                cached = [
+            cached = (
+                [
                     (
                         torch.cat([p[0] for p in pages], dim=1),
                         torch.cat([p[1] for p in pages]),
                     )
                 ]
+                if len(pages) > 1
+                else list(pages)
+            )
             pages.clear()
             yield from cached
 
@@ -930,55 +921,33 @@ def _initialize_streaming_graph_base(
         _initialize_interaction_graph_topology,
     )
 
-    device = empty_values.device
+    dev = empty_values.device
     if static_base is not None:
-        base: list = [
-            *static_base.base_prefix,
-            torch.zeros(
-                static_base.zero_bg_bg_shape,
-                dtype=accumulation_dtype,
-                device=device,
-            ),
-            torch.zeros(
-                static_base.zero_energy1b_shape,
-                dtype=accumulation_dtype,
-                device=device,
-            ),
-            None,
-            None,
-            None,
-            None,
-            None,
-        ]
-        block_adjacency = torch.zeros(
-            static_base.block_adjacency_shape,
-            dtype=torch.int32,
-            device=device,
+        z_bg = torch.zeros(
+            static_base.zero_bg_bg_shape, dtype=accumulation_dtype, device=dev
         )
-        return base, block_adjacency, static_base.orig_block_to_molten
+        z_1b = torch.zeros(
+            static_base.zero_energy1b_shape, dtype=accumulation_dtype, device=dev
+        )
+        adj = torch.zeros(
+            static_base.block_adjacency_shape, dtype=torch.int32, device=dev
+        )
+        return (
+            [*static_base.base_prefix, z_bg, z_1b, *(None,) * 5],
+            adj,
+            static_base.orig_block_to_molten,
+        )
 
     base = list(
         _build_interaction_graph(
-            False,
-            chunk_size,
-            *graph_inputs,
-            empty_indices,
-            empty_values,
-            # The table is empty: this call establishes the kept/fixed rotamer
-            # numbering and retains no score layout, so "all entries unique"
-            # is both true and irrelevant.
-            -1,
-            verbose,
+            False, chunk_size, *graph_inputs, empty_indices, empty_values, -1, verbose
         )
     )
-    block_adjacency, orig_block_to_molten = _initialize_interaction_graph_topology(
-        graph_inputs[3],
-        base[4],
-        empty_values,
+    adj, to_molten = _initialize_interaction_graph_topology(
+        graph_inputs[3], base[4], empty_values
     )
-    for index in (9, 10):
-        base[index] = base[index].to(accumulation_dtype)
-    return base, block_adjacency, orig_block_to_molten
+    base[9], base[10] = base[9].to(accumulation_dtype), base[10].to(accumulation_dtype)
+    return base, adj, to_molten
 
 
 @torch.no_grad()

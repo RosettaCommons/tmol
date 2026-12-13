@@ -1,11 +1,27 @@
-"""Live hydrogen construction must agree with the ordinary pose builder."""
+"""Live leaf, hydrogen, and metal-virtual placement must match native builders."""
 
+from types import SimpleNamespace
+
+import biotite.structure as struc
+import numpy as np
 import pytest
 import torch
 
-from tmol import pose_stack_from_file
+from tmol import (
+    beta2016_score_function,
+    pose_stack_from_atom_array,
+    pose_stack_from_file,
+)
+from tmol.database.chemical import _metal_table
+from tmol.io import build_context_from_atom_array
 from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
-from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan
+from tmol.io.details._metal_detection import _declared_assignment, _place_site_virtuals
+from tmol.io.details._tensor_leaf_atoms import (
+    _TensorLeafPlan,
+    _free_ion_frames,
+    _place_free_ions,
+)
+from tmol.score import EnergyTensorPlan
 
 
 @pytest.mark.parametrize("fixture", ["ubq_pdb", "rna_pdb"])
@@ -22,14 +38,14 @@ def test_tensor_leaf_placement(request, fixture, torch_device):
     real = (types >= 0)[..., None] & (atom < pbt.n_atoms[types][..., None])
     missing = pbt.atom_is_hydrogen[types].bool() & real
     if fixture == "rna_pdb":
-        # Exercise a terminal oxygen whose bonded neighbors fix its frame.
         residue = pbt.active_block_types[int(types[0, 1])]
         missing[0, 1, residue.atom_to_idx["OP1"]] = True
     source = torch.where(~missing[real])[0].flip(0)
     plan = _TensorLeafPlan.from_pose(pose, source)
     for displacement in (0.0, 0.031):
-        heavy = pose.coords[0, source]
-        heavy = heavy + displacement * torch.sin(heavy)
+        heavy = pose.coords[0, source] + displacement * torch.sin(
+            pose.coords[0, source]
+        )
         packed = torch.full_like(pose.coords, float("nan"))
         packed[0, source] = heavy
         block = packed.new_zeros((*real.shape, 3))
@@ -46,19 +62,78 @@ def test_tensor_leaf_placement(request, fixture, torch_device):
         plan(heavy[:-1])
 
 
+@pytest.mark.parametrize(
+    "name", ["MG_octahedral", "CU_square_planar", "CU_trigonal_bipyramidal"]
+)
+@pytest.mark.parametrize("n_donors", [0, 1, 3])
+def test_free_ion_frames_match_native(
+    default_restype_set, torch_device, name, n_donors
+):
+    metal = next(bt for bt in default_restype_set.residue_types if bt.name == name)
+    donor = next(bt for bt in default_restype_set.residue_types if bt.name == "ALA")
+    site = metal.metal_sites[0]
+    count = metal.n_atoms + n_donors * donor.n_atoms
+    block_count = 1 + n_donors
+    types = torch.tensor([[0] + [1] * n_donors], device=torch_device)
+    offsets = [0] + [metal.n_atoms + i * donor.n_atoms for i in range(n_donors)]
+    connections = torch.full(
+        (1, block_count, len(metal.connections), 2), -1, device=torch_device
+    )
+    for i in range(n_donors):
+        connections[0, 0, metal.connection_to_cidx[site.site_connections[i]]] = (
+            torch.tensor([i + 1, 0], device=torch_device)
+        )
+    pose = SimpleNamespace(
+        packed_block_types=SimpleNamespace(active_block_types=[metal, donor]),
+        block_type_ind64=types,
+        block_coord_offset=torch.tensor([offsets], device=torch_device),
+        inter_residue_connections=connections,
+        real_atoms=torch.ones((1, count), dtype=torch.bool, device=torch_device),
+        device=torch_device,
+    )
+    frames, virtual = _free_ion_frames(pose)
+    assert int(virtual.sum()) == len(site.site_virts)
+    verts = {g["name"]: g["vertices"] for g in _metal_table()["geometries"]}
+    donor_atom = donor.atom_to_idx[donor.connections[0].atom]
+    filled = tuple((i, i + 1, donor_atom) for i in range(n_donors))
+    initial = (
+        torch.arange(count * 3, device=torch_device, dtype=torch.float32)
+        .reshape(1, count, 3)
+        .sin()
+        * 4
+    )
+    for displacement in (0.0, 0.031, -0.017):
+        coords = initial + displacement * initial.sin()
+        actual = coords.clone()
+        actual[virtual] = float("nan")
+        _place_free_ions(actual, frames)
+        block = coords.new_zeros((1, block_count, max(metal.n_atoms, donor.n_atoms), 3))
+        for i, bt in enumerate([metal] + [donor] * n_donors):
+            block[0, i, : bt.n_atoms] = coords[0, offsets[i] : offsets[i] + bt.n_atoms]
+        xyz = block[0].cpu().numpy()
+        assignment = _declared_assignment(
+            0,
+            dict(element="test", oxidation_state=2),
+            site.geometry,
+            filled,
+            xyz[0, metal.atom_to_idx[site.metal_atom]],
+            xyz,
+            verts,
+        )
+        missing = torch.zeros(block.shape[:-1], dtype=torch.bool, device=torch_device)
+        missing[0, 0, [metal.atom_to_idx[v] for v in site.site_virts]] = True
+        block, _ = _place_site_virtuals(
+            pose.packed_block_types, types, block, missing, [((0, 0), assignment)]
+        )
+        torch.testing.assert_close(
+            actual[0, : metal.n_atoms], block[0, 0, : metal.n_atoms], rtol=0, atol=0
+        )
+        torch.testing.assert_close(actual[~virtual], coords[~virtual], rtol=0, atol=0)
+
+
 def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
     torch_device,
 ):
-    import biotite.structure as struc
-    import numpy as np
-    from tmol import pose_stack_from_atom_array
-    from tmol.io import build_context_from_atom_array
-    from tmol.score import EnergyTensorPlan
-
-    # 1) Lone-heavy-atom hydroxide (OH + HO) coordinated to a Zn2+ free ion, AND
-    #    a C-terminal ALA whose rebuilt leaf oxygen (OXT, excluded from source
-    #    below) coordinates the same Zn2+ free ion so free-ion placement must run
-    #    after leaf placement.
     specs = [
         ([0.000, 0.000, 0.000], "A", 1, "ALA", "N", "N", 1, False),
         ([1.458, 0.000, 0.000], "A", 1, "ALA", "CA", "C", 0, False),
@@ -121,35 +196,27 @@ def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
         optimize_hydrogens=False,
         find_additional_metal_coordination=False,
     )
-    pbt = pose.packed_block_types
-    types = pose.block_type_ind64
+    pbt, types = pose.packed_block_types, pose.block_type_ind64
     atom_idx = torch.arange(pbt.max_n_atoms, device=pose.device)
     real = (types >= 0)[..., None] & (atom_idx < pbt.n_atoms[types][..., None])
     missing = pbt.atom_is_hydrogen[types].bool() & real
-    # Exclude free-ion virtuals and also rebuild the coordinating leaf OXT so
-    # _place_free_ions sees a leaf-rebuilt donor atom.
-    for b, t in enumerate(types[0].tolist()):
-        bt = pbt.active_block_types[t]
-        for v in bt.properties.virtual:
-            missing[0, b, bt.atom_to_idx[v]] = False
-        if "OXT" in bt.atom_to_idx:
-            missing[0, b, bt.atom_to_idx["OXT"]] = True
     virtual_packed = torch.zeros_like(pose.real_atoms)
     for b, t in enumerate(types[0].tolist()):
         bt = pbt.active_block_types[t]
         off = int(pose.block_coord_offset[0, b])
         for v in bt.properties.virtual:
+            missing[0, b, bt.atom_to_idx[v]] = False
             virtual_packed[0, off + bt.atom_to_idx[v]] = True
+        if "OXT" in bt.atom_to_idx:
+            missing[0, b, bt.atom_to_idx["OXT"]] = True
 
     source = torch.where(~missing[real] & ~virtual_packed[0])[0]
     leaf_plan = _TensorLeafPlan.from_pose(pose, source)
-    assert leaf_plan.post_leaf_steps, "Expected post-leaf hydrogen context step for OH"
-
+    assert leaf_plan.post_leaf_steps
     heavy = pose.coords[0, source] + 0.025 * torch.cos(pose.coords[0, source])
     actual = leaf_plan(heavy)
     assert bool(torch.isfinite(actual).all())
 
-    # Compare non-virtual atoms against _build_missing_leaf_atoms directly.
     packed = torch.full_like(pose.coords, float("nan"))
     packed[0, source] = heavy
     packed[virtual_packed] = actual[virtual_packed]
@@ -162,19 +229,18 @@ def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
         actual[~virtual_packed], expected[~virtual_packed], rtol=0, atol=0
     )
 
-    # Full EnergyTensorPlan roundtrip (save/load + score + backward) must succeed.
-    from tmol.score import beta2016_score_function
-
     sfxn = beta2016_score_function(ctx.parameter_database, device=torch_device)
-    full_plan = EnergyTensorPlan.from_pose(
-        pose,
-        source_heavy_to_packed=source,
-        scorer=sfxn.render_whole_pose_scoring_module(pose),
-        orientation_score=sfxn,
+    bound = (
+        EnergyTensorPlan.from_pose(
+            pose,
+            source_heavy_to_packed=source,
+            scorer=sfxn.render_whole_pose_scoring_module(pose),
+            orientation_score=sfxn,
+        )
+        .to(torch_device)
+        .bind(device=torch_device)
     )
-    bound = full_plan.to(torch_device).bind(device=torch_device)
     live = heavy.clone().requires_grad_(True)
     energy = bound(live, seed=7)
-    assert bool(torch.isfinite(energy))
     (grad,) = torch.autograd.grad(energy, live)
-    assert grad.shape == heavy.shape and bool(torch.isfinite(grad).all())
+    assert bool(torch.isfinite(energy)) and bool(torch.isfinite(grad).all())

@@ -469,7 +469,7 @@ def normalize_methyl_branches_batch(
     prepared: Sequence[PreparedMethylBranchIndices | None] | None = None,
     return_permutations: bool = True,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor] | None]:
-    """Canonicalize equivalent VAL/LEU methyl branches across a pose batch in one GPU sync."""
+    """Canonicalize equivalent VAL/LEU methyl branches across a batch in one sync."""
     n_poses = len(heavies)
     if len(source_heavy_to_packed) != n_poses or len(plans) != n_poses:
         raise ValueError(
