@@ -1803,7 +1803,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_can_capture_score_term</span><span class="p">(</span><span class="n">term</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._tensor_score_terms</span><span class="w"> </span><span class="kn">import</span> <span class="n">_tensor_hbond</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._energy_tensor_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">_tensor_hbond</span>
 
     <span class="c1"># Custom wrappers and hooks may transform native energies. Preserve their</span>
     <span class="c1"># complete autograd graph instead of assuming its derivative is unchanged.</span>
@@ -3323,163 +3323,26 @@
                 <span class="p">)</span>
         <span class="k">return</span> <span class="n">indices</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_can_share_packing_dispatch</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">use_fused</span><span class="p">:</span> <span class="nb">bool</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span>
-            <span class="n">use_fused</span>
-            <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
-            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"accepts_shared_dispatch"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"rotamer_dispatch_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">rotamer_dispatch_key</span>
-            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="n">_rotamer_dispatch_cutoff_compatible</span><span class="p">(</span>
-                <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span>
-                <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-
     <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_fused_term_entries_with_cache</span><span class="p">(</span>
-        <span class="n">term</span><span class="p">,</span>
-        <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">score_weights</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">topology_only</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">max_dispatch_cache_bytes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-        <span class="n">cache_out</span><span class="p">:</span> <span class="nb">list</span><span class="p">,</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_capture_fused_dispatches</span><span class="p">(</span>
+        <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">max_bytes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">cache_out</span><span class="p">:</span> <span class="nb">list</span>
     <span class="p">):</span>
-        <span class="n">dispatches</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">max_bytes</span> <span class="o">&lt;=</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cuda"</span><span class="p">:</span>
+            <span class="k">yield from</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">return</span>
         <span class="n">collected</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">keep</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="n">max_dispatch_cache_bytes</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
-            <span class="n">dispatch_bytes</span> <span class="o">=</span> <span class="mi">0</span>
-            <span class="n">keep</span> <span class="o">=</span> <span class="kc">True</span>
-
-            <span class="k">def</span><span class="w"> </span><span class="nf">_capture_dispatches</span><span class="p">():</span>
-                <span class="k">nonlocal</span> <span class="n">dispatch_bytes</span><span class="p">,</span> <span class="n">keep</span>
-                <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">):</span>
-                    <span class="k">if</span> <span class="n">keep</span><span class="p">:</span>
-                        <span class="n">dispatch_bytes</span> <span class="o">+=</span> <span class="n">item</span><span class="o">.</span><span class="n">nbytes</span>
-                        <span class="k">if</span> <span class="n">dispatch_bytes</span> <span class="o">&lt;=</span> <span class="n">max_dispatch_cache_bytes</span><span class="p">:</span>
-                            <span class="n">collected</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
-                        <span class="k">else</span><span class="p">:</span>
-                            <span class="n">collected</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
-                            <span class="n">keep</span> <span class="o">=</span> <span class="kc">False</span>
-                    <span class="k">yield</span> <span class="n">item</span>
-
-            <span class="n">dispatches</span> <span class="o">=</span> <span class="n">_capture_dispatches</span><span class="p">()</span>
-        <span class="k">for</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
-            <span class="n">coords</span><span class="p">,</span>
-            <span class="n">score_weights</span><span class="p">,</span>
-            <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span><span class="p">,</span>
-            <span class="n">dispatches</span><span class="o">=</span><span class="n">dispatches</span><span class="p">,</span>
-        <span class="p">):</span>
-            <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
-            <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+        <span class="n">used</span><span class="p">,</span> <span class="n">keep</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span> <span class="kc">True</span>
+        <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">keep</span><span class="p">:</span>
+                <span class="n">used</span> <span class="o">+=</span> <span class="n">item</span><span class="o">.</span><span class="n">nbytes</span>
+                <span class="k">if</span> <span class="n">used</span> <span class="o">&lt;=</span> <span class="n">max_bytes</span><span class="p">:</span>
+                    <span class="n">collected</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">collected</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+                    <span class="n">keep</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="k">yield</span> <span class="n">item</span>
         <span class="k">if</span> <span class="n">keep</span><span class="p">:</span>
             <span class="n">cache_out</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">collected</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_dispatched_term_windows</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">term</span><span class="p">,</span>
-        <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">weights</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">dispatches</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">topology_only</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-    <span class="p">):</span>
-        <span class="n">empty_values</span> <span class="o">=</span> <span class="n">weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">dispatch</span> <span class="ow">in</span> <span class="n">dispatches</span><span class="p">:</span>
-            <span class="n">dispatch_windows</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="p">(</span>
-                    <span class="n">dispatch</span><span class="p">[:,</span> <span class="n">begin</span> <span class="p">:</span> <span class="n">begin</span> <span class="o">+</span> <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span><span class="p">]</span>
-                    <span class="k">for</span> <span class="n">begin</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span>
-                        <span class="mi">0</span><span class="p">,</span> <span class="n">dispatch</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span>
-                    <span class="p">)</span>
-                <span class="p">)</span>
-                <span class="k">if</span> <span class="n">dispatch</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">dispatch_window</span> <span class="ow">in</span> <span class="n">dispatch_windows</span><span class="p">:</span>
-                <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">dispatch_window</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">dispatch_window</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                    <span class="k">else</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="n">indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">topology_only</span><span class="p">:</span>
-                    <span class="k">del</span> <span class="n">scores</span>
-                    <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">empty_values</span>
-                    <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">dispatch_window</span>
-                    <span class="k">continue</span>
-                <span class="n">weighted_values</span> <span class="o">=</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
-                <span class="k">del</span> <span class="n">scores</span>
-                <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
-                <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span><span class="p">,</span> <span class="n">dispatch_window</span>
-            <span class="k">del</span> <span class="n">dispatch_windows</span><span class="p">,</span> <span class="n">dispatch</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_streaming_sparse_entries</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">execution_terms</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">use_fused</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">topology_only</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">max_dispatch_cache_bytes</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-    <span class="p">):</span>
-        <span class="n">cached_box</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">weights_offset</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="k">for</span> <span class="n">term</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">already_weighted</span> <span class="ow">in</span> <span class="n">execution_terms</span><span class="p">:</span>
-            <span class="n">weights_offset</span> <span class="o">+=</span> <span class="n">term</span><span class="o">.</span><span class="n">n_score_types</span>
-            <span class="k">if</span> <span class="n">already_weighted</span><span class="p">:</span>
-                <span class="k">assert</span> <span class="n">score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_fused_term_entries_with_cache</span><span class="p">(</span>
-                    <span class="n">term</span><span class="p">,</span>
-                    <span class="n">coords</span><span class="p">,</span>
-                    <span class="n">score_weights</span><span class="p">,</span>
-                    <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span><span class="p">,</span>
-                    <span class="n">max_dispatch_cache_bytes</span><span class="o">=</span><span class="n">max_dispatch_cache_bytes</span><span class="p">,</span>
-                    <span class="n">cache_out</span><span class="o">=</span><span class="n">cached_box</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="k">continue</span>
-
-            <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span>
-                <span class="n">weights_offset</span> <span class="o">-</span> <span class="n">term</span><span class="o">.</span><span class="n">n_score_types</span> <span class="p">:</span> <span class="n">weights_offset</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span>
-            <span class="p">]</span>
-            <span class="k">if</span> <span class="n">term</span><span class="o">.</span><span class="n">packing_score_iterator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">empty_values</span> <span class="o">=</span> <span class="n">weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
-                    <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span>
-                <span class="p">):</span>
-                    <span class="n">indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">topology_only</span><span class="p">:</span>
-                        <span class="k">del</span> <span class="n">scores</span>
-                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">empty_values</span>
-                        <span class="k">del</span> <span class="n">indices</span>
-                        <span class="k">continue</span>
-                    <span class="n">weighted_values</span> <span class="o">=</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
-                    <span class="k">del</span> <span class="n">scores</span>
-                    <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
-                    <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
-                <span class="k">continue</span>
-
-            <span class="n">can_share</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_share_packing_dispatch</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">use_fused</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">topology_only</span> <span class="ow">and</span> <span class="n">can_share</span><span class="p">:</span>
-                <span class="k">continue</span>
-            <span class="n">dispatches</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="p">(</span>
-                    <span class="n">cached_box</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-                    <span class="k">if</span> <span class="n">cached_box</span>
-                    <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="k">if</span> <span class="n">can_share</span>
-                <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
-            <span class="p">)</span>
-            <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_dispatched_term_windows</span><span class="p">(</span>
-                <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">dispatches</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span>
-            <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_weighted_sparse_entries</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -3503,13 +3366,100 @@
         <span class="n">use_fused</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_fused_ljlk_elec</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="n">execution_terms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_execution_terms</span><span class="p">(</span><span class="n">use_fused</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">retain_shared_dispatch</span><span class="p">:</span>
-            <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_streaming_sparse_entries</span><span class="p">(</span>
-                <span class="n">coords</span><span class="p">,</span>
-                <span class="n">execution_terms</span><span class="p">,</span>
-                <span class="n">use_fused</span><span class="o">=</span><span class="n">use_fused</span><span class="p">,</span>
-                <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span><span class="p">,</span>
-                <span class="n">max_dispatch_cache_bytes</span><span class="o">=</span><span class="n">max_dispatch_cache_bytes</span><span class="p">,</span>
-            <span class="p">)</span>
+            <span class="n">cached_dispatches</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="n">weights_offset</span> <span class="o">=</span> <span class="mi">0</span>
+            <span class="k">for</span> <span class="n">term</span><span class="p">,</span> <span class="n">score_weights</span><span class="p">,</span> <span class="n">already_weighted</span> <span class="ow">in</span> <span class="n">execution_terms</span><span class="p">:</span>
+                <span class="n">weights_offset</span> <span class="o">+=</span> <span class="n">term</span><span class="o">.</span><span class="n">n_score_types</span>
+                <span class="k">if</span> <span class="n">already_weighted</span><span class="p">:</span>
+                    <span class="k">assert</span> <span class="n">score_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="k">for</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
+                        <span class="n">coords</span><span class="p">,</span>
+                        <span class="n">score_weights</span><span class="p">,</span>
+                        <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span><span class="p">,</span>
+                        <span class="n">dispatches</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_capture_fused_dispatches</span><span class="p">(</span>
+                            <span class="n">term</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">max_dispatch_cache_bytes</span><span class="p">,</span> <span class="n">cached_dispatches</span>
+                        <span class="p">),</span>
+                    <span class="p">):</span>
+                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+                        <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+                    <span class="k">continue</span>
+
+                <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">[</span>
+                    <span class="n">weights_offset</span> <span class="o">-</span> <span class="n">term</span><span class="o">.</span><span class="n">n_score_types</span> <span class="p">:</span> <span class="n">weights_offset</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span>
+                <span class="p">]</span>
+                <span class="n">empty_values</span> <span class="o">=</span> <span class="n">weights</span><span class="o">.</span><span class="n">new_empty</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">term</span><span class="o">.</span><span class="n">packing_score_iterator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="k">for</span> <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span> <span class="ow">in</span> <span class="n">term</span><span class="o">.</span><span class="n">iter_packing_entries</span><span class="p">(</span>
+                        <span class="n">coords</span><span class="p">,</span> <span class="n">topology_only</span><span class="o">=</span><span class="n">topology_only</span>
+                    <span class="p">):</span>
+                        <span class="n">indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">)</span>
+                        <span class="k">if</span> <span class="n">topology_only</span><span class="p">:</span>
+                            <span class="k">del</span> <span class="n">scores</span>
+                            <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">empty_values</span>
+                            <span class="k">del</span> <span class="n">indices</span>
+                            <span class="k">continue</span>
+                        <span class="n">weighted_values</span> <span class="o">=</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
+                        <span class="k">del</span> <span class="n">scores</span>
+                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+                        <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+                    <span class="k">continue</span>
+
+                <span class="n">can_share_packing_dispatch</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">use_fused</span>
+                    <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+                    <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"accepts_shared_dispatch"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"rotamer_dispatch_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+                    <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">rotamer_dispatch_key</span>
+                    <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="ow">and</span> <span class="n">_rotamer_dispatch_cutoff_compatible</span><span class="p">(</span>
+                        <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span><span class="p">,</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">block_neighbor_cutoff</span><span class="p">,</span>
+                        <span class="nb">getattr</span><span class="p">(</span><span class="n">term</span><span class="p">,</span> <span class="s2">"block_neighbor_cutoff"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="n">topology_only</span> <span class="ow">and</span> <span class="n">can_share_packing_dispatch</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="n">dispatches</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="p">(</span>
+                        <span class="n">cached_dispatches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+                        <span class="k">if</span> <span class="n">cached_dispatches</span>
+                        <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_ljlk_elec</span><span class="o">.</span><span class="n">iter_packing_dispatches</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+                    <span class="p">)</span>
+                    <span class="k">if</span> <span class="n">can_share_packing_dispatch</span>
+                    <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">dispatch</span> <span class="ow">in</span> <span class="n">dispatches</span><span class="p">:</span>
+                    <span class="n">dispatch_windows</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="p">(</span>
+                            <span class="n">dispatch</span><span class="p">[</span>
+                                <span class="p">:,</span> <span class="n">begin</span> <span class="p">:</span> <span class="n">begin</span> <span class="o">+</span> <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span>
+                            <span class="p">]</span>
+                            <span class="k">for</span> <span class="n">begin</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span>
+                                <span class="mi">0</span><span class="p">,</span>
+                                <span class="n">dispatch</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
+                                <span class="n">_PACK_FUSED_ROTAMER_SCORE_WINDOW</span><span class="p">,</span>
+                            <span class="p">)</span>
+                        <span class="p">)</span>
+                        <span class="k">if</span> <span class="n">dispatch</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                        <span class="k">else</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
+                    <span class="p">)</span>
+                    <span class="k">for</span> <span class="n">dispatch_window</span> <span class="ow">in</span> <span class="n">dispatch_windows</span><span class="p">:</span>
+                        <span class="n">scores</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="p">(</span>
+                            <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">dispatch_window</span><span class="p">)</span>
+                            <span class="k">if</span> <span class="n">dispatch_window</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                            <span class="k">else</span> <span class="n">term</span><span class="o">.</span><span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+                        <span class="p">)</span>
+                        <span class="n">indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_native_sparse_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">)</span>
+                        <span class="k">if</span> <span class="n">topology_only</span><span class="p">:</span>
+                            <span class="k">del</span> <span class="n">scores</span>
+                            <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">empty_values</span>
+                            <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">dispatch_window</span>
+                            <span class="k">continue</span>
+                        <span class="n">weighted_values</span> <span class="o">=</span> <span class="n">_weighted_score_sum</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span>
+                        <span class="k">del</span> <span class="n">scores</span>
+                        <span class="k">yield</span> <span class="n">term</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span>
+                        <span class="k">del</span> <span class="n">indices</span><span class="p">,</span> <span class="n">weighted_values</span><span class="p">,</span> <span class="n">dispatch_window</span>
+                    <span class="k">del</span> <span class="n">dispatch_windows</span><span class="p">,</span> <span class="n">dispatch</span>
             <span class="k">return</span>
 
         <span class="n">term_results</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sequential_term_results</span><span class="p">(</span>

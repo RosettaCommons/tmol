@@ -521,37 +521,31 @@ hydrogen optimization, <code class="docutils literal notranslate"><span class="p
 heavy-atom gradients on live model coordinates at every step.</p>
 <section id="whole-dataset-workflow-energytensorstore">
 <h2>Whole-dataset workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>)<a class="headerlink" href="#whole-dataset-workflow-energytensorstore" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> deduplicates global force-field and canonical residue
-tables once into <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> (~60 MiB), shards per-structure <code class="docutils literal notranslate"><span class="pre">.bin</span></code> plans
-into <code class="docutils literal notranslate"><span class="pre">records/00..ff/</span></code>, indexes large datasets (<code class="docutils literal notranslate"><span class="pre">&gt;</span> <span class="pre">4,096</span></code> structures) in a
-read-only <code class="docutils literal notranslate"><span class="pre">rows.sqlite</span></code> database, retains hot plans in a byte-bounded GPU LRU
-cache (<code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code>), and prefetches upcoming batches asynchronously
-via background CPU <code class="docutils literal notranslate"><span class="pre">zstandard</span></code> decode into pinned memory + a dedicated side
-CUDA stream.</p>
-<section id="preprocess-a-dataset-of-pdb-cif-files-once-offline">
-<span id="1-preprocess-a-dataset-of-pdbcif-files-once-offline"></span><h3>1. Preprocess a dataset of PDB/CIF files once offline<a class="headerlink" href="#preprocess-a-dataset-of-pdb-cif-files-once-offline" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> deduplicates shared force-field and canonical residue
+tables once into <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code>, shards per-structure <code class="docutils literal notranslate"><span class="pre">.bin</span></code> plans into
+<code class="docutils literal notranslate"><span class="pre">records/00..ff/</span></code>, indexes large datasets (<code class="docutils literal notranslate"><span class="pre">&gt;</span> <span class="pre">4,096</span></code> structures) in a read-only
+<code class="docutils literal notranslate"><span class="pre">rows.sqlite</span></code> database, retains hot plans in a byte-bounded GPU LRU cache
+(<code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code>), and prefetches upcoming batches asynchronously via
+background CPU <code class="docutils literal notranslate"><span class="pre">zstandard</span></code> decode into pinned memory + a side CUDA stream.</p>
+<section id="preprocess-a-dataset-once-offline">
+<span id="1-preprocess-a-dataset-once-offline"></span><h3>1. Preprocess a dataset once offline<a class="headerlink" href="#preprocess-a-dataset-once-offline" title="Link to this heading">#</a></h3>
+<p>From a directory, list of paths, or <code class="docutils literal notranslate"><span class="pre">{key:</span> <span class="pre">path}</span></code> mapping of <code class="docutils literal notranslate"><span class="pre">.pdb</span></code> / <code class="docutils literal notranslate"><span class="pre">.cif</span></code> / <code class="docutils literal notranslate"><span class="pre">.bcif</span></code> files:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="c1"># Directory, list of paths, or {key: path} mapping of .pdb / .cif / .bcif files</span>
 <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_files</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="s2">"raw_structures/"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>For large clusters or custom <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> pipelines (such as Biotite / custom
-ligands), write shards in parallel and seal once:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
-
-<span class="c1"># In each parallel worker (0 &lt;= shard_index &lt; shard_count):</span>
-<span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">writer</span><span class="p">(</span>
+<p>Or from custom in-memory <code class="docutils literal notranslate"><span class="pre">PoseStack</span></code> objects (<code class="docutils literal notranslate"><span class="pre">{key:</span> <span class="pre">pose_stack}</span></code> or <code class="docutils literal notranslate"><span class="pre">[(key,</span> <span class="pre">pose_stack)]</span></code>):</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"id_1"</span><span class="p">:</span> <span class="n">pose_1</span><span class="p">,</span> <span class="s2">"id_2"</span><span class="p">:</span> <span class="n">pose_2</span><span class="p">})</span>
+</pre></div>
+</div>
+<p>For multi-node cluster jobs, write shards in parallel (<code class="docutils literal notranslate"><span class="pre">0</span> <span class="pre">&lt;=</span> <span class="pre">shard_index</span> <span class="pre">&lt;</span> <span class="pre">shard_count</span></code>) and seal once:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">writer</span><span class="p">(</span>
     <span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="n">shard_index</span><span class="o">=</span><span class="n">shard_index</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="n">shard_count</span>
 <span class="p">)</span> <span class="k">as</span> <span class="n">writer</span><span class="p">:</span>
     <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">pdb_path</span> <span class="ow">in</span> <span class="n">my_shard_items</span><span class="p">:</span>
-        <span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span>
-            <span class="n">pdb_path</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span>
-        <span class="p">)</span>
-        <span class="n">writer</span><span class="o">.</span><span class="n">add_pose</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">pose</span><span class="p">)</span>
+        <span class="n">writer</span><span class="o">.</span><span class="n">add_file</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">pdb_path</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>  <span class="c1"># or writer.add_pose(key, pose)</span>
 
-<span class="c1"># Once after all shards finish:</span>
 <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">seal</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">)</span>
 </pre></div>
 </div>
@@ -575,39 +569,22 @@ ligands), write shards in parallel and seal once:</p>
     <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">store(...)</span></code> (alias for <code class="docutils literal notranslate"><span class="pre">store.score_batch(...)</span></code>) overlaps distinct topologies
-across persistent CUDA streams (<code class="docutils literal notranslate"><span class="pre">cuda_streams=4</span></code>), captures eager first-order
-heavy-atom derivatives so native term buffers are released immediately (making
-multi-head losses like <code class="docutils literal notranslate"><span class="pre">scorer(head_1)</span> <span class="pre">+</span> <span class="pre">scorer(head_2)</span></code> safe without
-<code class="docutils literal notranslate"><span class="pre">.fork()</span></code>), and performs a single batched finiteness check at the end of the
-batch. <code class="docutils literal notranslate"><span class="pre">prefetch_loader</span></code> accepts a batch key name (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;ids&quot;</span></code>), a callable
-<code class="docutils literal notranslate"><span class="pre">batch_keys=lambda</span> <span class="pre">b:</span> <span class="pre">...</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code> (auto-detecting <code class="docutils literal notranslate"><span class="pre">&quot;keys&quot;</span></code>/<code class="docutils literal notranslate"><span class="pre">&quot;ids&quot;</span></code>).
-Individual structures can also be scored via <code class="docutils literal notranslate"><span class="pre">store.score(key,</span> <span class="pre">coords,</span> <span class="pre">seed=42)</span></code>
-or <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">store[key]</span></code>.</p>
 </section>
 </section>
 <section id="single-structure-workflow-energytensorplan">
 <h2>Single-structure workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code>)<a class="headerlink" href="#single-structure-workflow-energytensorplan" title="Link to this heading">#</a></h2>
-<p>For one or a few structures without a dataset directory:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span><span class="p">,</span> <span class="n">ScoringTensorParameters</span>
+<p>For single-structure optimization or bespoke loops without a dataset store:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span>
 
-<span class="c1"># Offline</span>
-<span class="n">params</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span><span class="p">()</span>
-<span class="n">pose</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"plans/1ubq.bin"</span><span class="p">)</span>
-<span class="n">params</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"plans/parameters.pt"</span><span class="p">)</span>
+<span class="c1"># Offline once (self-contained single .bin file; pass ScoringTensorParameters to share tables)</span>
+<span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">)</span>
 
-<span class="c1"># Training</span>
-<span class="n">params</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"plans/parameters.pt"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">scorer</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"plans/1ubq.bin"</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span>
-
+<span class="c1"># Online scoring + gradient</span>
+<span class="n">scorer</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
 <span class="n">loss</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">predicted_heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
 <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
 </pre></div>
 </div>
-<p><em>(Omitting <code class="docutils literal notranslate"><span class="pre">params</span></code> in <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_pose(pose)</span></code> embeds tables inline
-for a single self-contained <code class="docutils literal notranslate"><span class="pre">.bin</span></code> file.)</em></p>
 </section>
 <section id="artifact-contract">
 <h2>Artifact contract<a class="headerlink" href="#artifact-contract" title="Link to this heading">#</a></h2>
@@ -740,7 +717,7 @@ upgrading TMol or changing force-field parameters.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#whole-dataset-workflow-energytensorstore">Whole-dataset workflow (<code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>)</a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preprocess-a-dataset-of-pdb-cif-files-once-offline">1. Preprocess a dataset of PDB/CIF files once offline</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preprocess-a-dataset-once-offline">1. Preprocess a dataset once offline</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stream-prefetch-and-differentiate-batches-in-training">2. Stream, prefetch, and differentiate batches in training</a></li>
 </ul>
 </li>
