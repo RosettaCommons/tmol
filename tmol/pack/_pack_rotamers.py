@@ -852,10 +852,10 @@ def _streaming_entry_source(
 
     if type(max_cached_entry_bytes) is not int or max_cached_entry_bytes < 0:
         raise ValueError("The sparse entry cache budget must be a nonnegative integer")
+    native_rsm = isinstance(rotamer_scoring_module, RotamerScoringModule)
     kw = (
         {"max_dispatch_cache_bytes": max_cached_entry_bytes}
-        if max_cached_entry_bytes > 0
-        and isinstance(rotamer_scoring_module, RotamerScoringModule)
+        if max_cached_entry_bytes > 0 and native_rsm
         else {}
     )
     cached: list[tuple[torch.Tensor, torch.Tensor]] | None = None
@@ -880,7 +880,9 @@ def _streaming_entry_source(
                 size += idx.nbytes + val.nbytes
                 if size <= max_cached_entry_bytes:
                     if idx.shape[1] > 0:
-                        pages.append((idx.clone(), val.clone()))
+                        pages.append(
+                            (idx, val) if native_rsm else (idx.clone(), val.clone())
+                        )
                 else:
                     yield from pages
                     pages.clear()
@@ -891,16 +893,15 @@ def _streaming_entry_source(
                 yield idx, val
             del idx, val
         if retain:
-            cached = (
-                [
+            if len(pages) > 1:
+                cached = [
                     (
                         torch.cat([p[0] for p in pages], dim=1),
                         torch.cat([p[1] for p in pages]),
                     )
                 ]
-                if len(pages) > 1
-                else list(pages)
-            )
+            else:
+                cached = list(pages)
             pages.clear()
             yield from cached
 

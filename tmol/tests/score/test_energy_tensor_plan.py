@@ -181,12 +181,10 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
         ScoringTensorParameters.load(tmp_path / "parameters.pt", device=torch_device),
     )
     assert standalone.n_heavy == shared_scorer.n_heavy
-    src = standalone.source_heavy_to_packed
-    h1 = (
-        (pose.coords[0, src] + 0.015 * pose.coords[0, src].sin())
-        .detach()
-        .requires_grad_()
-    )
+    direct_bound = EnergyTensorPlan.from_pose(pose).bind()
+    torch.testing.assert_close(direct_bound(pose, seed=42), standalone(pose, seed=42))
+    base_h = standalone.heavy_coords(pose)
+    h1 = (base_h + 0.015 * base_h.sin()).detach().requires_grad_()
     h2 = h1.detach().clone().requires_grad_()
     e1, e2 = standalone(h1, seed=42), shared_scorer(h2, seed=42)
     torch.testing.assert_close(e1, e2, rtol=1e-5, atol=1e-8)
@@ -407,6 +405,11 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         assert (
             gb[0, : sc.n_heavy].abs().sum() > 0 and gb[0, sc.n_heavy :].abs().max() == 0
         )
+        torch.testing.assert_close(
+            fstore.score("short_ubq", real_pose, seed=7).squeeze(0), eb[0]
+        )
+        with pytest.raises(TypeError, match="store.score"):
+            fstore("short_ubq", padded)  # type: ignore[arg-type]
 
 
 def test_shared_bundle_disjoint_chemistries(

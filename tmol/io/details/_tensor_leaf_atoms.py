@@ -17,14 +17,11 @@ def _free_ion_frames(pose: PoseStack) -> tuple[tuple, torch.Tensor]:
     pbt = pose.packed_block_types
     types = pose.block_type_ind64[0].tolist()
     offsets = pose.block_coord_offset[0].tolist()
-    connections = pose.inter_residue_connections[0].tolist()
+    conns = pose.inter_residue_connections[0].tolist()
     virtual = torch.zeros_like(pose.real_atoms)
     frames = []
-    for block, type_index in enumerate(types):
-        if type_index < 0:
-            continue
-        bt = pbt.active_block_types[type_index]
-        if not bt.properties.virtual:
+    for block, tidx in enumerate(types):
+        if tidx < 0 or not (bt := pbt.active_block_types[tidx]).properties.virtual:
             continue
         if len(bt.metal_sites) != 1:
             raise ValueError("Virtual atoms require unsupported live context")
@@ -40,22 +37,23 @@ def _free_ion_frames(pose: PoseStack) -> tuple[tuple, torch.Tensor]:
         metal = offsets[block] + bt.atom_to_idx[site.metal_atom]
         donors, filled = [], []
         for idx, name in enumerate(site.site_connections):
-            other, port = connections[block][bt.connection_to_cidx[name]]
-            if other < 0:
-                continue
-            partner = pbt.active_block_types[types[other]]
-            donors.append(
-                offsets[other] + partner.atom_to_idx[partner.connections[port].atom]
-            )
-            filled.append(idx)
+            other, port = conns[block][bt.connection_to_cidx[name]]
+            if other >= 0:
+                partner = pbt.active_block_types[types[other]]
+                donors.append(
+                    offsets[other] + partner.atom_to_idx[partner.connections[port].atom]
+                )
+                filled.append(idx)
         dists = {ic.name: float(ic.d) for ic in bt.icoors}
+        anchors = torch.tensor([metal, *donors], dtype=torch.long, device=pose.device)
+        verts = tuple(tuple(v) for v in vertices[site.geometry])
         frames.append(
             (
                 metal,
                 targets,
-                torch.tensor([metal, *donors], dtype=torch.long, device=pose.device),
+                anchors,
                 tuple(filled),
-                tuple(tuple(v) for v in vertices[site.geometry]),
+                verts,
                 tuple(dists[v] for v in site.site_virts),
             )
         )
@@ -73,11 +71,9 @@ def _place_free_ions(coords: torch.Tensor, frames: tuple) -> torch.Tensor:
         if filled:
             xyz = coords[0, anchors].detach().cpu().numpy()
             rot = _best_rotation(_unit(xyz[1:] - xyz[0]), _unit(verts[list(filled)]))
-        verts /= numpy.linalg.norm(verts, axis=1, keepdims=True)
-        offsets = coords.new_tensor(
-            (verts @ rot.T) * numpy.asarray(distances, dtype=numpy.float64)[:, None]
-        )
-        coords[0, list(targets)] = coords[0, metal] + offsets
+        verts = verts / numpy.linalg.norm(verts, axis=1, keepdims=True)
+        disp = (verts @ rot.T) * numpy.asarray(distances, dtype=numpy.float64)[:, None]
+        coords[0, list(targets)] = coords[0, metal] + coords.new_tensor(disp)
     return coords
 
 
@@ -96,11 +92,11 @@ def _fixed_context_frames(
     atom_types = {at.name: at for at in pbt.chem_db.atom_types}
     types = pose.block_type_ind.cpu().numpy()
     offsets = pose.block_coord_offset.cpu().numpy()
-    connections = pose.inter_residue_connections.cpu().numpy()
+    conns = pose.inter_residue_connections.cpu().numpy()
     ports = pbt.conn_atom.cpu().numpy()
     anchors = numpy.zeros((missing.shape[1], 3), dtype=numpy.float64)
     anchors[missing[0].cpu().numpy()] = numpy.nan
-    geometry = {
+    geom = {
         b: _geometry(pbt.active_block_types[t], atom_types)
         for b, t in enumerate(types[0].tolist())
         if t >= 0
@@ -126,24 +122,25 @@ def _fixed_context_frames(
             0,
             block,
             start,
-            geometry[block],
+            geom[block],
             indices,
             anchors,
-            connections,
+            conns,
             ports,
             offsets,
             types,
-            geometry,
+            geom,
         )
         if set(build.built) != indices or (build.axes and not allow_hydrogen_axes):
             raise ValueError("Terminal atoms require live context search")
         for step in build.steps:
             if not allow_hydrogen_axes and any(isinstance(r, tuple) for r in step.refs):
                 raise ValueError("Terminal atom has no fixed three-anchor frame")
+            refs = tuple(resolve_ref(build, start, r) for r in step.refs)
             frames.append(
                 (
                     start + int(step.atom),
-                    tuple(resolve_ref(build, start, r) for r in step.refs),
+                    refs,
                     float(step.dist),
                     float(step.theta),
                     float(step.phi),
@@ -179,39 +176,33 @@ def _hydrogen_frames(
     leaf: torch.Tensor,
     offsets: torch.Tensor,
     types: torch.Tensor,
-    connections: torch.Tensor,
+    conns: torch.Tensor,
 ) -> tuple:
     ann = pbt.h_completion_ann
     bt = types.long().clamp_min(0)
     p, b, a = torch.where(ann.eligible[bt] & leaf & (types >= 0).unsqueeze(-1))
     if p.numel() == 0:
         return ()
-    t = bt[p, b]
-    start = offsets[p, b].long()
+    t, start = bt[p, b], offsets[p, b].long()
     slots = torch.arange(ann.neigh.shape[-1], device=types.device)
     neighbors = [
         (start[:, None] + ann.neigh[t, a].clamp_min(0), slots < ann.n_neigh[t, a, None])
     ]
-    if connections.shape[2]:
-        block, port = (
-            connections[p[:, None], b[:, None], ann.par_conn[t, a].clamp_min(0)]
+    if conns.shape[2]:
+        blk, port = (
+            conns[p[:, None], b[:, None], ann.par_conn[t, a].clamp_min(0)]
             .long()
             .unbind(-1)
         )
-        atom = pbt.conn_atom[
-            bt[p[:, None], block.clamp_min(0)], port.clamp_min(0)
-        ].long()
+        atom = pbt.conn_atom[bt[p[:, None], blk.clamp_min(0)], port.clamp_min(0)].long()
         valid = (
             (slots < ann.n_par_conn[t, a, None])
-            & (block >= 0)
+            & (blk >= 0)
             & (port >= 0)
             & (atom >= 0)
         )
         neighbors.append(
-            (
-                offsets[p[:, None], block.clamp_min(0)].long() + atom.clamp_min(0),
-                valid,
-            )
+            (offsets[p[:, None], blk.clamp_min(0)].long() + atom.clamp_min(0), valid)
         )
     return (
         p,
@@ -222,7 +213,9 @@ def _hydrogen_frames(
     )
 
 
-def _place_hydrogens(coords: torch.Tensor, frames: tuple) -> torch.Tensor:
+def _place_hydrogens(
+    coords: torch.Tensor, frames: tuple, *, in_place: bool = False
+) -> torch.Tensor:
     if not frames:
         return coords
     pose, target, parent_idx, distance, neighbors = frames
@@ -237,7 +230,7 @@ def _place_hydrogens(coords: torch.Tensor, frames: tuple) -> torch.Tensor:
     acc = directions(*neighbors[0])
     if len(neighbors) == 2:
         acc = acc + directions(*neighbors[1])
-    out = coords.clone()
+    out = coords if in_place else coords.clone()
     out[pose, target] = parent - distance * acc / torch.linalg.vector_norm(
         acc, dim=-1, keepdim=True
     )
@@ -271,11 +264,12 @@ class _TensorLeafPlan:
             or bool(((source < 0) | (source >= pose.max_n_pose_atoms)).any())
         ):
             raise ValueError("Invalid heavy-atom mapping")
-        pbt = pose.packed_block_types
-        types = pose.block_type_ind64
+        pbt, types = pose.packed_block_types, pose.block_type_ind64
         bt = types.clamp_min(0)
-        atom = torch.arange(pbt.max_n_atoms, device=pose.device)
-        real = (types >= 0)[..., None] & (atom < pbt.n_atoms[bt][..., None])
+        real = (types >= 0)[..., None] & (
+            torch.arange(pbt.max_n_atoms, device=pose.device)
+            < pbt.n_atoms[bt][..., None]
+        )
         packed_missing = torch.ones_like(pose.real_atoms)
         packed_missing[0, source] = False
         metal_frames, virtual = _free_ion_frames(pose)
@@ -297,8 +291,9 @@ class _TensorLeafPlan:
                 pose.inter_residue_connections,
             )
         )
-        if not torch.equal(packed_real, pose.real_atoms) or not torch.equal(
-            offsets, pose.block_coord_offset
+        if not (
+            torch.equal(packed_real, pose.real_atoms)
+            and torch.equal(offsets, pose.block_coord_offset)
         ):
             raise ValueError("Leaf plan requires the original packed layout")
         targets, terminal, context = leaf.clone(), (), torch.zeros_like(missing)
@@ -340,13 +335,10 @@ class _TensorLeafPlan:
         ):
             sample = pose.coords[0, source]
             if not bool(torch.isfinite(sample).all()):
-                sample = (
-                    torch.arange(
-                        source.numel() * 3, device=pose.device, dtype=torch.float32
-                    )
-                    .reshape(-1, 3)
-                    .sin()
+                grid = torch.arange(
+                    source.numel() * 3, device=pose.device, dtype=torch.float32
                 )
+                sample = grid.reshape(-1, 3).sin()
             probe = pose.coords.new_full((*mask.shape, 3), float("nan"))
             probe[0, source] = sample
             _place_context_frames(probe, terminal)
@@ -414,7 +406,8 @@ class _TensorLeafPlan:
             else:
                 _place_context_frames(built, payload)
         result = _place_free_ions(
-            _place_hydrogens(built, self.hydrogen_frames), self.metal_frames
+            _place_hydrogens(built, self.hydrogen_frames, in_place=True),
+            self.metal_frames,
         )
         if _check_finite and not bool(torch.isfinite(result).all()):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")

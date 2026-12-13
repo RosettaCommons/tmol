@@ -49,10 +49,25 @@ class _OptHConformerPlan:
     coordinate_shape: tuple[int, int, int]
 
     def __post_init__(self) -> None:
+        cids = self.conformer_forest[1:, 0].long()
         object.__setattr__(self, "_original_ids_long", self.original_forest[0].long())
-        object.__setattr__(
-            self, "_conformer_ids_long", self.conformer_forest[1:, 0].long()
-        )
+        object.__setattr__(self, "_conformer_ids_long", cids)
+        dev, sel = cids.device, self.correction_valid
+        if self.correction_atoms.numel() > 0 and bool(sel.any()):
+            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=dev)
+            r2k[cids] = torch.arange(1, cids.numel() + 1, dtype=torch.long, device=dev)
+            ct, ca, ci = (
+                self.correction_target[sel],
+                r2k[self.correction_atoms[sel]],
+                self.chi_intended[sel],
+            )
+        else:
+            empty = torch.empty(0, dtype=torch.long, device=dev)
+            ct, ca = empty, empty.reshape(0, 4)
+            ci = torch.empty(0, dtype=torch.float64, device=dev)
+        object.__setattr__(self, "_corr_target", ct)
+        object.__setattr__(self, "_corr_kto_atoms", ca)
+        object.__setattr__(self, "_corr_intended", ci)
 
     def tensor_state(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -93,12 +108,10 @@ class _OptHConformerPlan:
             pose, task, pose.packed_block_types.chem_db, _annotation_plan=prepared
         )
         pbt, types = pose.packed_block_types, rotamers.block_type_ind_for_rot
-        if rotamers.correlated_groups or not torch.equal(
-            types,
-            pose.block_type_ind64[
-                rotamers.pose_for_rot, rotamers.block_ind_for_rot.long()
-            ],
-        ):
+        expected_bt = pose.block_type_ind64[
+            rotamers.pose_for_rot, rotamers.block_ind_for_rot.long()
+        ]
+        if rotamers.correlated_groups or not torch.equal(types, expected_bt):
             raise ValueError(
                 "Tensor OptH requires independent fixed-residue proton groups"
             )
@@ -124,26 +137,24 @@ class _OptHConformerPlan:
         if not torch.equal(task.cons_bt_block_type[considered.long()], types):
             raise ValueError("OptH sample layout changed during preparation")
 
-        n_atoms, offsets, n_total = (
-            pbt.n_atoms[types],
-            rotamers.coord_offset_for_rot.long(),
-            rotamers.coords.shape[0],
+        n_atoms = pbt.n_atoms[types]
+        offsets = rotamers.coord_offset_for_rot.long()
+        n_total = rotamers.coords.shape[0]
+        types_np, off_np = (
+            types.cpu().numpy().astype(numpy.int32),
+            offsets.cpu().numpy(),
         )
-        types_np = types.cpu().numpy().astype(numpy.int32)
         forest = _construct_kinforest_for_conformers(
-            pbt, types_np, n_total, n_atoms, offsets.cpu().numpy(), pose.device
+            pbt, types_np, n_total, n_atoms, off_np, pose.device
         )
         nodes, scans, generations = _construct_scans_for_conformers(
-            pbt, types_np, n_atoms, offsets.cpu().numpy()
+            pbt, types_np, n_atoms, off_np
         )
         original, _ = _measure_pose_dofs(pose)
 
+        bt_clamped = pose.block_type_ind64.clamp_min(0)
         src_counts = (
-            torch.where(
-                pose.block_type_ind64 >= 0,
-                pbt.n_atoms[pose.block_type_ind64.clamp_min(0)],
-                0,
-            )
+            torch.where(pose.block_type_ind64 >= 0, pbt.n_atoms[bt_clamped], 0)
             .flatten()
             .long()
         )
@@ -158,25 +169,16 @@ class _OptHConformerPlan:
 
         chi4, kfidx = _chi4_and_kfo_device_tables(pbt, pose.device)
         ring = _build_ring_chi_phi_c_corrections(pbt)
-        chi_t, chi_i, corr_t, corr_a, corr_v, chi_int, copied = (
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-        )
+        chi_t, chi_i, copied = [], [], []
+        corr_t, corr_a, corr_v, chi_int = [], [], [], []
         for sample, idx in zip(samples, destinations, strict=True):
             vals = sample[2]
             if vals.get("copy_input_coordinates"):
                 copied.append(idx)
             if "chi_for_rotamers" not in vals:
                 continue
-            defining, intended = (
-                vals["chi_defining_atom_for_rotamer"],
-                vals["chi_for_rotamers"],
-            )
+            defining = vals["chi_defining_atom_for_rotamer"]
+            intended = vals["chi_for_rotamers"]
             bt, off, safe = (
                 types[idx, None],
                 offsets[idx, None],
@@ -258,31 +260,25 @@ class _OptHConformerPlan:
         dofs[1:] = _inverse_kin(orig, parent, x, y, z, doftype)[self.dof_source]
         dofs[self.chi_target, 3] = self.chi_initial
 
-        def fold() -> torch.Tensor:
-            out = torch.zeros(
-                (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
-            )
-            out[self._conformer_ids_long] = _forward_only_op(  # type: ignore[attr-defined]
+        corr_kto: torch.Tensor = self._corr_kto_atoms  # type: ignore[attr-defined]
+        if corr_kto.numel() > 0:
+            kto = _forward_only_op(
                 dofs, self.nodes, self.scans, self.generations, self.conformer_forest
-            )[
-                1:
-            ]
-            return out
-
-        res = fold()
-        if self.correction_atoms.numel() > 0:
-            xyz = res[self.correction_atoms].double()
+            )
+            xyz = kto[corr_kto].double()
+            measured = coord_dihedrals(xyz[:, 0], xyz[:, 1], xyz[:, 2], xyz[:, 3])
             delta = (
-                self.chi_intended
-                - coord_dihedrals(xyz[:, 0], xyz[:, 1], xyz[:, 2], xyz[:, 3])
-                + numpy.pi
+                self._corr_intended - measured + numpy.pi  # type: ignore[attr-defined]
             ) % (2 * numpy.pi) - numpy.pi
             dofs[:, 3].index_add_(
-                0,
-                self.correction_target,
-                torch.where(self.correction_valid, delta, 0).float(),
+                0, self._corr_target, delta.float()  # type: ignore[attr-defined]
             )
-            res = fold()
+        res = torch.zeros(
+            (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
+        )
+        res[self._conformer_ids_long] = _forward_only_op(  # type: ignore[attr-defined]
+            dofs, self.nodes, self.scans, self.generations, self.conformer_forest
+        )[1:]
         if self.copy_target.numel() > 0:
             res[self.copy_target] = flat[self.copy_source]
         return RotamerSet(coords=res, **self.rotamer_indices)
@@ -321,12 +317,9 @@ class _TensorOptHPlan:
             share_block_types=(pbt.chem_db is ParameterDatabase.get_default().chemical),
         )
         counts = pbt.n_atoms[pose.block_type_ind64.clamp_min(0)]
+        atom_grid = torch.arange(pbt.max_n_atoms, device=pose.device)[None, None, :]
         poses, blocks, atoms = torch.where(
-            (pose.block_type_ind64 >= 0)[..., None]
-            & (
-                torch.arange(pbt.max_n_atoms, device=pose.device)[None, None, :]
-                < counts[..., None]
-            )
+            (pose.block_type_ind64 >= 0)[..., None] & (atom_grid < counts[..., None])
         )
         dest = (
             poses * pose.max_n_pose_atoms
@@ -379,11 +372,9 @@ class _BoundTensorOptH:
             raise ValueError(
                 "The sparse entry cache budget must be a nonnegative integer"
             )
-        self.plan, self.scorer, self.max_cached_entry_bytes = (
-            plan,
-            scorer,
-            max_cached_entry_bytes,
-        )
+        self.plan = plan
+        self.scorer = scorer
+        self.max_cached_entry_bytes = max_cached_entry_bytes
         device = plan.block_types.device
         self.topology = SimpleNamespace(
             packed_block_types=SimpleNamespace(n_types=plan.n_types),
@@ -406,18 +397,19 @@ class _BoundTensorOptH:
             self._molten_pose_idx, self._molten_block_idx = torch.where(
                 (sb.base_prefix[7] == -1) & (plan.block_types != -1)
             )
+            slots = torch.arange(
+                sb.base_prefix[4].shape[1], dtype=torch.int64, device=device
+            )[None, :]
             self._real_molten_pose_idx, self._real_molten_slot_idx = torch.where(
-                torch.arange(
-                    sb.base_prefix[4].shape[1], dtype=torch.int64, device=device
-                )[None, :]
-                < sb.base_prefix[1].view(-1, 1)
+                slots < sb.base_prefix[1].view(-1, 1)
             )
             self._real_molten_offsets = sb.base_prefix[5][
                 self._real_molten_pose_idx, self._real_molten_slot_idx
             ]
         self._coord_offset_for_rot_long = rot_idx["coord_offset_for_rot"].long()  # type: ignore[union-attr]
+        cshape = plan.conformers.coordinate_shape
         self._unpadded_destination = plan.destination.numel() == int(
-            plan.conformers.coordinate_shape[0] * plan.conformers.coordinate_shape[1]
+            cshape[0] * cshape[1]
         )
 
     @property
@@ -426,7 +418,7 @@ class _BoundTensorOptH:
             return 0
         sb = self._static_base
         extra = (
-            (sum(t.nbytes for t in sb.base_prefix) + sb.orig_block_to_molten.nbytes)
+            sum(t.nbytes for t in sb.base_prefix) + sb.orig_block_to_molten.nbytes
             if sb is not None
             else 0
         )
@@ -483,9 +475,8 @@ class _BoundTensorOptH:
             self._coord_offset_for_rot_long[chosen[p.pose_for_atom, p.block_for_atom]]
             + p.atom_in_block
         )
-        res = (torch.empty if self._unpadded_destination else torch.zeros)(
-            coords.shape, dtype=torch.float32, device=coords.device
-        )
+        alloc = torch.empty if self._unpadded_destination else torch.zeros
+        res = alloc(coords.shape, dtype=torch.float32, device=coords.device)
         res.reshape(-1, 3)[p.destination] = rotamers.coords[src]
         return res
 

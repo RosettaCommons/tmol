@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 import fcntl
 import hashlib
@@ -74,9 +74,31 @@ def _atomic_json(path: Path, payload: Any) -> None:
 
 
 def _storage_digest(key: str) -> str:
-    if len(key) == 64 and all(c in "0123456789abcdef" for c in key):
-        return key
-    return hashlib.sha256(key.encode()).hexdigest()
+    return (
+        key
+        if len(key) == 64 and all(c in "0123456789abcdef" for c in key)
+        else hashlib.sha256(key.encode()).hexdigest()
+    )
+
+
+def _sharded_file(base: Path, digest: str, name: str) -> Path:
+    flat = base / name
+    return flat if flat.is_file() else (base / digest[:2] / name)
+
+
+def _matches_file_spec(
+    path: Path,
+    spec: Mapping[str, Any],
+    *,
+    check_sha: bool = True,
+    max_bytes: int | None = None,
+) -> bool:
+    size = spec.get("bytes")
+    if not path.is_file() or type(size) is not int or path.stat().st_size != size:
+        return False
+    if max_bytes is not None and not 0 < size <= max_bytes:
+        return False
+    return not check_sha or _sha256_file(path) == spec.get("sha256")
 
 
 @contextmanager
@@ -102,10 +124,8 @@ def _verify_store_record(
     records_dir: Path, row: Mapping[str, Any], digest: str, *, check_sha: bool
 ) -> None:
     spec = row["record"]
-    fname = str(spec["file"])
-    sharded = records_dir / digest[:2] / fname
-    rec = sharded if sharded.is_file() else (records_dir / fname)
-    if not rec.is_file() or rec.stat().st_size != spec["bytes"]:
+    rec = _sharded_file(records_dir, digest, str(spec["file"]))
+    if not _matches_file_spec(rec, spec, check_sha=False):
         raise ValueError(
             f"Missing or truncated tensor record: {row.get('key', digest)}"
         )
@@ -114,15 +134,13 @@ def _verify_store_record(
 
 
 def _merge_parameter_shards(root: Path, expected_rid: str) -> ScoringTensorParameters:
-    sdir = root / "parameter_shards"
-    ppath = root / "parameters.pt"
-    shards = [ppath] if ppath.is_file() else []
-    if sdir.is_dir():
-        shards.extend(sorted(sdir.glob("parameters*.pt")))
+    sdir, ppath = root / "parameter_shards", root / "parameters.pt"
+    shards = ([ppath] if ppath.is_file() else []) + (
+        sorted(sdir.glob("parameters*.pt")) if sdir.is_dir() else []
+    )
     if not shards:
         raise FileNotFoundError(f"No parameter shards found under {root}")
-    merged = ScoringTensorParameters(expected_rid)
-    cpu = torch.device("cpu")
+    merged, cpu = ScoringTensorParameters(expected_rid), torch.device("cpu")
     for sf in shards:
         merged._tables.update(
             ScoringTensorParameters.load(sf, expected_rid, device=cpu)._tables
@@ -151,8 +169,7 @@ def _discover_structure_files(
     elif isinstance(files, Sequence):
         seen: set[str] = set()
         items = []
-        for entry in files:
-            p = Path(entry)
+        for p in map(Path, files):
             if p.stem in seen:
                 raise ValueError(
                     f"Duplicate filename stem {p.stem!r}; pass a {{key: path}} mapping"
@@ -184,31 +201,29 @@ class _SqliteRowMap(Mapping[str, dict[str, Any]]):
         self._fetch_row = lru_cache(maxsize=8192)(self._query_row)
         self._fetch_ids = lru_cache(maxsize=8192)(self._query_ids)
 
+    def _require_conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise RuntimeError("Tensor row SQLite store is closed")
+        return self._conn
+
     def _query_row(self, key: str) -> dict[str, Any] | None:
         with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Tensor row SQLite store is closed")
-            cur = self._conn.execute(
-                "SELECT payload FROM rows WHERE key = ?", (key,)
-            ).fetchone()
+            cur = (
+                self._require_conn()
+                .execute("SELECT payload FROM rows WHERE key = ?", (key,))
+                .fetchone()
+            )
             return None if cur is None else json.loads(self._dctx.decompress(cur[0]))
 
     def _query_ids(self, record_id: str) -> tuple[str, ...]:
         with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Tensor row SQLite store is closed")
-            q = "SELECT key FROM rows WHERE id = ? ORDER BY key"
-            return tuple(str(r[0]) for r in self._conn.execute(q, (record_id,)))
+            rows = self._require_conn().execute(
+                "SELECT key FROM rows WHERE id = ? ORDER BY key", (record_id,)
+            )
+            return tuple(str(r[0]) for r in rows)
 
     def __len__(self) -> int:
         return self._count
-
-    def __contains__(self, key: object) -> bool:
-        return isinstance(key, str) and self._fetch_row(key) is not None
-
-    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
-        row = self._fetch_row(key)
-        return default if row is None else row
 
     def __getitem__(self, key: str) -> dict[str, Any]:
         if (row := self._fetch_row(key)) is None:
@@ -217,11 +232,8 @@ class _SqliteRowMap(Mapping[str, dict[str, Any]]):
 
     def __iter__(self) -> Iterator[str]:
         with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Tensor row SQLite store is closed")
-            return iter(
-                [r[0] for r in self._conn.execute("SELECT key FROM rows ORDER BY key")]
-            )
+            rows = self._require_conn().execute("SELECT key FROM rows ORDER BY key")
+            return iter([r[0] for r in rows])
 
     def keys_for_id(self, record_id: str) -> tuple[str, ...]:
         return self._fetch_ids(record_id)
@@ -262,8 +274,7 @@ class _EnergyTensorStoreWriter:
         self.rows_dir = self.root / "rows"
         self.locks_dir = self.root / "locks"
         self.param_shards_dir = self.root / "parameter_shards"
-        ws_path = self.root / "workspace.json"
-        mf_path = self.root / "manifest.json"
+        ws_path, mf_path = self.root / "workspace.json", self.root / "manifest.json"
         meta_src = mf_path if mf_path.is_file() else ws_path
         if read_only and not meta_src.is_file():
             raise FileNotFoundError(f"Workspace metadata missing under {self.root}")
@@ -285,12 +296,14 @@ class _EnergyTensorStoreWriter:
             ):
                 d.mkdir(parents=True, exist_ok=True)
             if not ws_path.is_file():
-                payload = {
-                    "schema": _STORE_SCHEMA,
-                    "runtime_id": self.runtime_id,
-                    **dict(manifest_extra or {}),
-                }
-                _atomic_json(ws_path, payload)
+                _atomic_json(
+                    ws_path,
+                    {
+                        "schema": _STORE_SCHEMA,
+                        "runtime_id": self.runtime_id,
+                        **dict(manifest_extra or {}),
+                    },
+                )
         self.parameters = ScoringTensorParameters(self.runtime_id)
         tag = f"-{shard_tag}" if shard_tag else ""
         self._shard_param_path = (
@@ -329,21 +342,20 @@ class _EnergyTensorStoreWriter:
     def lock(self, key: str):
         return _lock_key(self.locks_dir, _storage_digest(key))
 
-    def _path(self, base: Path, digest: str, suffix: str) -> Path:
-        flat = base / f"{digest}{suffix}"
-        return flat if flat.is_file() else (base / digest[:2] / f"{digest}{suffix}")
+    def _file(self, base: Path, digest: str, suffix: str) -> Path:
+        return _sharded_file(base, digest, f"{digest}{suffix}")
 
     def has(self, key: str) -> bool:
         d = _storage_digest(key)
         return (
-            self._path(self.rows_dir, d, ".json").is_file()
-            and self._path(self.records_dir, d, ".bin").is_file()
+            self._file(self.rows_dir, d, ".json").is_file()
+            and self._file(self.records_dir, d, ".bin").is_file()
         )
 
     def read_row(self, key: str, *, verify_sha256: bool = True) -> dict[str, Any]:
         d = _storage_digest(key)
-        rf = self._path(self.rows_dir, d, ".json")
-        if not rf.is_file() or not self._path(self.records_dir, d, ".bin").is_file():
+        rf = self._file(self.rows_dir, d, ".json")
+        if not rf.is_file() or not self._file(self.records_dir, d, ".bin").is_file():
             raise FileNotFoundError(f"Prepared tensor record missing for {key!r}")
         row = json.loads(rf.read_text())
         _verify_store_record(self.records_dir, row, d, check_sha=bool(verify_sha256))
@@ -359,11 +371,11 @@ class _EnergyTensorStoreWriter:
             for k, v in updates.items():
                 if k not in {"key", "digest", "record", "metadata"}:
                     row[k] = v
-            _atomic_json(self._path(self.rows_dir, d, ".json"), row)
+            _atomic_json(self._file(self.rows_dir, d, ".json"), row)
             return row
 
     def merge_parameters(
-        self, *, device: torch.device | None = None
+        self, *, device: torch.device | str | None = None
     ) -> ScoringTensorParameters:
         self.flush()
         merged = _merge_parameter_shards(self.root, self.runtime_id)
@@ -375,7 +387,7 @@ class _EnergyTensorStoreWriter:
         parameters: ScoringTensorParameters | None = None,
         *,
         dtype: torch.dtype | None = None,
-        device: torch.device | None = None,
+        device: torch.device | str | None = None,
     ) -> EnergyTensorStore:
         active = self.parameters if parameters is None else parameters
         target = resolve_device(device) if device is not None else active.device
@@ -385,7 +397,7 @@ class _EnergyTensorStoreWriter:
         for k in dict.fromkeys(str(x) for x in keys):
             row = self.read_row(k, verify_sha256=False)
             rows_map[k] = row
-            rdir = self._path(self.records_dir, _storage_digest(k), ".bin").parent
+            rdir = self._file(self.records_dir, _storage_digest(k), ".bin").parent
             plan = EnergyTensorPlan._load_plan(
                 rdir, row["record"], self.runtime_id, device=target
             )
@@ -403,7 +415,7 @@ class _EnergyTensorStoreWriter:
         record_id: str | None = None,
         optimize_hydrogens: bool = True,
         overwrite: bool = False,
-        device: torch.device | None = None,
+        device: torch.device | str | None = None,
     ) -> dict[str, Any]:
         from tmol.io._structure_io import pose_stack_from_file
 
@@ -466,17 +478,16 @@ class _EnergyTensorStoreWriter:
                 for k, v in meta.items()
                 if k not in {"key", "digest", "record", "metadata"}
             }
-            n_heavy = int(plan._state["leaf"]["source"].numel())
             row = {
                 **top,
                 "key": key,
                 "id": rid,
                 "digest": digest,
-                "n_heavy": n_heavy,
+                "n_heavy": int(plan._state["leaf"]["source"].numel()),
                 "record": spec,
                 "metadata": meta,
             }
-            _atomic_json(self._path(self.rows_dir, digest, ".json"), row)
+            _atomic_json(self._file(self.rows_dir, digest, ".json"), row)
             if (
                 len(self.parameters._tables) != prev_n
                 or not self._shard_param_path.is_file()
@@ -500,7 +511,7 @@ class EnergyTensorStore:
         cuda_streams: int = 4,
         runtime_id: str | None = None,
         dtype: torch.dtype | None = None,
-        device: torch.device | None = None,
+        device: torch.device | str | None = None,
     ) -> None:
         if any(
             type(b) is not int or b < 1
@@ -517,10 +528,10 @@ class EnergyTensorStore:
             raise ValueError("dtype must be torch.float32 or torch.float64")
 
         self.root = Path(root).resolve()
-        rec_sub = self.root / "records"
-        self.records_root = rec_sub if rec_sub.is_dir() else self.root
-        mf_path = self.root / "manifest.json"
-        if not mf_path.is_file():
+        self.records_root = (
+            rec_sub if (rec_sub := self.root / "records").is_dir() else self.root
+        )
+        if not (mf_path := self.root / "manifest.json").is_file():
             raise FileNotFoundError(
                 f"Sealed manifest.json missing under {self.root}; call seal()"
             )
@@ -532,11 +543,8 @@ class EnergyTensorStore:
             )
         target_dev = torch.empty(0, device=resolve_device(device)).device
         ppath = self.root / "parameters.pt"
-        pspec = manifest["parameters"]
-        if (
-            not ppath.is_file()
-            or not 0 < ppath.stat().st_size == pspec["bytes"] <= max_parameter_bytes
-            or _sha256_file(ppath) != pspec["sha256"]
+        if not _matches_file_spec(
+            ppath, manifest["parameters"], max_bytes=max_parameter_bytes
         ):
             raise ValueError(
                 "Shared parameters.pt missing, oversized, or checksum differs"
@@ -554,45 +562,34 @@ class EnergyTensorStore:
         if "rows_sqlite" in manifest:
             rs = manifest["rows_sqlite"]
             db = (self.root / str(rs["file"])).resolve()
-            if not (
-                db.is_relative_to(self.root)
-                and db.is_file()
-                and db.stat().st_size == rs["bytes"]
-            ):
-                raise ValueError("Tensor row SQLite index missing or size differs")
-            if _sha256_file(db) != rs["sha256"]:
-                raise ValueError("Tensor row SQLite index checksum differs")
+            if not (db.is_relative_to(self.root) and _matches_file_spec(db, rs)):
+                raise ValueError("Tensor row SQLite index missing or checksum differs")
             rows: Mapping[str, dict[str, Any]] = _SqliteRowMap(
                 db, expected_count=int(rs["count"])
             )
         else:
             rows = manifest["rows"]
         self._configure(
-            manifest=manifest,
-            runtime_id=expected_rid,
-            score_dtype=score_dtype,
-            device=target_dev,
-            parameters=params,
-            rows=rows,
-            max_cached_gpu_bytes=max_cached_gpu_bytes,
-            max_batch_bytes=max_batch_bytes,
-            max_parameter_bytes=max_parameter_bytes,
-            prefetch_workers=prefetch_workers,
-            cuda_streams=cuda_streams,
+            manifest,
+            expected_rid,
+            score_dtype,
+            target_dev,
+            params,
+            rows,
+            (max_cached_gpu_bytes, max_batch_bytes, max_parameter_bytes),
+            prefetch_workers,
+            cuda_streams,
         )
 
     def _configure(
         self,
-        *,
         manifest: dict[str, Any],
         runtime_id: str,
         score_dtype: torch.dtype,
         device: torch.device,
         parameters: ScoringTensorParameters,
         rows: Mapping[str, dict[str, Any]],
-        max_cached_gpu_bytes: int,
-        max_batch_bytes: int,
-        max_parameter_bytes: int,
+        budgets: tuple[int, int, int],
         prefetch_workers: int,
         cuda_streams: int,
     ) -> None:
@@ -602,31 +599,24 @@ class EnergyTensorStore:
         self.device = device
         self.parameters = parameters
         self.rows = rows
-        self._keys_by_id: dict[str, tuple[str, ...]] = {}
-        if not isinstance(rows, _SqliteRowMap):
-            by_id: dict[str, list[str]] = {}
-            for rk, rv in rows.items():
-                if isinstance(rid := rv.get("id"), str):
-                    by_id.setdefault(rid, []).append(rk)
-            self._keys_by_id = {rid: tuple(ks) for rid, ks in by_id.items()}
-        self.max_cached_gpu_bytes = max_cached_gpu_bytes
-        self.max_batch_bytes = max_batch_bytes
-        self.max_parameter_bytes = max_parameter_bytes
-        self.prefetch_workers = prefetch_workers
-        self.cuda_streams = cuda_streams
+        self._ids_lookup = lru_cache(maxsize=8192)(
+            lambda rid: tuple(k for k, v in self.rows.items() if v.get("id") == rid)
+        )
+        self.max_cached_gpu_bytes, self.max_batch_bytes, self.max_parameter_bytes = (
+            budgets
+        )
+        self.prefetch_workers, self.cuda_streams = prefetch_workers, cuda_streams
         self._gpu_cache: OrderedDict[str, tuple[int, BoundEnergyTensors, int]] = (
             OrderedDict()
         )
-        self._cached_gpu_bytes = 0
-        self._cache_hits = 0
-        self._cache_misses = 0
-        self._cache_evictions = 0
-        self._loads = 0
-        self._prefetch_batches = 0
-        self._prefetch_hits = 0
+        self._cached_gpu_bytes = self._cache_hits = self._cache_misses = (
+            self._cache_evictions
+        ) = 0
+        self._loads = self._prefetch_batches = self._prefetch_hits = (
+            self._prefetched_bytes
+        ) = 0
         self._prefetch_lock = threading.Lock()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
-        self._prefetched_bytes = 0
         self._deferred_keys: tuple[str, ...] | None = None
         self._executor = (
             ThreadPoolExecutor(
@@ -638,8 +628,7 @@ class EnergyTensorStore:
         if prefetch_workers > 0 and device.type == "cuda":
             self._prefetch_stream, self._stream_lock = _get_prefetch_stream(device)
         else:
-            self._prefetch_stream = None
-            self._stream_lock = threading.Lock()
+            self._prefetch_stream, self._stream_lock = None, threading.Lock()
 
     def __enter__(self) -> EnergyTensorStore:
         return self
@@ -667,26 +656,8 @@ class EnergyTensorStore:
         )
 
     @classmethod
-    def writer(
-        cls,
-        root: str | Path,
-        *,
-        shard_index: int = 0,
-        shard_count: int = 1,
-        shard_tag: str | None = None,
-        runtime_id: str | None = None,
-        manifest_extra: Mapping[str, Any] | None = None,
-        read_only: bool = False,
-    ) -> _EnergyTensorStoreWriter:
-        return _EnergyTensorStoreWriter(
-            Path(root),
-            shard_index=shard_index,
-            shard_count=shard_count,
-            shard_tag=shard_tag,
-            runtime_id=runtime_id,
-            manifest_extra=manifest_extra,
-            read_only=read_only,
-        )
+    def writer(cls, root: str | Path, **kwargs: Any) -> _EnergyTensorStoreWriter:
+        return _EnergyTensorStoreWriter(Path(root), **kwargs)
 
     @staticmethod
     def _reusable_sealed_manifest(
@@ -697,9 +668,7 @@ class EnergyTensorStore:
         thresh: int,
         extra: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        mf_path = root / "manifest.json"
-        p_path = root / "parameters.pt"
-        if not (mf_path.is_file() and p_path.is_file()):
+        if not (mf_path := root / "manifest.json").is_file():
             return None
         ex = json.loads(mf_path.read_text())
         ps = ex.get("parameters", {})
@@ -707,27 +676,24 @@ class EnergyTensorStore:
             ex.get("runtime_id") != rid
             or any(ex.get(k) != v for k, v in extra.items())
             or ps.get("nbytes") != nbytes
-            or p_path.stat().st_size != ps.get("bytes")
-            or _sha256_file(p_path) != ps.get("sha256")
+            or not _matches_file_spec(root / "parameters.pt", ps)
         ):
             return None
         if n_rows > thresh:
-            db = root / "rows.sqlite"
             rs = ex.get("rows_sqlite", {})
-            ok = (
-                db.is_file()
-                and rs.get("count") == n_rows
-                and db.stat().st_size == rs.get("bytes")
+            return (
+                ex
+                if rs.get("count") == n_rows
+                and _matches_file_spec(root / "rows.sqlite", rs)
+                else None
             )
-            return ex if (ok and _sha256_file(db) == rs.get("sha256")) else None
         return ex if len(ex.get("rows", {})) == n_rows else None
 
     @staticmethod
     def _write_sqlite_index(
         root: Path, iter_rows: Iterable[tuple[str, dict[str, Any]]]
     ) -> dict[str, Any]:
-        db_path = root / "rows.sqlite"
-        tmp_db = root / f".rows.sqlite.{os.getpid()}.tmp"
+        db_path, tmp_db = root / "rows.sqlite", root / f".rows.sqlite.{os.getpid()}.tmp"
         tmp_db.unlink(missing_ok=True)
         cctx, count = zstandard.ZstdCompressor(level=3), 0
         conn = sqlite3.connect(tmp_db)
@@ -741,10 +707,8 @@ class EnergyTensorStore:
             batch: list[tuple[str, str, bytes]] = []
             for ukey, row in iter_rows:
                 count += 1
-                payload = cctx.compress(
-                    json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
-                )
-                batch.append((ukey, str(row.get("id", ukey)), payload))
+                raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+                batch.append((ukey, str(row.get("id", ukey)), cctx.compress(raw)))
                 if len(batch) >= 4096:
                     conn.executemany("INSERT INTO rows VALUES (?, ?, ?)", batch)
                     batch.clear()
@@ -775,8 +739,11 @@ class EnergyTensorStore:
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = _tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        ws_file = sroot / "workspace.json"
-        ws_meta = json.loads(ws_file.read_text()) if ws_file.is_file() else {}
+        ws_meta = (
+            json.loads(wf.read_text())
+            if (wf := sroot / "workspace.json").is_file()
+            else {}
+        )
         if "runtime_id" in ws_meta and ws_meta["runtime_id"] != rid:
             raise ValueError(
                 "EnergyTensorStore workspace runtime_id differs from current runtime"
@@ -792,17 +759,16 @@ class EnergyTensorStore:
             for p in (rows_dir.glob(pat) if rows_dir.is_dir() else ())
             if not p.name.endswith(".qualification.json")
         }
-        row_files = [by_digest[k] for k in sorted(by_digest)]
-        if not row_files:
+        if not (row_files := [by_digest[k] for k in sorted(by_digest)]):
             raise FileNotFoundError(f"No prepared row files found under {rows_dir}")
-        reused = cls._reusable_sealed_manifest(
-            sroot, rid, merged.nbytes, len(row_files), sqlite_threshold, extra
-        )
-        if reused is not None:
+        if (
+            reused := cls._reusable_sealed_manifest(
+                sroot, rid, merged.nbytes, len(row_files), sqlite_threshold, extra
+            )
+        ) is not None:
             return reused
 
-        ppath = sroot / "parameters.pt"
-        tmp_p = sroot / "parameters.pt.tmp"
+        ppath, tmp_p = sroot / "parameters.pt", sroot / "parameters.pt.tmp"
         merged.save(tmp_p)
         os.replace(tmp_p, ppath)
         check_sha = len(row_files) <= sqlite_threshold
@@ -811,28 +777,24 @@ class EnergyTensorStore:
             seen: set[str] = set()
             for rf in row_files:
                 row = json.loads(rf.read_text())
-                ukey = str(row.get("key", rf.stem))
-                if ukey in seen:
-                    raise ValueError(
-                        f"Duplicate structure key {ukey!r} while sealing store"
-                    )
+                if (ukey := str(row.get("key", rf.stem))) in seen:
+                    raise ValueError(f"Duplicate structure key {ukey!r} while sealing")
                 seen.add(ukey)
                 if row_validator is not None:
                     row_validator(ukey, row)
                 _verify_store_record(records_dir, row, rf.stem, check_sha=check_sha)
                 yield ukey, row
 
-        pspec = {
-            "file": ppath.name,
-            "bytes": ppath.stat().st_size,
-            "nbytes": merged.nbytes,
-            "sha256": _sha256_file(ppath),
-        }
         manifest: dict[str, Any] = {
             **extra,
             "schema": _STORE_SCHEMA,
             "runtime_id": rid,
-            "parameters": pspec,
+            "parameters": {
+                "file": ppath.name,
+                "bytes": ppath.stat().st_size,
+                "nbytes": merged.nbytes,
+                "sha256": _sha256_file(ppath),
+            },
         }
         if len(row_files) > sqlite_threshold:
             manifest["rows_sqlite"] = cls._write_sqlite_index(sroot, iter_validated())
@@ -853,23 +815,29 @@ class EnergyTensorStore:
         shard_count: int = 1,
         runtime_id: str | None = None,
         optimize_hydrogens: bool = True,
+        overwrite: bool = False,
         seal: bool = True,
-        device: torch.device | None = None,
+        device: torch.device | str | None = None,
     ) -> Path:
         if seal and shard_count != 1:
             raise ValueError(
                 "Pass seal=False when shard_count > 1, then call seal(root) once"
             )
         sroot = Path(root).resolve()
+        items = _discover_structure_files(files)[shard_index::shard_count]
         with cls.writer(
             sroot,
             shard_index=shard_index,
             shard_count=shard_count,
             runtime_id=runtime_id,
         ) as w:
-            for key, fp in _discover_structure_files(files)[shard_index::shard_count]:
+            for k, fp in items:
                 w.add_file(
-                    key, fp, optimize_hydrogens=optimize_hydrogens, device=device
+                    k,
+                    fp,
+                    optimize_hydrogens=optimize_hydrogens,
+                    overwrite=overwrite,
+                    device=device,
                 )
         if seal:
             cls.seal(sroot, runtime_id=runtime_id)
@@ -881,27 +849,33 @@ class EnergyTensorStore:
         root: str | Path,
         pose_stacks: Mapping[str, PoseStack] | Sequence[tuple[str, PoseStack]],
         *,
+        shard_index: int = 0,
+        shard_count: int = 1,
         runtime_id: str | None = None,
         optimize_hydrogens: bool = True,
         overwrite: bool = False,
+        seal: bool = True,
     ) -> Path:
-        items = (
-            list(pose_stacks.items())
-            if isinstance(pose_stacks, Mapping)
-            else list(pose_stacks)
-        )
-        if not items:
+        if seal and shard_count != 1:
+            raise ValueError(
+                "Pass seal=False when shard_count > 1, then call seal(root) once"
+            )
+        raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
+        if not (items := [(str(k), p) for k, p in raw]):
             raise ValueError("pose_stacks must be non-empty")
         sroot = Path(root).resolve()
-        with cls.writer(sroot, runtime_id=runtime_id) as w:
-            for key, pose in items:
+        with cls.writer(
+            sroot,
+            shard_index=shard_index,
+            shard_count=shard_count,
+            runtime_id=runtime_id,
+        ) as w:
+            for k, p in items[shard_index::shard_count]:
                 w.add_pose(
-                    str(key),
-                    pose,
-                    optimize_hydrogens=optimize_hydrogens,
-                    overwrite=overwrite,
+                    k, p, optimize_hydrogens=optimize_hydrogens, overwrite=overwrite
                 )
-        cls.seal(sroot, runtime_id=runtime_id)
+        if seal:
+            cls.seal(sroot, runtime_id=runtime_id)
         return sroot
 
     @classmethod
@@ -912,44 +886,39 @@ class EnergyTensorStore:
         *,
         runtime_id: str | None = None,
         manifest_extra: Mapping[str, Any] | None = None,
-        device: torch.device | None = None,
+        device: torch.device | str | None = None,
     ) -> EnergyTensorStore:
         rid = _tensor_runtime_id() if runtime_id is None else str(runtime_id)
         resolved = torch.empty(0, device=resolve_device(device)).device
         inst = cls.__new__(cls)
-        inst.root = Path(".")
-        inst.records_root = inst.root
+        inst.root = inst.records_root = Path(".")
         sample = next(iter(bounds.values()), None)
         params = ScoringTensorParameters(rid)
-        params.device = resolved
-        params._sealed = True
+        params.device, params._sealed = resolved, True
         rows_copy = {str(k): dict(v) for k, v in rows.items()}
-        total = sum(
-            max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
-            for k in bounds
+        budget = max(
+            sum(
+                max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
+                for k in bounds
+            )
+            * 4,
+            64 * 2**20,
         )
-        budget = max(total * 4, 64 * 2**20)
         score_dt = getattr(
             sample,
             "_score_dtype",
             getattr(getattr(sample, "scorer", None), "_dtype", torch.float64),
         )
         inst._configure(
-            manifest={
-                **dict(manifest_extra or {}),
-                "schema": _STORE_SCHEMA,
-                "runtime_id": rid,
-            },
-            runtime_id=rid,
-            score_dtype=score_dt,
-            device=resolved,
-            parameters=params,
-            rows=rows_copy,
-            max_cached_gpu_bytes=budget,
-            max_batch_bytes=budget,
-            max_parameter_bytes=budget,
-            prefetch_workers=0,
-            cuda_streams=4,
+            {**dict(manifest_extra or {}), "schema": _STORE_SCHEMA, "runtime_id": rid},
+            rid,
+            score_dt,
+            resolved,
+            params,
+            rows_copy,
+            (budget, budget, budget),
+            0,
+            4,
         )
         inst._loads = len(bounds)
         for k, b in bounds.items():
@@ -961,25 +930,28 @@ class EnergyTensorStore:
     def metadata(self, key: str) -> dict[str, Any]:
         row = self.rows[key]
         nested = row.get("metadata")
-        if isinstance(nested, Mapping):
-            return {**{k: v for k, v in row.items() if k != "metadata"}, **nested}
-        return dict(row)
+        return (
+            {**{k: v for k, v in row.items() if k != "metadata"}, **nested}
+            if isinstance(nested, Mapping)
+            else dict(row)
+        )
 
     def keys_for_id(self, record_id: str) -> tuple[str, ...]:
         if isinstance(self.rows, _SqliteRowMap):
             return self.rows.keys_for_id(record_id)
-        return self._keys_by_id.get(record_id, ())
+        return self._ids_lookup(record_id)
 
     def has_inflight_prefetch(self) -> bool:
         with self._prefetch_lock:
             return any(not fut.done() for _, fut in self._prefetched.values())
 
     def stats(self) -> dict[str, int]:
-        pbytes = self.parameters.nbytes if self.device.type == "cuda" else 0
         return {
             "cached_entries": len(self._gpu_cache),
             "cached_gpu_bytes": self._cached_gpu_bytes,
-            "parameter_gpu_bytes": pbytes,
+            "parameter_gpu_bytes": (
+                self.parameters.nbytes if self.device.type == "cuda" else 0
+            ),
             "cache_hits": self._cache_hits,
             "cache_misses": self._cache_misses,
             "cache_evictions": self._cache_evictions,
@@ -1008,21 +980,24 @@ class EnergyTensorStore:
             self.rows.close()
 
     def _record_dir(self, key: str, row: Mapping[str, Any]) -> Path:
-        sharded = self.records_root / str(row.get("digest") or _storage_digest(key))[:2]
-        if (sharded / str(row["record"]["file"])).is_file():
-            return sharded
-        return self.records_root
+        return _sharded_file(
+            self.records_root,
+            str(row.get("digest") or _storage_digest(key)),
+            str(row["record"]["file"]),
+        ).parent
 
     def _entry_gpu_bytes(
         self, bound: BoundEnergyTensors, row: Mapping[str, Any]
     ) -> int:
         declared = int(row.get("record", {}).get("decoded_bytes", 0))
-        fn = getattr(bound, "_owned_gpu_bytes", None)
-        return max(int(fn()), declared) if callable(fn) else declared
+        return (
+            max(int(fn()), declared)
+            if callable(fn := getattr(bound, "_owned_gpu_bytes", None))
+            else declared
+        )
 
     def _load_plan_worker(self, key: str) -> tuple[EnergyTensorPlan, Any]:
-        row = self.rows[key]
-        pin = self.device.type == "cuda"
+        row, pin = self.rows[key], self.device.type == "cuda"
         parsed = EnergyTensorPlan._load_host(
             self._record_dir(key, row),
             row["record"],
@@ -1082,8 +1057,9 @@ class EnergyTensorStore:
             return
         if key in self._gpu_cache:
             self._cached_gpu_bytes -= self._gpu_cache.pop(key)[0]
-        ebytes = self._entry_gpu_bytes(bound, self.rows[key])
-        if ebytes > self.max_cached_gpu_bytes:
+        if (
+            ebytes := self._entry_gpu_bytes(bound, self.rows[key])
+        ) > self.max_cached_gpu_bytes:
             return
         while (
             self._gpu_cache
@@ -1099,18 +1075,20 @@ class EnergyTensorStore:
         self._cached_gpu_bytes += ebytes
 
     def prefetch(self, keys: Sequence[str]) -> None:
-        if self._executor is None:
+        if self._executor is None or isinstance(keys, str):
             return
-        unique = list(dict.fromkeys(str(k) for k in keys))
-        if not unique or any(k not in self.rows for k in unique):
+        if not (unique := list(dict.fromkeys(str(k) for k in keys))) or any(
+            k not in self.rows for k in unique
+        ):
             return
         sizes = [int(self.rows[k]["record"]["decoded_bytes"]) for k in unique]
         if any(s < 0 for s in sizes) or sum(sizes) > self.max_batch_bytes:
             return
         if not (needed := [k for k in unique if k not in self._gpu_cache]):
             return
-        keep = set(needed)
-        need_b = sum(int(self.rows[k]["record"]["decoded_bytes"]) for k in needed)
+        keep, need_b = set(needed), sum(
+            int(self.rows[k]["record"]["decoded_bytes"]) for k in needed
+        )
         evicted: list[Future] = []
         with self._prefetch_lock:
             while (
@@ -1129,8 +1107,11 @@ class EnergyTensorStore:
                 if key in self._prefetched:
                     self._prefetched.move_to_end(key)
                     continue
-                kb = int(self.rows[key]["record"]["decoded_bytes"])
-                if self._prefetched_bytes + kb > self.max_batch_bytes:
+                if (
+                    self._prefetched_bytes
+                    + (kb := int(self.rows[key]["record"]["decoded_bytes"]))
+                    > self.max_batch_bytes
+                ):
                     break
                 self._prefetched[key] = (
                     kb,
@@ -1161,18 +1142,22 @@ class EnergyTensorStore:
             )
             if callable(batch_keys):
                 seq = batch_keys(batch)
-            elif isinstance(batch_keys, str):
-                v = batch[batch_keys]
-                seq = (v,) if isinstance(v, str) else v
-            elif isinstance(batch, Mapping) and (
-                f := next((x for x in fields if x in batch), None)
-            ):
-                v = batch[f]
-                seq = (v,) if isinstance(v, str) else v
             else:
-                raise TypeError(
-                    "Pass batch_keys='<field>' or a callable to prefetch_loader"
+                name = batch_keys or next(
+                    (
+                        x
+                        for x in fields
+                        if (isinstance(batch, Mapping) and x in batch)
+                        or hasattr(batch, x)
+                    ),
+                    None,
                 )
+                if not isinstance(name, str):
+                    raise TypeError(
+                        "Pass batch_keys='<field>' or a callable to prefetch_loader"
+                    )
+                v = batch[name] if isinstance(batch, Mapping) else getattr(batch, name)
+                seq = (v,) if isinstance(v, str) else v
             if not by_id:
                 return tuple(str(x) for x in seq)
             return tuple(m[0] for x in seq if len(m := self.keys_for_id(str(x))) == 1)
@@ -1194,8 +1179,9 @@ class EnergyTensorStore:
         yield current
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
-        unique = tuple(dict.fromkeys(str(k) for k in keys))
-        if not unique:
+        if isinstance(keys, str):
+            raise TypeError("Pass a sequence of keys to acquire_batch")
+        if not (unique := tuple(dict.fromkeys(str(k) for k in keys))):
             return {}
         if missing_k := next((k for k in unique if k not in self.rows), None):
             raise KeyError(
@@ -1206,12 +1192,11 @@ class EnergyTensorStore:
             raise ValueError("Batch exceeds EnergyTensorStore max_batch_bytes budget")
 
         staged: dict[str, BoundEnergyTensors] = {}
-        missing: list[str] = []
-        for k in unique:
-            if (cached := self._cache_lookup(k)) is not None:
-                staged[k] = cached
-            else:
-                missing.append(k)
+        missing = [
+            k
+            for k in unique
+            if (c := self._cache_lookup(k)) is None or staged.setdefault(k, c) is None
+        ]
         if not missing:
             if (deferred := self._deferred_keys) is not None:
                 self._deferred_keys = None
@@ -1219,8 +1204,7 @@ class EnergyTensorStore:
             return staged
 
         self._cache_misses += len(missing)
-        pf_futs: dict[str, Future] = {}
-        cold: list[str] = []
+        pf_futs, cold = {}, []
         with self._prefetch_lock:
             for k in missing:
                 if (item := self._prefetched.pop(k, None)) is not None:
@@ -1231,24 +1215,23 @@ class EnergyTensorStore:
         if (deferred := self._deferred_keys) is not None:
             self._deferred_keys = None
             self.prefetch(deferred)
-        cold_futs = {}
-        if len(cold) > 1 and self._executor is not None:
-            cold_futs = {
-                k: self._executor.submit(self._load_plan_worker, k) for k in cold
-            }
+        cold_futs = (
+            {k: self._executor.submit(self._load_plan_worker, k) for k in cold}
+            if len(cold) > 1 and self._executor
+            else {}
+        )
         protected = set(unique)
         with torch.no_grad():
             for k in missing:
-                if k in pf_futs or k in cold_futs:
-                    plan, ev = (pf_futs[k] if k in pf_futs else cold_futs[k]).result()
+                if (fut := pf_futs.get(k) or cold_futs.get(k)) is not None:
+                    plan, ev = fut.result()
                     self._prefetch_hits += int(k in pf_futs)
                     if ev is not None:
                         torch.cuda.current_stream(self.device).wait_event(ev)
                 else:
                     row = self.rows[k]
-                    rdir = self._record_dir(k, row)
                     plan = EnergyTensorPlan._load_plan(
-                        rdir,
+                        self._record_dir(k, row),
                         row["record"],
                         self.runtime_id,
                         max_bytes=self.max_batch_bytes,
@@ -1275,17 +1258,17 @@ class EnergyTensorStore:
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )
 
-    def score_batch(
-        self,
+    @staticmethod
+    def _unpack_batch_inputs(
         keys: Sequence[str],
         heavy_coords: Sequence[torch.Tensor] | torch.Tensor,
-        seed: int | Sequence[int] = 0,
-        *,
-        sum_terms: bool = True,
-        apply_weights: bool = True,
-    ) -> torch.Tensor:
-        key_list = [str(k) for k in keys]
-        if not key_list:
+        seed: int | Sequence[int],
+    ) -> tuple[list[str], list[Any], list[int], bool]:
+        if isinstance(keys, str):
+            raise TypeError(
+                "Pass a key sequence to score_batch, or use store.score(key, coords)"
+            )
+        if not (key_list := [str(k) for k in keys]):
             raise ValueError("keys must be non-empty")
         is_padded = isinstance(heavy_coords, torch.Tensor)
         if is_padded:
@@ -1294,7 +1277,7 @@ class EnergyTensorStore:
                 raise ValueError(
                     "Padded heavy_coords must have shape [batch, max_n_heavy, 3]"
                 )
-            coord_items = [heavy_coords[i] for i in range(len(key_list))]
+            coord_items: list[Any] = [heavy_coords[i] for i in range(len(key_list))]
         else:
             if len(heavy_coords) != len(key_list):
                 raise ValueError("heavy_coords length must match keys length")
@@ -1305,7 +1288,20 @@ class EnergyTensorStore:
             seeds = [int(s) for s in seed]
         else:
             seeds = [int(seed)] * len(key_list)
+        return key_list, coord_items, seeds, is_padded
 
+    def score_batch(
+        self,
+        keys: Sequence[str],
+        heavy_coords: Sequence[torch.Tensor] | torch.Tensor,
+        seed: int | Sequence[int] = 0,
+        *,
+        sum_terms: bool = True,
+        apply_weights: bool = True,
+    ) -> torch.Tensor:
+        key_list, coord_items, seeds, is_padded = self._unpack_batch_inputs(
+            keys, heavy_coords, seed
+        )
         unique = tuple(dict.fromkeys(key_list))
         staged = self.acquire_batch(unique)
         heavies = [
@@ -1316,48 +1312,47 @@ class EnergyTensorStore:
         ]
 
         cuda = self.device.type == "cuda"
-        capturing = cuda and torch.cuda.is_current_stream_capturing()
         use_streams = (
             cuda
             and sum_terms
             and len(key_list) > 1
             and self.cuda_streams > 1
-            and not capturing
+            and not torch.cuda.is_current_stream_capturing()
         )
+        streams = (
+            _get_exec_streams(self.device, min(len(unique), self.cuda_streams))
+            if use_streams
+            else []
+        )
+        caller = torch.cuda.current_stream(self.device) if streams else None
+        for s in streams:
+            s.wait_stream(caller)  # type: ignore[arg-type]
+        by_key = (
+            {uk: streams[i % len(streams)] for i, uk in enumerate(unique)}
+            if streams
+            else {}
+        )
+
         results: list[tuple[torch.Tensor, torch.Tensor | None]] = []
         with torch.random.fork_rng(devices=[self.device] if cuda else []):
-            if not use_streams:
-                for k, h, s in zip(key_list, heavies, seeds, strict=True):
-                    res = staged[k]._score_pose_unchecked(
-                        h,
-                        s,
-                        sum_terms=sum_terms,
-                        apply_weights=apply_weights,
-                        _fork_rng=False,
-                    )
-                    results.append(res)
-            else:
-                streams = _get_exec_streams(
-                    self.device, min(len(unique), self.cuda_streams)
-                )
-                caller = torch.cuda.current_stream(self.device)
-                for s in streams:
-                    s.wait_stream(caller)
-                by_key = {uk: streams[i % len(streams)] for i, uk in enumerate(unique)}
-                for k, h, s_seed in zip(key_list, heavies, seeds, strict=True):
-                    es = by_key[k]
+            for k, h, s_seed in zip(key_list, heavies, seeds, strict=True):
+                if (es := by_key.get(k)) is not None:
                     h.record_stream(es)
-                    with torch.cuda.device(self.device), torch.cuda.stream(es):
-                        res = staged[k]._score_pose_unchecked(
+                with (
+                    torch.cuda.device(self.device) if es is not None else nullcontext()
+                ), (torch.cuda.stream(es) if es is not None else nullcontext()):
+                    results.append(
+                        staged[k]._score_pose_unchecked(
                             h,
                             s_seed,
-                            sum_terms=True,
+                            sum_terms=sum_terms,
                             apply_weights=apply_weights,
                             _fork_rng=False,
                         )
-                        results.append(res)
-                for s in streams:
-                    caller.wait_stream(s)
+                    )
+            for s in streams:
+                caller.wait_stream(s)  # type: ignore[union-attr]
+            if caller is not None:
                 for e_i, g_i in results:
                     e_i.record_stream(caller)
                     if g_i is not None:
@@ -1366,9 +1361,11 @@ class EnergyTensorStore:
         def trim(e: torch.Tensor) -> torch.Tensor:
             if sum_terms and e.ndim > 0 and e.shape[0] == 1:
                 return e.squeeze(0)
-            if not sum_terms and e.ndim == 2 and e.shape[-1] == 1:
-                return e.squeeze(-1)
-            return e
+            return (
+                e.squeeze(-1)
+                if not sum_terms and e.ndim == 2 and e.shape[-1] == 1
+                else e
+            )
 
         raw_e = [trim(e) for e, _ in results]
         grads = [g.reshape(-1) for _, g in results if g is not None]
@@ -1376,15 +1373,20 @@ class EnergyTensorStore:
         h_ok = torch.isfinite(
             torch.cat([h.detach().reshape(-1) for h in heavies])
         ).all()
-        g_ok = True if not grads else torch.isfinite(torch.cat(grads)).all()
-        if not bool(e_ok & h_ok & g_ok):
+        if not bool(
+            e_ok
+            & h_ok
+            & (True if not grads else torch.isfinite(torch.cat(grads)).all())
+        ):
             raise ValueError(
                 "Nonfinite coordinates, energy, or gradient in score_batch"
             )
-        out = [
-            _AttachHeavyGrad.apply(h, eo, g) if g is not None else eo
-            for h, eo, (_, g) in zip(heavies, raw_e, results, strict=True)
-        ]
-        return torch.stack(out, dim=0)
+        return torch.stack(
+            [
+                _AttachHeavyGrad.apply(h, eo, g) if g is not None else eo
+                for h, eo, (_, g) in zip(heavies, raw_e, results, strict=True)
+            ],
+            dim=0,
+        )
 
     __call__ = score_batch
