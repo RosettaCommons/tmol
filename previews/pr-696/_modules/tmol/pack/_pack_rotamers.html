@@ -523,14 +523,13 @@
     <span class="n">select_pose_rotamers</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.rotamer_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">RotamerSet</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.streaming</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">PACKER_TASK_POSE_TENSORS</span> <span class="k">as</span> <span class="n">_PACKER_TASK_POSE_TENSORS</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.streaming</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">build_streaming_interaction_graph</span><span class="p">,</span>
     <span class="n">complete_table_fits_window</span><span class="p">,</span>
     <span class="n">interaction_graph_chunk_size</span><span class="p">,</span>
+    <span class="n">packing_chunks</span><span class="p">,</span>
     <span class="n">packing_pose_chunk_size</span><span class="p">,</span>
     <span class="n">should_stream_interaction_graph</span><span class="p">,</span>
-    <span class="n">slice_packer_task</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerPalette</span><span class="p">,</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
 
@@ -752,15 +751,16 @@
             <span class="n">task</span> <span class="o">=</span> <span class="n">prepared_task</span><span class="o">.</span><span class="n">_unprepared_task</span>
         <span class="n">packed_chunks</span> <span class="o">=</span> <span class="p">[</span>
             <span class="n">pack_rotamers</span><span class="p">(</span>
-                <span class="n">_slice_pose_stack_for_packing</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">first</span><span class="p">,</span> <span class="n">last</span><span class="p">),</span>
+                <span class="n">pose</span><span class="p">,</span>
                 <span class="n">sfxn</span><span class="p">,</span>
-                <span class="n">_slice_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">first</span><span class="p">,</span> <span class="n">last</span><span class="p">),</span>
+                <span class="n">chunk_task</span><span class="p">,</span>
                 <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
                 <span class="n">anneal_device</span><span class="o">=</span><span class="n">anneal_device</span><span class="p">,</span>
                 <span class="n">n_anneal_trajectories</span><span class="o">=</span><span class="n">n_anneal_trajectories</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="k">for</span> <span class="n">first</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_poses_per_chunk</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">last</span> <span class="ow">in</span> <span class="p">(</span><span class="nb">min</span><span class="p">(</span><span class="n">first</span> <span class="o">+</span> <span class="n">max_poses_per_chunk</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span><span class="p">),)</span>
+            <span class="k">for</span> <span class="n">pose</span><span class="p">,</span> <span class="n">chunk_task</span> <span class="ow">in</span> <span class="n">packing_chunks</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">max_poses_per_chunk</span>
+            <span class="p">)</span>
         <span class="p">]</span>
         <span class="k">return</span> <span class="n">_in_caller_dtype</span><span class="p">(</span>
             <span class="n">PoseStackBuilder</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span><span class="n">packed_chunks</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
@@ -852,16 +852,6 @@
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
         <span class="p">)</span> <span class="o">-</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">memory_allocated</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">packing_pose_chunk_size</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">free_bytes</span><span class="p">,</span> <span class="n">configured</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_slice_pose_stack_for_packing</span><span class="p">(</span>
-    <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">first_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">last_pose</span><span class="p">:</span> <span class="nb">int</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_select_poses</span><span class="p">(</span><span class="nb">slice</span><span class="p">(</span><span class="n">first_pose</span><span class="p">,</span> <span class="n">last_pose</span><span class="p">),</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_slice_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">first_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">last_pose</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PackerTask</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">slice_packer_task</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">first_pose</span><span class="p">,</span> <span class="n">last_pose</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_anneal_on</span><span class="p">(</span><span class="n">energy_tables</span><span class="p">,</span> <span class="n">anneal_device</span><span class="p">,</span> <span class="n">pose_device</span><span class="p">,</span> <span class="n">n_trajectories</span><span class="p">):</span>

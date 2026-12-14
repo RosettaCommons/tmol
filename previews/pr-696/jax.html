@@ -550,6 +550,10 @@ or change the process default.</p>
 </div>
 <p>Setting <code class="docutils literal notranslate"><span class="pre">TMOL_BACKEND=jax</span></code> before <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> routes top-level lookups to
 <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code> without importing <code class="docutils literal notranslate"><span class="pre">torch</span></code>.</p>
+<p>When loading a structure, pass a JAX device or a platform name such as
+<code class="docutils literal notranslate"><span class="pre">device=&quot;cpu&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">device=&quot;gpu:0&quot;</span></code>. Indices start at zero. Omitting <code class="docutils literal notranslate"><span class="pre">device</span></code>
+respects <code class="docutils literal notranslate"><span class="pre">jax.default_device</span></code>. Packing uses the pose device by default.
+Pass <code class="docutils literal notranslate"><span class="pre">anneal_device=&quot;cpu&quot;</span></code> to run the search on the CPU for a GPU pose.</p>
 </section>
 <section id="scoring-minimization-packing-and-fastrelax">
 <h2>Scoring, minimization, packing, and FastRelax<a class="headerlink" href="#scoring-minimization-packing-and-fastrelax" title="Link to this heading">#</a></h2>

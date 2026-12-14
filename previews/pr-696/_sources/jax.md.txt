@@ -59,6 +59,11 @@ torch_tmol = tmol.get_backend("torch")
 Setting `TMOL_BACKEND=jax` before `import tmol` routes top-level lookups to
 `tmol_jax` without importing `torch`.
 
+When loading a structure, pass a JAX device or a platform name such as
+`device="cpu"` or `device="gpu:0"`. Indices start at zero. Omitting `device`
+respects `jax.default_device`. Packing uses the pose device by default.
+Pass `anneal_device="cpu"` to run the search on the CPU for a GPU pose.
+
 ## Scoring, minimization, packing, and FastRelax
 
 ```python
