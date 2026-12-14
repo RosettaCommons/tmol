@@ -21,7 +21,7 @@ strip_cuda_compat_from_ld_path
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
-python -m venv "${work}/env"
+"${JAX_BUILD_PYTHON}" -m venv "${work}/env"
 case "$(nvcc --version | sed -n 's/.*release \([0-9][0-9]*\)\..*/\1/p' | head -1)" in
   12) extra=cuda12 ;;
   13) extra=cuda13 ;;
