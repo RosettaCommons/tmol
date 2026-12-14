@@ -1708,25 +1708,28 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 <tr class="row-even"><td><p>Shared host data, validation and preparation</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Tensor layout, workspaces and execution policies</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/tensor_ref.hh</span></code>, <code class="docutils literal notranslate"><span class="pre">dlpack.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">ops.hh</span></code></p></td>
+<tr class="row-odd"><td><p>Tensor views, workspaces and buffer ownership</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/tensor_ref.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">dlpack.hh</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Shared operations and orchestration</p></td>
+<tr class="row-even"><td><p>CPU scheduling, device operations and CUDA streams</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/host_parallel.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">ops.hh</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Shared operations and orchestration</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/</span></code>, with operation contracts in <code class="docutils literal notranslate"><span class="pre">registry.hh</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Domain math and derivatives</p></td>
+<tr class="row-even"><td><p>Domain math and derivatives</p></td>
 <td><p>The owning module, such as <code class="docutils literal notranslate"><span class="pre">tmol/score/*/potentials/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/pack/compiled/</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol/kinematics/compiled/</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Portable math, views and device qualifiers</p></td>
+<tr class="row-odd"><td><p>Portable math, views and device qualifiers</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol/utility/portable/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/utility/tensor/</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Registration, streams, allocations and error translation</p></td>
+<tr class="row-even"><td><p>Registration, streams, allocations and error translation</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Device launches and shaders</p></td>
+<tr class="row-odd"><td><p>Device launches and shaders</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/cpu/</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda/</span></code> and <code class="docutils literal notranslate"><span class="pre">metal/</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>User APIs, array conversion and autodiff</p></td>
+<tr class="row-even"><td><p>User APIs, array conversion and autodiff</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmol/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol_jax/</span></code></p></td>
 </tr>
 </tbody>
@@ -1793,7 +1796,7 @@ operation, reuse its dispatch and workspace layout.</p>
 <td><p>Specify launch bounds for CUDA kernels. For positive <code class="docutils literal notranslate"><span class="pre">n</span></code> and <code class="docutils literal notranslate"><span class="pre">nt</span></code>, use <code class="docutils literal notranslate"><span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">/</span> <span class="pre">nt</span> <span class="pre">+</span> <span class="pre">1</span></code> to count blocks. Check grid limits, CUDA status codes and launch errors at dispatch.</p></td>
 </tr>
 <tr class="row-odd"><td><p>KER6</p></td>
-<td><p>Preserve the documented accumulation precision. Give CPU workers disjoint outputs or private partial sums and reduce them in a fixed order.</p></td>
+<td><p>Preserve the documented accumulation precision. Use the caller’s thread pool when available. Give workers disjoint outputs or reduce private sums in a fixed order. Wait for started work before propagating errors, including scheduling failures.</p></td>
 </tr>
 <tr class="row-even"><td><p>KER7</p></td>
 <td><p>Metal floating-point buffers use <code class="docutils literal notranslate"><span class="pre">float32</span></code>. Handle required double precision on the CPU, guard optional buffers, and synchronize the device that did the work when timing.</p></td>
@@ -1814,9 +1817,10 @@ python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> <
 <span class="nv">TMOL_TEST_BACKENDS</span><span class="o">=</span>torch-cpu,jax-cpu<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific
 </pre></div>
 </div>
-<p>The portability tests compile each host-compatible <code class="docutils literal notranslate"><span class="pre">tmol/kernels/*.hh</span></code>
-independently and compile a broader set together. CUDA-only headers need an
-NVCC build. <code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code> checks imported symbols in wheels.
+<p>The portability tests check that <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code> is the first directive in
+project headers. They compile each host-compatible <code class="docutils literal notranslate"><span class="pre">tmol/kernels/*.hh</span></code>
+independently and a broader set together. CUDA-only headers need NVCC.
+<code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code> checks imported symbols in wheels.
 Runtime tests check ABI versions and frontend isolation. Review ownership,
 exception handling, stream use, precision and capture safety in the code.
 For performance changes, follow the <a class="reference internal" href="user_guide/benchmarking.html"><span class="std std-doc">benchmarking guide</span></a>

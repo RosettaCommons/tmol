@@ -637,32 +637,45 @@
 
     <span class="n">block</span><span class="p">[</span><span class="n">rebuild</span><span class="p">]</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">)</span>
 
-    <span class="c1"># 1. Build any masked heavy leaf atoms (e.g. terminal metal-donor oxygens) first.</span>
-    <span class="n">heavy_targets</span> <span class="o">=</span> <span class="n">block_mask</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_hydrogen</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_virtual</span>
-    <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">heavy_targets</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pack</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">fill</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+            <span class="p">(</span><span class="o">*</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="o">*</span><span class="n">values</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">3</span><span class="p">:]),</span>
+            <span class="n">fill</span><span class="p">,</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">result</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">values</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">result</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">build_leaf</span><span class="p">(</span><span class="n">targets</span><span class="p">):</span>
         <span class="n">completed</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">real</span><span class="p">,</span> <span class="n">unbuilt</span> <span class="o">=</span> <span class="n">_build_missing_leaf_atoms</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
             <span class="n">types</span><span class="p">,</span>
             <span class="n">block_real</span><span class="p">,</span>
             <span class="n">block</span><span class="p">,</span>
-            <span class="n">heavy_targets</span><span class="p">,</span>
+            <span class="n">targets</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="n">fail_on_missing_nonleaf_atoms</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">packed_heavy</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">)</span>
-        <span class="n">packed_heavy</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">heavy_targets</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">offsets</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">real</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="nb">bool</span><span class="p">(</span><span class="n">unbuilt</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
-            <span class="ow">or</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">completed</span><span class="p">[</span><span class="n">packed_heavy</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">offsets</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+            <span class="n">real</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span>
         <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"missing-atom construction changed packed topology"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">unbuilt</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"missing-atom construction left unresolved atoms"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">completed</span>
+
+    <span class="c1"># Reconstruct donor atoms before orienting metal virtual sites.</span>
+    <span class="n">heavy_targets</span> <span class="o">=</span> <span class="n">block_mask</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_hydrogen</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_virtual</span>
+    <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">heavy_targets</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
+        <span class="n">heavy</span> <span class="o">=</span> <span class="n">build_leaf</span><span class="p">(</span><span class="n">heavy_targets</span><span class="p">)[</span><span class="n">pack</span><span class="p">(</span><span class="n">heavy_targets</span><span class="p">)]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">heavy</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"heavy leaf-atom construction left unresolved atoms"</span><span class="p">)</span>
-        <span class="n">block</span><span class="p">[</span><span class="n">heavy_targets</span><span class="p">]</span> <span class="o">=</span> <span class="n">completed</span><span class="p">[</span><span class="n">packed_heavy</span><span class="p">]</span>
+        <span class="n">block</span><span class="p">[</span><span class="n">heavy_targets</span><span class="p">]</span> <span class="o">=</span> <span class="n">heavy</span>
 
     <span class="n">pending</span> <span class="o">=</span> <span class="n">rebuild</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">heavy_targets</span>
 
-    <span class="c1"># 2. Orient declared metal coordination virtual sites from live donor coordinates.</span>
+    <span class="c1"># Orient declared metal coordination virtual sites from live donor coordinates.</span>
     <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">block_virtual</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
         <span class="n">ordering</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">CanonicalOrdering</span><span class="o">.</span><span class="n">from_chemdb</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">chem_db</span><span class="p">)</span>
@@ -675,8 +688,7 @@
         <span class="n">coordinates</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
             <span class="n">cf_shape</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
         <span class="p">)</span>
-        <span class="n">packed_now</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full_like</span><span class="p">(</span><span class="n">coords32</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">))</span>
-        <span class="n">packed_now</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">block</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
+        <span class="n">packed_now</span> <span class="o">=</span> <span class="n">pack</span><span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">))</span>
         <span class="n">coordinates</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="n">selected</span><span class="p">]</span> <span class="o">=</span> <span class="n">packed_now</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="n">packed_indices</span><span class="p">]</span>
         <span class="n">_</span><span class="p">,</span> <span class="n">assignments</span> <span class="o">=</span> <span class="n">_find_metal_geometries</span><span class="p">(</span>
             <span class="n">ordering</span><span class="p">,</span>
@@ -691,17 +703,16 @@
             <span class="n">pbt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">pending</span> <span class="o">|</span> <span class="n">block_virtual</span><span class="p">,</span> <span class="n">assignments</span>
         <span class="p">)</span>
 
-    <span class="c1"># 3. Build declared hydrogens on 3-atom connection-free non-polymer components.</span>
+    <span class="c1"># Build declared hydrogens on 3-atom connection-free non-polymer components.</span>
     <span class="n">small_targets</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">pending</span> <span class="o">&amp;</span> <span class="n">block_hydrogen</span> <span class="o">&amp;</span> <span class="n">small_bt</span><span class="p">[</span><span class="n">clamped</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">real_blocks</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">small_targets</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-        <span class="n">packed_now</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">coords32</span><span class="p">)</span>
-        <span class="n">packed_now</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">block</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
-        <span class="n">packed_missing</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">)</span>
-        <span class="n">packed_missing</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">pending</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
-        <span class="n">packed_targets</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">)</span>
-        <span class="n">packed_targets</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">small_targets</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
+        <span class="n">packed_now</span><span class="p">,</span> <span class="n">packed_missing</span><span class="p">,</span> <span class="n">packed_targets</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">pack</span><span class="p">(</span><span class="n">block</span><span class="p">),</span>
+            <span class="n">pack</span><span class="p">(</span><span class="n">pending</span><span class="p">),</span>
+            <span class="n">pack</span><span class="p">(</span><span class="n">small_targets</span><span class="p">),</span>
+        <span class="p">)</span>
         <span class="n">completed</span><span class="p">,</span> <span class="n">built</span> <span class="o">=</span> <span class="n">_build_missing_by_context</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
             <span class="n">packed_now</span><span class="p">,</span>
@@ -726,37 +737,12 @@
         <span class="n">block</span><span class="p">[</span><span class="n">small_targets</span><span class="p">]</span> <span class="o">=</span> <span class="n">completed</span><span class="p">[</span><span class="n">packed_targets</span><span class="p">]</span>
         <span class="n">pending</span> <span class="o">=</span> <span class="n">pending</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">small_targets</span>
 
-    <span class="c1"># 4. Build remaining missing leaf atoms / hydrogens.</span>
-    <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">pending</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-        <span class="n">coords_out</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">real</span><span class="p">,</span> <span class="n">unbuilt</span> <span class="o">=</span> <span class="n">_build_missing_leaf_atoms</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span>
-            <span class="n">types</span><span class="p">,</span>
-            <span class="n">block_real</span><span class="p">,</span>
-            <span class="n">block</span><span class="p">,</span>
-            <span class="n">pending</span><span class="p">,</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">fail_on_missing_nonleaf_atoms</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">offsets</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
-            <span class="n">real</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"missing-atom construction changed packed topology"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">unbuilt</span><span class="o">.</span><span class="n">any</span><span class="p">())</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords_out</span><span class="p">[</span><span class="n">real</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"missing-atom construction left unresolved or nonfinite atoms"</span>
-            <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">coords_out</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">coords32</span><span class="p">)</span>
-        <span class="n">coords_out</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">block</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords_out</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"missing-atom construction left unresolved or nonfinite atoms"</span>
-            <span class="p">)</span>
+    <span class="n">coords_out</span> <span class="o">=</span> <span class="n">build_leaf</span><span class="p">(</span><span class="n">pending</span><span class="p">)</span> <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">pending</span><span class="o">.</span><span class="n">any</span><span class="p">())</span> <span class="k">else</span> <span class="n">pack</span><span class="p">(</span><span class="n">block</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords_out</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"missing-atom construction left unresolved or nonfinite atoms"</span><span class="p">)</span>
 
     <span class="n">final_coords</span> <span class="o">=</span> <span class="n">coords_out</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">in_dtype</span><span class="p">)</span>
-    <span class="n">packed_fixed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">)</span>
-    <span class="n">packed_fixed</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span> <span class="o">=</span> <span class="n">fixed</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span>
-
+    <span class="n">packed_fixed</span> <span class="o">=</span> <span class="n">pack</span><span class="p">(</span><span class="n">fixed</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">coords_in</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
         <span class="n">final_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">packed_fixed</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">coords_in</span><span class="p">,</span> <span class="n">final_coords</span><span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
