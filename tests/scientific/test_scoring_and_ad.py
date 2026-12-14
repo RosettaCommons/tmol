@@ -195,6 +195,42 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         )
 
 
+def test_jax_fused_weights_across_reductions(backend):
+    """Trace a weighted variant from a scorer initially rendered without weights."""
+    if backend.framework != "jax":
+        pytest.skip("JAX reduction variants")
+    api = backend.api()
+    with backend.device_ctx():
+        pose = api.pose_stack_from_file(str(DATA / "pdb/1ubq.pdb"), residue_end=8)
+        score = api.ScoreFunction()
+        score.set_weight(api.ScoreType.fa_ljrep, 0.4)
+        score.set_weight(api.ScoreType.fa_elec, 0.7)
+        # The pair alone takes the independent fused path. Adding ref selects
+        # the whole-pose plan, which has a different native weight order.
+        for ref_weight in (0.0, 1.3):
+            score.set_weight(api.ScoreType.ref, ref_weight)
+            scorer = score.render_whole_pose_scoring_module(
+                pose, sum_terms=False, apply_weights=False
+            )
+            values = np.asarray(scorer(pose.coords))
+            weights = np.asarray(score.weights_tensor())
+            weighted = backend.module.jit(
+                lambda c: scorer(c, sum_terms=True, apply_weights=True)
+            )
+            np.testing.assert_allclose(
+                np.asarray(weighted(pose.coords)),
+                weights @ values,
+                rtol=3e-5,
+                atol=3e-4,
+            )
+            np.testing.assert_allclose(
+                np.asarray(scorer(pose.coords, sum_terms=True)),
+                values.sum(0),
+                rtol=3e-5,
+                atol=3e-4,
+            )
+
+
 def test_cross_backend_torch_jax_scoring_and_grad_parity():
     """Exact value & gradient parity between Torch and JAX when both are installed."""
     torch, t_mod, t_dev, jax, tj, j_dev = both_backends()

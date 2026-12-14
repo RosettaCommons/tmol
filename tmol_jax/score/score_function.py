@@ -71,14 +71,23 @@ def _normalized_movable_blocks(pose_stack, movable_blocks):
     )
 
 
-def _term_spec_entry(term, eval_fn):
+def _term_spec_entry(term, pose_stack):
+    # Cached stock executors must not close over a particular pose.
+    if (
+        term._is_stock
+        and type(term).evaluate.__func__ is not EnergyTerm.evaluate.__func__
+    ):
+        evaluate = type(term).evaluate
+    else:
+
+        def evaluate(state, coords, **kwargs):
+            if kwargs:
+                return term.evaluate(state, coords, **kwargs)
+            return term(pose_stack, state, coords)
+
     return (
-        eval_fn,
-        getattr(
-            type(term) if eval_fn is type(term).evaluate else term,
-            "weighted_energy",
-            None,
-        ),
+        evaluate,
+        getattr(term, "weighted_energy", None),
         tuple(term.score_types_provided()),
         term._is_spatial,
         term._supports_movable_blocks,
@@ -501,35 +510,13 @@ class ScoreFunction(ScoreTermLifecycle):
         if pure_stock:
             cache = _STOCK_EXECUTORS
 
-        def bind(term):
-            return lambda s, c, **kw: (
-                term.evaluate(s, c, **kw) if kw else term(pose_stack, s, c)
-            )
-
-        def make_specs(ts):
-            return tuple(
-                _term_spec_entry(
-                    t,
-                    (
-                        type(t).evaluate
-                        if (
-                            t._is_stock
-                            and type(t).evaluate.__func__
-                            is not EnergyTerm.evaluate.__func__
-                        )
-                        else bind(t)
-                    ),
-                )
-                for t in ts
-            )
-
         channel_index = {st: i for i, st in enumerate(channels)}
         plan = (
             pose_block_neighbors,
             shared_reach,
             bool(fused_terms),
             nonbonded_energy,
-            make_specs(terms),
+            tuple(_term_spec_entry(t, pose_stack) for t in terms),
             channels,
             channel_index,
         )
@@ -545,7 +532,7 @@ class ScoreFunction(ScoreTermLifecycle):
             head, tail, plan_mask, flags, reach, extra_entries = whole_plan
             extra_terms = tuple(t for t, _ in extra_entries)
             extra_states = tuple(s for _, s in extra_entries)
-            extra_specs = make_specs(extra_terms)
+            extra_specs = tuple(_term_spec_entry(t, pose_stack) for t in extra_terms)
             extra_classes = tuple(type(t) for t in extra_terms)
             extra_topology = (
                 neighbor_topology if any(t._is_spatial for t in extra_terms) else None
@@ -553,13 +540,72 @@ class ScoreFunction(ScoreTermLifecycle):
             if shared_reach is not None:
                 reach = max(reach, shared_reach)
 
-        def _render_for(prep, s_terms, a_weights, plan_w=None, offset=None):
-            has_mask, has_offset = prep[-2] is not None, prep[-1] is not None
-            if s_terms and a_weights and whole_plan is not None:
-                args = (*head, offset, *tail) if has_offset else (*head, *tail)
-                run_flags = flags | (PLAN_HAS_OFFSET if has_offset else 0)
+        base = (tuple(s for _, s in entries), fused_state, neighbor_topology)
+
+        def render_terms(
+            s_terms, a_weights, movement, offsets, pair_w=None, chan_w=None
+        ):
+            cfg = (
+                term_classes,
+                channels,
+                s_terms,
+                a_weights,
+                bool(fused_terms),
+                shared_reach,
+                movement is not None,
+                offsets is not None,
+            )
+            return render_execution(
+                cache,
+                cfg,
+                lambda c, p: _evaluate_whole_pose(c, p, s_terms, a_weights, plan),
+                (*base, pair_w, chan_w, movement, offsets),
+                shape,
+                native_only=native_only,
+            )
+
+        frozen_offset = None
+        if mask is not None and include_frozen_energy and channels:
+            with jax.default_device(device):
+                unmasked = render_terms(False, False, None, None)(pose_stack.coords)
+                masked = render_terms(False, False, mask, None)(pose_stack.coords)
+                frozen_offset = jax.lax.stop_gradient(unmasked - masked)
+
+        def make_scorer(weights, sum_terms, apply_weights):
+            # Select one fused weight layout before any variant is traced.
+            chan_w = put_w(channels, weights)
+            if whole_plan is not None:
+                fused_w = put_w(_PLAN_SCORE_TYPES, weights)
+            else:
+                fused_w = put_w(_FUSED_PAIR_TYPES, weights) if fused_terms else None
+            if movable_blocks is None or not include_frozen_energy:
+                offset = None
+            elif frozen_offset is not None:
+                offset = (
+                    frozen_offset * chan_w.astype(frozen_offset.dtype)[:, None]
+                ).sum(axis=0)
+            else:
+                offset = jnp.zeros(
+                    (shape[0],), dtype=pose_stack.coords.dtype, device=device
+                )
+
+            def render(s_terms, a_weights):
+                if not (s_terms and a_weights and whole_plan is not None):
+                    return render_terms(
+                        s_terms,
+                        a_weights,
+                        mask,
+                        frozen_offset,
+                        pair_w=fused_w if s_terms and a_weights else None,
+                        chan_w=chan_w if a_weights else None,
+                    )
+
+                if frozen_offset is None:
+                    args, run_flags = (*head, *tail), flags
+                else:
+                    args, run_flags = (*head, offset, *tail), flags | PLAN_HAS_OFFSET
                 extras = (
-                    (extra_states, extra_topology, prep[4], mask)
+                    (extra_states, extra_topology, chan_w, mask)
                     if extra_specs
                     else None
                 )
@@ -583,60 +629,15 @@ class ScoreFunction(ScoreTermLifecycle):
                     cache,
                     cfg,
                     lambda c, p: _evaluate_whole_pose_plan(c, p, meta),
-                    (plan_w, args, extras),
+                    (fused_w, args, extras),
                     shape,
                     native_only=native_only,
                 )
-            cfg = (
-                term_classes,
-                channels,
-                s_terms,
-                a_weights,
-                bool(fused_terms),
-                shared_reach,
-                has_mask,
-                has_offset,
-            )
-            return render_execution(
-                cache,
-                cfg,
-                lambda c, p: _evaluate_whole_pose(c, p, s_terms, a_weights, plan),
-                prep,
-                shape,
-                native_only=native_only,
-            )
 
-        base_head = (tuple(s for _, s in entries), fused_state, neighbor_topology)
-        pair_w = put_w(_FUSED_PAIR_TYPES, weights) if fused_terms else None
-        chan_w = put_w(channels, weights)
-        plan_w = put_w(_PLAN_SCORE_TYPES, weights) if whole_plan is not None else None
-        frozen_offset = None
-        if mask is not None and include_frozen_energy and channels:
-            with jax.default_device(device):
-                unmasked = _render_for(
-                    (*base_head, pair_w, chan_w, None, None), False, False
-                )(pose_stack.coords)
-                masked = _render_for(
-                    (*base_head, pair_w, chan_w, mask, None), False, False
-                )(pose_stack.coords)
-                frozen_offset = jax.lax.stop_gradient(unmasked - masked)
-
-        def make_scorer(pw, cw, plw, s_terms, a_weights):
-            prep = (*base_head, pw, cw, mask, frozen_offset)
-            if movable_blocks is None or not include_frozen_energy:
-                offset = None
-            elif frozen_offset is not None:
-                offset = (frozen_offset * cw.astype(frozen_offset.dtype)[:, None]).sum(
-                    axis=0
-                )
-            else:
-                offset = jnp.zeros(
-                    (shape[0],), dtype=pose_stack.coords.dtype, device=device
-                )
             return WholePoseScorer(
-                lambda st, aw: _render_for(prep, st, aw, plw, offset),
-                s_terms,
-                a_weights,
+                render,
+                sum_terms,
+                apply_weights,
                 movable_blocks=mask,
                 offset=offset,
                 reweight=reweight,
@@ -664,15 +665,9 @@ class ScoreFunction(ScoreTermLifecycle):
                     _check_finite=False,
                 )
             ow = {st: other_sfxn.get_weight(st) for st in channels}
-            return make_scorer(
-                put_w(_FUSED_PAIR_TYPES, ow) if fused_terms else None,
-                put_w(channels, ow),
-                put_w(_PLAN_SCORE_TYPES, ow) if whole_plan is not None else None,
-                s_terms,
-                a_weights,
-            )
+            return make_scorer(ow, s_terms, a_weights)
 
-        return make_scorer(pair_w, chan_w, plan_w, sum_terms, apply_weights)
+        return make_scorer(weights, sum_terms, apply_weights)
 
     def jitted(self, pose_stack):
         return self.render_whole_pose_scoring_module(pose_stack).jitted()

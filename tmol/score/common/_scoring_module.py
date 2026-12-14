@@ -82,12 +82,13 @@ class TermScoringModule(torch.nn.Module):
         term_parameters,
         term_score_poses,
     ):
-        super(TermScoringModule, self).__init__()
+        super().__init__()
         self.classname = classname
-        self.term_parameters = []
-
-        self.add_parameters(self.term_parameters, term_parameters)
-
+        # Gradient settings on a rendered term must stay local to that scorer.
+        self.term_parameters = [
+            torch.nn.Parameter(t, requires_grad=False) if type(t) is torch.Tensor else t
+            for t in term_parameters
+        ]
         self.term_score_poses = term_score_poses
 
     def _build_static_tails(self, block_pair_scoring: bool) -> None:
@@ -110,13 +111,6 @@ class TermScoringModule(torch.nn.Module):
             self._static_tail_f64 = tuple(tail_f64) + (self._static_tail_f32[-1],)
         return self._static_tail_f64
 
-    def add_parameters(self, table, params):
-        def _p(t):
-            return torch.nn.Parameter(t, requires_grad=False)
-
-        for param in params:
-            table.append(_p(param) if type(param) is torch.Tensor else param)
-
 
 class TermPoseScoringModule(TermScoringModule):
     def __init__(
@@ -130,26 +124,22 @@ class TermPoseScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
 
-        self.common_parameters = []
-        self.add_parameters(
-            self.common_parameters,
-            [
-                pose_stack.rot_coord_offset,
-                pose_stack.pose_ind_for_atom,
-                pose_stack.first_rot_for_block,
-                pose_stack.block_type_ind,  # block_type for first rot for block
-                pose_stack.block_ind_for_rot,
-                pose_stack.pose_ind_for_rot,
-                pose_stack.block_type_ind_for_rot,
-                pose_stack.n_rots_for_pose,
-                pose_stack.rot_offset_for_pose,
-                pose_stack.n_rots_for_block,
-                pose_stack.rot_offset_for_block,
-                pose_stack.max_n_rots_per_pose,
-            ],
+        # Integer topology is shared by every term and never needs autograd.
+        self.common_parameters = (
+            pose_stack.rot_coord_offset,
+            pose_stack.pose_ind_for_atom,
+            pose_stack.first_rot_for_block,
+            pose_stack.block_type_ind,
+            pose_stack.block_ind_for_rot,
+            pose_stack.pose_ind_for_rot,
+            pose_stack.block_type_ind_for_rot,
+            pose_stack.n_rots_for_pose,
+            pose_stack.rot_offset_for_pose,
+            pose_stack.n_rots_for_block,
+            pose_stack.rot_offset_for_block,
+            pose_stack.max_n_rots_per_pose,
         )
-        self.n_poses = pose_stack.first_rot_for_block.shape[0]
-        self.max_n_blocks = pose_stack.first_rot_for_block.shape[1]
+        self.n_poses, self.max_n_blocks = pose_stack.first_rot_for_block.shape
         self.block_neighbor_cutoff = block_neighbor_cutoff
         self._neighbor_block_type_n_atoms = pose_stack.packed_block_types.n_atoms
         self.register_buffer(
@@ -303,37 +293,26 @@ class TermRotamerScoringModule(TermScoringModule):
         rotamer_dispatch_key=None,
         packing_score_iterator=None,
     ):
-        super(TermRotamerScoringModule, self).__init__(
-            classname, term_parameters, term_score_poses
-        )
+        super().__init__(classname, term_parameters, term_score_poses)
 
-        self.common_parameters = []
-
-        def _i32(x):
-            return x if isinstance(x, int) else x.to(torch.int32)
-
-        self.add_parameters(
-            self.common_parameters,
-            [
-                _i32(t)
-                for t in [
-                    rotamer_set.coord_offset_for_rot,  # rot coord offset
-                    rotamer_set.pose_ind_for_atom,
-                    # In a RotamerSet, each block's first rotamer is also its
-                    # offset into the global rotamer table.
-                    rotamer_set.rot_offset_for_block,  # first_rot_for_block
-                    rotamer_set.first_rot_block_type,  # first rot block type
-                    rotamer_set.block_ind_for_rot,
-                    rotamer_set.pose_for_rot,
-                    rotamer_set.block_type_ind_for_rot,
-                    rotamer_set.n_rots_for_pose,
-                    rotamer_set.rot_offset_for_pose,
-                    rotamer_set.n_rots_for_block,
-                    rotamer_set.rot_offset_for_block,
-                    lockstep_group_for_block,
-                    rotamer_set.max_n_rots_per_pose,
-                ]
-            ],
+        # The first rotamer for a block is its offset into the rotamer table.
+        self.common_parameters = tuple(
+            t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
+            for t in (
+                rotamer_set.coord_offset_for_rot,
+                rotamer_set.pose_ind_for_atom,
+                rotamer_set.rot_offset_for_block,
+                rotamer_set.first_rot_block_type,
+                rotamer_set.block_ind_for_rot,
+                rotamer_set.pose_for_rot,
+                rotamer_set.block_type_ind_for_rot,
+                rotamer_set.n_rots_for_pose,
+                rotamer_set.rot_offset_for_pose,
+                rotamer_set.n_rots_for_block,
+                rotamer_set.rot_offset_for_block,
+                lockstep_group_for_block,
+                rotamer_set.max_n_rots_per_pose,
+            )
         )
         self.n_poses = rotamer_set.n_rots_for_pose.shape[0]
         self.n_rots = rotamer_set.coord_offset_for_rot.shape[0]
