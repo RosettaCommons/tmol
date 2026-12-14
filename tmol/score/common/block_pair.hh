@@ -41,6 +41,13 @@ struct BlockPair {
     return load_types(ctx);
   }
 
+  // This flag is constant across every tile and atom pair in the workgroup.
+  template <typename Ctx>
+  TMOL_HOST_DEVICE_FUNC bool crossover_3full(TMOL_THREAD Ctx const& ctx) const {
+    return block1 != block2 && ctx.block_type_all_atoms_ligand_typed[type1]
+           && ctx.block_type_all_atoms_ligand_typed[type2];
+  }
+
   // Whole-pose and sparse scoring share the same per-pair weights.
   // Backward skips zero-weight pose pairs before reading rotamer metadata.
   template <PairEvaluationMode Mode, typename Ctx, typename Real, int Terms>

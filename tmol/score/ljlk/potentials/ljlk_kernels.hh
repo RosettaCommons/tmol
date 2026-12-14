@@ -116,27 +116,25 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
         }
       };
 
-  auto score_inter_ljlk_atom_pair = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                        int start_atom1,
-                                        int start_atom2,
-                                        int atom_tile_ind1,
-                                        int atom_tile_ind2,
-                                        TMOL_THREAD LJLKScoringData<Real> const&
-                                            inter_dat) {
-    int separation = interres_count_pair_separation<ljlk_tile_size>(
-        inter_dat,
-        atom_tile_ind1,
-        atom_tile_ind2,
-        ctx.block_type_all_atoms_ligand_typed[inter_dat.r1.block_type]
-            && ctx.block_type_all_atoms_ligand_typed[inter_dat.r2.block_type]);
-    return atom_pair_ljlk_fn(
-        atom_tile_ind1,
-        atom_tile_ind2,
-        start_atom1,
-        start_atom2,
-        inter_dat,
-        separation);
-  };
+  bool const crossover_3full = pair.crossover_3full(ctx);
+  auto score_inter_ljlk_atom_pair =
+      [=] TMOL_DEVICE_FUNC(
+          int start_atom1,
+          int start_atom2,
+          int atom_tile_ind1,
+          int atom_tile_ind2,
+          TMOL_THREAD LJLKScoringData<Real> const& inter_dat) {
+        int const separation =
+            common::count_pair::interres_separation<ljlk_tile_size>(
+                inter_dat, atom_tile_ind1, atom_tile_ind2, crossover_3full);
+        return atom_pair_ljlk_fn(
+            atom_tile_ind1,
+            atom_tile_ind2,
+            start_atom1,
+            start_atom2,
+            inter_dat,
+            separation);
+      };
 
   auto score_intra_ljlk_atom_pair =
       [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(

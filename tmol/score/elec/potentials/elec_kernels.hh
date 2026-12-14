@@ -97,20 +97,18 @@ TMOL_HOST_DEVICE_FUNC void elec_evaluate_pair(
         }
       };
 
+  bool const crossover_3full = pair.crossover_3full(ctx);
   auto score_inter_elec_atom_pair =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+      [=] TMOL_DEVICE_FUNC(
           int start_atom1,
           int start_atom2,
           int atom_tile_ind1,
           int atom_tile_ind2,
           TMOL_THREAD ElecScoringData<Real> const& inter_dat)
       -> tmol::portable::array<Real, 1> {
-    int separation = interres_count_pair_separation<elec_tile_size>(
-        inter_dat,
-        atom_tile_ind1,
-        atom_tile_ind2,
-        ctx.block_type_all_atoms_ligand_typed[inter_dat.r1.block_type]
-            && ctx.block_type_all_atoms_ligand_typed[inter_dat.r2.block_type]);
+    int const separation =
+        common::count_pair::interres_separation<elec_tile_size>(
+            inter_dat, atom_tile_ind1, atom_tile_ind2, crossover_3full);
     Real elec = elec_atom_energy_and_derivs(
         atom_tile_ind1,
         atom_tile_ind2,

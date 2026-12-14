@@ -27,9 +27,7 @@ TMOL_HOST_DEVICE_FUNC int near_block_slot(
   return slot;
 }
 
-// For doing inter-residue count pair entirely in shared memory
-// Templated on the number of atoms in the tile and the datatype
-// of the integer-typed T that
+// Each row of the shared path-distance table spans one tile of N atoms.
 template <int N, class T>
 static TMOL_HOST_DEVICE_FUNC int shared_mem_inter_block_separation(
     int const max_important_bond_separation,
@@ -42,29 +40,10 @@ static TMOL_HOST_DEVICE_FUNC int shared_mem_inter_block_separation(
     TMOL_SHARED_PTR(T const) conn_seps) {
   int separation = max_important_bond_separation + 1;
 
-  // if (n_conn1 > 4) {
-  //   printf("error n_conn1 %d\n", n_conn1);
-  // }
-  // if (n_conn2 > 4) {
-  //   printf("error n_conn2 %d\n", n_conn2);
-  // }
-
   for (int ii = 0; ii < n_conn1; ++ii) {
-    // if (ii * N + atom_ind_1 >= 4 * N) {
-    //   printf("errror ii * N + atom_ind_1: %d", ii * N + atom_ind_1);
-    // }
-
     int const ii_alt_bonds_to_conn = path_dist1[ii * N + atom_ind_1];
     for (int jj = 0; jj < n_conn2; ++jj) {
-      // if (ii * n_conn2 + jj >= 16) {
-      //   printf("errror ii * n_conn2 + jj: %d", ii * n_conn2 + jj);
-      // }
       int ii_jj_interblock_bond_sep = conn_seps[ii * n_conn2 + jj];
-
-      // if (jj * N + atom_ind_2 >= 4 * N) {
-      //   printf(
-      //       "errror jj * N + atom_ind_2: %d", jj * N + atom_ind_2);
-      // }
 
       int const jj_neighb_bonds_to_conn = path_dist2[jj * N + atom_ind_2];
       int const ii_jj_sep = ii_alt_bonds_to_conn + ii_jj_interblock_bond_sep
@@ -74,6 +53,29 @@ static TMOL_HOST_DEVICE_FUNC int shared_mem_inter_block_separation(
       }
     }
   }
+  return separation;
+}
+
+// Electrostatics and LJ/LK apply the same rule to inter-block pairs.
+template <int TILE, typename Data>
+TMOL_HOST_DEVICE_FUNC int interres_separation(
+    TMOL_THREAD Data const& inter_dat,
+    int atom_tile_ind1,
+    int atom_tile_ind2,
+    bool crossover_3full) {
+  int separation = inter_dat.min_separation;
+  if (separation <= inter_dat.max_important_bond_separation) {
+    separation = shared_mem_inter_block_separation<TILE>(
+        inter_dat.max_important_bond_separation,
+        atom_tile_ind1,
+        atom_tile_ind2,
+        inter_dat.r1.n_conn,
+        inter_dat.r2.n_conn,
+        inter_dat.r1.path_dist,
+        inter_dat.r2.path_dist,
+        inter_dat.conn_seps);
+  }
+  if (crossover_3full && (separation == 3 || separation == 4)) separation = 5;
   return separation;
 }
 
