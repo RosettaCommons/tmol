@@ -345,7 +345,7 @@ def test_terminal_conjugate_charge_bundle_energy_gradient(tmp_path, torch_device
     from tmol import ParameterDatabase
     from tmol import atom_array_from_file, pose_stack_from_atom_array
     from tmol.ligand import prepare_ligands, load_params_file, write_params_file
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol.tests.data import data_path
     from tmol.tests.pack.rotamer.test_group_constraints import pose_bonds
 

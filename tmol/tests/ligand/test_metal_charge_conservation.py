@@ -18,7 +18,7 @@ from tmol_core.ligand._metal_deprotonation import (
     _deprotonated_charges,
     _metal_deprotonation_charges,
 )
-from tmol.ligand._registry import _inject_ligand_preparations
+from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol.score.elec._params import ElecParamResolver
 
 
@@ -80,7 +80,7 @@ def test_bound_charge_conserves_supplied_charge(thiol_preparation, offset, n_met
 
 
 def test_mmff_rejects_incorrect_formal_charge():
-    from tmol.ligand._rdkit_backend import mmff94_charges
+    from tmol_core.ligand._rdkit_backend import mmff94_charges
 
     # RDKit MMFF gives this dianion total charge -1. It must trigger the existing
     # EEM fallback, not silently charge a doubly deprotonated molecule as -1.

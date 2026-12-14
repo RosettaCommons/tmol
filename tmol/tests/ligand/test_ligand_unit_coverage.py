@@ -68,7 +68,7 @@ def delocalized_center(neighbors, center, substituents):
 
 class TestDetectHelpers:
     def test_strip_metals_removes_metal_atoms(self) -> None:
-        from tmol.ligand._detect import _strip_metals
+        from tmol_core.ligand._detect import _strip_metals
 
         mol = Chem.MolFromSmiles("[Fe]")
         assert mol.GetNumAtoms() == 1
@@ -76,13 +76,13 @@ class TestDetectHelpers:
         assert stripped.GetNumAtoms() == 0
 
     def test_strip_metals_no_op_without_metals(self) -> None:
-        from tmol.ligand._detect import _strip_metals
+        from tmol_core.ligand._detect import _strip_metals
 
         mol = Chem.MolFromSmiles("CCO")
         assert _strip_metals(mol).GetNumAtoms() == mol.GetNumAtoms()
 
     def test_rdkit_bond_to_biotite_type_orders(self) -> None:
-        from tmol.ligand._detect import _rdkit_bond_to_biotite_type
+        from tmol_core.ligand._detect import _rdkit_bond_to_biotite_type
 
         benzene = Chem.MolFromSmiles("c1ccccc1")
         aromatic_bond = benzene.GetBondWithIdx(0)
@@ -100,7 +100,7 @@ class TestDetectHelpers:
         assert _rdkit_bond_to_biotite_type(triple) == int(struc.BondType.TRIPLE)
 
     def test_rdkit_bond_to_biotite_type_quadruple_and_fallback(self) -> None:
-        from tmol.ligand._detect import _rdkit_bond_to_biotite_type
+        from tmol_core.ligand._detect import _rdkit_bond_to_biotite_type
 
         rw = Chem.RWMol()
         rw.AddAtom(Chem.Atom(6))
@@ -117,7 +117,7 @@ class TestDetectHelpers:
         assert _rdkit_bond_to_biotite_type(dative) == int(struc.BondType.ANY)
 
     def test_infer_res_name_from_mol2(self) -> None:
-        from tmol.ligand._detect import _infer_res_name_from_mol2
+        from tmol_core.ligand._detect import _infer_res_name_from_mol2
 
         mol = Chem.MolFromSmiles("CC")
         # No Tripos substructure name -> fallback used.
@@ -126,14 +126,14 @@ class TestDetectHelpers:
         assert _infer_res_name_from_mol2(mol, "FALL") == "LIG"
 
     def test_source_subtype_from_mol2_atom_type(self) -> None:
-        from tmol.ligand._detect import _source_subtype_from_mol2_atom_type
+        from tmol_core.ligand._detect import _source_subtype_from_mol2_atom_type
 
         assert _source_subtype_from_mol2_atom_type("C.ar") == "ar"
         assert _source_subtype_from_mol2_atom_type("C") == "?"
         assert _source_subtype_from_mol2_atom_type("") == "?"
 
     def test_mol2_charge_model_from_text(self) -> None:
-        from tmol.ligand._detect import _mol2_charge_model_from_text
+        from tmol_core.ligand._detect import _mol2_charge_model_from_text
 
         good = (
             "@<TRIPOS>MOLECULE\n"
@@ -153,7 +153,7 @@ class TestDetectHelpers:
         assert _mol2_charge_model_from_text("nothing here\n") == ""
 
     def test_mol2_single_bond_ids(self) -> None:
-        from tmol.ligand._detect import _mol2_single_bond_ids
+        from tmol_core.ligand._detect import _mol2_single_bond_ids
 
         text = (
             "@<TRIPOS>BOND\n"
@@ -187,7 +187,7 @@ class TestDetectHelpers:
         ],
     )
     def test_charge_model_is_authoritative(self, model, expected) -> None:
-        from tmol.ligand._detect import _charge_model_is_authoritative
+        from tmol_core.ligand._detect import _charge_model_is_authoritative
 
         assert _charge_model_is_authoritative(model) is expected
 
@@ -342,7 +342,7 @@ class TestDetectHelpers:
     def test_authoritative_neutralized_charges_need_not_match_formal_charge(
         self,
     ) -> None:
-        from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
+        from tmol_core.ligand._detect import _nonstandard_residue_info_from_mol2_block
 
         mol2 = NEUTRALIZED_AMMONIUM_MOL2.format(charge_model="USER_CHARGES")
         info = _nonstandard_residue_info_from_mol2_block(mol2)
@@ -368,7 +368,7 @@ class TestDetectHelpers:
     def test_non_authoritative_charge_models_regenerate_in_auto(
         self, monkeypatch, tmp_path, charge_model
     ) -> None:
-        import tmol.ligand._preparation as preparation
+        import tmol_core.ligand._preparation as preparation
 
         path = tmp_path / "ammonium.mol2"
         path.write_text(NEUTRALIZED_AMMONIUM_MOL2.format(charge_model=charge_model))
@@ -393,7 +393,8 @@ class TestDetectHelpers:
         ids=["mmff94", "boron-eem", "phosphorane-eem", "sulfonium-eem"],
     )
     def test_generated_charge_model(self, smiles, charge_type) -> None:
-        from tmol.ligand._rdkit_backend import _conformer, _partial_charges
+        from tmol.ligand._rdkit_backend import _conformer
+        from tmol_core.ligand._rdkit_backend import _partial_charges
 
         mol = _conformer(smiles, seed=0)
         chosen, charges = _partial_charges(mol, smiles)
@@ -412,12 +413,12 @@ class TestDetectHelpers:
         ids=["ok", "wrong-net", "nonfinite", "wrong-shape", "missing"],
     )
     def test_generated_charge_validation(self, charges, usable) -> None:
-        from tmol.ligand._rdkit_backend import _smiles_to_mol, _usable
+        from tmol_core.ligand._rdkit_backend import _smiles_to_mol, _usable
 
         assert _usable(charges, _smiles_to_mol("C")) is usable
 
     def test_eem_charges_match_the_reference_model(self) -> None:
-        from tmol.ligand._rdkit_backend import _eem_partial_charges
+        from tmol_core.ligand._rdkit_backend import _eem_partial_charges
 
         water = Chem.MolFromMolBlock(
             "\n  water\n\n"
@@ -453,7 +454,7 @@ class TestDetectHelpers:
         assert sorted(round(a / 90) for a in angles) == [1] * 12 + [2] * 3
 
     def test_no_usable_charges_is_an_error(self, monkeypatch) -> None:
-        import tmol.ligand._rdkit_backend as backend
+        import tmol_core.ligand._rdkit_backend as backend
 
         monkeypatch.setattr(backend, "_mmff94_partial_charges", lambda _mol: None)
         monkeypatch.setattr(backend, "_eem_partial_charges", lambda _mol: None)
@@ -475,8 +476,8 @@ class TestDetectHelpers:
     ) -> None:
         from types import SimpleNamespace
 
-        import tmol.ligand._detect as detect
-        import tmol.ligand._preparation as preparation
+        import tmol_core.ligand._detect as detect
+        import tmol_core.ligand._preparation as preparation
 
         info = SimpleNamespace(protonate=not prepared_input)
         monkeypatch.setattr(
@@ -500,7 +501,7 @@ class TestDetectHelpers:
         assert preparation._prepare_mol2("lig.mol2", mode=mode) == expected
 
     def test_normalize_radical_oxygens(self) -> None:
-        from tmol.ligand._detect import _normalize_radical_oxygens_in_smiles
+        from tmol_core.ligand._detect import _normalize_radical_oxygens_in_smiles
 
         # Bare radical oxygen on a carboxyl carbon -> becomes [O-].
         fixed = _normalize_radical_oxygens_in_smiles("CC(=O)[O]")
@@ -516,7 +517,7 @@ class TestDetectHelpers:
         )
 
     def test_dimorphite_protonate_smiles(self) -> None:
-        from tmol.ligand._detect import _dimorphite_protonate_smiles
+        from tmol_core.ligand._detect import _dimorphite_protonate_smiles
 
         # Carboxylic acid deprotonates near physiological pH.
         out = _dimorphite_protonate_smiles("CC(=O)O", ph=7.4)
@@ -673,7 +674,7 @@ class TestPreparationHelpers:
             prepare_single_ligand(info)
 
     def test_missing_cif_heavy_atom_names_empty_is_empty(self) -> None:
-        from tmol.ligand._preparation import _missing_cif_heavy_atom_names
+        from tmol_core.ligand._preparation import _missing_cif_heavy_atom_names
 
         # Empty CIF heavy-atom set short-circuits without inspecting prep.
         assert _missing_cif_heavy_atom_names(object(), set()) == set()

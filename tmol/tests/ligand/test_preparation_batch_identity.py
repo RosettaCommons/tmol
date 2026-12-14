@@ -8,10 +8,8 @@ import yaml
 
 from tmol import ParameterDatabase
 from tmol.ligand import inject_params_files, load_params_file, write_params_file
-from tmol.ligand._registry import (
-    _inject_ligand_preparations,
-    _rebuild_canonical_ordering,
-)
+from tmol_core.ligand._registry import _inject_ligand_preparations
+from tmol.ligand._registry import _rebuild_canonical_ordering
 from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
 
 

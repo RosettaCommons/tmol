@@ -12,14 +12,14 @@ from tmol_core.ligand._conjugate_model import (
     _capped_conjugate_models,
     _without_cross_bonds_to,
 )
-from tmol.ligand._detect import _dimorphite_protonate_smiles
+from tmol_core.ligand._detect import _dimorphite_protonate_smiles
 from tmol.tests.data import data_path
 from tmol.tests.pack.test_conjugated_group_packing import FIXTURES
 
 
 def prepare_uncorrected_conjugate(array, **kwargs):
     """Retain the disconnected baseline for explicit parameter-source comparisons."""
-    from tmol.ligand import _preparation
+    from tmol_core.ligand import _preparation
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
@@ -314,7 +314,7 @@ def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash():
     """
     from tmol import ParameterDatabase
     from tmol.ligand import LigandPreparationError
-    from tmol.ligand._preparation import _prepare_conjugate_params
+    from tmol_core.ligand._preparation import _prepare_conjugate_params
 
     array = _serine_bonded_to_boronate()
     param_db = ParameterDatabase.get_default()

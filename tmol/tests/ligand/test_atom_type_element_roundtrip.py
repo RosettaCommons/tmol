@@ -8,7 +8,10 @@ import pytest
 import yaml
 
 from tmol import ParameterDatabase
-from tmol.ligand._registry import _collect_new_atom_types, _inject_ligand_preparations
+from tmol_core.ligand._registry import (
+    _collect_new_atom_types,
+    _inject_ligand_preparations,
+)
 from tmol.ligand import load_params_file, write_params_file, TMOL_FORMAT_VERSION
 from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
 

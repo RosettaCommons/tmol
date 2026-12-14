@@ -34,7 +34,8 @@ import biotite.structure.info as info
 
 from tmol import ParameterDatabase
 from tmol.ligand import LigandPreparationError
-from tmol.ligand._preparation import _prepare_polymer_residue, _ideal_coords_by_name
+from tmol.ligand._preparation import _prepare_polymer_residue
+from tmol_core.ligand._preparation import _ideal_coords_by_name
 from tmol_core.ligand._polymer_profile import _alpha_profile, _profile_for_atom_array
 from tmol.ligand._registry import _rebuild_canonical_ordering
 
@@ -357,7 +358,7 @@ def test_the_input_spelling_resolves_to_the_canonical_atom() -> None:
     structure that spells the backbone its own way would otherwise drop those
     atoms and leave the residue with holes it cannot rebuild.
     """
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
 
     param_db = ParameterDatabase.get_default()
     prep = _prepare_alpha(_alpha_residue_spelled({"CA": "CX"}))
@@ -449,7 +450,7 @@ def test_a_ring_atom_named_otherwise_scores_the_same(torch_device) -> None:
     have to arrive at the same number.
     """
     from tmol import pose_stack_from_atom_array
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol import beta2016_score_function
 
     param_db = ParameterDatabase.get_default()
@@ -485,7 +486,7 @@ def test_an_injected_residue_gets_charges_for_its_termini() -> None:
     The values are backbone chemistry, borrowed from proline where the nitrogen
     is already substituted and from alanine where it is not.
     """
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol.tests.ligand.test_noncanonical_residues import _load, _residue
 
     param_db = ParameterDatabase.get_default()
@@ -851,7 +852,7 @@ def test_declared_chemistry_completes_an_unresolved_sidechain() -> None:
 
 def test_declared_geometry_requires_observed_placement_anchors() -> None:
     """Complete a partial residue, but reject one with no resolved atoms."""
-    from tmol.ligand._detect import _with_resolved_coordinates
+    from tmol_core.ligand._detect import _with_resolved_coordinates
 
     code = _TRUNCATED[0]
     template = _structure("beta_peptide_3c3g")._custom_ccd_registry[code].copy()
@@ -1110,7 +1111,7 @@ def test_every_variant_carries_charges_for_all_of_its_atoms(stem: str) -> None:
 def test_a_params_file_carries_the_patches_it_needs(tmp_path) -> None:
     """A saved residue that loses its patches cannot sit at a chain end."""
     from tmol.ligand import load_params_file, write_params_file
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
 
     prep = _prepare("MLE")
     path = tmp_path / "mle.tmol"

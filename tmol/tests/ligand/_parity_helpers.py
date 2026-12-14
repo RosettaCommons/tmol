@@ -14,7 +14,7 @@ from tmol.ligand import (
     prepare_single_ligand,
     nonstandard_residue_info_from_smiles_via_mol2,
 )
-from tmol.ligand._registry import LigandPreparation
+from tmol_core.ligand._registry import LigandPreparation
 
 
 def prepare_seed_entry(entry) -> LigandPreparation:

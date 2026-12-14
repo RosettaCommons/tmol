@@ -43,7 +43,7 @@ def _charges(database, rt):
 
 def test_install_checks_baseline_and_does_not_apply_twice(conjugate_input, tmp_path):
     from tmol.ligand import load_params_file, prepare_ligands
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
 
     _, array, database = conjugate_input
     result = _generate_conjugate_parameters(array, database)
@@ -117,7 +117,10 @@ def test_local_bundle_roundtrip_preserves_correction_and_baseline(
 ):
     from dataclasses import replace
     from tmol.ligand import load_params_file, write_params_file
-    from tmol.ligand._registry import LigandPreparation, _inject_ligand_preparations
+    from tmol_core.ligand._registry import (
+        LigandPreparation,
+        _inject_ligand_preparations,
+    )
 
     _, array, database = conjugate_input
     result = _generate_conjugate_parameters(array, database)
@@ -385,7 +388,7 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
         _capped_conjugate_models,
     )
     from tmol_core.ligand._connection_params import _protonated_model
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol import beta2016_score_function
     from tmol.score.elec._params import ElecParamResolver
     from tmol.tests.data import data_path

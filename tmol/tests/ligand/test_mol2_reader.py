@@ -7,12 +7,10 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from tmol.ligand import ligand_smiles_from_atom_array
-from tmol.ligand._detect import (
-    _nonstandard_residue_info_from_mol2_block,
-    nonstandard_residue_info_from_smiles_via_mol2,
-)
+from tmol_core.ligand._detect import _nonstandard_residue_info_from_mol2_block
+from tmol.ligand._detect import nonstandard_residue_info_from_smiles_via_mol2
 from tmol_core.ligand._mol2_reader import _kekulize_with_charges, _mol2_skeleton
-from tmol.ligand._rdkit_backend import _smiles_to_mol, _write_mol2
+from tmol_core.ligand._rdkit_backend import _smiles_to_mol, _write_mol2
 
 
 def _mol2(smiles: str) -> str:

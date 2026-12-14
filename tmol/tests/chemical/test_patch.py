@@ -803,7 +803,7 @@ def test_terminal_and_conjugation_patches_preserve_torsion_support_in_either_ord
     from tmol_core.chemical.patching import _validate_raw_residue
     from tmol_core.ligand._conjugation_patches import _conjugation_patch
     from tmol_core.ligand._params_file import _load_params_files
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
 
     path = Path(__file__).parents[1] / "data/ligand_params/5cm_patch_composition.tmol"
     (prep,) = _load_params_files([str(path)])

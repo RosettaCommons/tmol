@@ -640,7 +640,7 @@ def test_known_and_unknown_chemistry_share_file_contract(
     from tmol.ligand import nonstandard_residue_info_from_mol2
     from tmol.ligand import LigandPreparationError
     from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
-    import tmol.ligand._preparation as preparation
+    import tmol_core.ligand._preparation as preparation
 
     mol2 = DATA / "protein_ligand_test/ace.lig.mol2"
     source = nonstandard_residue_info_from_mol2(mol2, res_name="ZZQ").atom_array

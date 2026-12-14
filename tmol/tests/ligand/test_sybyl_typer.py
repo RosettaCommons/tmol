@@ -3,7 +3,7 @@
 import pytest
 from rdkit import Chem
 
-from tmol.ligand._rdkit_backend import (
+from tmol_core.ligand._rdkit_backend import (
     _smiles_to_mol,
     _sybyl_atom_type,
     _sybyl_bond_type,

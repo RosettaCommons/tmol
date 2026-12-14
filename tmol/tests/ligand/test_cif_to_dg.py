@@ -138,7 +138,7 @@ def test_cif_smiles_matches_reference(stem: str, variant: str) -> None:
 def test_mapped_smiles_preserves_heavy_atom_source_order(stem: str) -> None:
     """Explicit input hydrogens do not suppress heavy-atom map numbers."""
     from tmol.ligand import ligand_smiles_from_atom_array
-    from tmol.ligand._rdkit_backend import _source_atom_order_from_mapped_smiles
+    from tmol_core.ligand._rdkit_backend import _source_atom_order_from_mapped_smiles
 
     code, _ = _LIGANDS[stem]
     arr = _load_ligand_array(stem, "bonds_present")

@@ -16,7 +16,7 @@ import torch
 
 from tmol.tests.data import data_path
 from tmol.io._pose_stack_from_biotite import _canonical_ordering_for_biotite
-from tmol.ligand._detect import (
+from tmol_core.ligand._detect import (
     _chem_comp_types_from_cif,
     _dimorphite_protonate_smiles,
     _residue_names_with_cross_residue_bonds,
@@ -24,7 +24,7 @@ from tmol.ligand._detect import (
 )
 from tmol.ligand import prepare_ligands
 from tmol.ligand._preparation import _prepare_ligand_via_smiles
-from tmol.ligand._registry import _inject_ligand_preparations
+from tmol_core.ligand._registry import _inject_ligand_preparations
 
 PLI_CIF_INPUT_DIR = data_path("protein_ligand_test", "cif_inputs")
 PLI_DATA_DIR = data_path("protein_ligand_test")
@@ -64,7 +64,7 @@ class TestDetectFromCIF:
     ) -> None:
         """Known structures do not need the spatial connectivity pass."""
         monkeypatch.setattr(
-            "tmol.ligand._detect._residue_names_with_cross_residue_bonds",
+            "tmol_core.ligand._detect._residue_names_with_cross_residue_bonds",
             lambda _: pytest.fail("connectivity scan should be skipped"),
         )
         assert _detect_nonstandard_residues(biotite_1ubq, canonical_ordering) == []
@@ -263,7 +263,7 @@ class TestParamsRoundtrip:
 
 def test_collect_new_atom_types_strict_mode_errors(default_database) -> None:
     """Strict atom typing raises on an unknown element mapping."""
-    from tmol.ligand._registry import _collect_new_atom_types
+    from tmol_core.ligand._registry import _collect_new_atom_types
 
     residue = SimpleNamespace(
         name="UNK",

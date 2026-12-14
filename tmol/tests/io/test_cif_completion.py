@@ -116,7 +116,7 @@ def test_numbered_hydrogen_names_do_not_block_heavy_atom_completion():
 
 
 def test_representative_respects_insertion_codes():
-    from tmol.ligand._detect import _representative_instance
+    from tmol_core.ligand._detect import _representative_instance
 
     template = component()
     first, second = template[:2].copy(), template.copy()
@@ -130,7 +130,7 @@ def test_representative_respects_insertion_codes():
 
 
 def test_ligand_detection_sees_bonds_between_insertion_codes():
-    from tmol.ligand._detect import _cross_residue_bond_atoms
+    from tmol_core.ligand._detect import _cross_residue_bond_atoms
 
     first, second = component(), component()
     first.ins_code[:] = "A"

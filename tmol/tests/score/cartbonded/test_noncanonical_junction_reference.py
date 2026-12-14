@@ -19,10 +19,8 @@ def test_gamma_junction_length_angle_energy_and_gradient(
     from tmol.io._pose_stack_from_biotite import _create_pose_stack_from_sequences
     from tmol.ligand._preparation import _prepare_polymer_residue
     from tmol.ligand import write_params_file, load_params_file
-    from tmol.ligand._registry import (
-        _inject_ligand_preparations,
-        _rebuild_canonical_ordering,
-    )
+    from tmol_core.ligand._registry import _inject_ligand_preparations
+    from tmol.ligand._registry import _rebuild_canonical_ordering
     from tmol.tests.ligand.test_nonstandard_backbones import _residue
 
     if junction == "fixture":
@@ -218,10 +216,8 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
     from tmol.io._pose_stack_from_biotite import _create_pose_stack_from_sequences
     from tmol.ligand._preparation import _prepare_polymer_residue
     from tmol.ligand import write_params_file, load_params_file
-    from tmol.ligand._registry import (
-        _inject_ligand_preparations,
-        _rebuild_canonical_ordering,
-    )
+    from tmol_core.ligand._registry import _inject_ligand_preparations
+    from tmol.ligand._registry import _rebuild_canonical_ordering
     from tmol.tests.ligand.test_nonstandard_backbones import _residue_bonded_only_at
     from tmol_core.ligand._polymer_profile import _cap_polymer_profile
     from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (

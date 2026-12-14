@@ -1024,7 +1024,7 @@ def test_a_retinal_conformer_keeps_its_trans_double_bonds(monkeypatch):
     """4XXJ LYR: the generated conformer keeps the four declared trans double bonds."""
     from rdkit import Chem
 
-    import tmol.ligand._rdkit_backend as conformers
+    import tmol_core.ligand._rdkit_backend as conformers
     from tmol.io import build_context_from_atom_array
 
     generated = []

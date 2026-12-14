@@ -431,7 +431,7 @@ def test_prepare_ligand_from_cif_preserves_selected_model(torch_device, tmp_path
 
 def test_nonstandard_residue_info_from_mol2_block_roundtrips() -> None:
     from tmol.ligand import nonstandard_residue_info_from_mol2
-    from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
+    from tmol_core.ligand._detect import _nonstandard_residue_info_from_mol2_block
 
     mol2_path = _smallest_mol2()
     from_file = nonstandard_residue_info_from_mol2(mol2_path, res_name="LG1")
@@ -750,7 +750,7 @@ def test_prepare_ligands_honors_lenient_mode_for_ligand_preparation_errors(
     """
     from tmol.ligand import LigandPreparationError
     from tmol.ligand import prepare_ligands
-    from tmol.ligand import _preparation
+    from tmol_core.ligand import _preparation
 
     def fail(*args, **kwargs):
         raise LigandPreparationError("unsupported element in conjugated partner")
@@ -784,7 +784,7 @@ def test_prepare_ligands_rejects_incomplete_generated_chemistry(
 
     from tmol.ligand import LigandPreparationError
     from tmol.ligand import prepare_ligands
-    from tmol.ligand import _preparation
+    from tmol_core.ligand import _preparation
 
     arr = _load_full_array(CIF_INPUTS / "ada.ligand.cif")
     source_atom_names = arr.atom_name.copy()
@@ -949,7 +949,7 @@ def test_localized_mol2_oxyanions_survive_fallback_reader(torch_device):
 @pytest.mark.parametrize("charge", [0, -1])
 def test_mol2_oxyacid_type_preserves_declared_charge(charge):
     from rdkit import Chem
-    from tmol.ligand._detect import _apply_mol2_metadata
+    from tmol_core.ligand._detect import _apply_mol2_metadata
 
     text = (
         "@<TRIPOS>MOLECULE\noxygen\n2 1 0\nSMALL\nNO_CHARGES\n"

@@ -23,8 +23,9 @@ import pytest
 
 from tmol import ParameterDatabase
 from tmol.ligand import LigandPreparationError, prepare_ligands
-from tmol.ligand._preparation import _prepare_polymer_residue, _ideal_coords_by_name
-from tmol.ligand._detect import (
+from tmol.ligand._preparation import _prepare_polymer_residue
+from tmol_core.ligand._preparation import _ideal_coords_by_name
+from tmol_core.ligand._detect import (
     _chem_comp_types_from_cif,
     _is_polymer_linking_component_type,
 )
@@ -314,7 +315,7 @@ def test_chem_comp_types_from_cif(tmp_path) -> None:
 
 def test_declared_type_routes_an_unrecognized_residue() -> None:
     """An unrecognized residue name declared as polymer-linking is routed."""
-    from tmol.ligand._detect import _get_chem_comp_type
+    from tmol_core.ligand._detect import _get_chem_comp_type
 
     # nothing is declared for it unless the input file says so
     assert _get_chem_comp_type(UNDEFINED_CODE) is None
@@ -462,8 +463,8 @@ def test_prepare_ligands_routes_peptide_caps() -> None:
 
 def test_an_unlinked_cap_is_not_routed_to_the_polymer_path() -> None:
     """Only a cap that is actually bonded into a chain is a chain member."""
-    from tmol.ligand._preparation import _routes_to_polymer_path
-    from tmol.ligand._detect import _detect_nonstandard_residues
+    from tmol_core.ligand._preparation import _routes_to_polymer_path
+    from tmol_core.ligand._detect import _detect_nonstandard_residues
 
     param_db = ParameterDatabase.get_default()
     canonical_ordering = _rebuild_canonical_ordering(param_db)

@@ -45,7 +45,7 @@ def test_sdf_ligand_reads_like_its_mol2(tmp_path):
 def test_sdf_ligand_writes_params_like_its_mol2(tmp_path):
     """Parameters are written from 3GE7's SDF as from its MOL2: one residue with
     the MOL2's heavy atoms and net charge."""
-    from tmol.ligand._detect import _nonstandard_residue_info_from_file
+    from tmol_core.ligand._detect import _nonstandard_residue_info_from_file
     from tmol.ligand import write_params_from_mol2
 
     infos = []

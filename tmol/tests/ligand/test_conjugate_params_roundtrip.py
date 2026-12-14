@@ -18,7 +18,7 @@ from tmol.ligand import (
     write_params_file,
     TMOL_FORMAT_VERSION,
 )
-from tmol.ligand._registry import _inject_ligand_preparations
+from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol.tests.data import data_path
 from tmol.tests.pack.test_conjugated_group_packing import FIXTURES
 
@@ -165,7 +165,7 @@ def test_connection_params_bundle_scores_after_reload(
 
 def test_repeated_exports_do_not_retain_per_record_classes(tmp_path):
     from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
-    from tmol.ligand._params_io import _CompactDumper
+    from tmol_core.ligand._params_io import _CompactDumper
 
     prep = _single_prep()
     path = tmp_path / "repeated.tmol"

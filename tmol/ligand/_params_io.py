@@ -1,6 +1,6 @@
-"""Torch compatibility API over shared ligand preparation."""
+"""Torch execution defaults for ligand preparation."""
 
 from tmol_core.ligand import _params_io as _core
-from ._execution import _install_core_proxy
+from ._execution import _with_torch_execution
 
-_install_core_proxy(__name__, _core, ("write_params_from_mol2",))
+write_params_from_mol2 = _with_torch_execution(_core.write_params_from_mol2)

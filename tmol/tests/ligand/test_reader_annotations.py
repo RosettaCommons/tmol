@@ -4,7 +4,7 @@ import biotite.structure as struc
 import numpy as np
 import pytest
 
-from tmol.ligand._detect import (
+from tmol_core.ligand._detect import (
     _component_types_from_annotations,
     _polymer_entity_residues,
 )

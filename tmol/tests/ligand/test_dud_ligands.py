@@ -47,7 +47,7 @@ DUD_CASES = [
 def _param_db_with_ligand_prep(prep):
     """Return the default parameter database with ``prep`` injected."""
     from tmol import ParameterDatabase
-    from tmol.ligand._registry import _inject_ligand_preparations
+    from tmol_core.ligand._registry import _inject_ligand_preparations
 
     return _inject_ligand_preparations(ParameterDatabase.get_default(), [prep])
 

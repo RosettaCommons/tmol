@@ -19,7 +19,7 @@ from tmol_core.ligand._local_conjugate_params import (
     _generate_conjugate_parameters,
     _install_conjugate_parameters,
 )
-from tmol.ligand._registry import LigandPreparation, _inject_ligand_preparations
+from tmol_core.ligand._registry import LigandPreparation, _inject_ligand_preparations
 from tmol.tests.ligand import test_conjugate_model
 
 conjugate_input = test_conjugate_model.conjugate_input

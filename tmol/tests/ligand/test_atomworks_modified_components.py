@@ -9,8 +9,8 @@ import torch
 
 from tmol import atom_array_from_file, pose_stack_from_atom_array
 from tmol.io import build_context_from_atom_array
-from tmol.ligand._detect import _chem_comp_types_from_cif
-from tmol.ligand._registry import _applied_patch
+from tmol_core.ligand._detect import _chem_comp_types_from_cif
+from tmol_core.ligand._registry import _applied_patch
 from tmol.score.elec._params import ElecParamResolver
 from tmol.tests.io.test_atomworks_corpus_regressions import (
     _score_and_minimize,
@@ -315,10 +315,8 @@ def test_single_atom_plp_backbone_preserves_chirality(monkeypatch):
     from tmol import ParameterDatabase
     from tmol.ligand._preparation import _prepare_polymer_residue
     from tmol_core.ligand._polymer_profile import _cap_polymer_profile
-    from tmol.ligand._registry import (
-        _inject_ligand_preparations,
-        _rebuild_canonical_ordering,
-    )
+    from tmol_core.ligand._registry import _inject_ligand_preparations
+    from tmol.ligand._registry import _rebuild_canonical_ordering
     from tmol.pack.rotamer._samplers import (
         _construct_single_residue_kinforest,
     )

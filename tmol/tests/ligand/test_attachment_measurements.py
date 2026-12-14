@@ -9,8 +9,8 @@ import torch
 
 from tmol import atom_array_from_file, pose_stack_from_atom_array, ParameterDatabase
 from tmol.ligand import prepare_ligands, load_params_file
-from tmol.ligand._preparation import _bond_lengths_by_site
-from tmol.ligand._registry import _inject_ligand_preparations
+from tmol_core.ligand._preparation import _bond_lengths_by_site
+from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol.tests.data import data_path
 
 
