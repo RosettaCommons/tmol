@@ -1,4 +1,5 @@
-// Exact-math CUDA XLA FFI translation unit (bonded, topology, pack, kinematics).
+// Exact-math CUDA XLA FFI translation unit (bonded, topology, pack,
+// kinematics).
 #define TMOL_JAX_EXCLUDE_NONBONDED
 #include "xla_bridge.hh"
 #include <tmol/kernels/pack_dlpack.hh>

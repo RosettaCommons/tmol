@@ -40,13 +40,20 @@ inline DType torch_to_dtype(tmol::native::ScalarType st) {
 
 template <typename Real>
 inline tmol::native::ScalarType scalar_type_of() {
-  if constexpr (std::is_same_v<Real, float>) return tmol::native::ScalarType::Float;
-  if constexpr (std::is_same_v<Real, double>) return tmol::native::ScalarType::Double;
-  if constexpr (std::is_same_v<Real, int32_t>) return tmol::native::ScalarType::Int;
-  if constexpr (std::is_same_v<Real, int64_t>) return tmol::native::ScalarType::Long;
-  if constexpr (std::is_same_v<Real, int8_t>) return tmol::native::ScalarType::Char;
-  if constexpr (std::is_same_v<Real, uint8_t>) return tmol::native::ScalarType::Byte;
-  if constexpr (std::is_same_v<Real, bool>) return tmol::native::ScalarType::Bool;
+  if constexpr (std::is_same_v<Real, float>)
+    return tmol::native::ScalarType::Float;
+  if constexpr (std::is_same_v<Real, double>)
+    return tmol::native::ScalarType::Double;
+  if constexpr (std::is_same_v<Real, int32_t>)
+    return tmol::native::ScalarType::Int;
+  if constexpr (std::is_same_v<Real, int64_t>)
+    return tmol::native::ScalarType::Long;
+  if constexpr (std::is_same_v<Real, int8_t>)
+    return tmol::native::ScalarType::Char;
+  if constexpr (std::is_same_v<Real, uint8_t>)
+    return tmol::native::ScalarType::Byte;
+  if constexpr (std::is_same_v<Real, bool>)
+    return tmol::native::ScalarType::Bool;
 }
 
 inline Tensor ensure_contig(const Tensor& t) {
@@ -105,13 +112,20 @@ DevBuf<T, R, D> make_buf(
   if constexpr (S::lanes > 1) shape.push_back(S::lanes);
   auto st = [&]() {
     switch (S::dtype) {
-      case DType::F32: return tmol::native::ScalarType::Float;
-      case DType::F64: return tmol::native::ScalarType::Double;
-      case DType::I32: return tmol::native::ScalarType::Int;
-      case DType::I64: return tmol::native::ScalarType::Long;
-      case DType::I8: return tmol::native::ScalarType::Char;
-      case DType::U8: return tmol::native::ScalarType::Byte;
-      case DType::Bool: return tmol::native::ScalarType::Bool;
+      case DType::F32:
+        return tmol::native::ScalarType::Float;
+      case DType::F64:
+        return tmol::native::ScalarType::Double;
+      case DType::I32:
+        return tmol::native::ScalarType::Int;
+      case DType::I64:
+        return tmol::native::ScalarType::Long;
+      case DType::I8:
+        return tmol::native::ScalarType::Char;
+      case DType::U8:
+        return tmol::native::ScalarType::Byte;
+      case DType::Bool:
+        return tmol::native::ScalarType::Bool;
     }
     return tmol::native::ScalarType::Float;
   }();

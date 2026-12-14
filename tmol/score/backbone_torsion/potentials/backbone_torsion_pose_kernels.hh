@@ -242,14 +242,15 @@ void backbone_torsion_pose_forward(
         Real const w0 = weighted ? score_weights[0] : Real(1);
         accumulate<Dev, EnergyReal>::add(
             V[0][pose_ind][V_ind1][V_ind2],
-            EnergyReal(rama_V<Dev, Real, Int>(
-                phi_coords,
-                psi_coords,
-                rama_tables[rama_table_ind],
-                tmol::portable::vec_from<Real, 2>(
-                    rama_table_params[rama_table_ind].bbstarts),
-                tmol::portable::vec_from<Real, 2>(
-                    rama_table_params[rama_table_ind].bbsteps)))
+            EnergyReal(
+                rama_V<Dev, Real, Int>(
+                    phi_coords,
+                    psi_coords,
+                    rama_tables[rama_table_ind],
+                    tmol::portable::vec_from<Real, 2>(
+                        rama_table_params[rama_table_ind].bbstarts),
+                    tmol::portable::vec_from<Real, 2>(
+                        rama_table_params[rama_table_ind].bbsteps)))
                 * EnergyReal(w0));
       }
     }
@@ -323,17 +324,18 @@ void backbone_torsion_pose_forward(
       } else {
         accumulate<Dev, EnergyReal>::add(
             V[ch1][pose_ind][V_ind1][V_ind2],
-            EnergyReal(omega_bbdep_V<Dev, Real, Int>(
-                phi_coords,
-                psi_coords,
-                omega_coords,
-                omega_tables[omega_table_ind][0],
-                omega_tables[omega_table_ind][1],
-                tmol::portable::vec_from<Real, 2>(
-                    omega_table_params[omega_table_ind].bbstarts),
-                tmol::portable::vec_from<Real, 2>(
-                    omega_table_params[omega_table_ind].bbsteps),
-                32.8))
+            EnergyReal(
+                omega_bbdep_V<Dev, Real, Int>(
+                    phi_coords,
+                    psi_coords,
+                    omega_coords,
+                    omega_tables[omega_table_ind][0],
+                    omega_tables[omega_table_ind][1],
+                    tmol::portable::vec_from<Real, 2>(
+                        omega_table_params[omega_table_ind].bbstarts),
+                    tmol::portable::vec_from<Real, 2>(
+                        omega_table_params[omega_table_ind].bbsteps),
+                    32.8))
                 * EnergyReal(w1));
       }
     } else {

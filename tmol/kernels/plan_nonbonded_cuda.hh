@@ -34,8 +34,17 @@ void plan_run_lk_ball_cuda(
     bool deriv) {
   detail::StreamScope scope(static_cast<cudaStream_t>(stream));
   plan_run_lk_ball_impl<KernelOps, Device::CUDA, Real, AccumReal>(
-      h, a, neighbors, lk_waters, lk_water_grad, lk_weights, lk_channel_energy,
-      lk_lockstep, accum_energy, accum_grad, deriv);
+      h,
+      a,
+      neighbors,
+      lk_waters,
+      lk_water_grad,
+      lk_weights,
+      lk_channel_energy,
+      lk_lockstep,
+      accum_energy,
+      accum_grad,
+      deriv);
 }
 
 template <typename Real, typename AccumReal>
@@ -53,20 +62,37 @@ void plan_run_hbond_cuda(
       h, a, neighbors, hb_derived_coords, accum_energy, accum_grad, deriv);
 }
 
-#define TMOL_INSTANTIATE_PLAN_NONBONDED(REAL, ACCUM)                 \
-  template void plan_run_ljlk_elec_cuda<REAL, ACCUM>(                \
-      void*, const PlanHeader<Device::CUDA, REAL>&, TensorSpan,      \
-      TView<int32_t, 1, Device::CUDA>, double*,                      \
-      TView<Vec<ACCUM, 3>, 2, Device::CUDA>, bool);                  \
-  template void plan_run_lk_ball_cuda<REAL, ACCUM>(                  \
-      void*, const PlanHeader<Device::CUDA, REAL>&, TensorSpan,      \
-      TView<int32_t, 1, Device::CUDA>, REAL*, ACCUM*, REAL*,         \
-      double*, int32_t*, double*,                                    \
-      TView<Vec<ACCUM, 3>, 1, Device::CUDA>, bool);                  \
-  template void plan_run_hbond_cuda<REAL, ACCUM>(                    \
-      void*, const PlanHeader<Device::CUDA, REAL>&, TensorSpan,      \
-      TView<int32_t, 1, Device::CUDA>, REAL*, double*,               \
-      TView<Vec<ACCUM, 3>, 2, Device::CUDA>, bool)
+#define TMOL_INSTANTIATE_PLAN_NONBONDED(REAL, ACCUM)  \
+  template void plan_run_ljlk_elec_cuda<REAL, ACCUM>( \
+      void*,                                          \
+      const PlanHeader<Device::CUDA, REAL>&,          \
+      TensorSpan,                                     \
+      TView<int32_t, 1, Device::CUDA>,                \
+      double*,                                        \
+      TView<Vec<ACCUM, 3>, 2, Device::CUDA>,          \
+      bool);                                          \
+  template void plan_run_lk_ball_cuda<REAL, ACCUM>(   \
+      void*,                                          \
+      const PlanHeader<Device::CUDA, REAL>&,          \
+      TensorSpan,                                     \
+      TView<int32_t, 1, Device::CUDA>,                \
+      REAL*,                                          \
+      ACCUM*,                                         \
+      REAL*,                                          \
+      double*,                                        \
+      int32_t*,                                       \
+      double*,                                        \
+      TView<Vec<ACCUM, 3>, 1, Device::CUDA>,          \
+      bool);                                          \
+  template void plan_run_hbond_cuda<REAL, ACCUM>(     \
+      void*,                                          \
+      const PlanHeader<Device::CUDA, REAL>&,          \
+      TensorSpan,                                     \
+      TView<int32_t, 1, Device::CUDA>,                \
+      REAL*,                                          \
+      double*,                                        \
+      TView<Vec<ACCUM, 3>, 2, Device::CUDA>,          \
+      bool)
 
 TMOL_INSTANTIATE_PLAN_NONBONDED(float, float);
 TMOL_INSTANTIATE_PLAN_NONBONDED(float, double);

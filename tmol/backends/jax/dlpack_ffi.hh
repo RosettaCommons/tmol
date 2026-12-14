@@ -1,5 +1,5 @@
-// Universal zero-compile DLPack bridge for invoking any XLA FFI handler eagerly,
-// plus tiny fused channel-combine and row gather/scatter kernels.
+// Universal zero-compile DLPack bridge for invoking any XLA FFI handler
+// eagerly, plus tiny fused channel-combine and row gather/scatter kernels.
 #pragma once
 
 #include <algorithm>
@@ -27,8 +27,8 @@ struct LocalFfiError {
 };
 
 inline XLA_FFI_Error* local_err_create(XLA_FFI_Error_Create_Args* args) {
-  auto* e = new LocalFfiError{args->message ? args->message : "FFI error",
-                              args->errc};
+  auto* e = new LocalFfiError{
+      args->message ? args->message : "FFI error", args->errc};
   return reinterpret_cast<XLA_FFI_Error*>(e);
 }
 
@@ -53,7 +53,8 @@ inline XLA_FFI_Error* local_tp_num_threads(
   return nullptr;
 }
 
-inline XLA_FFI_Error* local_tp_schedule(XLA_FFI_ThreadPool_Schedule_Args* args) {
+inline XLA_FFI_Error* local_tp_schedule(
+    XLA_FFI_ThreadPool_Schedule_Args* args) {
   if (args->task) args->task(args->data);
   return nullptr;
 }
@@ -259,8 +260,8 @@ void index_rows_typed(
   LAUNCH_BOX_128;
   if (op == 2) {
     // all_finite check: src [N, cols] -> int32[1] (1 if all finite else 0)
-    int64_t total_f =
-        score::common::checked_dispatch_product(src.size(0), cols, "all_finite");
+    int64_t total_f = score::common::checked_dispatch_product(
+        src.size(0), cols, "all_finite");
     auto flag = OwnedPack<int32_t, 1, D>::zeros({1});
     auto fv = flag.view;
     const Real* ptr = src.data();
@@ -281,7 +282,8 @@ void index_rows_typed(
   int64_t total_elems =
       score::common::checked_dispatch_product(n, cols, "index_rows");
   if (op == 0) {
-    // Gather rows: out[pad + i, c] = src[idx[i], c] (with optional leading zero row).
+    // Gather rows: out[pad + i, c] = src[idx[i], c] (with optional leading zero
+    // row).
     check(param0 >= 0 && param0 <= INT32_MAX - n, "index_rows invalid pad");
     int64_t pad = param0;
     auto out = OwnedPack<Real, 2, D>::zeros({n + pad, cols});
@@ -368,7 +370,8 @@ int tmol_dlpack_call_ffi(
       arg_ptrs[i] = &in_bufs[i];
     }
 
-    // Allocate outputs (copying aliased inputs into owned outputs for immutability).
+    // Allocate outputs (copying aliased inputs into owned outputs for
+    // immutability).
     std::vector<dlffi::RawOwnedBuffer<TMOL_DLPACK_DEV>> owned_out(nout);
     std::vector<XLA_FFI_Buffer> out_bufs(nout);
     std::vector<XLA_FFI_RetType> ret_types(nout, XLA_FFI_RetType_BUFFER);
@@ -388,7 +391,8 @@ int tmol_dlpack_call_ffi(
         elems *= size_t(dim);
       }
       owned_out[i].nbytes = elems * dlffi::dtype_bytes(dt);
-      owned_out[i].ptr = alloc_owned_bytes<TMOL_DLPACK_DEV>(owned_out[i].nbytes);
+      owned_out[i].ptr =
+          alloc_owned_bytes<TMOL_DLPACK_DEV>(owned_out[i].nbytes);
       int32_t alias_idx = out_alias ? out_alias[i] : -1;
       if (alias_idx >= 0) {
         check(alias_idx < n_in, "FFI alias index OOB");
@@ -397,7 +401,8 @@ int tmol_dlpack_call_ffi(
             "FFI aliased input smaller than output");
         dlffi::copy_device_bytes<TMOL_DLPACK_DEV>(
             owned_out[i].ptr, in_bufs[alias_idx].data, owned_out[i].nbytes);
-        // Point aliased input buffer to the copied buffer so handler mutates output!
+        // Point aliased input buffer to the copied buffer so handler mutates
+        // output!
         in_bufs[alias_idx].data = owned_out[i].ptr;
       }
       out_bufs[i] = {};
@@ -453,8 +458,10 @@ int tmol_dlpack_call_ffi(
       } else if (kind == 4) {
         a_types[k] = XLA_FFI_AttrType_ARRAY;
         int32_t beg = attr_i32_offs[idx], end = attr_i32_offs[idx + 1];
-        a_arrays[k] = {XLA_FFI_DataType_S32, size_t(end - beg),
-                       const_cast<int32_t*>(attr_i32_arr + beg)};
+        a_arrays[k] = {
+            XLA_FFI_DataType_S32,
+            size_t(end - beg),
+            const_cast<int32_t*>(attr_i32_arr + beg)};
         a_ptrs[k] = &a_arrays[k];
       } else {
         throw std::invalid_argument("unsupported FFI attr kind");
@@ -519,7 +526,11 @@ int tmol_dlpack_combine_channels(
     dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
     dispatch_real(refs[0].dtype, [&](auto real_tag) {
       dlffi::combine_channels_typed<TMOL_DLPACK_DEV, decltype(real_tag)>(
-          {refs.data(), size_t(n_in)}, out_ptrs, n_sel, sel_idx, weights,
+          {refs.data(), size_t(n_in)},
+          out_ptrs,
+          n_sel,
+          sel_idx,
+          weights,
           n_in == 2);
     });
     return 0;

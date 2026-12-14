@@ -299,9 +299,9 @@ void dunbrack_pose_forward(
         rotameric_assignment,
         semirotameric_assignment);
 
-  bool const weighted =
-      score_weights.size(0) >= 3 && !output_block_pair_energies;
-  if (block_rotameric_index[block_type_index] != -1) {
+    bool const weighted =
+        score_weights.size(0) >= 3 && !output_block_pair_energies;
+    if (block_rotameric_index[block_type_index] != -1) {
       Real prob = rotameric_chi_probability_for_block(
           rotameric_neglnprob_tables,
           rotprob_table_sizes,

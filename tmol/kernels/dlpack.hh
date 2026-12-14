@@ -122,7 +122,8 @@ inline TensorRef dlpack_to_ref(const DLManagedTensor* mt) {
       expected *= t.shape[i];
     }
   }
-  check(t.data != nullptr || numel == 0, "DLPack non-empty tensor has null data");
+  check(
+      t.data != nullptr || numel == 0, "DLPack non-empty tensor has null data");
   r.data = t.data ? static_cast<uint8_t*>(t.data) + t.byte_offset : nullptr;
   return r;
 }
@@ -177,8 +178,7 @@ inline void* alloc_owned_bytes(size_t bytes) {
   if constexpr (D == Device::CUDA) {
     void* ptr = nullptr;
     cudaError_t err = cudaMallocAsync(&ptr, n, detail::tu_cuda_stream());
-    if (err != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(err));
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     return ptr;
   }
 #endif
@@ -205,8 +205,7 @@ inline void zero_owned_bytes(void* ptr, size_t bytes) {
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     cudaError_t err = cudaMemsetAsync(ptr, 0, bytes, detail::tu_cuda_stream());
-    if (err != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(err));
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     return;
   }
 #endif
@@ -313,7 +312,8 @@ struct OwnedPack {
     DType dt = ElemSpec<T>::dtype;
     int ndim = int(Rank);
     for (size_t i = 0; i < Rank; ++i) ctx->shape[i] = shape[i];
-    if constexpr (ElemSpec<T>::lanes > 1) ctx->shape[ndim++] = ElemSpec<T>::lanes;
+    if constexpr (ElemSpec<T>::lanes > 1)
+      ctx->shape[ndim++] = ElemSpec<T>::lanes;
     if (dt == DType::I64 && i64_as_u8) {
       dt = DType::U8;
       ctx->shape[ndim++] = 8;
@@ -335,8 +335,7 @@ struct OwnedPack {
   }
 };
 
-inline int write_dlpack_error(
-    const char* msg, char* err_buf, size_t err_cap) {
+inline int write_dlpack_error(const char* msg, char* err_buf, size_t err_cap) {
   if (err_buf && err_cap) {
     std::strncpy(err_buf, msg ? msg : "native error", err_cap - 1);
     err_buf[err_cap - 1] = '\0';

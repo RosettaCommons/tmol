@@ -29,8 +29,8 @@ void plan_run_cartbonded_impl(
   auto ta = atom_uid.size(1);
   auto subgraphs = in.template v<Vec<I, 4>, 1>(t0 + 10, {-1});
   auto sg_off = in.template v<I, 1>(t0 + 11, {h.types});
-  auto w5 = contiguous_view<Real, 1, D>(
-      const_cast<Real*>(h.weights.data()) + 9, {5});
+  auto w5 =
+      contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()) + 9, {5});
   auto e = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   ContextManager ctx;
   score::cartbonded::potentials::
@@ -292,7 +292,8 @@ void execute_whole_pose_plan_typed(
     check(
         std::isfinite(shared_reach) && shared_reach > 0.0,
         "WholePosePlan shared_reach must be finite and positive");
-  int64_t dun_dih = (term_mask & PLAN_DUNBRACK) ? a[h.dun_off + 19].shape[1] : 0;
+  int64_t dun_dih =
+      (term_mask & PLAN_DUNBRACK) ? a[h.dun_off + 19].shape[1] : 0;
   PlanWorkspace<Real, Precise> sizing(
       term_mask, h.poses, h.blocks, h.atoms, dun_dih, deriv);
   uintptr_t raw_ws = reinterpret_cast<uintptr_t>(workspace_ref.data);
@@ -320,35 +321,38 @@ void execute_whole_pose_plan_typed(
   ContextManager ctx;
   LAUNCH_BOX_128;
 
-  // Step 0: Single fused init/zero kernel for ALL accumulators & LKBall buffers.
+  // Step 0: Single fused init/zero kernel for ALL accumulators & LKBall
+  // buffers.
   size_t n_e = size_t(h.poses);
-  size_t n_g = deriv
-                   ? size_t(score::common::checked_dispatch_product(
-                         h.natoms, 3, "WholePosePlan grad"))
-                   : 0;
+  size_t n_g = deriv ? size_t(
+                           score::common::checked_dispatch_product(
+                               h.natoms, 3, "WholePosePlan grad"))
+                     : 0;
   bool has_lk = (term_mask & PLAN_LK_BALL) != 0;
-  size_t n_lk_w = has_lk
-                      ? size_t(score::common::checked_dispatch_product(
-                            h.natoms, 12, "WholePosePlan lk waters"))
-                      : 0;
+  size_t n_lk_w = has_lk ? size_t(
+                               score::common::checked_dispatch_product(
+                                   h.natoms, 12, "WholePosePlan lk waters"))
+                         : 0;
   size_t n_lk_wg = (has_lk && deriv) ? n_lk_w : 0;
   size_t n_lk_wt = (has_lk && deriv)
-                       ? size_t(score::common::checked_dispatch_product(
-                             h.poses, 4, "WholePosePlan lk weights"))
+                       ? size_t(
+                             score::common::checked_dispatch_product(
+                                 h.poses, 4, "WholePosePlan lk weights"))
                        : 0;
-  size_t n_lk_ce = has_lk
-                       ? size_t(score::common::checked_dispatch_product(
-                             h.poses, 4, "WholePosePlan lk energy"))
-                       : 0;
+  size_t n_lk_ce = has_lk ? size_t(
+                                score::common::checked_dispatch_product(
+                                    h.poses, 4, "WholePosePlan lk energy"))
+                          : 0;
   int n_init = score::common::checked_dispatch_size(
-      int64_t(std::max({n_e, n_g, n_lk_w, n_lk_wg, n_lk_wt, n_lk_ce, size_t(1)})),
+      int64_t(
+          std::max({n_e, n_g, n_lk_w, n_lk_wg, n_lk_wt, n_lk_ce, size_t(1)})),
       "WholePosePlan init");
 
   double* acc_e = work.accum_energy;
-  AccumReal* acc_g_ptr =
-      !deriv ? nullptr
-      : Precise ? reinterpret_cast<AccumReal*>(work.accum_grad)
-                : static_cast<AccumReal*>(grad_out->data);
+  AccumReal* acc_g_ptr = !deriv ? nullptr
+                         : Precise
+                             ? reinterpret_cast<AccumReal*>(work.accum_grad)
+                             : static_cast<AccumReal*>(grad_out->data);
   Real* lk_w = work.lk_waters;
   AccumReal* lk_wg = work.lk_water_grad;
   Real* lk_wt = work.lk_weights;
@@ -382,11 +386,22 @@ void execute_whole_pose_plan_typed(
           contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 4});
       score::common::sphere_overlap::
           compute_block_spheres_native<KernelOps, D, Real, int32_t, true>(
-              ctx, h.xyz, h.coord_offset, h.block_ind, h.pose_ind, h.type_ind,
-              h.type_n_atoms, spheres, work.neighbors);
+              ctx,
+              h.xyz,
+              h.coord_offset,
+              h.block_ind,
+              h.pose_ind,
+              h.type_ind,
+              h.type_n_atoms,
+              spheres,
+              work.neighbors);
       score::common::sphere_overlap::
           detect_compact_block_neighbors<KernelOps, D, Real, int32_t>::f(
-              ctx, h.block_type, spheres, neighbors, h.movable,
+              ctx,
+              h.block_type,
+              spheres,
+              neighbors,
+              h.movable,
               Real(shared_reach));
     }
   }
@@ -402,9 +417,17 @@ void execute_whole_pose_plan_typed(
           h, a, work.accum_energy, grad_2d, deriv);
     if (term_mask & PLAN_DUNBRACK)
       plan_run_dunbrack_impl<KernelOps, D, Real, AccumReal>(
-          h, a, work.dun_atoms, work.dun_values, work.dun_dih_derivs,
-          work.dun_term_derivs, work.dun_rot_assign, work.dun_semi_assign,
-          work.accum_energy, grad_2d, deriv);
+          h,
+          a,
+          work.dun_atoms,
+          work.dun_values,
+          work.dun_dih_derivs,
+          work.dun_term_derivs,
+          work.dun_rot_assign,
+          work.dun_semi_assign,
+          work.accum_energy,
+          grad_2d,
+          deriv);
     if (term_mask & PLAN_BACKBONE)
       plan_run_backbone_impl<KernelOps, D, Real, AccumReal>(
           h, a, work.accum_energy, grad_2d, deriv);
@@ -448,7 +471,12 @@ void execute_whole_pose_plan_typed(
         check_cuda(cudaStreamWaitEvent(pool->streams[0], pool->fork_ev, 0));
         fj.forked[0] = true;
         plan_run_ljlk_elec_cuda<Real, AccumReal>(
-            pool->streams[0], h, a, neighbors, work.accum_energy, grad_2d,
+            pool->streams[0],
+            h,
+            a,
+            neighbors,
+            work.accum_energy,
+            grad_2d,
             deriv);
         check_cuda(cudaEventRecord(pool->join_ev[0], pool->streams[0]));
       }
@@ -456,8 +484,14 @@ void execute_whole_pose_plan_typed(
         check_cuda(cudaStreamWaitEvent(pool->streams[1], pool->fork_ev, 0));
         fj.forked[1] = true;
         plan_run_hbond_cuda<Real, AccumReal>(
-            pool->streams[1], h, a, neighbors, work.hb_derived_coords,
-            work.accum_energy, grad_2d, deriv);
+            pool->streams[1],
+            h,
+            a,
+            neighbors,
+            work.hb_derived_coords,
+            work.accum_energy,
+            grad_2d,
+            deriv);
         check_cuda(cudaEventRecord(pool->join_ev[1], pool->streams[1]));
       }
       if (use_bd) {
@@ -471,9 +505,18 @@ void execute_whole_pose_plan_typed(
       }
       if (has_lk) {
         plan_run_lk_ball_cuda<Real, AccumReal>(
-            main_stream, h, a, neighbors, work.lk_waters, work.lk_water_grad,
-            work.lk_weights, work.lk_channel_energy, work.lk_lockstep,
-            work.accum_energy, grad_1d, deriv);
+            main_stream,
+            h,
+            a,
+            neighbors,
+            work.lk_waters,
+            work.lk_water_grad,
+            work.lk_weights,
+            work.lk_channel_energy,
+            work.lk_lockstep,
+            work.accum_energy,
+            grad_1d,
+            deriv);
       }
       for (int i = 0; i < detail::CudaWorkerPool::kWorkers; ++i) {
         if (fj.forked[i]) {
@@ -484,16 +527,31 @@ void execute_whole_pose_plan_typed(
     } else {
       if (has_lk)
         plan_run_lk_ball_cuda<Real, AccumReal>(
-            main_stream, h, a, neighbors, work.lk_waters, work.lk_water_grad,
-            work.lk_weights, work.lk_channel_energy, work.lk_lockstep,
-            work.accum_energy, grad_1d, deriv);
+            main_stream,
+            h,
+            a,
+            neighbors,
+            work.lk_waters,
+            work.lk_water_grad,
+            work.lk_weights,
+            work.lk_channel_energy,
+            work.lk_lockstep,
+            work.accum_energy,
+            grad_1d,
+            deriv);
       if (use_lj)
         plan_run_ljlk_elec_cuda<Real, AccumReal>(
             main_stream, h, a, neighbors, work.accum_energy, grad_2d, deriv);
       if (use_hb)
         plan_run_hbond_cuda<Real, AccumReal>(
-            main_stream, h, a, neighbors, work.hb_derived_coords,
-            work.accum_energy, grad_2d, deriv);
+            main_stream,
+            h,
+            a,
+            neighbors,
+            work.hb_derived_coords,
+            work.accum_energy,
+            grad_2d,
+            deriv);
       if (use_bd) run_bonded();
     }
   } else
@@ -504,22 +562,38 @@ void execute_whole_pose_plan_typed(
           h, a, neighbors, work.accum_energy, grad_2d, deriv);
     if (has_lk)
       plan_run_lk_ball_impl<KernelOps, D, Real, AccumReal>(
-          h, a, neighbors, work.lk_waters, work.lk_water_grad, work.lk_weights,
-          work.lk_channel_energy, work.lk_lockstep, work.accum_energy, grad_1d,
+          h,
+          a,
+          neighbors,
+          work.lk_waters,
+          work.lk_water_grad,
+          work.lk_weights,
+          work.lk_channel_energy,
+          work.lk_lockstep,
+          work.accum_energy,
+          grad_1d,
           deriv);
     if (term_mask & PLAN_HBOND)
       plan_run_hbond_impl<KernelOps, D, Real, AccumReal>(
-          h, a, neighbors, work.hb_derived_coords, work.accum_energy, grad_2d,
+          h,
+          a,
+          neighbors,
+          work.hb_derived_coords,
+          work.accum_energy,
+          grad_2d,
           deriv);
     run_bonded();
   }
 
-  // Step 3: Single fused finalize kernel (energy + ref + offset + grad downcast).
+  // Step 3: Single fused finalize kernel (energy + ref + offset + grad
+  // downcast).
   Real* out_e = static_cast<Real*>(energy_out.data);
-  Real* out_g = (Precise && deriv) ? static_cast<Real*>(grad_out->data) : nullptr;
+  Real* out_g =
+      (Precise && deriv) ? static_cast<Real*>(grad_out->data) : nullptr;
   const double* src_g = (Precise && deriv) ? work.accum_grad : nullptr;
   const Real* ref_e = (flags & PLAN_HAS_REF) ? h.ref_energies.data() : nullptr;
-  const Real* off_e = (flags & PLAN_HAS_OFFSET) ? h.frozen_offset.data() : nullptr;
+  const Real* off_e =
+      (flags & PLAN_HAS_OFFSET) ? h.frozen_offset.data() : nullptr;
   const Real* w_ref_ptr = h.weights.data() + 20;
   int n_fin = score::common::checked_dispatch_size(
       int64_t(std::max(n_e, (Precise && deriv) ? n_g : size_t(0))),
@@ -554,13 +628,25 @@ void execute_whole_pose_plan(
     if constexpr (std::is_same_v<Real, float>) {
       if (precise) {
         execute_whole_pose_plan_typed<D, float, true>(
-            stream_ptr, a, energy_out, grad_out, workspace_ref, term_mask,
-            flags, shared_reach);
+            stream_ptr,
+            a,
+            energy_out,
+            grad_out,
+            workspace_ref,
+            term_mask,
+            flags,
+            shared_reach);
         return;
       }
     }
     execute_whole_pose_plan_typed<D, Real, false>(
-        stream_ptr, a, energy_out, grad_out, workspace_ref, term_mask, flags,
+        stream_ptr,
+        a,
+        energy_out,
+        grad_out,
+        workspace_ref,
+        term_mask,
+        flags,
         shared_reach);
   });
 }

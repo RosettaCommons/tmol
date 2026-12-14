@@ -48,8 +48,7 @@ inline HostParallelHook& tu_host_parallel() {
 
 struct HostParallelScope {
   HostParallelHook prev;
-  HostParallelScope(ParallelChunksFn fn, void* ctx)
-      : prev(tu_host_parallel()) {
+  HostParallelScope(ParallelChunksFn fn, void* ctx) : prev(tu_host_parallel()) {
     tu_host_parallel() = {fn, ctx};
   }
   ~HostParallelScope() { tu_host_parallel() = prev; }
@@ -266,7 +265,8 @@ struct StreamScope {
 // Isolate __global__ template mangling between --use_fast_math nonbonded TUs
 // and exact-math TUs so link-time COMDAT merging cannot bleed fast-math codegen
 // into exact-math kernels (or vice versa).
-#if defined(TMOL_FAST_MATH_TU) || defined(TMOL_JAX_ONLY_NONBONDED) || defined(__FAST_MATH__)
+#if defined(TMOL_FAST_MATH_TU) || defined(TMOL_JAX_ONLY_NONBONDED) \
+    || defined(__FAST_MATH__)
 struct TuMathTagFast {};
 using TuMathTag = TuMathTagFast;
 #else
@@ -476,8 +476,7 @@ struct KernelOps<Device::CUDA> {
   }
   template <typename Launch, typename F>
   static void foreach_workgroup(ContextManager&, int n, F f) {
-    if (n < 0)
-      throw std::invalid_argument("negative CUDA workgroup count");
+    if (n < 0) throw std::invalid_argument("negative CUDA workgroup count");
     if (n > 0)
       detail::kernel_workgroups<Launch, detail::TuMathTag>
           <<<n, Launch::sm_ptx::nt, 0, detail::tu_cuda_stream()>>>(f);
@@ -518,8 +517,7 @@ struct KernelOps<Device::CUDA> {
   template <int N, typename T, typename Shared, typename Op>
   __device__ static T reduce_in_workgroup(
       T v, Shared& s, Op op, score::common::WorkgroupLane<Device::CUDA> = {}) {
-    return mgpu::cta_reduce_t<N, T>().reduce(
-        threadIdx.x, v, s.reduce, N, op);
+    return mgpu::cta_reduce_t<N, T>().reduce(threadIdx.x, v, s.reduce, N, op);
   }
   __device__ static void synchronize_workgroup(
       score::common::WorkgroupLane<Device::CUDA> = {}) {

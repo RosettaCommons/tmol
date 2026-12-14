@@ -1,4 +1,5 @@
-// Framework-free TensorRef runners for bonded, torsion, Dunbrack, disulfide, metal, NA, and constraint kernels.
+// Framework-free TensorRef runners for bonded, torsion, Dunbrack, disulfide,
+// metal, NA, and constraint kernels.
 #pragma once
 
 #include <tmol/kernels/registry.hh>
@@ -105,18 +106,18 @@ struct BondedKernelT : KernelBase {
     }();
     size_t nenergy = size_t(channels) * p.poses, total = 0;
     if constexpr (Wide) {
-      total = PreciseWholePoseKernel<BondedKernelT<Cartesian>, channels>::values(
-          p.poses, p.atoms, k.gradient != nullptr);
+      total =
+          PreciseWholePoseKernel<BondedKernelT<Cartesian>, channels>::values(
+              p.poses, p.atoms, k.gradient != nullptr);
       k.prepare(total * sizeof(double));
     } else {
       k.prepare(0);
     }
     void* eptr = Wide ? k.workspace->data : k.energy.data;
-    void* gptr =
-        !k.gradient ? nullptr
-        : Wide      ? static_cast<void*>(
-                     static_cast<double*>(k.workspace->data) + nenergy)
-                    : k.gradient->data;
+    void* gptr = !k.gradient ? nullptr
+                 : Wide ? static_cast<void*>(
+                              static_cast<double*>(k.workspace->data) + nenergy)
+                        : k.gradient->data;
     auto e = contiguous_view<Accum, 4, D>(eptr, {channels, p.poses, 1, 1});
     auto g = contiguous_view<Vec<Accum, 3>, 2, D>(
         gptr, {channels, k.gradient ? p.poses * p.atoms : 0});
@@ -126,10 +127,21 @@ struct BondedKernelT : KernelBase {
           [&](auto... t) {
             score::cartbonded::potentials::
                 cartbonded_pose_forward<Ops, D, Real, int32_t>(
-                    ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type,
-                    p.conns, t..., std::get<1>(tables), std::get<2>(tables),
-                    std::get<3>(tables), p.movable, false,
-                    k.gradient != nullptr, e, g);
+                    ctx,
+                    p.xyz,
+                    p.coord_offset,
+                    p.block_offset,
+                    p.block_type,
+                    p.conns,
+                    t...,
+                    std::get<1>(tables),
+                    std::get<2>(tables),
+                    std::get<3>(tables),
+                    p.movable,
+                    false,
+                    k.gradient != nullptr,
+                    e,
+                    g);
           },
           std::get<0>(tables));
     } else {
@@ -137,8 +149,17 @@ struct BondedKernelT : KernelBase {
           [&](auto... t) {
             score::genbonded::potentials::
                 genbonded_pose_forward<Ops, D, Real, int32_t, Accum, Accum>(
-                    ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type,
-                    p.conns, t..., p.movable, false, k.gradient != nullptr, e,
+                    ctx,
+                    p.xyz,
+                    p.coord_offset,
+                    p.block_offset,
+                    p.block_type,
+                    p.conns,
+                    t...,
+                    p.movable,
+                    false,
+                    k.gradient != nullptr,
+                    e,
                     g);
           },
           tables);
@@ -212,9 +233,22 @@ struct RotamerBondedStage : StageBase {
           [&](auto... t) {
             score::cartbonded::potentials::
                 cartbonded_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    ctx, xyz, a1, a2, a3, a_types, a4, t...,
-                    std::get<3>(tables), owners, indices, energy, grad, weights,
-                    true, Bwd);
+                    ctx,
+                    xyz,
+                    a1,
+                    a2,
+                    a3,
+                    a_types,
+                    a4,
+                    t...,
+                    std::get<3>(tables),
+                    owners,
+                    indices,
+                    energy,
+                    grad,
+                    weights,
+                    true,
+                    Bwd);
           },
           std::get<0>(tables));
     } else {
@@ -222,8 +256,21 @@ struct RotamerBondedStage : StageBase {
           [&](auto... t) {
             score::genbonded::potentials::
                 genbonded_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    ctx, xyz, a1, a2, a3, a_types, a4, t..., owners, indices,
-                    energy, grad, weights, true, Bwd);
+                    ctx,
+                    xyz,
+                    a1,
+                    a2,
+                    a3,
+                    a_types,
+                    a4,
+                    t...,
+                    owners,
+                    indices,
+                    energy,
+                    grad,
+                    weights,
+                    true,
+                    Bwd);
           },
           tables);
     }
@@ -291,9 +338,8 @@ template <bool PreciseGradient = false>
 struct BackboneTorsionKernelT : KernelBase {
   static constexpr bool has_workspace = true;
   static constexpr uint8_t zero_mask(Device d, DType real) {
-    return (d == Device::CUDA && real == DType::F32)
-               ? (PreciseGradient ? 0 : 2)
-               : 3;
+    return (d == Device::CUDA && real == DType::F32) ? (PreciseGradient ? 0 : 2)
+                                                     : 3;
   }
 
   template <template <Device> class Ops, Device D, typename Real>
@@ -325,8 +371,18 @@ struct BackboneTorsionKernelT : KernelBase {
               int32_t,
               EnergyReal,
               GradReal>(
-              ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type, p.conns,
-              t..., p.movable, false, deriv, e, g);
+              ctx,
+              p.xyz,
+              p.coord_offset,
+              p.block_offset,
+              p.block_type,
+              p.conns,
+              t...,
+              p.movable,
+              false,
+              deriv,
+              e,
+              g);
         },
         tables);
     accum.finish(ctx);
@@ -391,8 +447,22 @@ struct RotamerBackboneStageT : StageBase {
         [&](auto... t) {
           score::backbone_torsion::potentials::
               backbone_rotamer_score_native<Bwd, Ops, D, Real, I, GradReal>(
-                  mgr, xyz, a1, a2, a3, a16, a17, a4, t..., a19, e, g, weights,
-                  true, Bwd, a18);
+                  mgr,
+                  xyz,
+                  a1,
+                  a2,
+                  a3,
+                  a16,
+                  a17,
+                  a4,
+                  t...,
+                  a19,
+                  e,
+                  g,
+                  weights,
+                  true,
+                  Bwd,
+                  a18);
         },
         tables);
     deriv.finish(mgr);
@@ -505,9 +575,8 @@ template <bool PreciseGradient = false>
 struct DunbrackKernelT : KernelBase {
   static constexpr bool has_workspace = true;
   static constexpr uint8_t zero_mask(Device d, DType real) {
-    return (d == Device::CUDA && real == DType::F32)
-               ? (PreciseGradient ? 0 : 2)
-               : 3;
+    return (d == Device::CUDA && real == DType::F32) ? (PreciseGradient ? 0 : 2)
+                                                     : 3;
   }
 
   static size_t gradient_values(size_t atoms) {
@@ -521,7 +590,8 @@ struct DunbrackKernelT : KernelBase {
     using Derivative = typename DunbrackWorkspace<Real>::Derivative;
     auto p = bind_whole_pose<D, Real>(k, 36, 3, false, true);
     auto tables = bind_dunbrack_tables<D, Real>(Views<D>{k.a}, p.ports);
-    auto rots = p.coord_offset.size(0), dihedrals = std::get<20>(tables).size(1);
+    auto rots = p.coord_offset.size(0),
+         dihedrals = std::get<20>(tables).size(1);
     bool deriv = k.gradient != nullptr;
     size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
                        ? gradient_values(p.poses * p.atoms)
@@ -549,8 +619,16 @@ struct DunbrackKernelT : KernelBase {
               4,
               EnergyReal,
               GradReal>(
-              ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type, p.conns,
-              t..., p.movable, false, deriv,
+              ctx,
+              p.xyz,
+              p.coord_offset,
+              p.block_offset,
+              p.block_type,
+              p.conns,
+              t...,
+              p.movable,
+              false,
+              deriv,
               accum.template energy_view<4>({3, p.poses, 1, 1}),
               contiguous_view<Vec<GradReal, 3>, 2, D>(
                   accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}),
@@ -558,7 +636,8 @@ struct DunbrackKernelT : KernelBase {
               contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
               contiguous_view<Derivative, 2, D>(
                   work.dihedral_derivatives, {drots, dihedrals}),
-              contiguous_view<Derivative, 2, D>(work.term_derivatives, {drots, 3}),
+              contiguous_view<Derivative, 2, D>(
+                  work.term_derivatives, {drots, 3}),
               contiguous_view<I, 1, D>(work.rotameric_assignment, {rots}),
               contiguous_view<I, 1, D>(work.semirotameric_assignment, {rots}));
         },
@@ -608,8 +687,7 @@ struct RotamerDunbrackStageT : StageBase {
     require_workspace(s.out[1], sizing.storage.size_bytes());
     s.clear();
 
-    DunbrackWorkspace<Real> work(
-        rots, dihedrals, Bwd, s.out[1].data, 0, gvals);
+    DunbrackWorkspace<Real> work(rots, dihedrals, Bwd, s.out[1].data, 0, gvals);
     auto s_atoms =
         contiguous_view<Vec<I, 4>, 2, D>(work.atoms, {rots, dihedrals});
     auto s_vals = contiguous_view<Real, 2, D>(work.values, {rots, dihedrals});
@@ -627,20 +705,49 @@ struct RotamerDunbrackStageT : StageBase {
           if constexpr (Bwd) {
             score::dunbrack::potentials::
                 dunbrack_pose_backward<Ops, D, Real, I, I, 2, GradReal>(
-                    ctx, xyz, off, a2, a3, a4, t..., TView<I, 2, D>{}, dtdv,
+                    ctx,
+                    xyz,
+                    off,
+                    a2,
+                    a3,
+                    a4,
+                    t...,
+                    TView<I, 2, D>{},
+                    dtdv,
                     contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {3, atoms}),
-                    s_atoms, s_vals, s_dder, s_tder, o0, o1, o2);
+                    s_atoms,
+                    s_vals,
+                    s_dder,
+                    s_tder,
+                    o0,
+                    o1,
+                    o2);
           } else {
             score::dunbrack::potentials::
                 dunbrack_pose_forward<Ops, D, Real, I, I, 2>(
-                    ctx, xyz, off, a2, a3, a4, t..., TView<I, 2, D>{}, true,
-                    false, ref_view<Real, 2, D>(s.out[0]),
+                    ctx,
+                    xyz,
+                    off,
+                    a2,
+                    a3,
+                    a4,
+                    t...,
+                    TView<I, 2, D>{},
+                    true,
+                    false,
+                    ref_view<Real, 2, D>(s.out[0]),
                     contiguous_view<Vec<Real, 3>, 2, D>(nullptr, {3, 0}),
-                    s_atoms, s_vals, s_dder, s_tder,
+                    s_atoms,
+                    s_vals,
+                    s_dder,
+                    s_tder,
                     contiguous_view<I, 1, D>(work.rotameric_assignment, {rots}),
                     contiguous_view<I, 1, D>(
                         work.semirotameric_assignment, {rots}),
-                    o0, o1, o2, assign);
+                    o0,
+                    o1,
+                    o2,
+                    assign);
           }
         },
         tables);
@@ -712,8 +819,16 @@ struct DisulfideKernel : KernelBase {
         [&](auto... t) {
           score::disulfide::potentials::
               disulfide_pose_forward<Ops, D, Real, int32_t>(
-                  ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type,
-                  p.conns, t..., false, e, g);
+                  ctx,
+                  p.xyz,
+                  p.coord_offset,
+                  p.block_offset,
+                  p.block_type,
+                  p.conns,
+                  t...,
+                  false,
+                  e,
+                  g);
         },
         tables);
   }
@@ -734,8 +849,18 @@ struct MetalCoordinationKernel : KernelBase {
         [&](auto... t) {
           score::metal::potentials::
               metal_coordination_pose_forward<Ops, D, Real, int32_t>(
-                  ctx, p.xyz, p.coord_offset, p.block_offset, p.block_type,
-                  p.conns, t..., p.movable, false, k.gradient != nullptr, e, g);
+                  ctx,
+                  p.xyz,
+                  p.coord_offset,
+                  p.block_offset,
+                  p.block_type,
+                  p.conns,
+                  t...,
+                  p.movable,
+                  false,
+                  k.gradient != nullptr,
+                  e,
+                  g);
         },
         tables);
   }
@@ -769,8 +894,20 @@ ConnPrefix<Metal, D, Real> bind_conn_prefix(Views<D> in) {
   auto tind = in.template v<I, 1>(C::type, {rots});
   auto cnt = in.template v<I, 2>(C::counts, {poses, blocks});
   return {
-      xyz.size(0), rots,    poses, blocks, conns.size(2), xyz, off,
-      bind,        pind,    tind,  rot_off, first_type,   cnt, conns};
+      xyz.size(0),
+      rots,
+      poses,
+      blocks,
+      conns.size(2),
+      xyz,
+      off,
+      bind,
+      pind,
+      tind,
+      rot_off,
+      first_type,
+      cnt,
+      conns};
 }
 
 template <bool Metal>
@@ -798,20 +935,35 @@ struct ConnectionTopologyStage : StageBase {
         s.clear();
         if constexpr (Metal)
           score::metal::potentials::metal_rotamer_fill_native<Ops, D, Real, I>(
-              mgr, c.rot_off, common..., e0, e1, o0, o1, s.extent, s.width,
+              mgr,
+              c.rot_off,
+              common...,
+              e0,
+              e1,
+              o0,
+              o1,
+              s.extent,
+              s.width,
               lock);
         else
           score::disulfide::potentials::
               disulfide_rotamer_fill_native<Ops, D, Real, I>(
-                  mgr, c.rot_off, common..., e0, e1, o0, o1, s.extent, s.width,
+                  mgr,
+                  c.rot_off,
+                  common...,
+                  e0,
+                  e1,
+                  o0,
+                  o1,
+                  s.extent,
+                  s.width,
                   lock);
       } else {
         auto o0 = out.w(0, {c.rots});
         s.clear();
         if constexpr (Metal)
-          score::metal::potentials::
-              metal_rotamer_count_native<Ops, D, Real, I>(
-                  mgr, common..., o0, lock);
+          score::metal::potentials::metal_rotamer_count_native<Ops, D, Real, I>(
+              mgr, common..., o0, lock);
         else
           score::disulfide::potentials::
               disulfide_rotamer_count_native<Ops, D, Real, I>(
@@ -821,14 +973,28 @@ struct ConnectionTopologyStage : StageBase {
     if constexpr (Metal) {
       auto t = bind_metal_tables<D, Real>(in, c.ports);
       run_op(
-          c.first_type, c.block_ind, c.pose_ind, c.type_ind, c.rot_counts,
-          c.conns, std::get<0>(t), std::get<1>(t), std::get<2>(t),
-          std::get<3>(t), std::get<4>(t), std::get<5>(t), std::get<7>(t),
+          c.first_type,
+          c.block_ind,
+          c.pose_ind,
+          c.type_ind,
+          c.rot_counts,
+          c.conns,
+          std::get<0>(t),
+          std::get<1>(t),
+          std::get<2>(t),
+          std::get<3>(t),
+          std::get<4>(t),
+          std::get<5>(t),
+          std::get<7>(t),
           std::get<8>(t));
     } else {
       auto t = bind_disulfide_tables<D, Real>(in, c.ports);
       run_op(
-          c.block_ind, c.pose_ind, c.type_ind, c.rot_counts, c.conns,
+          c.block_ind,
+          c.pose_ind,
+          c.type_ind,
+          c.rot_counts,
+          c.conns,
           std::get<0>(t));
     }
   }
@@ -863,8 +1029,7 @@ struct RotamerConnectionStage : StageBase {
     else
       out.template v<Real, 2>(0, {1, n});
     if constexpr (!Metal)
-      require_workspace(
-          s.out[1], Bwd ? 0 : size_t(c.atoms) * 3 * sizeof(Real));
+      require_workspace(s.out[1], Bwd ? 0 : size_t(c.atoms) * 3 * sizeof(Real));
     auto tables = [&] {
       if constexpr (Metal)
         return bind_metal_tables<D, Real>(in, c.ports);
@@ -882,14 +1047,36 @@ struct RotamerConnectionStage : StageBase {
           if constexpr (Metal)
             score::metal::potentials::
                 metal_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    mgr, c.xyz, c.coord_off, c.first_type, c.block_ind,
-                    c.pose_ind, c.type_ind, c.conns, t..., idx, meta, Bwd, true,
-                    e, g, weights);
+                    mgr,
+                    c.xyz,
+                    c.coord_off,
+                    c.first_type,
+                    c.block_ind,
+                    c.pose_ind,
+                    c.type_ind,
+                    c.conns,
+                    t...,
+                    idx,
+                    meta,
+                    Bwd,
+                    true,
+                    e,
+                    g,
+                    weights);
           else
             score::disulfide::potentials::
                 disulfide_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    mgr, c.xyz, c.coord_off, c.block_ind, c.type_ind, t..., idx,
-                    meta, e, g, weights);
+                    mgr,
+                    c.xyz,
+                    c.coord_off,
+                    c.block_ind,
+                    c.type_ind,
+                    t...,
+                    idx,
+                    meta,
+                    e,
+                    g,
+                    weights);
         },
         tables);
   }
@@ -921,8 +1108,8 @@ auto bind_na_context(
     Real* derivatives,
     const Real* weights = nullptr) {
   check(
-      std::isfinite(pucker_temp) && pucker_temp > 0
-          && std::isfinite(blend_sdev) && blend_sdev > 0,
+      std::isfinite(pucker_temp) && pucker_temp > 0 && std::isfinite(blend_sdev)
+          && blend_sdev > 0,
       "NA smoothing widths must be finite and positive");
   auto real = ElemSpec<Real>::dtype, b = DType::Bool;
   require_shape(a[8], real, {2, 6, 3});
@@ -940,12 +1127,40 @@ auto bind_na_context(
   auto iv = [&](size_t k) { return static_cast<const Int*>(a[k].data); };
   auto bv = [&](size_t k) { return static_cast<const bool*>(a[k].data); };
   return score::na_torsion::potentials::NATorsionContext<Real, Int>{
-      r(0),  iv(1), bv(2), iv(3), bv(4), iv(5), bv(6), iv(7),
-      r(8),  r(9),  r(10), r(11), r(12), r(13), r(14), r(15),
-      r(16), r(17), r(18), bv(19), r(20), r(21), r(22),
-      Real(pucker_temp), Real(blend_sdev), poses, blocks, atoms,
-      int(a[11].shape[0]), derivatives, output, weights,
-      int64_t(poses) * blocks, 1};
+      r(0),
+      iv(1),
+      bv(2),
+      iv(3),
+      bv(4),
+      iv(5),
+      bv(6),
+      iv(7),
+      r(8),
+      r(9),
+      r(10),
+      r(11),
+      r(12),
+      r(13),
+      r(14),
+      r(15),
+      r(16),
+      r(17),
+      r(18),
+      bv(19),
+      r(20),
+      r(21),
+      r(22),
+      Real(pucker_temp),
+      Real(blend_sdev),
+      poses,
+      blocks,
+      atoms,
+      int(a[11].shape[0]),
+      derivatives,
+      output,
+      weights,
+      int64_t(poses) * blocks,
+      1};
 }
 
 struct NaTorsionKernel : KernelBase {
@@ -1003,11 +1218,26 @@ struct NaRotamerTopologyStage : StageBase {
     auto a8 = in.template v<I, 1>(8, {-1});
     auto t = a8.size(0);
     score::na_torsion::potentials::NARotamerTopology<I, D> ctx{
-        a0,         in(1, {r}), in(2, {r}),  in(3, {r}),
-        a8,         in(11, {t}), a4,         in(5, {p, n}),
-        in(10, {t, 5}), a6,     in(7, {t, a6.size(2), -1}), in(9, {t, 10, 4}),
-        out(0, {r}), out(1, {r}), out(2, {r}), out(3, {r, 10, 4}),
-        out(4, {r, 10, 4}), out(5, {r, 10}), out(7, {r, 5}), out(6, {r, 5})};
+        a0,
+        in(1, {r}),
+        in(2, {r}),
+        in(3, {r}),
+        a8,
+        in(11, {t}),
+        a4,
+        in(5, {p, n}),
+        in(10, {t, 5}),
+        a6,
+        in(7, {t, a6.size(2), -1}),
+        in(9, {t, 10, 4}),
+        out(0, {r}),
+        out(1, {r}),
+        out(2, {r}),
+        out(3, {r, 10, 4}),
+        out(4, {r, 10, 4}),
+        out(5, {r, 10}),
+        out(7, {r, 5}),
+        out(6, {r, 5})};
     s.clear();
     ContextManager mgr;
     score::na_torsion::potentials::na_torsion_rotamer_topology_native<Ops, D>(

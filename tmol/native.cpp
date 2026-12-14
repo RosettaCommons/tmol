@@ -133,8 +133,7 @@ std::vector<Tensor> from_python_tensors(py::handle objects) {
         own_python(*tensor.original, sequence[i]);
       }
       tensor.needs_grad =
-          grad_enabled
-          && py::cast<bool>(sequence[i].attr(api.requires_grad));
+          grad_enabled && py::cast<bool>(sequence[i].attr(api.requires_grad));
     }
   }
   return result;

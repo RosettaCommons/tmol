@@ -193,22 +193,22 @@ struct ElemSpec<tmol::UnresolvedAtomID<int32_t>> {
   static constexpr size_t align = alignof(int32_t);
 };
 
-#define TMOL_KERNEL_ELEM(TYPE, SCALAR, LANES)                             \
-  template <>                                                             \
-  struct ElemSpec<TYPE> {                                                 \
-    static_assert(sizeof(TYPE) == (LANES) * sizeof(SCALAR));              \
-    static constexpr DType dtype = ElemSpec<SCALAR>::dtype;               \
-    static constexpr int lanes = (LANES);                                 \
-    static constexpr size_t align = ElemSpec<SCALAR>::align;              \
+#define TMOL_KERNEL_ELEM(TYPE, SCALAR, LANES)                \
+  template <>                                                \
+  struct ElemSpec<TYPE> {                                    \
+    static_assert(sizeof(TYPE) == (LANES) * sizeof(SCALAR)); \
+    static constexpr DType dtype = ElemSpec<SCALAR>::dtype;  \
+    static constexpr int lanes = (LANES);                    \
+    static constexpr size_t align = ElemSpec<SCALAR>::align; \
   }
 
-#define TMOL_KERNEL_ELEM_T(TYPE, LANES)                                   \
-  template <typename Real>                                                \
-  struct ElemSpec<TYPE<Real>> {                                           \
-    static_assert(sizeof(TYPE<Real>) == (LANES) * sizeof(Real));          \
-    static constexpr DType dtype = ElemSpec<Real>::dtype;                 \
-    static constexpr int lanes = (LANES);                                 \
-    static constexpr size_t align = alignof(Real);                        \
+#define TMOL_KERNEL_ELEM_T(TYPE, LANES)                          \
+  template <typename Real>                                       \
+  struct ElemSpec<TYPE<Real>> {                                  \
+    static_assert(sizeof(TYPE<Real>) == (LANES) * sizeof(Real)); \
+    static constexpr DType dtype = ElemSpec<Real>::dtype;        \
+    static constexpr int lanes = (LANES);                        \
+    static constexpr size_t align = alignof(Real);               \
   }
 
 inline void require_shape(

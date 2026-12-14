@@ -69,7 +69,8 @@ inline TensorRef ffi_to_tensor_ref(ffi::AnyBuffer b) {
 }
 
 template <size_t Capacity = 160>
-size_t bind_args(ffi::RemainingArgs args, std::array<TensorRef, Capacity>& dst) {
+size_t bind_args(
+    ffi::RemainingArgs args, std::array<TensorRef, Capacity>& dst) {
   check(args.size() <= Capacity, "native FFI argument count exceeds capacity");
   for (size_t i = 0; i < args.size(); ++i) {
     auto v = args.get<ffi::AnyBuffer>(i);
@@ -80,7 +81,8 @@ size_t bind_args(ffi::RemainingArgs args, std::array<TensorRef, Capacity>& dst) 
 }
 
 template <size_t Capacity = 32>
-size_t bind_rets(ffi::RemainingRets rets, std::array<TensorRef, Capacity>& dst) {
+size_t bind_rets(
+    ffi::RemainingRets rets, std::array<TensorRef, Capacity>& dst) {
   check(rets.size() <= Capacity, "native FFI result count exceeds capacity");
   for (size_t i = 0; i < rets.size(); ++i) {
     auto v = rets.get<ffi::AnyBuffer>(i);
@@ -149,9 +151,13 @@ struct XlaPolicy {
     } else {
       int blocks = int(std::min(size_t(1024), (count + 255) / 256));
       zero_native_buffers<<<blocks, 256, 0, stream>>>(
-          static_cast<uint32_t*>(bufs[0]), bytes[0] / sizeof(uint32_t),
-          static_cast<uint32_t*>(bufs[1]), bytes[1] / sizeof(uint32_t),
-          static_cast<uint32_t*>(bufs[2]), bytes[2] / sizeof(uint32_t), count);
+          static_cast<uint32_t*>(bufs[0]),
+          bytes[0] / sizeof(uint32_t),
+          static_cast<uint32_t*>(bufs[1]),
+          bytes[1] / sizeof(uint32_t),
+          static_cast<uint32_t*>(bufs[2]),
+          bytes[2] / sizeof(uint32_t),
+          count);
     }
   }
   static void fill(cudaStream_t stream, const TensorRef& r, int v) {
@@ -290,7 +296,8 @@ ffi::Error run_kernel(
         auto& self = *static_cast<Prep*>(raw);
         if (self.done) return;
         self.done = true;
-        if (self.workspace) kernels::require_workspace(*self.workspace, ws_bytes);
+        if (self.workspace)
+          kernels::require_workspace(*self.workspace, ws_bytes);
         XlaPolicy::zero_native(
             self.ctx,
             self.energy,
@@ -300,10 +307,18 @@ ffi::Error run_kernel(
             (self.mask & 2) != 0,
             (self.mask & 4) != 0);
       }
-    } prep{ctx, energy, gradient, workspace,
-           Kernel::zero_mask(XlaPolicy::device, real)};
+    } prep{
+        ctx,
+        energy,
+        gradient,
+        workspace,
+        Kernel::zero_mask(XlaPolicy::device, real)};
     KernelCtx kc{
-        TensorSpan{in_bufs.data(), n_in}, energy, gradient, workspace, &prep,
+        TensorSpan{in_bufs.data(), n_in},
+        energy,
+        gradient,
+        workspace,
+        &prep,
         &Prep::invoke};
     {
       typename XlaPolicy::Scope guard(ctx);
@@ -393,15 +408,13 @@ ffi::Error run_kinematic_scan(
     TensorRef result = ffi_to_tensor_ref(*result_ret);
     typename XlaPolicy::Scope guard(ctx);
     kernels::dispatch_real(kernels::require_real(result), [&](auto real) {
-      kernels::execute_kinematic_scan<
-          XlaPolicy::device,
-          decltype(real),
-          Derivative>(
-          TensorSpan{in_bufs.data(), n_in},
-          result,
-          TensorSpan{out_bufs.data(), n_out},
-          generations.begin(),
-          generations.size());
+      kernels::
+          execute_kinematic_scan<XlaPolicy::device, decltype(real), Derivative>(
+              TensorSpan{in_bufs.data(), n_in},
+              result,
+              TensorSpan{out_bufs.data(), n_out},
+              generations.begin(),
+              generations.size());
     });
     return ffi::Error::Success();
   } catch (const std::exception& error) {
@@ -476,15 +489,17 @@ ffi::Error run_sampling(
     out_bufs[0] = ffi_to_tensor_ref(*first);
     std::array<TensorRef, 8> rem_bufs{};
     size_t n_rem = bind_rets(rem, rem_bufs);
-    check(1 + n_rem <= out_bufs.size(), "sampling result count exceeds capacity");
+    check(
+        1 + n_rem <= out_bufs.size(), "sampling result count exceeds capacity");
     for (size_t i = 0; i < n_rem; ++i) out_bufs[1 + i] = rem_bufs[i];
     check(n_in > 0, "missing sampling inputs");
     kernels::dispatch_real(in_bufs[0].dtype, [&](auto real) {
-      kernels::execute_sampling<kernels::SamplingKernelOps, decltype(real), Emit>(
-          stream,
-          TensorSpan{in_bufs.data(), n_in},
-          TensorSpan{out_bufs.data(), 1 + n_rem},
-          count);
+      kernels::
+          execute_sampling<kernels::SamplingKernelOps, decltype(real), Emit>(
+              stream,
+              TensorSpan{in_bufs.data(), n_in},
+              TensorSpan{out_bufs.data(), 1 + n_rem},
+              count);
     });
     XlaPolicy::finish();
     return ffi::Error::Success();
@@ -502,7 +517,9 @@ ffi::Error run_sampling(
 #define TMOL_JAX_TRAITS {xla::ffi::Traits::kCmdBufferCompatible}
 #else
 #define TMOL_JAX_CONTEXT xla::ffi::ThreadPool
-#define TMOL_JAX_TRAITS {}
+#define TMOL_JAX_TRAITS \
+  {                     \
+  }
 #endif
 
 #define TMOL_JAX_ENERGY(NAME, FN, ATTRS) \
@@ -529,17 +546,17 @@ ffi::Error run_sampling(
       TMOL_JAX_TRAITS)
 #define TMOL_JAX_KERNEL(NAME, ...) \
   TMOL_JAX_ENERGY(NAME, (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__>), )
-#define TMOL_JAX_REACH_KERNEL(NAME, ...)                                   \
-  TMOL_JAX_ENERGY(                                                         \
-      NAME,                                                                \
-      (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__, double>),         \
+#define TMOL_JAX_REACH_KERNEL(NAME, ...)                           \
+  TMOL_JAX_ENERGY(                                                 \
+      NAME,                                                        \
+      (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__, double>), \
       .Attr<double>("reach"))
 #define TMOL_JAX_SIMPLE_STAGE(NAME, ...) \
   TMOL_JAX_STAGE(NAME, (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__>), )
-#define TMOL_JAX_REACH_STAGE(NAME, ...)                                    \
-  TMOL_JAX_STAGE(                                                          \
-      NAME,                                                                \
-      (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__, double>),          \
+#define TMOL_JAX_REACH_STAGE(NAME, ...)                           \
+  TMOL_JAX_STAGE(                                                 \
+      NAME,                                                       \
+      (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__, double>), \
       .Attr<double>("reach"))
 
 #pragma GCC visibility push(default)
@@ -588,7 +605,13 @@ uint64_t tmol_whole_pose_plan_workspace_bytes(
     int precise) {
   try {
     return tmol::kernels::whole_pose_plan_workspace_bytes(
-        term_mask, poses, blocks, atoms, dun_dihedrals, bits, deriv != 0,
+        term_mask,
+        poses,
+        blocks,
+        atoms,
+        dun_dihedrals,
+        bits,
+        deriv != 0,
         precise != 0);
   } catch (...) {
     return UINT64_MAX;
@@ -645,10 +668,8 @@ TMOL_JAX_ENERGY(
 TMOL_JAX_KERNEL(tmol_assign_conformer_chi, AssignConformerChiKernel);
 TMOL_JAX_ENERGY(
     tmol_copy_conformer_rows,
-    (tmol::jax::run_kernel<
-        tmol::kernels::CopyConformerRowsKernel,
-        int64_t,
-        int64_t>),
+    (tmol::jax::
+         run_kernel<tmol::kernels::CopyConformerRowsKernel, int64_t, int64_t>),
     .Attr<int64_t>("n_rows").Attr<int64_t>("root_shift"));
 TMOL_JAX_KERNEL(tmol_correct_conformer_chi, CorrectConformerChiKernel);
 TMOL_JAX_SIMPLE_STAGE(tmol_rotamer_dunbrack, RotamerDunbrackStage);
@@ -658,10 +679,8 @@ TMOL_JAX_REACH_STAGE(tmol_rotamer_genbonded, RotamerGenBondedStage);
 TMOL_JAX_REACH_STAGE(tmol_rotamer_cartbonded, RotamerCartBondedStage);
 TMOL_JAX_STAGE(
     tmol_rotamer_na_torsion,
-    (tmol::jax::run_stage<
-        tmol::kernels::RotamerNaTorsionStage,
-        double,
-        double>),
+    (tmol::jax::
+         run_stage<tmol::kernels::RotamerNaTorsionStage, double, double>),
     .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
 TMOL_JAX_SIMPLE_STAGE(tmol_na_rotamer_topology, NaRotamerTopologyStage);
 TMOL_JAX_REACH_STAGE(tmol_rotamer_backbone, RotamerBackboneStage);

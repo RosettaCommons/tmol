@@ -1,4 +1,5 @@
-// Unified PyTorch Stable ABI bridge (autograd, operator registry, WholePosePlan).
+// Unified PyTorch Stable ABI bridge (autograd, operator registry,
+// WholePosePlan).
 #include <array>
 #include <cstdint>
 #include <tuple>
@@ -61,7 +62,11 @@ class ExactPoseScoreAutograd
       bool output_block_pair) {
     auto res = dispatch_exact_dev(rot_coords, [&](auto d) {
       return d.pose_fwd(
-          op_id, rot_coords, args, output_block_pair, rot_coords.requires_grad());
+          op_id,
+          rot_coords,
+          args,
+          output_block_pair,
+          rot_coords.requires_grad());
     });
     Tensor score = std::move(res[0]);
     Tensor dscore = std::move(res[1]);
@@ -112,8 +117,12 @@ class ExactRotamerScoreAutograd
       bool topology_only) {
     auto res = dispatch_exact_dev(rot_coords, [&](auto d) {
       return d.rot_fwd(
-          op_id, rot_coords, args, output_block_pair,
-          rot_coords.requires_grad(), topology_only);
+          op_id,
+          rot_coords,
+          args,
+          output_block_pair,
+          rot_coords.requires_grad(),
+          topology_only);
     });
     Tensor score = std::move(res[0]);
     Tensor dscore = std::move(res[1]);
@@ -178,8 +187,12 @@ class NaTorsionPoseAutograd
       double bin_blend_sdev) {
     auto res = dispatch_exact_dev(coords, [&](auto d) {
       return d.na_score(
-          coords, args, pucker_temperature, bin_blend_sdev,
-          coords.requires_grad(), Tensor());
+          coords,
+          args,
+          pucker_temperature,
+          bin_blend_sdev,
+          coords.requires_grad(),
+          Tensor());
     });
     ctx->save_for_backward({res[1]});
     ctx->mark_non_differentiable({res[1]});
@@ -190,9 +203,8 @@ class NaTorsionPoseAutograd
     tensor_list grads(4);
     if (!grad_outputs[0].defined()) return grads;
     auto saved = ctx->get_saved_variables();
-    grads[0] = dispatch_exact_dev(saved[0], [&](auto d) {
-      return d.na_bwd(saved[0], grad_outputs[0]);
-    });
+    grads[0] = dispatch_exact_dev(
+        saved[0], [&](auto d) { return d.na_bwd(saved[0], grad_outputs[0]); });
     return grads;
   }
 };
@@ -201,9 +213,8 @@ class GetTorsionAngleAutograd
     : public tmol::native::autograd::Function<GetTorsionAngleAutograd> {
  public:
   static Tensor forward(AutogradContext* ctx, Tensor coords) {
-    auto res = dispatch_exact_dev(coords, [&](auto d) {
-      return d.torsion_angle(coords);
-    });
+    auto res = dispatch_exact_dev(
+        coords, [&](auto d) { return d.torsion_angle(coords); });
     ctx->save_for_backward({res[1]});
     return res[0];
   }
@@ -225,9 +236,8 @@ class LeafAtomsAutograd
     all.reserve(1 + args.size());
     all.push_back(orig_coords);
     all.insert(all.end(), args.begin(), args.end());
-    Tensor new_coords = dispatch_exact_dev(orig_coords, [&](auto d) {
-      return d.leaf_atoms(false, all);
-    });
+    Tensor new_coords = dispatch_exact_dev(
+        orig_coords, [&](auto d) { return d.leaf_atoms(false, all); });
     tensor_list saved;
     saved.reserve(1 + args.size());
     saved.push_back(orig_coords);
@@ -242,9 +252,8 @@ class LeafAtomsAutograd
     all.reserve(saved.size() + 1);
     all.insert(all.end(), saved.begin(), saved.end());
     all.push_back(grad_outputs[0].contiguous());
-    Tensor d_orig = dispatch_exact_dev(saved[0], [&](auto d) {
-      return d.leaf_atoms(true, all);
-    });
+    Tensor d_orig = dispatch_exact_dev(
+        saved[0], [&](auto d) { return d.leaf_atoms(true, all); });
     return {d_orig, Tensor()};
   }
 };
@@ -274,7 +283,15 @@ class KinematicAutograd
     Tensor ddof = dispatch_exact_dev(s[0], [&](auto d) {
       return d.kin_deriv(grad_outputs[0], s[0], s[1], s[2], s[3], s[4], s[5]);
     });
-    return {ddof, Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor()};
+    return {
+        ddof,
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor()};
   }
 };
 
@@ -294,15 +311,24 @@ class NonbondedPoseAutograd
 #ifdef WITH_MPS
     if (rot_coords.is_mps()) {
       res = MpsDispatch::nb_pose_fwd(
-          op_id, rot_coords, args, max_dis, output_block_pair,
+          op_id,
+          rot_coords,
+          args,
+          max_dis,
+          output_block_pair,
           rot_coords.requires_grad());
     } else
 #endif
     {
       res = dispatch_nb_dev(rot_coords, [&](auto d) {
         return d.nb_pose_fwd(
-            op_id, rot_coords, args, max_dis, output_block_pair,
-            rot_coords.requires_grad(), allow_split_pairs);
+            op_id,
+            rot_coords,
+            args,
+            max_dis,
+            output_block_pair,
+            rot_coords.requires_grad(),
+            allow_split_pairs);
       });
     }
     Tensor score = std::move(res[0]);
@@ -366,14 +392,22 @@ class NonbondedRotamerAutograd
 #ifdef WITH_MPS
     if (rot_coords.is_mps()) {
       res = MpsDispatch::nb_rot_fwd(
-          op_id, rot_coords, args, max_dis, output_block_pair,
+          op_id,
+          rot_coords,
+          args,
+          max_dis,
+          output_block_pair,
           rot_coords.requires_grad());
     } else
 #endif
     {
       res = dispatch_nb_dev(rot_coords, [&](auto d) {
         return d.nb_rot_fwd(
-            op_id, rot_coords, args, max_dis, output_block_pair,
+            op_id,
+            rot_coords,
+            args,
+            max_dis,
+            output_block_pair,
             rot_coords.requires_grad());
       });
     }
@@ -444,7 +478,11 @@ class LJLKElecPoseAutograd
     }
     auto res = dispatch_nb_dev(rot_coords, [&](auto d) {
       return d.ljlk_elec_pose_fwd(
-          rot_coords, args, score_weights, weighted, rot_coords.requires_grad(),
+          rot_coords,
+          args,
+          score_weights,
+          weighted,
+          rot_coords.requires_grad(),
           n_valid_rots);
     });
     ctx->save_for_backward({res[1]});
@@ -472,7 +510,8 @@ class WeightedFusedSumAutograd
     TORCH_CHECK(
         score_lanes.dim() == 2 && score_weights.dim() == 2
             && score_weights.size(1) == 1,
-        "weighted score reduction expects [lane, pose] scores and [lane, 1] weights");
+        "weighted score reduction expects [lane, pose] scores and [lane, 1] "
+        "weights");
     TORCH_CHECK(
         score_lanes.device() == score_weights.device()
             && score_lanes.scalar_type() == score_weights.scalar_type(),
@@ -482,7 +521,8 @@ class WeightedFusedSumAutograd
             && score_lanes.size(0) == score_weights.size(0) - f_width + 1,
         "invalid fused score-lane mapping");
     Tensor out = dispatch_nb_dev(score_lanes, [&](auto d) {
-      return d.weighted_fused_sum_fwd(score_lanes, score_weights, f_begin, f_width);
+      return d.weighted_fused_sum_fwd(
+          score_lanes, score_weights, f_begin, f_width);
     });
     ctx->save_for_backward({score_weights});
     ctx->saved_data["n_lanes"] = score_lanes.size(0);
@@ -580,7 +620,8 @@ class LKBallPoseAutograd
     }
     Tensor score = std::move(res[0]);
     Tensor nb = std::move(res[1]);
-    if (!output_block_pair) score = score.reshape({score.size(0), score.size(1)});
+    if (!output_block_pair)
+      score = score.reshape({score.size(0), score.size(1)});
     tensor_list saved;
     saved.reserve(3 + args.size() + water_meta.tensors.size());
     saved.push_back(rot_coords);
@@ -708,7 +749,8 @@ std::vector<Tensor> build_compact_block_neighbors_op(
       "first_rot_block_type must have shape [n_poses, max_n_blocks]");
   int64_t n_poses = first_bt.size(0), max_b = first_bt.size(1);
   int64_t constexpr max_i = std::numeric_limits<int32_t>::max();
-  TORCH_CHECK(n_poses <= max_i, "compact block-neighbor indexing exceeds int32");
+  TORCH_CHECK(
+      n_poses <= max_i, "compact block-neighbor indexing exceeds int32");
   TORCH_CHECK(
       max_b <= 65535,
       "compact block-neighbor indexing supports at most 65,535 blocks");
@@ -718,7 +760,8 @@ std::vector<Tensor> build_compact_block_neighbors_op(
       "compact block-neighbor indexing exceeds int32 capacity");
 #ifdef WITH_MPS
   if (rot_coords.is_mps())
-    return {MpsDispatch::build_compact_block_neighbors(rot_coords, args, reach)};
+    return {
+        MpsDispatch::build_compact_block_neighbors(rot_coords, args, reach)};
 #endif
   return {dispatch_nb_dev(rot_coords, [&](auto d) {
     return d.build_compact_block_neighbors(rot_coords, args, reach);
@@ -728,11 +771,11 @@ std::vector<Tensor> build_compact_block_neighbors_op(
 std::vector<Tensor> rotamer_spheres_op(
     Tensor rot_coords, std::vector<Tensor> args) {
 #ifdef WITH_MPS
-  if (rot_coords.is_mps()) return MpsDispatch::rotamer_spheres(rot_coords, args);
+  if (rot_coords.is_mps())
+    return MpsDispatch::rotamer_spheres(rot_coords, args);
 #endif
-  return dispatch_nb_dev(rot_coords, [&](auto d) {
-    return d.rotamer_spheres(rot_coords, args);
-  });
+  return dispatch_nb_dev(
+      rot_coords, [&](auto d) { return d.rotamer_spheres(rot_coords, args); });
 }
 
 Tensor rotamer_dispatch_page_op(
@@ -813,20 +856,29 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
       (shared_dispatch_indices.size(0) == 0 && output_gradients.numel() == 0)
           || (shared_dispatch_indices.size(0) == 3
               && (output_gradients.numel() == 0
-                  || output_gradients.numel() == shared_dispatch_indices.size(1))),
+                  || output_gradients.numel()
+                         == shared_dispatch_indices.size(1))),
       "fused rotamer output gradients require the matching forward dispatch");
   std::vector<Tensor> out;
 #ifdef WITH_MPS
   if (rot_coords.is_mps()) {
     out = MpsDispatch::ljlk_elec_weighted_rot(
-        rot_coords, args, max_dis, score_weights, output_gradients,
+        rot_coords,
+        args,
+        max_dis,
+        score_weights,
+        output_gradients,
         shared_dispatch_indices);
   } else
 #endif
   {
     out = dispatch_nb_dev(rot_coords, [&](auto d) {
       return d.ljlk_elec_weighted_rot(
-          rot_coords, args, max_dis, score_weights, output_gradients,
+          rot_coords,
+          args,
+          max_dis,
+          score_weights,
+          output_gradients,
           shared_dispatch_indices);
     });
   }
@@ -836,19 +888,18 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
   return out;
 }
 
-std::vector<Tensor> hbond_bases_op(bool compute_coords, std::vector<Tensor> args) {
+std::vector<Tensor> hbond_bases_op(
+    bool compute_coords, std::vector<Tensor> args) {
 #ifdef WITH_MPS
   if (args[0].is_mps()) return MpsDispatch::hbond_bases(args);
 #endif
-  return dispatch_exact_dev(args[0], [&](auto d) {
-    return d.hbond_bases(compute_coords, args);
-  });
+  return dispatch_exact_dev(
+      args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
 }
 
 Tensor gather_hbond_bases_op(Tensor coords, Tensor indices) {
-  return dispatch_exact_dev(coords, [&](auto d) {
-    return d.gather_hbond_bases(coords, indices);
-  });
+  return dispatch_exact_dev(
+      coords, [&](auto d) { return d.gather_hbond_bases(coords, indices); });
 }
 
 std::vector<Tensor> lk_ball_pose_score_op(
@@ -859,8 +910,13 @@ std::vector<Tensor> lk_ball_pose_score_op(
     bool output_block_pair,
     bool allow_split_backward) {
   return LKBallPoseAutograd::apply(
-      rot_coords, water_coords, std::move(args), max_dis, output_block_pair,
-      allow_split_backward, WaterMetaBox{});
+      rot_coords,
+      water_coords,
+      std::move(args),
+      max_dis,
+      output_block_pair,
+      allow_split_backward,
+      WaterMetaBox{});
 }
 
 std::vector<Tensor> lk_ball_pose_score_water_op(
@@ -872,15 +928,21 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
     bool output_block_pair,
     bool allow_split_backward) {
   TORCH_CHECK(
-      rot_coords.is_cuda() && rot_coords.scalar_type() == tmol::native::kFloat32,
+      rot_coords.is_cuda()
+          && rot_coords.scalar_type() == tmol::native::kFloat32,
       "Joint LK-ball water derivatives require CUDA float32");
   TORCH_CHECK(
       args.size() == 24 && water_meta.size() == 33,
       "Invalid LK-ball score/water metadata");
   water_meta.push_back(water_coords);
   return LKBallPoseAutograd::apply(
-      rot_coords, water_coords, std::move(args), max_dis, output_block_pair,
-      allow_split_backward, WaterMetaBox{std::move(water_meta)});
+      rot_coords,
+      water_coords,
+      std::move(args),
+      max_dis,
+      output_block_pair,
+      allow_split_backward,
+      WaterMetaBox{std::move(water_meta)});
 }
 
 std::vector<Tensor> pack_build_ig_op(
@@ -939,8 +1001,18 @@ Tensor pack_validate_energies_op(int64_t chunk_size, std::vector<Tensor> a) {
   for (int p = 0; p < n_poses; ++p)
     for (int i = 0; i < n_traj; ++i)
       sc.view[p][i] = pack::compiled::total_energy_for_assignment(
-          n_rots[p], oneb[p], int32_t(chunk_size), p, int(n_rots.size(1)),
-          nb_row, nb_blk, nb_ch, ch_off, e1, e2, assign[p][i]);
+          n_rots[p],
+          oneb[p],
+          int32_t(chunk_size),
+          p,
+          int(n_rots.size(1)),
+          nb_row,
+          nb_blk,
+          nb_ch,
+          ch_off,
+          e1,
+          e2,
+          assign[p][i]);
   return sc.tensor;
 }
 
@@ -953,7 +1025,11 @@ std::vector<Tensor> na_torsion_native_op(
     bool compute_derivs) {
   return dispatch_exact_dev(coords, [&](auto d) {
     return d.na_score(
-        coords, args, pucker_temperature, bin_blend_sdev, compute_derivs,
+        coords,
+        args,
+        pucker_temperature,
+        bin_blend_sdev,
+        compute_derivs,
         compute_derivs ? entry_weights : Tensor());
   });
 }
@@ -963,29 +1039,44 @@ std::vector<Tensor> na_rotamer_topology_op(std::vector<Tensor> args) {
 }
 
 std::tuple<Tensor, Tensor, Tensor> expand_constraint_op(
-    Tensor atoms, Tensor n_unique, Tensor unique_blocks, Tensor coord_offsets,
-    Tensor n_conformers, Tensor first_conformer, bool expanded) {
+    Tensor atoms,
+    Tensor n_unique,
+    Tensor unique_blocks,
+    Tensor coord_offsets,
+    Tensor n_conformers,
+    Tensor first_conformer,
+    bool expanded) {
   std::vector<Tensor> args = {
-      atoms, n_unique, unique_blocks, coord_offsets, n_conformers, first_conformer};
-  auto res = dispatch_exact_dev(atoms, [&](auto d) {
-    return d.expand_constraint(args, expanded);
-  });
+      atoms,
+      n_unique,
+      unique_blocks,
+      coord_offsets,
+      n_conformers,
+      first_conformer};
+  auto res = dispatch_exact_dev(
+      atoms, [&](auto d) { return d.expand_constraint(args, expanded); });
   return {res[0], res[1], res[2]};
 }
 
 std::vector<Tensor> armijo_op(
     int64_t op, std::vector<Tensor> args, double f0, double f1) {
-  return dispatch_exact_dev(args[1], [&](auto d) { return d.armijo(op, args, f0, f1); });
+  return dispatch_exact_dev(
+      args[1], [&](auto d) { return d.armijo(op, args, f0, f1); });
 }
 
 std::vector<Tensor> io_op(
     int64_t op, std::vector<Tensor> args, double f0, int64_t i0) {
   const Tensor& anchor = (op == 2) ? args[1] : args[0];
-  return dispatch_exact_dev(anchor, [&](auto d) { return d.io_op(op, args, f0, i0); });
+  return dispatch_exact_dev(
+      anchor, [&](auto d) { return d.io_op(op, args, f0, i0); });
 }
 
 void conformer_inplace_op(
-    int64_t op, Tensor target, std::vector<Tensor> args, int64_t i0, int64_t i1) {
+    int64_t op,
+    Tensor target,
+    std::vector<Tensor> args,
+    int64_t i0,
+    int64_t i1) {
   dispatch_exact_dev(target, [&](auto d) {
     d.conformer_inplace(op, target, args, i0, i1);
     return 0;
@@ -995,16 +1086,14 @@ void conformer_inplace_op(
 std::vector<Tensor> conformer_op(
     int64_t op, std::vector<Tensor> args, int64_t i0, int64_t i1, bool flag) {
   const Tensor& anchor = (op == 3) ? args[8] : (op == 5 ? args[1] : args[0]);
-  return dispatch_exact_dev(anchor, [&](auto d) {
-    return d.conformer_op(op, args, i0, i1, flag);
-  });
+  return dispatch_exact_dev(
+      anchor, [&](auto d) { return d.conformer_op(op, args, i0, i1, flag); });
 }
 
 std::vector<Tensor> dun_sample_chi_op(
     std::vector<Tensor> args, int64_t max_samples) {
-  return dispatch_exact_dev(args[0], [&](auto d) {
-    return d.dun_sample_chi(args, max_samples);
-  });
+  return dispatch_exact_dev(
+      args[0], [&](auto d) { return d.dun_sample_chi(args, max_samples); });
 }
 
 Tensor kin_forward_only_op(
@@ -1023,8 +1112,13 @@ std::tuple<Tensor, Tensor> kin_forward_with_ht_op(
 }
 
 Tensor kin_deriv_op(
-    Tensor dVdx, Tensor hts, Tensor dofs, Tensor nodes, Tensor scans,
-    Tensor gens, Tensor kintree) {
+    Tensor dVdx,
+    Tensor hts,
+    Tensor dofs,
+    Tensor nodes,
+    Tensor scans,
+    Tensor gens,
+    Tensor kintree) {
   return dispatch_exact_dev(hts, [&](auto d) {
     return d.kin_deriv(dVdx, hts, dofs, nodes, scans, gens, kintree);
   });
@@ -1039,9 +1133,8 @@ Tensor kin_inverse_op(
 
 std::vector<Tensor> kin_stencil_op(
     int64_t op, std::vector<Tensor> args, int64_t i0, int64_t i1) {
-  return dispatch_exact_dev(args[0], [&](auto d) {
-    return d.kin_stencil(op, args, i0, i1);
-  });
+  return dispatch_exact_dev(
+      args[0], [&](auto d) { return d.kin_stencil(op, args, i0, i1); });
 }
 
 // Keep exact tmol_constraint namespace (tested directly by test_cpp_lib.py).
@@ -1060,7 +1153,8 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("leaf_atoms", TMOL_FN(&leaf_atoms_binding::call));
   m.def("io_op", TMOL_FN(&io_op));
   m.def(
-      "conformer_inplace(int op, Tensor(a!) target, Tensor[] args, int i0, int i1) -> ()",
+      "conformer_inplace(int op, Tensor(a!) target, Tensor[] args, int i0, int "
+      "i1) -> ()",
       TMOL_FN(&conformer_inplace_op));
   m.def("conformer_op", TMOL_FN(&conformer_op));
   m.def("dun_sample_chi", TMOL_FN(&dun_sample_chi_op));
@@ -1074,7 +1168,9 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("nb_rotamer_score", TMOL_FN(&nb_rot_binding::call));
   m.def("ljlk_elec_pose_score", TMOL_FN(&ljlk_elec_pose_binding::call));
   m.def("weighted_fused_score_sum", TMOL_FN(&weighted_fused_sum_binding::call));
-  m.def("build_compact_block_neighbors", TMOL_FN(&build_compact_block_neighbors_op));
+  m.def(
+      "build_compact_block_neighbors",
+      TMOL_FN(&build_compact_block_neighbors_op));
   m.def("rotamer_spheres", TMOL_FN(&rotamer_spheres_op));
   m.def("rotamer_dispatch_page", TMOL_FN(&rotamer_dispatch_page_op));
   m.def("ljlk_elec_rotamer_dispatch", TMOL_FN(&ljlk_elec_rotamer_dispatch_op));
@@ -1095,13 +1191,20 @@ TMOL_LIBRARY(tmol_bridge, m) {
 
 }  // namespace tmol::torch_bridge
 
-// Folded WholePosePlan PyTorch entry point (called directly from tmol/native.cpp).
+// Folded WholePosePlan PyTorch entry point (called directly from
+// tmol/native.cpp).
 namespace tmol::kernels {
 #ifdef WITH_CUDA
 void execute_whole_pose_plan_cuda_entry(
-    void* stream_ptr, TensorSpan a, TensorRef energy_out,
-    const TensorRef* grad_out, TensorRef workspace_ref,
-    uint64_t term_mask, uint64_t flags, double shared_reach, bool precise);
+    void* stream_ptr,
+    TensorSpan a,
+    TensorRef energy_out,
+    const TensorRef* grad_out,
+    TensorRef workspace_ref,
+    uint64_t term_mask,
+    uint64_t flags,
+    double shared_reach,
+    bool precise);
 #endif
 
 std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
@@ -1119,7 +1222,8 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
   TORCH_CHECK(block_type.dim() == 2, "WholePosePlan block_type must be 2D");
   auto st = coords.scalar_type();
   TORCH_CHECK(
-      st == tmol::native::ScalarType::Float || st == tmol::native::ScalarType::Double,
+      st == tmol::native::ScalarType::Float
+          || st == tmol::native::ScalarType::Double,
       "WholePosePlan requires float32 or float64 coordinates");
   for (size_t i = 1; i < inputs.size(); ++i) {
     TORCH_CHECK(
@@ -1152,13 +1256,21 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     if (term_mask & PLAN_LK_BALL) cur += 24;
     if (term_mask & PLAN_HBOND) cur += 18;
     if (term_mask & PLAN_CARTBONDED) cur += 15;
-    TORCH_CHECK(cur + 19 < inputs.size(), "WholePosePlan Dunbrack out of range");
-    TORCH_CHECK(inputs[cur + 19].dim() >= 2, "WholePosePlan Dunbrack table rank");
+    TORCH_CHECK(
+        cur + 19 < inputs.size(), "WholePosePlan Dunbrack out of range");
+    TORCH_CHECK(
+        inputs[cur + 19].dim() >= 2, "WholePosePlan Dunbrack table rank");
     dun_dih = inputs[cur + 19].size(1);
   }
 
   uint64_t ws_bytes = whole_pose_plan_workspace_bytes(
-      term_mask, poses, blocks, atoms, dun_dih, bits, compute_grad,
+      term_mask,
+      poses,
+      blocks,
+      atoms,
+      dun_dih,
+      bits,
+      compute_grad,
       precise && bits == 32);
   TORCH_CHECK(ws_bytes != UINT64_MAX, "WholePosePlan workspace size overflow");
 
@@ -1185,16 +1297,30 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     tmol::native::CUDAGuard guard(coords.device());
     cudaStream_t stream = tmol::native::current_cuda_stream();
     execute_whole_pose_plan_cuda_entry(
-        stream, span, energy_ref, grad_ptr, ws_ref, term_mask, flags,
-        shared_reach, precise && bits == 32);
+        stream,
+        span,
+        energy_ref,
+        grad_ptr,
+        ws_ref,
+        term_mask,
+        flags,
+        shared_reach,
+        precise && bits == 32);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 #else
     TORCH_CHECK(false, "WholePosePlan CUDA requested on CPU-only build");
 #endif
   } else {
     execute_whole_pose_plan<Device::CPU>(
-        nullptr, span, energy_ref, grad_ptr, ws_ref, term_mask, flags,
-        shared_reach, precise && bits == 32);
+        nullptr,
+        span,
+        energy_ref,
+        grad_ptr,
+        ws_ref,
+        term_mask,
+        flags,
+        shared_reach,
+        precise && bits == 32);
   }
 
   if (compute_grad) return {energy, grad};

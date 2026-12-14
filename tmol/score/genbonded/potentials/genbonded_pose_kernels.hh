@@ -445,9 +445,10 @@ void genbonded_pose_forward(
     int const rot_coord_offset1 = rot_coord_offset[rot_ind1];
 
     Real score = 0.0;
-    Real const weight = (score_weights.size(0) >= 1 && !output_block_pair_energies)
-                            ? score_weights[0]
-                            : Real(1);
+    Real const weight =
+        (score_weights.size(0) >= 1 && !output_block_pair_energies)
+            ? score_weights[0]
+            : Real(1);
 
     // -----------------------------------------------------------------------
     // score_torsion: evaluate gbtorsion_V_dV for one 4-atom subgraph.
@@ -671,8 +672,7 @@ void genbonded_pose_forward(
               V[0][pose_ind][block_ind1][block_ind2], EnergyReal(cta_score));
         } else {
           accumulate<D, EnergyReal>::add(
-              V[0][pose_ind][0][0],
-              EnergyReal(cta_score) * EnergyReal(weight));
+              V[0][pose_ind][0][0], EnergyReal(cta_score) * EnergyReal(weight));
         }
       }
     });
