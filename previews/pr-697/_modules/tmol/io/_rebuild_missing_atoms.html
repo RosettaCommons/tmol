@@ -485,7 +485,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
@@ -545,12 +545,9 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_build</span><span class="p">():</span>
         <span class="n">n_poses</span><span class="p">,</span> <span class="n">max_atoms</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span>
-        <span class="n">tagged</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-        <span class="n">tagged</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n_poses</span> <span class="o">*</span> <span class="n">max_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_atoms</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_atoms</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="n">tags</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n_poses</span> <span class="o">*</span> <span class="n">max_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+        <span class="n">tagged</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span>
+            <span class="n">coords</span><span class="o">=</span><span class="n">tags</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">max_atoms</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
         <span class="p">)</span>
         <span class="n">canonical</span> <span class="o">=</span> <span class="n">_canonical_form_from_pose_stack</span><span class="p">(</span><span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">tagged</span><span class="p">)</span>
         <span class="n">labels</span> <span class="o">=</span> <span class="n">canonical</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
@@ -579,9 +576,9 @@
 <a class="viewcode-back" href="../../../api/io.html#tmol.io.rebuild_missing_atoms">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">rebuild_missing_atoms</span><span class="p">(</span>
     <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="n">atom_mask</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">atom_mask</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">CanonicalOrdering</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Rebuild missing leaf atoms, small-component hydrogens, and metal virtuals.</span>
 
@@ -594,25 +591,17 @@
     <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
     <span class="n">types</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind64</span>
     <span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span>
-    <span class="n">in_dtype</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span>
-
-    <span class="n">real_blocks</span> <span class="o">=</span> <span class="n">types</span> <span class="o">&gt;=</span> <span class="mi">0</span>
+    <span class="n">coords_in</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span>
+    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+        <span class="n">block</span><span class="p">,</span> <span class="n">block_real</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">expand_coords</span><span class="p">()</span>
+        <span class="n">block</span> <span class="o">=</span> <span class="n">block</span><span class="o">.</span><span class="n">float</span><span class="p">()</span>
     <span class="n">clamped</span> <span class="o">=</span> <span class="n">types</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">counts</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">[</span><span class="n">clamped</span><span class="p">]</span>
-    <span class="n">block_real</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)[</span><span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">counts</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
-    <span class="p">)</span> <span class="o">&amp;</span> <span class="n">real_blocks</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
     <span class="n">block_hydrogen</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">atom_is_hydrogen</span><span class="p">[</span><span class="n">clamped</span><span class="p">]</span><span class="o">.</span><span class="n">bool</span><span class="p">()</span> <span class="o">&amp;</span> <span class="n">block_real</span>
     <span class="n">virtual_bt</span><span class="p">,</span> <span class="n">small_bt</span> <span class="o">=</span> <span class="n">_block_type_flags</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
     <span class="n">block_virtual</span> <span class="o">=</span> <span class="n">virtual_bt</span><span class="p">[</span><span class="n">clamped</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">block_real</span>
 
-    <span class="n">coords_in</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span>
-    <span class="n">coords32</span> <span class="o">=</span> <span class="n">coords_in</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-    <span class="n">block</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="o">*</span><span class="n">block_real</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-    <span class="n">block</span><span class="p">[</span><span class="n">block_real</span><span class="p">]</span> <span class="o">=</span> <span class="n">coords32</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">]</span>
-
     <span class="k">if</span> <span class="n">atom_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">block_mask</span> <span class="o">=</span> <span class="n">block_real</span> <span class="o">&amp;</span> <span class="p">(</span><span class="o">~</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">block</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span> <span class="o">|</span> <span class="n">block_virtual</span><span class="p">)</span>
+        <span class="n">block_mask</span> <span class="o">=</span> <span class="n">block_real</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">block</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="n">atom_mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
@@ -625,13 +614,14 @@
                 <span class="sa">f</span><span class="s2">"atom_mask shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2"> does not match pose_stack"</span>
             <span class="p">)</span>
 
-    <span class="n">fixed</span> <span class="o">=</span> <span class="n">block_real</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_mask</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">block_virtual</span>
+    <span class="n">rebuild</span> <span class="o">=</span> <span class="n">block_mask</span> <span class="o">|</span> <span class="n">block_virtual</span>
+    <span class="n">fixed</span> <span class="o">=</span> <span class="n">block_real</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">rebuild</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">block</span><span class="p">[</span><span class="n">fixed</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"nonfinite coordinates in unmasked pose atoms"</span><span class="p">)</span>
 
-    <span class="n">rebuild</span> <span class="o">=</span> <span class="n">block_mask</span> <span class="o">|</span> <span class="n">block_virtual</span>
+    <span class="c1"># Prepared OptH tasks retain the identity of cached topology tensors.</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">rebuild</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-        <span class="n">out</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="n">out</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="n">coords_in</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">out</span>
 
@@ -699,19 +689,13 @@
             <span class="n">required_donors</span><span class="o">=</span><span class="n">required</span><span class="p">,</span>
             <span class="n">find_additional</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">block</span><span class="p">,</span> <span class="n">pending</span> <span class="o">=</span> <span class="n">_place_site_virtuals</span><span class="p">(</span>
-            <span class="n">pbt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">pending</span> <span class="o">|</span> <span class="n">block_virtual</span><span class="p">,</span> <span class="n">assignments</span>
-        <span class="p">)</span>
+        <span class="n">block</span><span class="p">,</span> <span class="n">pending</span> <span class="o">=</span> <span class="n">_place_site_virtuals</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">pending</span><span class="p">,</span> <span class="n">assignments</span><span class="p">)</span>
 
     <span class="c1"># Build declared hydrogens on 3-atom connection-free non-polymer components.</span>
-    <span class="n">small_targets</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">pending</span> <span class="o">&amp;</span> <span class="n">block_hydrogen</span> <span class="o">&amp;</span> <span class="n">small_bt</span><span class="p">[</span><span class="n">clamped</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">real_blocks</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
-    <span class="p">)</span>
+    <span class="n">small_targets</span> <span class="o">=</span> <span class="n">pending</span> <span class="o">&amp;</span> <span class="n">block_hydrogen</span> <span class="o">&amp;</span> <span class="n">small_bt</span><span class="p">[</span><span class="n">clamped</span><span class="p">][</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
     <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">small_targets</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-        <span class="n">packed_now</span><span class="p">,</span> <span class="n">packed_missing</span><span class="p">,</span> <span class="n">packed_targets</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">pack</span><span class="p">(</span><span class="n">block</span><span class="p">),</span>
-            <span class="n">pack</span><span class="p">(</span><span class="n">pending</span><span class="p">),</span>
-            <span class="n">pack</span><span class="p">(</span><span class="n">small_targets</span><span class="p">),</span>
+        <span class="n">packed_now</span><span class="p">,</span> <span class="n">packed_missing</span><span class="p">,</span> <span class="n">packed_targets</span> <span class="o">=</span> <span class="nb">map</span><span class="p">(</span>
+            <span class="n">pack</span><span class="p">,</span> <span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="n">pending</span><span class="p">,</span> <span class="n">small_targets</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="n">completed</span><span class="p">,</span> <span class="n">built</span> <span class="o">=</span> <span class="n">_build_missing_by_context</span><span class="p">(</span>
             <span class="n">pbt</span><span class="p">,</span>
@@ -741,14 +725,9 @@
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords_out</span><span class="p">[</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"missing-atom construction left unresolved or nonfinite atoms"</span><span class="p">)</span>
 
-    <span class="n">final_coords</span> <span class="o">=</span> <span class="n">coords_out</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">in_dtype</span><span class="p">)</span>
-    <span class="n">packed_fixed</span> <span class="o">=</span> <span class="n">pack</span><span class="p">(</span><span class="n">fixed</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">coords_in</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-        <span class="n">final_coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">packed_fixed</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">coords_in</span><span class="p">,</span> <span class="n">final_coords</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">final_coords</span><span class="p">[</span><span class="n">packed_fixed</span><span class="p">]</span> <span class="o">=</span> <span class="n">coords_in</span><span class="p">[</span><span class="n">packed_fixed</span><span class="p">]</span>
-    <span class="n">out</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">out</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="n">final_coords</span>
+    <span class="n">out</span><span class="o">.</span><span class="n">coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+        <span class="n">pack</span><span class="p">(</span><span class="n">fixed</span><span class="p">)[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">coords_in</span><span class="p">,</span> <span class="n">coords_out</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords_in</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">out</span></div>
 
 </pre></div>
