@@ -622,8 +622,7 @@ void execute_kinematic_scan(
           lbs,
           scan);
     }
-    if (auto status = cudaGetLastError(); status != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(status));
+    detail::check_cuda(cudaGetLastError());
 #else
     throw std::runtime_error("CUDA kinematic scan compiled without CUDA");
 #endif
@@ -803,9 +802,7 @@ struct SamplingContext : ContextManager {
       : execution(stream),
         starts(work.starts),
         scan_workspace(work.integer_scan) {
-    auto status = cudaMemsetAsync(starts, 0, sizeof(int32_t), stream);
-    if (status != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(status));
+    detail::check_cuda(cudaMemsetAsync(starts, 0, sizeof(int32_t), stream));
   }
 };
 

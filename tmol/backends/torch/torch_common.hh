@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <vector>
 
+#include <tmol/backends/torch/host_parallel.hh>
 #include <tmol/kernels/registry.hh>
 #include <tmol/utility/tensor/TensorCast.h>
 #include <tmol/utility/tensor/TensorPack.h>
@@ -78,18 +79,6 @@ TView<T, R, D> tv(const Tensor& t) {
   return kernels::ref_view<T, R, D>(r);
 }
 
-inline void torch_host_parallel_chunks(
-    void*,
-    int count,
-    int,
-    kernels::detail::ParallelRangeBody body,
-    void* body_ctx) {
-  tmol::native::parallel_for(
-      0, count, 1, [body, body_ctx](int64_t b, int64_t e) {
-        body(body_ctx, int(b), int(e));
-      });
-}
-
 template <Device D, typename Fn>
 void with_device_guard(const Tensor& anchor, Fn&& fn) {
 #ifdef __CUDACC__
@@ -103,8 +92,7 @@ void with_device_guard(const Tensor& anchor, Fn&& fn) {
 #else
   (void)anchor;
 #endif
-  kernels::detail::HostParallelScope hps(
-      torch_host_parallel_chunks, nullptr, tmol::native::get_num_threads());
+  TorchParallelScope scope;
   fn();
 }
 

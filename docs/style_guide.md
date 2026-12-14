@@ -1191,7 +1191,8 @@ consumer, not a requirement for TMol's molecular representation.
 | Change | Location |
 | --- | --- |
 | Shared host data, validation and preparation | `tmol_core/` |
-| Tensor layout, workspaces and execution policies | `tmol/kernels/tensor_ref.hh`, `dlpack.hh` and `ops.hh` |
+| Tensor views, workspaces and buffer ownership | `tmol/kernels/tensor_ref.hh` and `dlpack.hh` |
+| CPU scheduling, device operations and CUDA streams | `tmol/kernels/host_parallel.hh` and `ops.hh` |
 | Shared operations and orchestration | `tmol/kernels/`, with operation contracts in `registry.hh` |
 | Domain math and derivatives | The owning module, such as `tmol/score/*/potentials/`, `tmol/pack/compiled/` or `tmol/kinematics/compiled/` |
 | Portable math, views and device qualifiers | `tmol/utility/portable/` and `tmol/utility/tensor/` |
@@ -1224,7 +1225,7 @@ operation, reuse its dispatch and workspace layout.
 | KER3 | Accept the caller's stream and workspace on captured paths. Measure and bind scratch space with the same layout. Avoid allocations, device-wide synchronization and mutable global state during capture. On eager paths, use RAII and transfer ownership exactly once. |
 | KER4 | Validate rank, dtype, dimensions, alignment, device and non-empty pointers before access. Check products, byte counts and alignment rounding before allocation or narrowing. Handle empty work explicitly. Reserve `assert` for internal debug checks. |
 | KER5 | Specify launch bounds for CUDA kernels. For positive `n` and `nt`, use `(n - 1) / nt + 1` to count blocks. Check grid limits, CUDA status codes and launch errors at dispatch. |
-| KER6 | Preserve the documented accumulation precision. Give CPU workers disjoint outputs or private partial sums and reduce them in a fixed order. |
+| KER6 | Preserve the documented accumulation precision. Use the caller’s thread pool when available. Give workers disjoint outputs or reduce private sums in a fixed order. Wait for started work before propagating errors, including scheduling failures. |
 | KER7 | Metal floating-point buffers use `float32`. Handle required double precision on the CPU, guard optional buffers, and synchronize the device that did the work when timing. |
 | KER8 | Document shapes, units, strides, padding, sentinels and permitted aliasing at the boundary. Apply FMT3 to C++ and CUDA. Indent Metal templates with two spaces. |
 

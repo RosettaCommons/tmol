@@ -94,9 +94,7 @@ size_t bind_rets(
 
 #ifdef __CUDACC__
 namespace {
-void check_cuda(cudaError_t err) {
-  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-}
+using kernels::detail::check_cuda;
 
 // Clear up to 3 separate XLA allocations in one launch (1 buffer uses memset).
 __global__ __launch_bounds__(256) void zero_native_buffers(
@@ -149,7 +147,7 @@ struct XlaPolicy {
       for (int i = 0; i != 3; ++i)
         if (bytes[i]) check_cuda(cudaMemsetAsync(bufs[i], 0, bytes[i], stream));
     } else {
-      int blocks = int(std::min(size_t(1024), (count + 255) / 256));
+      int blocks = int(std::min(size_t(1024), (count - 1) / 256 + 1));
       zero_native_buffers<<<blocks, 256, 0, stream>>>(
           static_cast<uint32_t*>(bufs[0]),
           bytes[0] / sizeof(uint32_t),
@@ -161,7 +159,8 @@ struct XlaPolicy {
     }
   }
   static void fill(cudaStream_t stream, const TensorRef& r, int v) {
-    check_cuda(cudaMemsetAsync(r.data, v, r.size_bytes(), stream));
+    if (auto bytes = r.size_bytes())
+      check_cuda(cudaMemsetAsync(r.data, v, bytes, stream));
   }
   static void finish() { check_cuda(cudaGetLastError()); }
   static ffi::Error kernel_error(const char* msg) {
@@ -171,61 +170,53 @@ struct XlaPolicy {
 }  // namespace
 #else
 namespace {
-std::mutex parallel_workgroups;
-
 void xla_parallel_chunks(
     void* raw_pool,
     int count,
-    int min_parallel,
+    int threads,
     kernels::detail::ParallelRangeBody body,
     void* body_ctx) {
-  auto* pool = static_cast<ffi::ThreadPool*>(raw_pool);
-  if (count < min_parallel || !pool || pool->num_threads() <= 1) {
-    body(body_ctx, 0, count);
-    return;
-  }
+  // A nested dispatch must never wait on its own pool.
+  static std::mutex parallel_workgroups;
   std::unique_lock<std::mutex> dispatch(parallel_workgroups, std::try_to_lock);
   if (!dispatch.owns_lock()) {
     body(body_ctx, 0, count);
     return;
   }
-  int chunks = std::min<int>(count, int(pool->num_threads()));
-  if (chunks <= 1) {
-    body(body_ctx, 0, count);
-    return;
-  }
-  int base = count / chunks, extra = count % chunks, remaining = chunks - 1,
-      offset = 0;
+  auto* pool = static_cast<ffi::ThreadPool*>(raw_pool);
+  int chunks = std::min(count, threads);
+  int width = count / chunks, extra = count % chunks;
+  int workers = chunks - 1, scheduled = 0, finished = 0;
   std::mutex mutex;
   std::condition_variable completed;
-  std::exception_ptr first_exc;
-  for (int chunk = 0; chunk < chunks - 1; ++chunk) {
-    int begin = offset, end = begin + base + (chunk < extra);
-    offset = end;
-    pool->Schedule([&, begin, end] {
-      std::exception_ptr local_exc;
-      try {
-        body(body_ctx, begin, end);
-      } catch (...) {
-        local_exc = std::current_exception();
-      }
-      std::lock_guard<std::mutex> lock(mutex);
-      if (local_exc && !first_exc) first_exc = local_exc;
-      if (--remaining == 0) completed.notify_one();
-    });
-  }
-  std::exception_ptr main_exc;
+  std::exception_ptr worker_error, error;
   try {
-    body(body_ctx, offset, count);
+    int begin = 0;
+    for (; scheduled < workers; ++scheduled) {
+      int end = begin + width + (scheduled < extra);
+      pool->Schedule([&, begin, end] {
+        std::exception_ptr local_error;
+        try {
+          body(body_ctx, begin, end);
+        } catch (...) {
+          local_error = std::current_exception();
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        if (local_error && !worker_error) worker_error = local_error;
+        if (++finished == workers) completed.notify_one();
+      });
+      begin = end;
+    }
+    body(body_ctx, begin, count);
   } catch (...) {
-    main_exc = std::current_exception();
+    error = std::current_exception();
   }
-  {
-    std::unique_lock<std::mutex> lock(mutex);
-    completed.wait(lock, [&] { return remaining == 0; });
-  }
-  if (main_exc) std::rethrow_exception(main_exc);
-  if (first_exc) std::rethrow_exception(first_exc);
+  // Scheduling itself can throw. Drain only the tasks that were submitted.
+  std::unique_lock<std::mutex> lock(mutex);
+  workers = scheduled;
+  completed.wait(lock, [&] { return finished == workers; });
+  if (error) std::rethrow_exception(error);
+  if (worker_error) std::rethrow_exception(worker_error);
 }
 
 struct XlaPolicy {
@@ -234,34 +225,27 @@ struct XlaPolicy {
   struct Scope {
     ffi::ThreadPool pool;
     kernels::detail::HostParallelScope hook;
-    explicit Scope(ffi::ThreadPool p)
-        : pool(p),
-          hook(
-              p.num_threads() > 1 ? &xla_parallel_chunks
-                                  : kernels::detail::tu_host_parallel().fn,
-              p.num_threads() > 1 ? static_cast<void*>(&pool)
-                                  : kernels::detail::tu_host_parallel().ctx,
-              p.num_threads() > 1
-                  ? int(p.num_threads())
-                  : kernels::detail::tu_host_parallel().num_threads) {}
+    static kernels::detail::HostParallelHook bind(ffi::ThreadPool& pool) {
+      int threads = int(pool.num_threads());
+      if (threads <= 1) return kernels::detail::tu_host_parallel();
+      return {xla_parallel_chunks, &pool, threads};
+    }
+    explicit Scope(ffi::ThreadPool p) : pool(p), hook(bind(pool)) {}
   };
   static void zero_native(
-      ffi::ThreadPool,
+      ffi::ThreadPool pool,
       const TensorRef& energy,
       const TensorRef* gradient,
       const TensorRef* workspace,
       bool ce,
       bool cg,
       bool cw) {
-    if (ce && energy.size_bytes())
-      std::memset(energy.data, 0, energy.size_bytes());
-    if (gradient && cg && gradient->size_bytes())
-      std::memset(gradient->data, 0, gradient->size_bytes());
-    if (workspace && cw && workspace->size_bytes())
-      std::memset(workspace->data, 0, workspace->size_bytes());
+    if (ce) fill(pool, energy, 0);
+    if (gradient && cg) fill(pool, *gradient, 0);
+    if (workspace && cw) fill(pool, *workspace, 0);
   }
   static void fill(ffi::ThreadPool, const TensorRef& r, int v) {
-    if (r.size_bytes()) std::memset(r.data, v, r.size_bytes());
+    if (auto bytes = r.size_bytes()) std::memset(r.data, v, bytes);
   }
   static void finish() {}
   static ffi::Error kernel_error(const char* msg) {

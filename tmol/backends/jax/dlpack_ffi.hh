@@ -123,9 +123,8 @@ inline void copy_device_bytes(void* dst, const void* src, size_t bytes) {
   if (!bytes) return;
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
-    cudaError_t err = cudaMemcpyAsync(
-        dst, src, bytes, cudaMemcpyDeviceToDevice, detail::tu_cuda_stream());
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    detail::check_cuda(cudaMemcpyAsync(
+        dst, src, bytes, cudaMemcpyDeviceToDevice, detail::tu_cuda_stream()));
     return;
   }
 #endif

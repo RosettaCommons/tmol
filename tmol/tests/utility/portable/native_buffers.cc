@@ -1,5 +1,7 @@
 // Exercise layout arithmetic and ownership with release-mode checks.
 #include <tmol/kernels/dlpack.hh>
+#include <tmol/kernels/host_parallel.hh>
+#include <atomic>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -13,10 +15,39 @@ void expect_error(Fn fn) {
   } catch (const Error&) {
     return;
   }
-  throw std::runtime_error("expected an invalid buffer to be rejected");
+  throw std::runtime_error("expected an exception");
+}
+
+void check_host_dispatch() {
+  // A nested serial scope must restore the outer executor on every exit.
+  auto hook = detail::eager_host_parallel();
+  hook.num_threads = 3;
+  detail::HostParallelScope scope(hook);
+  expect_error<std::runtime_error>([] {
+    detail::HostParallelScope serial({});
+    check(detail::host_parallel_threads() == 1);
+    throw std::runtime_error("exit scope");
+  });
+  check(detail::host_parallel_threads() == 3);
+
+  // All three disjoint ranges finish even when a worker or caller fails.
+  for (int fail : {0, 5}) {
+    std::atomic<int> visited{0};
+    expect_error<std::runtime_error>([&] {
+      detail::run_host_parallel(7, 2, [&](int begin, int end) {
+        for (int i = begin; i < end; ++i) visited.fetch_or(1 << i);
+        if (begin == fail) throw std::runtime_error("range failed");
+      });
+    });
+    check(visited == 127);
+  }
+  detail::ThreadExecutor run{4};
+  run(3, 3, 1, [](auto, auto) { check(false); });
+  expect_error<std::invalid_argument>([&] { run(3, 7, 0, [](auto, auto) {}); });
 }
 
 int main() {
+  check_host_dispatch();
   alignas(64) uint8_t data[128]{};
   PackedWorkspace packed(data);
   packed.take<uint8_t>(1);
