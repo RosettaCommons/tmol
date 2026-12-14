@@ -509,6 +509,8 @@
   <section id="style-guide">
 <h1>Style guide<a class="headerlink" href="#style-guide" title="Link to this heading">#</a></h1>
 <p>Version: 1</p>
+<p>See <a class="reference internal" href="#native-kernels-and-backend-architecture"><span class="std std-ref">native kernels and backend architecture</span></a>
+for C++, CUDA, Metal and adapter changes.</p>
 <p>The code rules apply to all project-owned Python code and notebook cells,
 including tools, tests and private implementations; vendored dependencies are
 excluded. The API and review rules are enforced on the
@@ -595,9 +597,8 @@ element-wise comparison on tensors and arrays.</p>
 </details>
 <details>
 <summary>Reasoning: FMT3</summary>
-<p>TMol’s C++ and CUDA kernels live next to their Python modules
-and are reviewed together, so they get the same mechanical formatting for the
-same reasons as FMT1.</p>
+<p>Consistent formatting makes it easier to review changes across a shared
+kernel and its frontend adapters.</p>
 </details>
 <details>
 <summary>Comparison with PyTorch: FMT3</summary>
@@ -1695,73 +1696,77 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 </section>
 <section id="native-kernels-and-backend-architecture">
 <h2>Native kernels and backend architecture<a class="headerlink" href="#native-kernels-and-backend-architecture" title="Link to this heading">#</a></h2>
-<p>TMol shares one scientific core and one native C++/CUDA/Metal kernel suite
-across both the PyTorch frontend (<code class="docutils literal notranslate"><span class="pre">tmol</span></code>) and the Torch-free JAX frontend
-(<code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code>). The rules below govern repository layering and native kernel code
-(<code class="docutils literal notranslate"><span class="pre">tmol/kernels/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/score/*/potentials/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/kinematics/compiled/</span></code>,
-<code class="docutils literal notranslate"><span class="pre">tmol/pack/*/compiled/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/utility/portable/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/backends/</span></code>). They are
-aligned with practices used across PyTorch/ATen, JAX/XLA FFI, CUTLASS/Thrust,
-and Apple Metal, and are checked in code review together with automated build
-and ABI checks (<code class="docutils literal notranslate"><span class="pre">native_headers_freestanding.cc</span></code>, <code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code>,
-<code class="docutils literal notranslate"><span class="pre">scripts/check_pure_artifacts.py</span></code>, and <code class="docutils literal notranslate"><span class="pre">FMT3</span></code>).</p>
+<section id="where-code-belongs">
+<h3>Where code belongs<a class="headerlink" href="#where-code-belongs" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Change</p></th>
+<th class="head"><p>Location</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Shared host data, validation and preparation</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol_core/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Tensor layout, workspaces and execution policies</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/tensor_ref.hh</span></code>, <code class="docutils literal notranslate"><span class="pre">dlpack.hh</span></code> and <code class="docutils literal notranslate"><span class="pre">ops.hh</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Shared operations and orchestration</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/kernels/</span></code>, with operation contracts in <code class="docutils literal notranslate"><span class="pre">registry.hh</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Domain math and derivatives</p></td>
+<td><p>The owning module, such as <code class="docutils literal notranslate"><span class="pre">tmol/score/*/potentials/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/pack/compiled/</span></code> or <code class="docutils literal notranslate"><span class="pre">tmol/kinematics/compiled/</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Portable math, views and device qualifiers</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/utility/portable/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/utility/tensor/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Registration, streams, allocations and error translation</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Device launches and shaders</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/backends/cpu/</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda/</span></code> and <code class="docutils literal notranslate"><span class="pre">metal/</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>User APIs, array conversion and autodiff</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">tmol/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol_jax/</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>For a new operation, first find its counterpart in the other frontend.
+Define the shape and dtype contract once. Keep the computation with its
+owning module and bind both frontends to it. When extending an existing
+operation, reuse its dispatch and workspace layout.</p>
+</section>
 <section id="backend-architecture-arch1arch6">
 <h3>Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)<a class="headerlink" href="#backend-architecture-arch1arch6" title="Link to this heading">#</a></h3>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>ID</p></th>
 <th class="head"><p>Rule</p></th>
-<th class="head"><p>Enforcement</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p>ARCH1</p></td>
-<td><p>Keep the four layers separate: pure Python/NumPy scientific logic in <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code>, framework-neutral C++/CUDA/Metal kernels under <code class="docutils literal notranslate"><span class="pre">tmol/kernels/</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol/*/potentials/</span></code>, thin runtime adapters under <code class="docutils literal notranslate"><span class="pre">tmol/backends/{torch,jax,cuda,metal}/</span></code>, and thin Python frontends in <code class="docutils literal notranslate"><span class="pre">tmol</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code>. <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code> must never import PyTorch or JAX; <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code> must never import PyTorch at runtime.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">tests/core/</span></code>, <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>) + Review</p></td>
+<td><p>Keep <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code> independent of Torch and JAX. The installed JAX frontend must run without Torch.</p></td>
 </tr>
 <tr class="row-odd"><td><p>ARCH2</p></td>
-<td><p>Shared native kernel headers must be framework-neutral: include only C++17 standard headers, <code class="docutils literal notranslate"><span class="pre">tmol/utility/portable/</span></code>, <code class="docutils literal notranslate"><span class="pre">tmol/utility/tensor/</span></code>, and <code class="docutils literal notranslate"><span class="pre">tmol/extern/</span></code> headers — never <code class="docutils literal notranslate"><span class="pre">torch/*</span></code>, <code class="docutils literal notranslate"><span class="pre">ATen/*</span></code>, <code class="docutils literal notranslate"><span class="pre">c10/*</span></code>, <code class="docutils literal notranslate"><span class="pre">xla/ffi/*</span></code>, or <code class="docutils literal notranslate"><span class="pre">pybind11/*</span></code>. Every shared header must compile freestanding with a plain host C++17 compiler.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">native_headers_freestanding.cc</span></code>)</p></td>
+<td><p>Shared headers may depend on other portable TMol headers, C++17 and supported third-party math headers. Keep Torch, ATen, XLA FFI and pybind11 types at the adapter boundary.</p></td>
 </tr>
 <tr class="row-even"><td><p>ARCH3</p></td>
-<td><p>Keep backend bridges thin. PyTorch (<code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code>), JAX (<code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code>), and Metal (<code class="docutils literal notranslate"><span class="pre">tmol/backends/metal/</span></code>) bridges only validate inputs, bind streams/allocators/workspaces, unwrap handles into <code class="docutils literal notranslate"><span class="pre">TView</span></code>/<code class="docutils literal notranslate"><span class="pre">TensorRef</span></code>, and dispatch into shared kernels. Never duplicate scientific formulas or scoring/packing logic inside a backend adapter.</p></td>
-<td><p>Review</p></td>
+<td><p>Adapters check inputs, borrow views, select the device and stream, bind storage and call shared operations. Keep formulas and traversal in shared code.</p></td>
 </tr>
 <tr class="row-odd"><td><p>ARCH4</p></td>
-<td><p>Every <code class="docutils literal notranslate"><span class="pre">extern</span> <span class="pre">&quot;C&quot;</span></code> or XLA FFI boundary must carry an explicit ABI version and catch all C++ exceptions (<code class="docutils literal notranslate"><span class="pre">catch</span> <span class="pre">(const</span> <span class="pre">std::exception&amp;)</span></code> and <code class="docutils literal notranslate"><span class="pre">catch</span> <span class="pre">(...)</span></code>) before crossing into C, returning structured status codes and diagnostic messages. Never let a C++ exception unwind across a C or FFI boundary.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code>) + Review</p></td>
+<td><p>Version the native interface. Catch standard and unknown exceptions before they cross a C or FFI boundary. Preserve the status, error text or failure sentinel expected by the caller.</p></td>
 </tr>
 <tr class="row-even"><td><p>ARCH5</p></td>
-<td><p>Confine <code class="docutils literal notranslate"><span class="pre">--use_fast_math</span></code> strictly to opt-in nonbonded CUDA translation units. Isolate shared template and <code class="docutils literal notranslate"><span class="pre">__global__</span></code> instantiations across fast-math and IEEE translation units via a TU-specific tag (<code class="docutils literal notranslate"><span class="pre">detail::TuMathTag</span></code>) so linker COMDAT folding cannot merge incompatible math semantics. Build <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> with <code class="docutils literal notranslate"><span class="pre">-fvisibility=hidden</span></code> so only <code class="docutils literal notranslate"><span class="pre">tmol_*</span></code> C ABI symbols are exported.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code>, CMake) + Review</p></td>
+<td><p>Keep internal symbols hidden. Restrict <code class="docutils literal notranslate"><span class="pre">--use_fast_math</span></code> to the opt-in nonbonded CUDA translation units. Use <code class="docutils literal notranslate"><span class="pre">detail::TuMathTag</span></code> to keep exact and fast instantiations distinct at link time.</p></td>
 </tr>
 <tr class="row-odd"><td><p>ARCH6</p></td>
-<td><p>Preserve cross-backend and cross-device parity: Torch (<code class="docutils literal notranslate"><span class="pre">cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">mps</span></code> / macOS MPS offload) and JAX (<code class="docutils literal notranslate"><span class="pre">cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu</span></code>) must expose matching scientific contracts, defaults, and explicit error behaviour, verified by the shared parametrized test suite (<code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>).</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>) + Review</p></td>
+<td><p>Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add shared cases in <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<details>
-<summary>Reasoning: ARCH1–ARCH6</summary>
-<p>Maintaining separate scientific implementations for PyTorch and JAX causes
-numerical drift, doubles maintenance cost, and slows down performance work.
-Splitting pure host chemistry and orchestration into <code class="docutils literal notranslate"><span class="pre">tmol_core</span></code>, keeping all
-compute kernels framework-neutral, and isolating framework glue inside thin
-bridges ensures every kernel improvement speeds up both frontends at once.
-Strict C ABI hygiene (<code class="docutils literal notranslate"><span class="pre">catch</span> <span class="pre">(...)</span></code>, <code class="docutils literal notranslate"><span class="pre">-fvisibility=hidden</span></code>) and <code class="docutils literal notranslate"><span class="pre">TuMathTag</span></code>
-isolation prevent subtle link-time ODR/COMDAT bugs when linking fast-math and
-IEEE CUDA objects or loading <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> alongside unrelated CUDA/XLA
-libraries in the same process.</p>
-</details>
-<details>
-<summary>Comparison with PyTorch, JAX, CUTLASS and Metal: ARCH1–ARCH6</summary>
-<ul class="simple">
-<li><p><strong>PyTorch / ATen</strong>: Mirrors ATen’s separation of core kernels from Python/dispatcher glue (<code class="docutils literal notranslate"><span class="pre">TORCH_LIBRARY</span></code> schemas with explicit mutability annotations such as <code class="docutils literal notranslate"><span class="pre">Tensor(a!)</span></code>), and PyTorch’s <code class="docutils literal notranslate"><span class="pre">TORCH_CHECK</span></code> device/shape guards at dispatch boundaries.</p></li>
-<li><p><strong>JAX / XLA FFI</strong>: Matches XLA’s typed C FFI contract (opaque stream handles, caller-managed buffers, explicit <code class="docutils literal notranslate"><span class="pre">XLA_FFI_Error</span></code> returns with no C++ exceptions crossing the DSO boundary, hidden internal symbols).</p></li>
-<li><p><strong>CUTLASS / Thrust</strong>: Mirrors header-only, framework-agnostic C++17/CUDA core templates that compile cleanly with both host C++ and <code class="docutils literal notranslate"><span class="pre">nvcc</span></code>.</p></li>
-<li><p><strong>Apple Metal</strong>: Matches PyTorch MPS’s explicit CPU/MPS split and single-precision shader boundary without leaking Metal/Objective-C++ types into portable kernel headers.</p></li>
-</ul>
-</details>
 </section>
 <section id="native-kernel-rules-ker1ker8">
 <h3>Native kernel rules (<code class="docutils literal notranslate"><span class="pre">KER1</span></code>–<code class="docutils literal notranslate"><span class="pre">KER8</span></code>)<a class="headerlink" href="#native-kernel-rules-ker1ker8" title="Link to this heading">#</a></h3>
@@ -1769,65 +1774,53 @@ libraries in the same process.</p>
 <thead>
 <tr class="row-odd"><th class="head"><p>ID</p></th>
 <th class="head"><p>Rule</p></th>
-<th class="head"><p>Enforcement</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p>KER1</p></td>
-<td><p><strong>Header self-containment and ODR hygiene.</strong> Start every <code class="docutils literal notranslate"><span class="pre">.h</span></code>/<code class="docutils literal notranslate"><span class="pre">.hh</span></code> header with <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code>, include everything it uses, keep implementation helpers inside <code class="docutils literal notranslate"><span class="pre">namespace</span> <span class="pre">detail</span></code>, mark non-template functions defined in headers <code class="docutils literal notranslate"><span class="pre">inline</span></code>, and template header-defined <code class="docutils literal notranslate"><span class="pre">__global__</span></code> kernels on a TU tag (or define them in a <code class="docutils literal notranslate"><span class="pre">.cu</span></code> file) so no duplicate or mismatched symbols occur across TUs.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">native_headers_freestanding.cc</span></code>, linker) + Review</p></td>
+<td><p>Start headers with <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code> and include their direct dependencies. Keep helpers in <code class="docutils literal notranslate"><span class="pre">detail</span></code>. Use inline definitions or templates in shared headers. Define exported symbols in a single translation unit per library.</p></td>
 </tr>
 <tr class="row-odd"><td><p>KER2</p></td>
-<td><p><strong>Portable device vocabulary and <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">constexpr</span></code> CUDA gating.</strong> Use <code class="docutils literal notranslate"><span class="pre">EIGEN_DEVICE_FUNC</span></code>/<code class="docutils literal notranslate"><span class="pre">TMOL_DEVICE_FUNC</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol::portable::{Mat,</span> <span class="pre">Vec}</span></code> in device-portable code. Gate CUDA-only execution branches with <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">constexpr</span> <span class="pre">(D</span> <span class="pre">==</span> <span class="pre">Device::CUDA)</span></code> and guard <code class="docutils literal notranslate"><span class="pre">__CUDACC__</span></code> intrinsics/launches inside that branch so host C++17 compilation type-checks cleanly.</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">native_headers_freestanding.cc</span></code>) + Review</p></td>
+<td><p>Use portable math, <code class="docutils literal notranslate"><span class="pre">TView</span></code> and the existing device qualifiers. Use <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">constexpr</span></code> for device selection. Guard CUDA syntax and CUDA-only includes with <code class="docutils literal notranslate"><span class="pre">__CUDACC__</span></code> so a host compiler can parse shared headers.</p></td>
 </tr>
 <tr class="row-even"><td><p>KER3</p></td>
-<td><p><strong>Caller-owned workspaces and capture safety.</strong> Hot-path kernels take caller-owned workspaces (<code class="docutils literal notranslate"><span class="pre">PackedWorkspace</span></code>/<code class="docutils literal notranslate"><span class="pre">ByteWorkspace</span></code> or XLA scratch buffers) and an explicit stream; during steady-state execution or CUDA Graph / XLA capture, never issue <code class="docutils literal notranslate"><span class="pre">cudaDeviceSynchronize()</span></code>, dynamic <code class="docutils literal notranslate"><span class="pre">cudaMalloc</span></code>/<code class="docutils literal notranslate"><span class="pre">cudaFree</span></code>, or unsynchronized mutations of global mutable state.</p></td>
-<td><p>Review + CUDA Graph tests</p></td>
+<td><p>Accept the caller’s stream and workspace on captured paths. Measure and bind scratch space with the same layout. Avoid allocations, device-wide synchronization and mutable global state during capture. On eager paths, use RAII and transfer ownership exactly once.</p></td>
 </tr>
 <tr class="row-odd"><td><p>KER4</p></td>
-<td><p><strong>Explicit boundary validation and empty-tensor safety.</strong> Never use <code class="docutils literal notranslate"><span class="pre">assert(...)</span></code> (compiled out under <code class="docutils literal notranslate"><span class="pre">NDEBUG</span></code>) to validate external arguments, ranks, shapes, devices, or pointers. Guard against negative extents, <code class="docutils literal notranslate"><span class="pre">int32</span></code>/<code class="docutils literal notranslate"><span class="pre">size_t</span></code> multiplication overflow, and null pointers on non-empty tensors, and treat empty tensors (<code class="docutils literal notranslate"><span class="pre">numel()</span> <span class="pre">==</span> <span class="pre">0</span></code>, <code class="docutils literal notranslate"><span class="pre">n_poses</span> <span class="pre">==</span> <span class="pre">0</span></code>) as clean no-ops.</p></td>
-<td><p>Review + unit tests</p></td>
+<td><p>Validate rank, dtype, dimensions, alignment, device and non-empty pointers before access. Check products, byte counts and alignment rounding before allocation or narrowing. Handle empty work explicitly. Reserve <code class="docutils literal notranslate"><span class="pre">assert</span></code> for internal debug checks.</p></td>
 </tr>
 <tr class="row-even"><td><p>KER5</p></td>
-<td><p><strong>CUDA launch hygiene and RAII cleanup.</strong> Annotate every <code class="docutils literal notranslate"><span class="pre">__global__</span></code> kernel with <code class="docutils literal notranslate"><span class="pre">__launch_bounds__(...)</span></code>. Compute 1D block counts overflow-safely with <code class="docutils literal notranslate"><span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">/</span> <span class="pre">nt</span> <span class="pre">+</span> <span class="pre">1</span></code> (for <code class="docutils literal notranslate"><span class="pre">n</span> <span class="pre">&gt;</span> <span class="pre">0</span></code>) and validate 16-bit <code class="docutils literal notranslate"><span class="pre">gridDim.y</span></code>/<code class="docutils literal notranslate"><span class="pre">gridDim.z</span></code> limits (<code class="docutils literal notranslate"><span class="pre">&lt;=</span> <span class="pre">65535</span></code>). Check CUDA API return codes and <code class="docutils literal notranslate"><span class="pre">cudaGetLastError()</span></code> at dispatch boundaries, and own scratch/host-pinned allocations with RAII destructors.</p></td>
-<td><p>Review + CUDA tests</p></td>
+<td><p>Specify launch bounds for CUDA kernels. For positive <code class="docutils literal notranslate"><span class="pre">n</span></code> and <code class="docutils literal notranslate"><span class="pre">nt</span></code>, use <code class="docutils literal notranslate"><span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">/</span> <span class="pre">nt</span> <span class="pre">+</span> <span class="pre">1</span></code> to count blocks. Check grid limits, CUDA status codes and launch errors at dispatch.</p></td>
 </tr>
 <tr class="row-odd"><td><p>KER6</p></td>
-<td><p><strong>Numerical precision and deterministic reduction.</strong> Keep precision-sensitive state (L-BFGS inner products, kinematic/dihedral transforms, whole-pose energy sums) in the documented precision (<code class="docutils literal notranslate"><span class="pre">double</span></code> where required, routing through CPU on <code class="docutils literal notranslate"><span class="pre">float32</span></code>-only devices such as Metal MPS). Multi-threaded CPU kernels must accumulate into disjoint per-thread buffers and reduce in deterministic order rather than racing on shared outputs.</p></td>
-<td><p>Review + parity tests</p></td>
+<td><p>Preserve the documented accumulation precision. Give CPU workers disjoint outputs or private partial sums and reduce them in a fixed order.</p></td>
 </tr>
 <tr class="row-even"><td><p>KER7</p></td>
-<td><p><strong>Apple Metal (MPS) invariants.</strong> Metal shaders are strictly <code class="docutils literal notranslate"><span class="pre">float32</span></code> (never <code class="docutils literal notranslate"><span class="pre">double</span></code>), mirror the shared C++ potential equations, and guard optional outputs (such as <code class="docutils literal notranslate"><span class="pre">derived_coords</span></code> or gradients) against empty/null bindings. Host callers must never allocate <code class="docutils literal notranslate"><span class="pre">torch.float64</span></code> tensors on <code class="docutils literal notranslate"><span class="pre">mps</span></code> or pass <code class="docutils literal notranslate"><span class="pre">mps</span></code> tensors into CPU-only native dispatch paths; device synchronizers must synchronize <code class="docutils literal notranslate"><span class="pre">mps</span></code> as well as <code class="docutils literal notranslate"><span class="pre">cuda</span></code>.</p></td>
-<td><p>Checked (macOS MPS tests) + Review</p></td>
+<td><p>Metal floating-point buffers use <code class="docutils literal notranslate"><span class="pre">float32</span></code>. Handle required double precision on the CPU, guard optional buffers, and synchronize the device that did the work when timing.</p></td>
 </tr>
 <tr class="row-odd"><td><p>KER8</p></td>
-<td><p><strong>Formatting and layout documentation.</strong> Format all C++ and CUDA sources with <code class="docutils literal notranslate"><span class="pre">.clang-format</span></code> (Google 2-space base, <code class="docutils literal notranslate"><span class="pre">FMT3</span></code>), keep <code class="docutils literal notranslate"><span class="pre">.metal.in</span></code> templates cleanly 2-space indented, and document tensor shapes, memory layouts, padding sentinels (<code class="docutils literal notranslate"><span class="pre">-1</span></code>), and physical units (Å, radians, REU) at kernel entry points (mirroring <code class="docutils literal notranslate"><span class="pre">REV4</span></code>).</p></td>
-<td><p>Checked (<code class="docutils literal notranslate"><span class="pre">FMT3</span></code>) + Review</p></td>
+<td><p>Document shapes, units, strides, padding, sentinels and permitted aliasing at the boundary. Apply FMT3 to C++ and CUDA. Indent Metal templates with two spaces.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<details>
-<summary>Reasoning: KER1–KER8</summary>
-<p>Native kernels are compiled by three distinct toolchains (host Clang/GCC,
-<code class="docutils literal notranslate"><span class="pre">nvcc</span></code>, and the Apple Metal compiler) and invoked from both PyTorch and XLA
-runtimes, including under CUDA Graph capture and multi-threaded CPU execution.
-Header ODR mistakes, unchecked <code class="docutils literal notranslate"><span class="pre">NDEBUG</span></code> asserts, integer overflow in workspace
-sizing, missing <code class="docutils literal notranslate"><span class="pre">__launch_bounds__</span></code>, or leaked pinned buffers manifest as
-hard-to-diagnose memory corruption, silent numerical drift, or GPU deadlocks.
-Documenting these invariants directly in the style guide gives contributors and
-reviewers one concrete checklist across CPU, CUDA, and Metal.</p>
-</details>
-<details>
-<summary>Comparison with PyTorch, JAX, CUTLASS and Metal: KER1–KER8</summary>
-<ul class="simple">
-<li><p><strong>PyTorch / ATen</strong>: Matches <code class="docutils literal notranslate"><span class="pre">TORCH_CHECK</span></code> input validation (never <code class="docutils literal notranslate"><span class="pre">assert</span></code>), <code class="docutils literal notranslate"><span class="pre">C10_CUDA_KERNEL_LAUNCH_CHECK()</span></code>, empty-tensor early returns, explicit <code class="docutils literal notranslate"><span class="pre">Tensor(a!)</span></code> mutability in <code class="docutils literal notranslate"><span class="pre">TORCH_LIBRARY</span></code> schemas, and deterministic CPU parallel reductions.</p></li>
-<li><p><strong>JAX / XLA FFI</strong>: Matches zero-allocation capture-safe execution on caller-provided buffers, stream-ordered execution without host-blocking synchronizes, and explicit error propagation.</p></li>
-<li><p><strong>CUTLASS / Thrust</strong>: Matches <code class="docutils literal notranslate"><span class="pre">#pragma</span> <span class="pre">once</span></code>, <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">constexpr</span></code> device specialization, <code class="docutils literal notranslate"><span class="pre">__launch_bounds__</span></code>, overflow-safe ceiling division <code class="docutils literal notranslate"><span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">/</span> <span class="pre">nt</span> <span class="pre">+</span> <span class="pre">1</span></code>, and RAII resource lifetime management.</p></li>
-<li><p><strong>Apple Metal</strong>: Matches Apple Metal Shading Language’s <code class="docutils literal notranslate"><span class="pre">float32</span></code>-only execution model, explicit command-buffer commit/synchronization, and safe optional-buffer handling.</p></li>
-</ul>
-</details>
+</section>
+<section id="checking-a-native-change">
+<h3>Checking a native change<a class="headerlink" href="#checking-a-native-change" title="Link to this heading">#</a></h3>
+<p>Run the focused tests from an editable build. Select the backends available
+on the machine, then run the affected GPU lanes before merging a device change.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pre-commit<span class="w"> </span>run<span class="w"> </span>clang-format<span class="w"> </span>--all-files
+python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tmol/tests/utility/portable/test_portable.py
+<span class="nv">TMOL_TEST_BACKENDS</span><span class="o">=</span>torch-cpu,jax-cpu<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific
+</pre></div>
+</div>
+<p>The portability tests compile each host-compatible <code class="docutils literal notranslate"><span class="pre">tmol/kernels/*.hh</span></code>
+independently and compile a broader set together. CUDA-only headers need an
+NVCC build. <code class="docutils literal notranslate"><span class="pre">scripts/check_native_abi.py</span></code> checks imported symbols in wheels.
+Runtime tests check ABI versions and frontend isolation. Review ownership,
+exception handling, stream use, precision and capture safety in the code.
+For performance changes, follow the <a class="reference internal" href="user_guide/benchmarking.html"><span class="std std-doc">benchmarking guide</span></a>
+and compare synchronized timings, peak memory and results on matching inputs.</p>
 </section>
 </section>
 <section id="inconsistencies-with-pytorch">
@@ -2330,8 +2323,10 @@ methods use internal abbreviations (<code class="docutils literal notranslate"><
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-kernels-and-backend-architecture">Native kernels and backend architecture</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#where-code-belongs">Where code belongs</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#backend-architecture-arch1arch6">Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-kernel-rules-ker1ker8">Native kernel rules (<code class="docutils literal notranslate"><span class="pre">KER1</span></code>–<code class="docutils literal notranslate"><span class="pre">KER8</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-a-native-change">Checking a native change</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inconsistencies-with-pytorch">Inconsistencies with PyTorch</a><ul class="nav section-nav flex-column">

@@ -550,10 +550,10 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (<code class="docu
 <section id="core-invariants">
 <h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p><strong>Native kernel boundary</strong>: Shared C++/CUDA kernels under <code class="docutils literal notranslate"><span class="pre">tmol/</span></code> accept
-framework-neutral typed views (<code class="docutils literal notranslate"><span class="pre">TView</span></code>) and caller-owned workspaces without
-depending on Torch headers or allocations. Torch ops (<code class="docutils literal notranslate"><span class="pre">tmol/backends/cpu|cuda|metal</span></code>)
-and JAX XLA FFI (<code class="docutils literal notranslate"><span class="pre">tmol/backends/jax</span></code>) wrap the same kernels.</p></li>
+<li><p>Shared C++/CUDA kernels accept typed views (<code class="docutils literal notranslate"><span class="pre">TView</span></code>) and caller-owned
+workspaces. The Torch and JAX adapters live in <code class="docutils literal notranslate"><span class="pre">tmol/backends/torch/</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tmol/backends/jax/</span></code>. See the <a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel guide</span></a>
+for the directory layout and review checks.</p></li>
 <li><p><strong>Chemistry &amp; parameter identity</strong>: Parameter lookup, missing-parameter
 validation, reference-energy float64 accumulation, Dunbrack log-probability
 prefiltering, and <code class="docutils literal notranslate"><span class="pre">atan2</span></code> torsions are shared so both frontends see the same
