@@ -39,3 +39,10 @@ repos:
         pass_filenames: false
         files: (\.py$|\.ipynb$|^docs/style_guide\.md$)
         exclude: ^tmol/extern/
+      - id: tmol-api-signatures
+        name: tmol public signatures unchanged (scripts/api_signatures.txt)
+        entry: python scripts/check_api_signatures.py
+        language: python
+        pass_filenames: false
+        files: ^(tmol/.*\.py|scripts/api_signatures\.txt|scripts/check_api_(signatures|style)\.py)$
+        exclude: ^tmol/(extern|tests)/
