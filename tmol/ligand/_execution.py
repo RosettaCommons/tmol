@@ -26,10 +26,14 @@ def _install_core_proxy(
     module_name: str, core_module: types.ModuleType, wrapped_names: tuple[str, ...]
 ) -> None:
     module = sys.modules[module_name]
-    wrappers = {
-        name: _with_torch_execution(getattr(core_module, name))
-        for name in wrapped_names
-    }
+    wrappers = {}
+    for name in wrapped_names:
+        orig = getattr(core_module, name)
+        wrapped = _with_torch_execution(orig)
+        for attr in ("cache_clear", "cache_info", "cache_parameters"):
+            if hasattr(orig, attr):
+                setattr(wrapped, attr, getattr(orig, attr))
+        wrappers[name] = wrapped
     module.__dict__.update(wrappers)
     saved: dict[str, tuple[bool, Any]] = {}
 

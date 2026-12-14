@@ -69,7 +69,8 @@ class _WholePosePlanFunction(torch.autograd.Function):
             precise,
         )
         if needs_grad:
-            ctx.save_for_backward(outs[1])
+            # Keep the resolved input so autograd checks its version before backward.
+            ctx.save_for_backward(coords, outs[1])
         else:
             ctx.save_for_backward()
         return outs[0]
@@ -77,7 +78,7 @@ class _WholePosePlanFunction(torch.autograd.Function):
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad_output: torch.Tensor):
-        (grad,) = ctx.saved_tensors
+        _, grad = ctx.saved_tensors
         go = (
             grad_output.to(grad.dtype)
             if grad_output.dtype != grad.dtype

@@ -1608,6 +1608,9 @@ class DunbrackEnergyTerm(EnergyTerm):
             for f in attr.fields(type(self.global_params.scoring_db_aux))
         }
 
+    def _create_block_attrs(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
+        return prepare_dunbrack_block(block_type, self._table_indices, self._aux)
+
     def setup_block_type(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
         super().setup_block_type(block_type)
         cached = _cached_annotation(
@@ -1618,7 +1621,7 @@ class DunbrackEnergyTerm(EnergyTerm):
                 block_type,
                 "_dunbrack_annotation",
                 self._block_annotation_key,
-                prepare_dunbrack_block(block_type, self._table_indices, self._aux),
+                self._create_block_attrs(block_type),
             )
         block_type.dunbrack_attrs = cached
         return cached

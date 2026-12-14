@@ -531,14 +531,14 @@ def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
         optimize_hydrogens=False,
         device=torch_device,
     )
-    params = ScoringTensorParameters("legacy-hb", device=torch_device)
+    params = ScoringTensorParameters("legacy-hb")
     plan = EnergyTensorPlan.from_pose(pose, parameters=params)
-    ref_bound = plan.bind(params)
+    ref_bound = plan.bind(params, device=torch_device)
     for term in plan._state["scoring"]["terms"]:
         if term["name"] == "HBond":
             assert len(term["arguments"]) == 23
             term["arguments"] = term["arguments"][:22]
-    legacy_bound = plan.bind(params)
+    legacy_bound = plan.bind(params, device=torch_device)
     heavy = ref_bound.heavy_coords(pose).detach().double().clone().requires_grad_(True)
     e_ref = ref_bound(heavy, seed=7)
     (g_ref,) = torch.autograd.grad(e_ref.sum(), heavy)

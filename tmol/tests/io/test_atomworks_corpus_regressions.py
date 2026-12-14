@@ -1028,8 +1028,8 @@ def test_a_retinal_conformer_keeps_its_trans_double_bonds(monkeypatch):
     generated = []
     generate = conformers._generate_coordinates
 
-    def recording(smiles, seed):
-        coordinates = generate(smiles, seed)
+    def recording(smiles, seed, **kwargs):
+        coordinates = generate(smiles, seed, **kwargs)
         generated.append((smiles, np.array(coordinates)))
         return coordinates
 
