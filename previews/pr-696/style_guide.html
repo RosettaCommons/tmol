@@ -1739,6 +1739,13 @@ consumer, not a requirement for TMol’s molecular representation.</p>
 Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
+<p>For tiled block pairs, see <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec_kernels.hh</span></code>.
+Keep one traversal and select energy, energy with derivatives or backward
+work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/block_pair.hh</span></code> for the shared index layout. Check
+padding before accessing dependent tables. In the Torch adapter an
+<code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects
+zero pairs. Test both shapes because they have the same element count.</p>
 </section>
 <section id="backend-architecture-arch1arch6">
 <h3>Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)<a class="headerlink" href="#backend-architecture-arch1arch6" title="Link to this heading">#</a></h3>
