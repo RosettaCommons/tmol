@@ -18,10 +18,10 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 
 ## Core invariants
 
-- **Native kernel boundary**: Shared C++/CUDA kernels under `tmol/` accept
-  framework-neutral typed views (`TView`) and caller-owned workspaces without
-  depending on Torch headers or allocations. Torch ops (`tmol/backends/cpu|cuda|metal`)
-  and JAX XLA FFI (`tmol/backends/jax`) wrap the same kernels.
+- Shared C++/CUDA kernels accept typed views (`TView`) and caller-owned
+  workspaces. The Torch and JAX adapters live in `tmol/backends/torch/` and
+  `tmol/backends/jax/`. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture)
+  for the directory layout and review checks.
 - **Chemistry & parameter identity**: Parameter lookup, missing-parameter
   validation, reference-energy float64 accumulation, Dunbrack log-probability
   prefiltering, and `atan2` torsions are shared so both frontends see the same

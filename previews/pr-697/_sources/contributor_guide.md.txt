@@ -79,7 +79,8 @@ For tutorials, keep the explanation next to the operation it explains:
 ## Code style
 
 Follow the {doc}`style guide </style_guide>`. Pre-commit enforces its
-formatting and checked API rules.
+formatting and checked API rules. For native changes, use the
+[kernel layout and review checklist](style_guide.md#native-kernels-and-backend-architecture).
 
 ## Pull requests
 
