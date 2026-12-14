@@ -77,6 +77,8 @@ def tensor_runtime_id() -> str:
     """Backend-independent SHA-256 of shared chemistry, scoring, and database tables."""
     from importlib.util import find_spec
 
+    from tmol_core.data import chemical_directory
+
     core_root = Path(__file__).resolve().parents[1]
     repo_root = core_root.parent
     h = hashlib.sha256(b"tmol.tensor-runtime.shared.v2\0")
@@ -97,11 +99,11 @@ def tensor_runtime_id() -> str:
         if p.is_file():
             rel = p.relative_to(core_root).as_posix().encode()
             h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    chem_default = core_root / "default"
-    if chem_default.is_dir():
-        for p in sorted(x for x in chem_default.rglob("*") if x.is_file()):
-            rel = p.relative_to(core_root).as_posix().encode()
-            h.update(rel + b"\0" + p.read_bytes() + b"\0")
+    # The wheel ships these tables under tmol_core/default/chemical.
+    # Hash the same logical paths when running directly from a checkout.
+    for p in sorted(chemical_directory().glob("*.yaml")):
+        rel = f"default/chemical/{p.name}".encode()
+        h.update(rel + b"\0" + p.read_bytes() + b"\0")
     db_candidates = [
         repo_root / "tmol" / "database" / "default",
         repo_root / "tmol_jax" / "database" / "default",

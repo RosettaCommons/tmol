@@ -310,3 +310,26 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
         ].residue_type.name
         == "LG1"
     )
+
+
+def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypatch):
+    from tmol_core import data
+    from tmol_core.scoring import tensor_store
+
+    # A checkout puts the tables in tmol, a wheel puts them in tmol_core.
+    core = tmp_path / "tmol_core"
+    src = tmp_path / "tmol" / "database" / "default" / "chemical"
+    dst = core / "default" / "chemical"
+    src.mkdir(parents=True)
+    dst.parent.mkdir(parents=True)
+    monkeypatch.setattr(data, "__file__", str(core / "data.py"))
+    monkeypatch.setattr(
+        tensor_store, "__file__", str(core / "scoring" / "tensor_store.py")
+    )
+    compute = tensor_store.tensor_runtime_id.__wrapped__
+    (src / "chemical.yaml").write_text("version: 1")
+    source_id = compute()
+    src.rename(dst)
+    assert compute() == source_id
+    (dst / "chemical.yaml").write_text("version: 2")
+    assert compute() != source_id
