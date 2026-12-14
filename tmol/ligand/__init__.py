@@ -26,6 +26,7 @@ from ._params_file import (  # noqa: F401
 from ._params_io import write_params_file, write_params_from_mol2  # noqa: F401
 from ._preparation import (  # noqa: F401
     LigandPreparationError,
+    LigandPreparationFailure,
     prepare_ligand_from_cif,
     prepare_ligand_from_mol2,
     prepare_ligand_from_smiles,
@@ -40,6 +41,7 @@ from ._structure_to_smiles import ligand_smiles_from_atom_array  # noqa: F401
 __all__ = [
     "FRAGMENT_ID_ANNOTATION",
     "LigandPreparationError",
+    "LigandPreparationFailure",
     "NonStandardResidueInfo",
     "TMOL_FORMAT_VERSION",
     "inject_params_file",

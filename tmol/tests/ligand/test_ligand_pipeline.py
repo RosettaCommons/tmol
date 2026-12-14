@@ -117,6 +117,68 @@ class TestFullPipeline:
         with pytest.raises(LigandPreparationError, match="not supported"):
             prepare_ligands(cif_155c_with_hem, param_db=param_db)
 
+    def test_strict_error_describes_failed_residue(
+        self, cif_155c_with_hem, param_db
+    ) -> None:
+        """The strict error names the failed residue and stage, not just a message."""
+        from tmol.ligand import LigandPreparationError, LigandPreparationFailure
+
+        with pytest.raises(LigandPreparationError) as raised:
+            prepare_ligands(cif_155c_with_hem, param_db=param_db)
+
+        (failure,) = raised.value.failures
+        assert isinstance(failure, LigandPreparationFailure)
+        assert failure.res_name in str(raised.value)
+        assert failure.stage == "unsupported"
+        assert failure.message in str(raised.value)
+
+    def test_lenient_skips_attach_failures_to_log_records(
+        self, cif_155c_with_hem, param_db, caplog
+    ) -> None:
+        """Each lenient skip's warning carries its failure for logging handlers."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="tmol"):
+            prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+        failures = [
+            record.ligand_failure
+            for record in caplog.records
+            if hasattr(record, "ligand_failure")
+        ]
+        by_name = {failure.res_name: failure for failure in failures}
+        assert "HEM" in by_name
+        assert by_name["HEM"].stage == "unsupported"
+        assert "metal" in by_name["HEM"].message
+        for failure in failures:
+            assert failure.stage in {
+                "unsupported",
+                "preparation",
+                "connection",
+                "fragment",
+                "database",
+            }
+
+    def test_failure_survives_pickling(self) -> None:
+        """Failures cross process boundaries, as in multiprocessing pipelines."""
+        import pickle
+
+        from tmol.ligand import LigandPreparationError, LigandPreparationFailure
+
+        failure = LigandPreparationFailure(
+            res_name="LIG",
+            stage="preparation",
+            message="ligand preparation failed (boom)",
+            cause=ValueError("boom"),
+        )
+        error = pickle.loads(
+            pickle.dumps(LigandPreparationError("LIG: boom", failures=(failure,)))
+        )
+
+        assert str(error) == "LIG: boom"
+        assert error.failures == (failure,)
+        assert isinstance(error.failures[0].cause, ValueError)
+
     def test_pse_partial_occupancy(self, cif_1a25_with_pse, param_db) -> None:
         """Ligand with partial occupancy (PSE, 0.56) still prepares."""
         param_db, new_co = prepare_ligands(cif_1a25_with_pse, param_db=param_db)

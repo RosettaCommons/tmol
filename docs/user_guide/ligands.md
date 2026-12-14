@@ -247,6 +247,43 @@ part of the intended scoring convention.
 `LigandPreparationError` rather than silently disappearing. Pass
 `strict_ligands=False` only when dropping unprepared ligands is acceptable.
 
+Each failed residue is described by a `tmol.ligand.LigandPreparationFailure`
+with its residue name, the stage that failed (`"unsupported"`,
+`"preparation"`, `"connection"`, `"fragment"` or `"database"`), a message, the
+declared component type and the underlying exception. Strict loads put these
+in the error's `failures`:
+
+```python
+from tmol.ligand import LigandPreparationError
+
+try:
+    pose_stack, context = pose_stack_from_file(
+        "complex.cif", prepare_ligands=True, return_context=True
+    )
+except LigandPreparationError as error:
+    for failure in error.failures:
+        print(failure.res_name, failure.stage, failure.message)
+    raise
+```
+
+Lenient loads log a warning for each skipped residue, and the log record carries
+the same object as its `ligand_failure` attribute. A logging handler can record
+skips without parsing messages:
+
+```python
+import logging
+
+
+class LigandFailureHandler(logging.Handler):
+    def emit(self, record):
+        failure = getattr(record, "ligand_failure", None)
+        if failure is not None:
+            print(failure.res_name, failure.stage, failure.message)
+
+
+logging.getLogger("tmol").addHandler(LigandFailureHandler())
+```
+
 If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in
 the active `CanonicalOrdering`. Usually this means the ligand was not prepared
 or was skipped under lenient preparation.
