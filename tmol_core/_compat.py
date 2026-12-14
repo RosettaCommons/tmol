@@ -2,7 +2,7 @@
 
 from importlib import import_module
 from importlib.abc import Loader, MetaPathFinder
-from importlib.machinery import ModuleSpec
+from importlib.machinery import ModuleSpec, PathFinder
 import sys
 import types
 
@@ -68,39 +68,27 @@ def install_frontend_proxy(module_name: str, core, *, decorator=None, wrapped=()
     module.__class__ = FrontendModule
 
 
-class _AliasLoader(Loader):
-    def __init__(self, target: str):
-        self._target = target
-
-    def create_module(self, spec):
-        return import_module(self._target)
-
-    def exec_module(self, module):
-        pass
-
-
-class _AliasFinder(MetaPathFinder):
+class _AliasFinder(MetaPathFinder, Loader):
     def find_spec(self, fullname, path, target=None):
         dest = _LAZY_ALIASES.get(fullname)
-        if dest is None:
-            return None
-        return ModuleSpec(fullname, _AliasLoader(dest))
+        if dest is not None:
+            return ModuleSpec(fullname, self, loader_state=dest)
+
+    def exec_module(self, module):
+        # Creating the alias with the target object would overwrite its __spec__.
+        spec = module.__spec__
+        sys.modules[spec.name] = import_module(spec.loader_state)
 
 
 _FINDER = _AliasFinder()
 
 
-def register_lazy_aliases(package: str, source: str, names):
-    """Register lazy module aliases resolved on first import without eager loading."""
+def register_lazy_aliases(aliases: dict[str, str]):
+    """Map fully qualified legacy imports to their canonical modules."""
     if _FINDER not in sys.meta_path:
-        from importlib.machinery import PathFinder
-
         try:
             idx = sys.meta_path.index(PathFinder)
         except ValueError:
             idx = len(sys.meta_path)
         sys.meta_path.insert(idx, _FINDER)
-    items = names.items() if isinstance(names, dict) else ((n, n) for n in names)
-    for local, remote in items:
-        target = remote if "." in remote else f"{source}.{remote}"
-        _LAZY_ALIASES[f"{package}.{local}"] = target
+    _LAZY_ALIASES.update(aliases)

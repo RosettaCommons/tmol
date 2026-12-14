@@ -1,16 +1,15 @@
 """Molecular structure loading and writing."""
 
-from tmol_core._compat import lazy_exports as _lazy_exports
-
-from tmol_core._compat import register_lazy_aliases as _register_lazy_aliases
+from tmol_core._compat import (
+    lazy_exports as _lazy_exports,
+    register_lazy_aliases as _register_lazy_aliases,
+)
 
 _register_lazy_aliases(
-    "tmol_jax.io",
-    "tmol_jax.io",
     {
-        "canonical_ordering": "structure",
-        "pose_stack_from_biotite": "structure",
-    },
+        "tmol_jax.io.canonical_ordering": "tmol_jax.io.structure",
+        "tmol_jax.io.pose_stack_from_biotite": "tmol_jax.io.structure",
+    }
 )
 
 # File conversion and visualization work without initializing the JAX runtime.

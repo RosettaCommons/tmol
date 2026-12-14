@@ -3,17 +3,15 @@
 from tmol_core._compat import register_lazy_aliases as _register_lazy_aliases
 
 _register_lazy_aliases(
-    "tmol_jax.pack",
-    "tmol_jax.pack",
     {
-        "annealing": "packing",
-        "batching": "packing",
-        "conjugated": "samplers",
-        "imposition": "packing",
-        "interaction_graph": "graph",
-        "rotamer_set": "tmol_core.pack.rotamer_set",
-        "score_function": "scoring",
-    },
+        "tmol_jax.pack.annealing": "tmol_jax.pack.packing",
+        "tmol_jax.pack.batching": "tmol_jax.pack.packing",
+        "tmol_jax.pack.conjugated": "tmol_jax.pack.samplers",
+        "tmol_jax.pack.imposition": "tmol_jax.pack.packing",
+        "tmol_jax.pack.interaction_graph": "tmol_jax.pack.graph",
+        "tmol_jax.pack.rotamer_set": "tmol_core.pack.rotamer_set",
+        "tmol_jax.pack.score_function": "tmol_jax.pack.scoring",
+    }
 )
 
 from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence  # noqa: E402

@@ -39,6 +39,15 @@ def test_public_package_all_is_explicit_and_resolvable(module_name):
     assert all(hasattr(module, name) for name in exported)
 
 
+def test_legacy_imports_preserve_module_identity():
+    # Two old paths share one implementation. Introspection must keep
+    # identifying that module even after importing both aliases.
+    module = importlib.import_module("tmol_core.pose.builder")
+    for name in ("tmol.pose._connections", "tmol.pose._pose_stack_builder"):
+        assert importlib.import_module(name) is module
+        assert module.__spec__.name == module.__name__ == "tmol_core.pose.builder"
+
+
 def test_ligand_all_excludes_vendored_and_internal_helpers():
     from tmol import ligand
 
