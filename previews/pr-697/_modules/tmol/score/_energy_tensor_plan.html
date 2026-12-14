@@ -1127,7 +1127,6 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">bind</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">parameters</span><span class="p">:</span> <span class="n">ScoringTensorParameters</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">max_cached_opth_entry_bytes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">32</span> <span class="o">*</span> <span class="mi">2</span><span class="o">**</span><span class="mi">20</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1155,7 +1154,7 @@
                 <span class="n">_OptHConformerPlan</span><span class="o">.</span><span class="n">from_state</span><span class="p">(</span><span class="n">pk</span><span class="p">[</span><span class="s2">"conformers"</span><span class="p">],</span> <span class="n">target</span><span class="p">),</span>
                 <span class="n">pk</span><span class="p">[</span><span class="s2">"scoring"</span><span class="p">],</span>
                 <span class="o">**</span><span class="n">_move_tensor_state</span><span class="p">(</span><span class="n">pk</span><span class="p">[</span><span class="s2">"topology"</span><span class="p">],</span> <span class="n">target</span><span class="p">),</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">parameters</span><span class="p">,</span> <span class="n">max_cached_entry_bytes</span><span class="o">=</span><span class="n">max_cached_opth_entry_bytes</span><span class="p">)</span>
+            <span class="p">)</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">parameters</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">BoundEnergyTensors</span><span class="p">(</span>
             <span class="n">leaf</span><span class="p">,</span>
             <span class="n">opth</span><span class="p">,</span>
