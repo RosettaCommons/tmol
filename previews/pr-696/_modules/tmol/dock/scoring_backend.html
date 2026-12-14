@@ -514,20 +514,19 @@
     <span class="n">repeat_docking_dofs</span><span class="p">,</span>
     <span class="n">LigandVariantDOFs</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._datatypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span><span class="p">,</span> <span class="n">NodeType</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span><span class="p">,</span> <span class="n">MinimizerMap</span><span class="p">,</span> <span class="n">NodeType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_forward_only_op</span><span class="p">,</span>
     <span class="n">_forward_with_ht_op</span><span class="p">,</span>
     <span class="n">_inverse_kin</span><span class="p">,</span>
     <span class="n">_kin_deriv_op</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._move_map</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinimizerMap</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStackKinematicsModule</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.optimization._minimizers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_kinforest_network</span><span class="p">,</span> <span class="n">_run_min</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">repeat_pose_stack</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._inter_block_bondsep</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore</span><span class="w"> </span><span class="kn">import</span> <span class="n">GridScorer</span><span class="p">,</span> <span class="n">GridSet</span><span class="p">,</span> <span class="n">build_grid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.gridscore.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">_setup_scoring_parameters</span>
@@ -690,7 +689,7 @@
         <span class="c1"># Every bound form the search can reach, built before anything is</span>
         <span class="c1"># rendered: detection then only picks among these block types, so</span>
         <span class="c1"># no scoring module is rebuilt and no captured graph is invalidated.</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._metal_detection</span><span class="w"> </span><span class="kn">import</span> <span class="n">_with_donor_patches</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="n">_with_donor_patches</span>
 
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">reference_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">complete</span> <span class="o">=</span> <span class="n">_with_donor_patches</span><span class="p">(</span>
