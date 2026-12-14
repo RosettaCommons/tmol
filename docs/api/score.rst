@@ -10,3 +10,18 @@ constraint helpers, and :class:`tmol.score.ScoreTermFactory` exported by
 :mod:`tmol.score` are documented in :doc:`score_terms`.
 
 .. automodule:: tmol.score
+
+Precompiled Tensor Energy Plans & Stores
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. autoclass:: tmol.score.EnergyTensorStore
+   :members:
+
+.. autoclass:: tmol.score.EnergyTensorPlan
+   :members:
+
+.. autoclass:: tmol.score.BoundEnergyTensors
+   :members:
+
+.. autoclass:: tmol.score.ScoringTensorParameters
+   :members:

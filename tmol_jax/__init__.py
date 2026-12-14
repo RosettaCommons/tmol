@@ -118,8 +118,12 @@ for _module, _names in (
     (
         "tmol_jax.score",
         (
+            "BoundEnergyTensors",
+            "EnergyTensorPlan",
+            "EnergyTensorStore",
             "ScoreFunction",
             "ScoreType",
+            "ScoringTensorParameters",
             "beta2016_score_function",
         ),
     ),

@@ -30,7 +30,9 @@ class NativeBuildExt(build_ext):
                 "-Xcompiler",
                 "-fPIC,-fvisibility=hidden",
             ]
-            for raw_arch in os.environ.get("CMAKE_CUDA_ARCHITECTURES", "native").split(";"):
+            for raw_arch in os.environ.get("CMAKE_CUDA_ARCHITECTURES", "native").split(
+                ";"
+            ):
                 arch = raw_arch.strip()
                 if arch == "native":
                     flags.append("-arch=native")

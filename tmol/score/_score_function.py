@@ -1119,6 +1119,8 @@ def _global_score_hooks():
 
 
 def _can_capture_score_term(term):
+    from tmol.score._energy_tensor_plan import _tensor_hbond
+
     # Custom wrappers and hooks may transform native energies. Preserve their
     # complete autograd graph instead of assuming its derivative is unchanged.
     return not _score_module_has_custom_call(term) and (
@@ -1127,6 +1129,7 @@ def _can_capture_score_term(term):
             type(term) is TermWholePoseScoringModule
             and (
                 isinstance(term.term_score_poses, torch._ops.OpOverloadPacket)
+                or term.term_score_poses is _tensor_hbond
                 # HBond's prepass runs without autograd; the native score
                 # already includes its coordinate derivatives.
                 or (

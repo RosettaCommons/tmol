@@ -118,6 +118,23 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 - `extended_pose_stack_from_sequences`, `mutate_residue`, `mutate_to_sequence`,
   and `pack_rotamers` share their task and topology policies with PyTorch.
 
+## Shared PyTorch + JAX precompiled energy stores
+
+`EnergyTensorPlan`, `EnergyTensorStore`, `BoundEnergyTensors`, and
+`ScoringTensorParameters` are available in both `tmol.score` and Torch-free
+`tmol_jax.score`. One sealed `EnergyTensorStore` or `.bin` plan is
+framework-neutral and shared across both backends:
+
+```python
+import jax
+from tmol_jax.score import EnergyTensorStore
+
+with jax.enable_x64(), EnergyTensorStore("energy_dataset", device="gpu") as store:
+    energies, grads = jax.value_and_grad(
+        lambda xs: store(batch["ids"], xs, seed=42).mean()
+    )(batch["heavy_coords"])
+```
+
 ## Validation and known limits
 
 - Run shared scientific parity tests across frontends with

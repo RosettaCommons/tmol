@@ -177,7 +177,7 @@ def dlpack_build_ig(inputs, *, bump_check: bool, chunk_size: int):
     )
     del caps
     _raise_on_error(status, err)
-    return _wrap_outputs(out_ptrs, 15)
+    return _wrap_outputs(out_ptrs, 7 if len(inputs) == 15 else 15)
 
 
 def dlpack_stream_ig(op: int, inputs, *, n_outputs: int, iattrs=()):

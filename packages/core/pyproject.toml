@@ -23,6 +23,7 @@ dependencies = [
     "biotite==2.0.0",
     "atomworks>=3.1.2",
     "rdkit>=2024.3.5",
+    "zstandard>=0.23.0",
 ]
 
 [project.urls]

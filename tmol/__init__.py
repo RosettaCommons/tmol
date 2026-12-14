@@ -57,6 +57,7 @@ for _pkg, _src, _names in (
             "_alternates": "alternates",
             "_assemble": "assemble",
             "_atomworks_reader": "atomworks_reader",
+            "_build_context": "build_context",
             "_ccd_compat": "ccd_compat",
             "_cif": "cif",
             "_input_termini": "input_termini",
@@ -85,6 +86,7 @@ for _pkg, _src, _names in (
         "tmol.io.details",
         "tmol.io.details",
         {
+            "_build_missing_context": "_missing_atoms",
             "_build_missing_leaf_atoms": "_missing_atoms",
             "_cyclic_search": "_canonical_details",
             "_disulfide_search": "_canonical_details",

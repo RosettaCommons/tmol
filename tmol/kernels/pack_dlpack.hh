@@ -127,13 +127,20 @@ RetainedResult<D> compute_retained_topology(
   auto keep_block = OwnedPack<int64_t, 2, D>::zeros({poses, blocks});
   auto fixed = OwnedPack<int64_t, 2, D>::full({poses, blocks}, int64_t(-1));
   launch_ig_keep_blocks<KernelOps, D>(
-      mgr, n_rots_for_block, rot_offset_for_block, keep_rotamer,
-      keep_block.view, fixed.view);
+      mgr,
+      n_rots_for_block,
+      rot_offset_for_block,
+      keep_rotamer,
+      keep_block.view,
+      fixed.view);
 
   auto old_to_new_rot = OwnedPack<int64_t, 1, D>::zeros({rots});
   int64_t n_kept = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
-      mgr, keep_rotamer.data(), old_to_new_rot.view.data(), int(rots),
+      mgr,
+      keep_rotamer.data(),
+      old_to_new_rot.view.data(),
+      int(rots),
       tmol::portable::plus_t<int64_t>());
   auto inv_rot = OwnedPack<int64_t, 1, D>::zeros({n_kept});
   launch_ig_invert_rotamers<KernelOps, D>(
@@ -142,7 +149,10 @@ RetainedResult<D> compute_retained_topology(
   auto block_to_molten = OwnedPack<int64_t, 1, D>::zeros({cells});
   int64_t n_molten_64 = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
-      mgr, keep_block.view.data(), block_to_molten.view.data(), int(cells),
+      mgr,
+      keep_block.view.data(),
+      block_to_molten.view.data(),
+      int(cells),
       tmol::portable::plus_t<int64_t>());
   int n_molten = score::common::checked_dispatch_size(
       n_molten_64, "retained molten blocks");
@@ -158,13 +168,18 @@ RetainedResult<D> compute_retained_topology(
       mgr, blk_pose_off.view, blk_pose_cnt.view, n_molten);
 
   int32_t max_m = KernelOps<D>::reduce(
-      mgr, blk_pose_cnt.view.data(), int(poses),
+      mgr,
+      blk_pose_cnt.view.data(),
+      int(poses),
       tmol::portable::maximum_t<int32_t>());
 
   auto rot_pose_off = OwnedPack<int32_t, 1, D>::zeros({poses});
   auto rot_pose_cnt = OwnedPack<int32_t, 1, D>::zeros({poses});
   launch_ig_pose_rotamer_offsets<KernelOps, D>(
-      mgr, rot_offset_for_pose, old_to_new_rot.view, rot_pose_off.view,
+      mgr,
+      rot_offset_for_pose,
+      old_to_new_rot.view,
+      rot_pose_off.view,
       int(n_kept));
   launch_ig_pose_rotamer_counts<KernelOps, D>(
       mgr, rot_pose_off.view, rot_pose_cnt.view, int(n_kept));
@@ -173,29 +188,47 @@ RetainedResult<D> compute_retained_topology(
   auto blk_rot_cnt = OwnedPack<int32_t, 2, D>::zeros({poses, int64_t(max_m)});
   auto blk_for_rot = OwnedPack<int32_t, 1, D>::zeros({n_kept});
   launch_ig_block_rotamer_offsets<KernelOps, D>(
-      mgr, inv_blk.view, blk_pose_off.view, rot_offset_for_block,
-      old_to_new_rot.view, blk_rot_off.view);
+      mgr,
+      inv_blk.view,
+      blk_pose_off.view,
+      rot_offset_for_block,
+      old_to_new_rot.view,
+      blk_rot_off.view);
   launch_ig_block_rotamer_counts<KernelOps, D>(
-      mgr, inv_blk.view, blk_pose_off.view, blk_pose_cnt.view, blk_rot_off.view,
-      rot_pose_off.view, blk_rot_cnt.view, int(blocks), int(n_kept));
+      mgr,
+      inv_blk.view,
+      blk_pose_off.view,
+      blk_pose_cnt.view,
+      blk_rot_off.view,
+      rot_pose_off.view,
+      blk_rot_cnt.view,
+      int(blocks),
+      int(n_kept));
   launch_ig_rotamer_blocks<KernelOps, D>(
-      mgr, inv_rot.view, block_ind_for_rot, pose_for_rot, block_to_molten.view,
-      blk_pose_off.view, blk_for_rot.view, int(blocks));
+      mgr,
+      inv_rot.view,
+      block_ind_for_rot,
+      pose_for_rot,
+      block_to_molten.view,
+      blk_pose_off.view,
+      blk_for_rot.view,
+      int(blocks));
 
-  return {std::move(blk_pose_cnt),
-          std::move(rot_pose_cnt),
-          std::move(rot_pose_off),
-          std::move(blk_rot_cnt),
-          std::move(blk_rot_off),
-          std::move(blk_for_rot),
-          std::move(fixed),
-          std::move(inv_rot),
-          std::move(old_to_new_rot),
-          std::move(keep_block),
-          std::move(block_to_molten),
-          std::move(blk_pose_off),
-          int64_t(max_m),
-          n_kept};
+  return {
+      std::move(blk_pose_cnt),
+      std::move(rot_pose_cnt),
+      std::move(rot_pose_off),
+      std::move(blk_rot_cnt),
+      std::move(blk_rot_off),
+      std::move(blk_for_rot),
+      std::move(fixed),
+      std::move(inv_rot),
+      std::move(old_to_new_rot),
+      std::move(keep_block),
+      std::move(block_to_molten),
+      std::move(blk_pose_off),
+      int64_t(max_m),
+      n_kept};
 }
 
 }  // namespace detail
@@ -210,22 +243,43 @@ void execute_dlpack_build_ig_typed(
   using namespace pack::compiled;
   using I = int32_t;
   Views<D> in{in_span};
-    auto n_rots_pose = in.template v<I, 1>(0, {-1});
-    int64_t poses = n_rots_pose.size(0);
-    auto rot_off_pose = in.template v<I, 1>(1, {poses});
-    auto n_rots_blk = in.template v<I, 2>(2, {poses, -1});
-    int64_t blocks = n_rots_blk.size(1);
-    auto rot_off_blk = in.template v<I, 2>(3, {poses, blocks});
-    auto pose_for_rot = in.template v<I, 1>(4, {-1});
-    int64_t rots = pose_for_rot.size(0);
-    auto blk_for_rot = in.template v<I, 1>(5, {rots});
-    auto sparse_inds = in.template v<I, 2>(6, {3, -1});
-    int64_t n_entries = sparse_inds.size(1);
-    auto sparse_e = in.template v<Real, 1>(7, {n_entries});
-    int n_entries_d = score::common::checked_dispatch_size(
-        n_entries, "build_ig sparse entries");
+  auto n_rots_pose = in.template v<I, 1>(0, {-1});
+  int64_t poses = n_rots_pose.size(0);
+  auto rot_off_pose = in.template v<I, 1>(1, {poses});
+  auto n_rots_blk = in.template v<I, 2>(2, {poses, -1});
+  int64_t blocks = n_rots_blk.size(1);
+  auto rot_off_blk = in.template v<I, 2>(3, {poses, blocks});
+  auto pose_for_rot = in.template v<I, 1>(4, {-1});
+  int64_t rots = pose_for_rot.size(0);
+  auto blk_for_rot = in.template v<I, 1>(5, {rots});
+  auto sparse_inds = in.template v<I, 2>(6, {3, -1});
+  int64_t n_entries = sparse_inds.size(1);
+  auto sparse_e = in.template v<Real, 1>(7, {n_entries});
+  int n_entries_d = score::common::checked_dispatch_size(
+      n_entries, "build_ig sparse entries");
 
-    ContextManager mgr;
+  ContextManager mgr;
+  bool const static_ret = (!bump_check && in_span.size() == 15);
+  OwnedPack<int64_t, 1, D> keep_rot;
+  OwnedPack<int64_t, 2, D> orig_to_m;
+  detail::RetainedResult<D> ret{};
+  TView<I, 2, D> brc_v, bro_v;
+  TView<I, 1, D> mb_rot_v;
+  TView<int64_t, 2, D> fix_v, o2m_v;
+  TView<int64_t, 1, D> o2n_v, kr_v;
+  int64_t max_m = 0, n_kept = 0;
+
+  if (static_ret) {
+    brc_v = in.template v<I, 2>(8, {poses, -1});
+    max_m = brc_v.size(1);
+    bro_v = in.template v<I, 2>(9, {poses, max_m});
+    mb_rot_v = in.template v<I, 1>(10, {-1});
+    n_kept = mb_rot_v.size(0);
+    fix_v = in.template i64_v<2>(11, {poses, blocks});
+    o2n_v = in.template i64_v<1>(12, {rots});
+    kr_v = in.template i64_v<1>(13, {rots});
+    o2m_v = in.template i64_v<2>(14, {poses, blocks});
+  } else {
     if (n_entries_d > 0) {
       auto flags = OwnedPack<int32_t, 1, D>::zeros({1});
       auto fl_v = flags.view;
@@ -257,7 +311,7 @@ void execute_dlpack_build_ig_typed(
         throw std::invalid_argument(
             "sparse entries cannot join distinct alternatives of one block");
     }
-    auto keep_rot = OwnedPack<int64_t, 1, D>::full(
+    keep_rot = OwnedPack<int64_t, 1, D>::full(
         {rots}, bump_check ? int64_t(0) : int64_t(1));
     if (bump_check) {
       auto canon_inds = OwnedPack<I, 2, D>::empty({3, n_entries});
@@ -273,84 +327,199 @@ void execute_dlpack_build_ig_typed(
             ci_v[2][idx] = swap ? r1 : r2;
           });
       auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, I, OwnedPack>(
-          mgr, int(chunk_size), n_rots_blk, rot_off_blk, pose_for_rot,
-          blk_for_rot, canon_inds.view, sparse_e, int64_t(0));
+          mgr,
+          int(chunk_size),
+          n_rots_blk,
+          rot_off_blk,
+          pose_for_rot,
+          blk_for_rot,
+          canon_inds.view,
+          sparse_e,
+          int64_t(0));
       launch_ig_keep_rotamers<KernelOps, D>(
-          mgr, pose_for_rot, blk_for_rot, std::get<0>(bounds).view,
-          std::get<1>(bounds).view, keep_rot.view);
+          mgr,
+          pose_for_rot,
+          blk_for_rot,
+          std::get<0>(bounds).view,
+          std::get<1>(bounds).view,
+          keep_rot.view);
     }
 
-    auto ret = detail::compute_retained_topology<D>(
-        mgr, n_rots_blk, rot_off_blk, rot_off_pose, pose_for_rot, blk_for_rot,
+    ret = detail::compute_retained_topology<D>(
+        mgr,
+        n_rots_blk,
+        rot_off_blk,
+        rot_off_pose,
+        pose_for_rot,
+        blk_for_rot,
         keep_rot.view);
-
-    int64_t max_m = ret.max_molten_blocks;
-    int64_t n_kept = ret.n_kept_rotamers;
-    int64_t cells_m = score::common::checked_dispatch_product(
-        poses, max_m, "build_ig molten cells");
-    int64_t adj_words = (max_m + 31) / 32;
-    auto adj = OwnedPack<int32_t, 3, D>::zeros({poses, max_m, adj_words});
-
-    // Note adjacent block pairs.
-    auto adj_v = adj.view;
-    auto o2n_v = ret.old_to_new_rot.view;
-    auto kr_v = keep_rot.view;
-    auto mb_rot_v = ret.block_for_rotamer.view;
+    max_m = ret.max_molten_blocks;
+    n_kept = ret.n_kept_rotamers;
+    brc_v = ret.block_rotamer_counts.view;
+    bro_v = ret.block_rotamer_offsets.view;
+    mb_rot_v = ret.block_for_rotamer.view;
+    fix_v = ret.fixed.view;
+    o2n_v = ret.old_to_new_rot.view;
+    kr_v = keep_rot.view;
+    orig_to_m = OwnedPack<int64_t, 2, D>::full({poses, blocks}, int64_t(-1));
+    o2m_v = orig_to_m.view;
+    auto kb_v = ret.keep_block.view;
+    auto b2m_v = ret.block_to_molten.view;
+    auto mbo_v = ret.molten_block_offset_for_pose.view;
+    int blk_i = int(blocks);
     LAUNCH_BOX_128;
     KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-              r2 = sparse_inds[2][idx];
-          if (!kr_v[r1] || !kr_v[r2]) return;
-          int mb1 = mb_rot_v[o2n_v[r1]], mb2 = mb_rot_v[o2n_v[r2]];
-          if (mb1 == mb2) return;
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+        mgr, int(poses * blocks), [=] TMOL_DEVICE_FUNC(int idx) {
+          int p = idx / blk_i, b = idx % blk_i;
+          if (kb_v[p][b] != 0) o2m_v[p][b] = b2m_v[idx] - mbo_v[p];
         });
+  }
 
-    auto nb_cnt = OwnedPack<int64_t, 1, D>::zeros({cells_m + 1});
-    launch_ig_count_neighbors<KernelOps, D>(mgr, adj.view, nb_cnt.view);
-    auto nb_row_off = OwnedPack<int64_t, 1, D>::zeros({cells_m + 1});
-    int64_t n_edges_64 = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr, nb_cnt.view.data(), nb_row_off.view.data(), int(cells_m + 1),
-        tmol::portable::plus_t<int64_t>());
-    int n_edges = score::common::checked_dispatch_size(
-        n_edges_64, "build_ig edges");
+  int64_t cells_m = score::common::checked_dispatch_product(
+      poses, max_m, "build_ig molten cells");
+  int64_t adj_words = (max_m + 31) / 32;
+  auto adj = OwnedPack<int32_t, 3, D>::zeros({poses, max_m, adj_words});
 
-    auto nb_blks = OwnedPack<int32_t, 1, D>::zeros({n_edges});
-    auto n_ch_pair = OwnedPack<int64_t, 1, D>::zeros({n_edges});
-    launch_ig_fill_neighbors<KernelOps, D>(
-        mgr, int(chunk_size), ret.block_rotamer_counts.view, adj.view,
-        nb_row_off.view, nb_blks.view, n_ch_pair.view);
+  // Note adjacent block pairs.
+  auto adj_v = adj.view;
+  LAUNCH_BOX_128;
+  KernelOps<D>::template forall_independent<launch_t>(
+      mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
+        int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+            r2 = sparse_inds[2][idx];
+        if (!kr_v[r1] || !kr_v[r2]) return;
+        int mb1 = mb_rot_v[o2n_v[r1]], mb2 = mb_rot_v[o2n_v[r2]];
+        if (mb1 == mb2) return;
+        KernelOps<D>::bitwise_or(
+            adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
+        KernelOps<D>::bitwise_or(
+            adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+      });
 
-    auto nb_ch_off = OwnedPack<int64_t, 1, D>::zeros({n_edges});
-    int64_t n_ch_tot_64 = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr, n_ch_pair.view.data(), nb_ch_off.view.data(), n_edges,
-        tmol::portable::plus_t<int64_t>());
-    int n_ch_tot = score::common::checked_dispatch_size(
-        n_ch_tot_64, "build_ig chunk pairs");
+  auto nb_cnt = OwnedPack<int64_t, 1, D>::zeros({cells_m + 1});
+  launch_ig_count_neighbors<KernelOps, D>(mgr, adj.view, nb_cnt.view);
+  auto nb_row_off = OwnedPack<int64_t, 1, D>::zeros({cells_m + 1});
+  int64_t n_edges_64 = KernelOps<D>::template scan_and_return_total<
+      tmol::portable::scan_type::exclusive>(
+      mgr,
+      nb_cnt.view.data(),
+      nb_row_off.view.data(),
+      int(cells_m + 1),
+      tmol::portable::plus_t<int64_t>());
+  int n_edges =
+      score::common::checked_dispatch_size(n_edges_64, "build_ig edges");
 
-    auto ch_adj = OwnedPack<int64_t, 1, D>::zeros({n_ch_tot});
-    auto ch_adj_v = ch_adj.view;
-    auto nb_row_v = nb_row_off.view;
-    auto nb_blk_v = nb_blks.view;
-    auto nb_ch_v = nb_ch_off.view;
-    auto brc_v = ret.block_rotamer_counts.view;
-    auto bro_v = ret.block_rotamer_offsets.view;
-    int cs = int(chunk_size);
-    int mm = int(max_m);
-    KernelOps<D>::template forall_independent<launch_t>(
+  auto nb_blks = OwnedPack<int32_t, 1, D>::zeros({n_edges});
+  auto n_ch_pair = OwnedPack<int64_t, 1, D>::zeros({n_edges});
+  launch_ig_fill_neighbors<KernelOps, D>(
+      mgr,
+      int(chunk_size),
+      brc_v,
+      adj.view,
+      nb_row_off.view,
+      nb_blks.view,
+      n_ch_pair.view);
+
+  auto nb_ch_off = OwnedPack<int64_t, 1, D>::zeros({n_edges});
+  int64_t n_ch_tot_64 = KernelOps<D>::template scan_and_return_total<
+      tmol::portable::scan_type::exclusive>(
+      mgr,
+      n_ch_pair.view.data(),
+      nb_ch_off.view.data(),
+      n_edges,
+      tmol::portable::plus_t<int64_t>());
+  int n_ch_tot =
+      score::common::checked_dispatch_size(n_ch_tot_64, "build_ig chunk pairs");
+
+  auto ch_adj = OwnedPack<int64_t, 1, D>::zeros({n_ch_tot});
+  auto ch_adj_v = ch_adj.view;
+  auto nb_row_v = nb_row_off.view;
+  auto nb_blk_v = nb_blks.view;
+  auto nb_ch_v = nb_ch_off.view;
+  int cs = int(chunk_size);
+  int mm = int(max_m);
+  KernelOps<D>::template forall_independent<launch_t>(
+      mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
+        int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+            r2 = sparse_inds[2][idx];
+        if (!kr_v[r1] || !kr_v[r2]) return;
+        int br1 = int(o2n_v[r1]), br2 = int(o2n_v[r2]);
+        int mb1 = mb_rot_v[br1], mb2 = mb_rot_v[br2];
+        if (mb1 == mb2) return;
+        int lr1 = br1 - bro_v[p][mb1], lr2 = br2 - bro_v[p][mb2];
+        int c1 = lr1 / cs, c2 = lr2 / cs;
+        int nr1 = brc_v[p][mb1], nr2 = brc_v[p][mb2];
+        int nc1 = (nr1 - 1) / cs + 1, nc2 = (nr2 - 1) / cs + 1;
+        int cs1 = nr1 - c1 * cs > cs ? cs : nr1 - c1 * cs;
+        int cs2 = nr2 - c2 * cs > cs ? cs : nr2 - c2 * cs;
+        auto find_nb = [&](int b, int nb) {
+          int64_t lo = nb_row_v[p * mm + b], hi = nb_row_v[p * mm + b + 1];
+          while (lo < hi) {
+            int64_t mid = lo + (hi - lo) / 2;
+            if (nb_blk_v[mid] < nb)
+              lo = mid + 1;
+            else
+              hi = mid;
+          }
+          return lo;
+        };
+        int64_t np = int64_t(cs1) * cs2;
+        KernelOps<D>::store_idempotent(
+            ch_adj_v[nb_ch_v[find_nb(mb1, mb2)] + c1 * nc2 + c2], np);
+        KernelOps<D>::store_idempotent(
+            ch_adj_v[nb_ch_v[find_nb(mb2, mb1)] + c2 * nc1 + c1], np);
+      });
+
+  auto ch_off = OwnedPack<int64_t, 1, D>::zeros({n_ch_tot});
+  int64_t n_2b = KernelOps<D>::template scan_and_return_total<
+      tmol::portable::scan_type::exclusive>(
+      mgr,
+      ch_adj.view.data(),
+      ch_off.view.data(),
+      n_ch_tot,
+      tmol::portable::plus_t<int64_t>());
+  launch_ig_sentinel_empty_chunks<KernelOps, D>(mgr, ch_adj.view, ch_off.view);
+
+  // Accumulate energies (using FP64 wide buffer on CUDA float32).
+  auto bg = OwnedPack<Real, 1, D>::zeros({poses});
+  auto e1b = OwnedPack<Real, 1, D>::zeros({n_kept});
+  auto e2b = OwnedPack<Real, 1, D>::zeros({n_2b});
+  constexpr bool use_wide = (D == Device::CUDA && std::is_same_v<Real, float>);
+  if constexpr (use_wide) {
+    auto w_bg = OwnedPack<double, 1, D>::zeros({poses});
+    auto w_1b = OwnedPack<double, 1, D>::zeros({n_kept});
+    auto w_2b = OwnedPack<double, 1, D>::zeros({n_2b});
+    // Map entries via keep_rotamer / old_to_new_rotamer_index!
+    auto wb = w_bg.view, w1 = w_1b.view, w2 = w_2b.view;
+    auto co_v = ch_off.view;
+    KernelOps<D>::template forall<launch_t>(
         mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
           int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
               r2 = sparse_inds[2][idx];
+          int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
+          int64_t mb1 = o2m_v[p][b1], mb2 = o2m_v[p][b2];
+          double val = double(sparse_e[idx]);
+          if (mb1 < 0 && mb2 < 0) {
+            if (r1 == fix_v[p][b1] && r2 == fix_v[p][b2])
+              score::common::accumulate<D, double>::add(wb[p], val);
+            return;
+          }
+          if (mb1 >= 0 && mb2 < 0) {
+            if (kr_v[r1] && r2 == fix_v[p][b2])
+              score::common::accumulate<D, double>::add(w1[o2n_v[r1]], val);
+            return;
+          }
+          if (mb1 < 0 && mb2 >= 0) {
+            if (kr_v[r2] && r1 == fix_v[p][b1])
+              score::common::accumulate<D, double>::add(w1[o2n_v[r2]], val);
+            return;
+          }
           if (!kr_v[r1] || !kr_v[r2]) return;
           int br1 = int(o2n_v[r1]), br2 = int(o2n_v[r2]);
-          int mb1 = mb_rot_v[br1], mb2 = mb_rot_v[br2];
-          if (mb1 == mb2) return;
+          if (b1 == b2) {
+            score::common::accumulate<D, double>::add(w1[br1], val);
+            return;
+          }
           int lr1 = br1 - bro_v[p][mb1], lr2 = br2 - bro_v[p][mb2];
           int c1 = lr1 / cs, c2 = lr2 / cs;
           int nr1 = brc_v[p][mb1], nr2 = brc_v[p][mb2];
@@ -368,190 +537,113 @@ void execute_dlpack_build_ig_typed(
             }
             return lo;
           };
-          int64_t np = int64_t(cs1) * cs2;
-          KernelOps<D>::store_idempotent(
-              ch_adj_v[nb_ch_v[find_nb(mb1, mb2)] + c1 * nc2 + c2], np);
-          KernelOps<D>::store_idempotent(
-              ch_adj_v[nb_ch_v[find_nb(mb2, mb1)] + c2 * nc1 + c1], np);
+          int64_t off_ij =
+              co_v[nb_ch_v[find_nb(int(mb1), int(mb2))] + c1 * nc2 + c2];
+          int64_t off_ji =
+              co_v[nb_ch_v[find_nb(int(mb2), int(mb1))] + c2 * nc1 + c1];
+          score::common::accumulate<D, double>::add(
+              w2[off_ij + (lr1 % cs) * cs2 + (lr2 % cs)], val);
+          score::common::accumulate<D, double>::add(
+              w2[off_ji + (lr2 % cs) * cs1 + (lr1 % cs)], val);
         });
-
-    auto ch_off = OwnedPack<int64_t, 1, D>::zeros({n_ch_tot});
-    int64_t n_2b = KernelOps<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr, ch_adj.view.data(), ch_off.view.data(), n_ch_tot,
-        tmol::portable::plus_t<int64_t>());
-    launch_ig_sentinel_empty_chunks<KernelOps, D>(
-        mgr, ch_adj.view, ch_off.view);
-
-    // Build orig_block_to_molten [poses, blocks] (-1 for non-molten).
-    auto orig_to_m = OwnedPack<int64_t, 2, D>::full({poses, blocks}, int64_t(-1));
-    auto o2m_v = orig_to_m.view;
-    auto kb_v = ret.keep_block.view;
-    auto b2m_v = ret.block_to_molten.view;
-    auto mbo_v = ret.molten_block_offset_for_pose.view;
-    auto fix_v = ret.fixed.view;
-    int blk_i = int(blocks);
+    float* db = bg.view.data();
+    float* d1 = e1b.view.data();
+    float* d2 = e2b.view.data();
+    const double* sb = wb.data();
+    const double* s1 = w1.data();
+    const double* s2 = w2.data();
+    int n_tot_d = score::common::checked_dispatch_size(
+        poses + n_kept + n_2b, "build_ig wide cast");
     KernelOps<D>::template forall_independent<launch_t>(
-        mgr, int(poses * blocks), [=] TMOL_DEVICE_FUNC(int idx) {
-          int p = idx / blk_i, b = idx % blk_i;
-          if (kb_v[p][b] != 0) o2m_v[p][b] = b2m_v[idx] - mbo_v[p];
+        mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
+          int64_t idx = i;
+          if (idx < poses)
+            db[idx] = float(sb[idx]);
+          else if (idx < poses + n_kept)
+            d1[idx - poses] = float(s1[idx - poses]);
+          else
+            d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
         });
+  } else {
+    auto bg_v = bg.view, e1_v = e1b.view, e2_v = e2b.view;
+    auto co_v = ch_off.view;
+    KernelOps<D>::template forall<launch_t>(
+        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
+          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
+              r2 = sparse_inds[2][idx];
+          int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
+          int64_t mb1 = o2m_v[p][b1], mb2 = o2m_v[p][b2];
+          Real val = sparse_e[idx];
+          if (mb1 < 0 && mb2 < 0) {
+            if (r1 == fix_v[p][b1] && r2 == fix_v[p][b2])
+              score::common::accumulate<D, Real>::add(bg_v[p], val);
+            return;
+          }
+          if (mb1 >= 0 && mb2 < 0) {
+            if (kr_v[r1] && r2 == fix_v[p][b2])
+              score::common::accumulate<D, Real>::add(e1_v[o2n_v[r1]], val);
+            return;
+          }
+          if (mb1 < 0 && mb2 >= 0) {
+            if (kr_v[r2] && r1 == fix_v[p][b1])
+              score::common::accumulate<D, Real>::add(e1_v[o2n_v[r2]], val);
+            return;
+          }
+          if (!kr_v[r1] || !kr_v[r2]) return;
+          int br1 = int(o2n_v[r1]), br2 = int(o2n_v[r2]);
+          if (b1 == b2) {
+            score::common::accumulate<D, Real>::add(e1_v[br1], val);
+            return;
+          }
+          int lr1 = br1 - bro_v[p][mb1], lr2 = br2 - bro_v[p][mb2];
+          int c1 = lr1 / cs, c2 = lr2 / cs;
+          int nr1 = brc_v[p][mb1], nr2 = brc_v[p][mb2];
+          int nc1 = (nr1 - 1) / cs + 1, nc2 = (nr2 - 1) / cs + 1;
+          int cs1 = nr1 - c1 * cs > cs ? cs : nr1 - c1 * cs;
+          int cs2 = nr2 - c2 * cs > cs ? cs : nr2 - c2 * cs;
+          auto find_nb = [&](int b, int nb) {
+            int64_t lo = nb_row_v[p * mm + b], hi = nb_row_v[p * mm + b + 1];
+            while (lo < hi) {
+              int64_t mid = lo + (hi - lo) / 2;
+              if (nb_blk_v[mid] < nb)
+                lo = mid + 1;
+              else
+                hi = mid;
+            }
+            return lo;
+          };
+          int64_t off_ij =
+              co_v[nb_ch_v[find_nb(int(mb1), int(mb2))] + c1 * nc2 + c2];
+          int64_t off_ji =
+              co_v[nb_ch_v[find_nb(int(mb2), int(mb1))] + c2 * nc1 + c1];
+          score::common::accumulate<D, Real>::add(
+              e2_v[off_ij + (lr1 % cs) * cs2 + (lr2 % cs)], val);
+          score::common::accumulate<D, Real>::add(
+              e2_v[off_ji + (lr2 % cs) * cs1 + (lr1 % cs)], val);
+        });
+  }
 
-    // Accumulate energies (using FP64 wide buffer on CUDA float32).
-    auto bg = OwnedPack<Real, 1, D>::zeros({poses});
-    auto e1b = OwnedPack<Real, 1, D>::zeros({n_kept});
-    auto e2b = OwnedPack<Real, 1, D>::zeros({n_2b});
-    constexpr bool use_wide = (D == Device::CUDA && std::is_same_v<Real, float>);
-    if constexpr (use_wide) {
-      auto w_bg = OwnedPack<double, 1, D>::zeros({poses});
-      auto w_1b = OwnedPack<double, 1, D>::zeros({n_kept});
-      auto w_2b = OwnedPack<double, 1, D>::zeros({n_2b});
-      // Map entries via keep_rotamer / old_to_new_rotamer_index!
-      auto wb = w_bg.view, w1 = w_1b.view, w2 = w_2b.view;
-      auto co_v = ch_off.view;
-      KernelOps<D>::template forall<launch_t>(
-          mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-            int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-                r2 = sparse_inds[2][idx];
-            int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
-            int64_t mb1 = o2m_v[p][b1], mb2 = o2m_v[p][b2];
-            double val = double(sparse_e[idx]);
-            if (mb1 < 0 && mb2 < 0) {
-              if (r1 == fix_v[p][b1] && r2 == fix_v[p][b2])
-                score::common::accumulate<D, double>::add(wb[p], val);
-              return;
-            }
-            if (mb1 >= 0 && mb2 < 0) {
-              if (kr_v[r1] && r2 == fix_v[p][b2])
-                score::common::accumulate<D, double>::add(w1[o2n_v[r1]], val);
-              return;
-            }
-            if (mb1 < 0 && mb2 >= 0) {
-              if (kr_v[r2] && r1 == fix_v[p][b1])
-                score::common::accumulate<D, double>::add(w1[o2n_v[r2]], val);
-              return;
-            }
-            if (!kr_v[r1] || !kr_v[r2]) return;
-            int br1 = int(o2n_v[r1]), br2 = int(o2n_v[r2]);
-            if (b1 == b2) {
-              score::common::accumulate<D, double>::add(w1[br1], val);
-              return;
-            }
-            int lr1 = br1 - bro_v[p][mb1], lr2 = br2 - bro_v[p][mb2];
-            int c1 = lr1 / cs, c2 = lr2 / cs;
-            int nr1 = brc_v[p][mb1], nr2 = brc_v[p][mb2];
-            int nc1 = (nr1 - 1) / cs + 1, nc2 = (nr2 - 1) / cs + 1;
-            int cs1 = nr1 - c1 * cs > cs ? cs : nr1 - c1 * cs;
-            int cs2 = nr2 - c2 * cs > cs ? cs : nr2 - c2 * cs;
-            auto find_nb = [&](int b, int nb) {
-              int64_t lo = nb_row_v[p * mm + b], hi = nb_row_v[p * mm + b + 1];
-              while (lo < hi) {
-                int64_t mid = lo + (hi - lo) / 2;
-                if (nb_blk_v[mid] < nb)
-                  lo = mid + 1;
-                else
-                  hi = mid;
-              }
-              return lo;
-            };
-            int64_t off_ij = co_v[nb_ch_v[find_nb(int(mb1), int(mb2))] + c1 * nc2 + c2];
-            int64_t off_ji = co_v[nb_ch_v[find_nb(int(mb2), int(mb1))] + c2 * nc1 + c1];
-            score::common::accumulate<D, double>::add(
-                w2[off_ij + (lr1 % cs) * cs2 + (lr2 % cs)], val);
-            score::common::accumulate<D, double>::add(
-                w2[off_ji + (lr2 % cs) * cs1 + (lr1 % cs)], val);
-          });
-      float* db = bg.view.data();
-      float* d1 = e1b.view.data();
-      float* d2 = e2b.view.data();
-      const double* sb = wb.data();
-      const double* s1 = w1.data();
-      const double* s2 = w2.data();
-      int n_tot_d = score::common::checked_dispatch_size(
-          poses + n_kept + n_2b, "build_ig wide cast");
-      KernelOps<D>::template forall_independent<launch_t>(
-          mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
-            int64_t idx = i;
-            if (idx < poses)
-              db[idx] = float(sb[idx]);
-            else if (idx < poses + n_kept)
-              d1[idx - poses] = float(s1[idx - poses]);
-            else
-              d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
-          });
-    } else {
-      auto bg_v = bg.view, e1_v = e1b.view, e2_v = e2b.view;
-      auto co_v = ch_off.view;
-      KernelOps<D>::template forall<launch_t>(
-          mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-            int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-                r2 = sparse_inds[2][idx];
-            int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
-            int64_t mb1 = o2m_v[p][b1], mb2 = o2m_v[p][b2];
-            Real val = sparse_e[idx];
-            if (mb1 < 0 && mb2 < 0) {
-              if (r1 == fix_v[p][b1] && r2 == fix_v[p][b2])
-                score::common::accumulate<D, Real>::add(bg_v[p], val);
-              return;
-            }
-            if (mb1 >= 0 && mb2 < 0) {
-              if (kr_v[r1] && r2 == fix_v[p][b2])
-                score::common::accumulate<D, Real>::add(e1_v[o2n_v[r1]], val);
-              return;
-            }
-            if (mb1 < 0 && mb2 >= 0) {
-              if (kr_v[r2] && r1 == fix_v[p][b1])
-                score::common::accumulate<D, Real>::add(e1_v[o2n_v[r2]], val);
-              return;
-            }
-            if (!kr_v[r1] || !kr_v[r2]) return;
-            int br1 = int(o2n_v[r1]), br2 = int(o2n_v[r2]);
-            if (b1 == b2) {
-              score::common::accumulate<D, Real>::add(e1_v[br1], val);
-              return;
-            }
-            int lr1 = br1 - bro_v[p][mb1], lr2 = br2 - bro_v[p][mb2];
-            int c1 = lr1 / cs, c2 = lr2 / cs;
-            int nr1 = brc_v[p][mb1], nr2 = brc_v[p][mb2];
-            int nc1 = (nr1 - 1) / cs + 1, nc2 = (nr2 - 1) / cs + 1;
-            int cs1 = nr1 - c1 * cs > cs ? cs : nr1 - c1 * cs;
-            int cs2 = nr2 - c2 * cs > cs ? cs : nr2 - c2 * cs;
-            auto find_nb = [&](int b, int nb) {
-              int64_t lo = nb_row_v[p * mm + b], hi = nb_row_v[p * mm + b + 1];
-              while (lo < hi) {
-                int64_t mid = lo + (hi - lo) / 2;
-                if (nb_blk_v[mid] < nb)
-                  lo = mid + 1;
-                else
-                  hi = mid;
-              }
-              return lo;
-            };
-            int64_t off_ij = co_v[nb_ch_v[find_nb(int(mb1), int(mb2))] + c1 * nc2 + c2];
-            int64_t off_ji = co_v[nb_ch_v[find_nb(int(mb2), int(mb1))] + c2 * nc1 + c1];
-            score::common::accumulate<D, Real>::add(
-                e2_v[off_ij + (lr1 % cs) * cs2 + (lr2 % cs)], val);
-            score::common::accumulate<D, Real>::add(
-                e2_v[off_ji + (lr2 % cs) * cs1 + (lr1 % cs)], val);
-          });
-    }
-
-    detail::sync_dlpack_cuda();
+  detail::sync_dlpack_cuda();
+  size_t out_base = 0;
+  if (!static_ret) {
     out_ptrs[0] = std::move(ret.block_pose_counts).release_dlpack(i64_as_u8);
     out_ptrs[1] = std::move(ret.rotamer_pose_counts).release_dlpack(i64_as_u8);
     out_ptrs[2] = std::move(ret.rotamer_pose_offsets).release_dlpack(i64_as_u8);
     out_ptrs[3] = std::move(ret.block_rotamer_counts).release_dlpack(i64_as_u8);
-    out_ptrs[4] = std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
+    out_ptrs[4] =
+        std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
     out_ptrs[5] = std::move(ret.block_for_rotamer).release_dlpack(i64_as_u8);
     out_ptrs[6] = std::move(ret.fixed).release_dlpack(i64_as_u8);
     out_ptrs[7] = std::move(ret.inverse_rotamers).release_dlpack(i64_as_u8);
-    out_ptrs[8] = std::move(bg).release_dlpack(i64_as_u8);
-    out_ptrs[9] = std::move(e1b).release_dlpack(i64_as_u8);
-    out_ptrs[10] = std::move(nb_row_off).release_dlpack(i64_as_u8);
-    out_ptrs[11] = std::move(nb_blks).release_dlpack(i64_as_u8);
-    out_ptrs[12] = std::move(nb_ch_off).release_dlpack(i64_as_u8);
-    out_ptrs[13] = std::move(ch_off).release_dlpack(i64_as_u8);
-    out_ptrs[14] = std::move(e2b).release_dlpack(i64_as_u8);
+    out_base = 8;
+  }
+  out_ptrs[out_base + 0] = std::move(bg).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 1] = std::move(e1b).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 2] = std::move(nb_row_off).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 3] = std::move(nb_blks).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 4] = std::move(nb_ch_off).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 5] = std::move(ch_off).release_dlpack(i64_as_u8);
+  out_ptrs[out_base + 6] = std::move(e2b).release_dlpack(i64_as_u8);
 }
 
 template <Device D>
@@ -561,8 +653,11 @@ void execute_dlpack_build_ig(
     int64_t bump_check,
     int64_t chunk_size,
     bool i64_as_u8) {
-  check(in_span.size() == 8 && chunk_size >= 1 && chunk_size <= INT32_MAX,
-        "build_ig expects 8 inputs and positive chunk_size");
+  check(
+      (in_span.size() == 8 || (!bump_check && in_span.size() == 15))
+          && chunk_size >= 1 && chunk_size <= INT32_MAX,
+      "build_ig expects 8 (or 15 static-retained) inputs and positive "
+      "chunk_size");
   dispatch_real(in_span[7].dtype, [&](auto real_tag) {
     execute_dlpack_build_ig_typed<D, decltype(real_tag)>(
         in_span, out_ptrs, bump_check, chunk_size, i64_as_u8);
@@ -597,12 +692,14 @@ void execute_dlpack_stream_ig(
     out_ptrs[1] = std::move(ret.rotamer_pose_counts).release_dlpack(i64_as_u8);
     out_ptrs[2] = std::move(ret.rotamer_pose_offsets).release_dlpack(i64_as_u8);
     out_ptrs[3] = std::move(ret.block_rotamer_counts).release_dlpack(i64_as_u8);
-    out_ptrs[4] = std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
+    out_ptrs[4] =
+        std::move(ret.block_rotamer_offsets).release_dlpack(i64_as_u8);
     out_ptrs[5] = std::move(ret.block_for_rotamer).release_dlpack(i64_as_u8);
     out_ptrs[6] = std::move(ret.fixed).release_dlpack(i64_as_u8);
     out_ptrs[7] = std::move(ret.inverse_rotamers).release_dlpack(i64_as_u8);
   } else if (op == 1) {
-    // init: (n_rots_for_block, n_bc_rots_for_molten_block) -> (adj, orig_to_molten)
+    // init: (n_rots_for_block, n_bc_rots_for_molten_block) -> (adj,
+    // orig_to_molten)
     check(in_span.size() == 2, "stream_ig op=1 expects 2 inputs");
     auto nr_blk = in.template v<I, 2>(0, {-1, -1});
     int64_t p = nr_blk.size(0), b = nr_blk.size(1);
@@ -618,7 +715,11 @@ void execute_dlpack_stream_ig(
     // note (in-place): (blk_for_rot, orig_to_molten, adj, sparse_inds)
     check(in_span.size() == 4, "stream_ig op=2 expects 4 inputs");
     InteractionGraphEntryCtxT<
-        score::common::TViewBinder<D>::template View, float, I, float> c{};
+        score::common::TViewBinder<D>::template View,
+        float,
+        I,
+        float>
+        c{};
     c.block_ind_for_rot = in.template v<I, 1>(0, {-1});
     c.orig_block_to_molten = in.template i64_v<2>(1, {-1, -1});
     c.block_adjacency = in.template v<I, 3>(2, {-1, -1, -1});
@@ -634,8 +735,8 @@ void execute_dlpack_stream_ig(
   } else if (op == 3) {
     // finalize: (n_bc_rots_m, adj), chunk_size -> 5 outputs
     check(
-        in_span.size() == 2 && iattrs != nullptr
-            && iattrs[0] >= 1 && iattrs[0] <= INT32_MAX,
+        in_span.size() == 2 && iattrs != nullptr && iattrs[0] >= 1
+            && iattrs[0] <= INT32_MAX,
         "stream_ig op=3 expects 2 inputs and positive chunk_size");
     int cs = int(iattrs[0]);
     auto nr_m = in.template v<I, 2>(0, {-1, -1});
@@ -647,7 +748,10 @@ void execute_dlpack_stream_ig(
     auto nb_row = OwnedPack<int64_t, 1, D>::zeros({rows + 1});
     int64_t n_edges_64 = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, nb_cnt.view.data(), nb_row.view.data(), int(rows + 1),
+        mgr,
+        nb_cnt.view.data(),
+        nb_row.view.data(),
+        int(rows + 1),
         tmol::portable::plus_t<int64_t>());
     int n_edges = score::common::checked_dispatch_size(n_edges_64, "edges");
     auto nb_blk = OwnedPack<I, 1, D>::zeros({n_edges});
@@ -657,14 +761,20 @@ void execute_dlpack_stream_ig(
     auto nb_ch_off = OwnedPack<int64_t, 1, D>::zeros({n_edges});
     KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, n_ch.view.data(), nb_ch_off.view.data(), n_edges,
+        mgr,
+        n_ch.view.data(),
+        nb_ch_off.view.data(),
+        n_edges,
         tmol::portable::plus_t<int64_t>());
     auto n_cw = OwnedPack<int64_t, 1, D>::zeros({n_edges});
     launch_ig_count_chunk_words<KernelOps, D>(mgr, n_ch.view, n_cw.view);
     auto nb_bs_off = OwnedPack<int64_t, 1, D>::zeros({n_edges});
     int64_t n_words = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, n_cw.view.data(), nb_bs_off.view.data(), n_edges,
+        mgr,
+        n_cw.view.data(),
+        nb_bs_off.view.data(),
+        n_edges,
         tmol::portable::plus_t<int64_t>());
     auto ch_adj = OwnedPack<I, 1, D>::zeros({n_words});
     detail::sync_dlpack_cuda();
@@ -676,11 +786,15 @@ void execute_dlpack_stream_ig(
   } else if (op == 4) {
     // note_chunks (in-place): 9 inputs, chunk_size
     check(
-        in_span.size() == 9 && iattrs != nullptr
-            && iattrs[0] >= 1 && iattrs[0] <= INT32_MAX,
+        in_span.size() == 9 && iattrs != nullptr && iattrs[0] >= 1
+            && iattrs[0] <= INT32_MAX,
         "stream_ig op=4 expects 9 inputs and positive chunk_size");
     InteractionGraphEntryCtxT<
-        score::common::TViewBinder<D>::template View, float, I, float> c{};
+        score::common::TViewBinder<D>::template View,
+        float,
+        I,
+        float>
+        c{};
     c.rot_offset_for_block = in.template v<I, 2>(0, {-1, -1});
     c.block_ind_for_rot = in.template v<I, 1>(1, {-1});
     c.orig_block_to_molten = in.template i64_v<2>(2, {-1, -1});
@@ -703,9 +817,9 @@ void execute_dlpack_stream_ig(
     // finalize_chunks: 6 inputs, (chunk_size, bits, n_kept, wide_f64)
     // outputs: (chunk_offsets, bg, e1b, e2b) OR (chunk_offsets, wide_buf)
     check(
-        in_span.size() == 6 && iattrs != nullptr
-            && iattrs[0] >= 1 && iattrs[0] <= INT32_MAX
-            && (iattrs[1] == 32 || iattrs[1] == 64) && iattrs[2] >= 0,
+        in_span.size() == 6 && iattrs != nullptr && iattrs[0] >= 1
+            && iattrs[0] <= INT32_MAX && (iattrs[1] == 32 || iattrs[1] == 64)
+            && iattrs[2] >= 0,
         "stream_ig op=5 expects 6 inputs and valid attrs");
     int cs = int(iattrs[0]), bits = int(iattrs[1]);
     int64_t n_kept = iattrs[2];
@@ -727,12 +841,22 @@ void execute_dlpack_stream_ig(
         score::common::checked_dispatch_size(n_ch_pairs, "stream chunk pairs");
     auto ch_sizes = OwnedPack<int64_t, 1, D>::zeros({n_ch_pairs});
     launch_ig_fill_chunk_pair_sizes<KernelOps, D>(
-        mgr, cs, nr_m, nb_row, nb_blk, nb_ch_off, nb_bs_off, ch_adj,
+        mgr,
+        cs,
+        nr_m,
+        nb_row,
+        nb_blk,
+        nb_ch_off,
+        nb_bs_off,
+        ch_adj,
         ch_sizes.view);
     auto ch_off = OwnedPack<int64_t, 1, D>::zeros({n_ch_pairs});
     int64_t n_2b = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, ch_sizes.view.data(), ch_off.view.data(), n_ch_pairs_d,
+        mgr,
+        ch_sizes.view.data(),
+        ch_off.view.data(),
+        n_ch_pairs_d,
         tmol::portable::plus_t<int64_t>());
     launch_ig_sentinel_empty_chunks<KernelOps, D>(
         mgr, ch_sizes.view, ch_off.view);
@@ -755,7 +879,8 @@ void execute_dlpack_stream_ig(
       out_ptrs[1] = std::move(e2).release_dlpack(false);
     }
   } else if (op == 6) {
-    // accumulate (in-place): 13 (wide) or 15 (direct) inputs, (chunk_size, wide_f64, n_poses, n_kept, n_2b)
+    // accumulate (in-place): 13 (wide) or 15 (direct) inputs, (chunk_size,
+    // wide_f64, n_poses, n_kept, n_2b)
     check(
         iattrs != nullptr && iattrs[0] >= 1 && iattrs[0] <= INT32_MAX,
         "stream_ig op=6 requires positive chunk_size");
@@ -776,22 +901,38 @@ void execute_dlpack_stream_ig(
       check(in_span.size() == 13, "stream_ig wide accum expects 13 inputs");
       int64_t np = iattrs[2], nk = iattrs[3], n2 = iattrs[4];
       check(
-          np >= 0 && nk >= 0 && n2 >= 0
-              && nk <= INT32_MAX - np && n2 <= INT32_MAX - np - nk,
+          np >= 0 && nk >= 0 && n2 >= 0 && nk <= INT32_MAX - np
+              && n2 <= INT32_MAX - np - nk,
           "stream_ig op=6 invalid wide dimensions");
       auto sp_e = in.template v<float, 1>(1, {sp_i.size(1)});
       auto wbytes = in.template v<uint8_t, 1>(12, {(np + nk + n2) * 8});
       check(
           wbytes.data() == nullptr
-              || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double) == 0,
+              || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double)
+                     == 0,
           "stream_ig wide buffer misaligned for double");
       double* wptr = reinterpret_cast<double*>(wbytes.data());
       auto w_bg = contiguous_view<double, 1, D>(wptr, {np});
       auto w_1b = contiguous_view<double, 1, D>(wptr + np, {nk});
       auto w_2b = contiguous_view<double, 1, D>(wptr + np + nk, {n2});
       detail::run_ig_accumulate<D, float, double>(
-          mgr, cs, sp_i, sp_e, blk_r, o2m, ro_b, fix, nr_m, ro_m, nb_r, nb_b,
-          nb_c, ch_o, w_bg, w_1b, w_2b);
+          mgr,
+          cs,
+          sp_i,
+          sp_e,
+          blk_r,
+          o2m,
+          ro_b,
+          fix,
+          nr_m,
+          ro_m,
+          nb_r,
+          nb_b,
+          nb_c,
+          ch_o,
+          w_bg,
+          w_1b,
+          w_2b);
     } else {
       check(in_span.size() == 15, "stream_ig direct accum expects 15 inputs");
       dispatch_real(in_span[1].dtype, [&](auto real_tag) {
@@ -801,8 +942,23 @@ void execute_dlpack_stream_ig(
         auto e1 = in.template v<Real, 1>(13, {-1});
         auto e2 = in.template v<Real, 1>(14, {-1});
         detail::run_ig_accumulate<D, Real, Real>(
-            mgr, cs, sp_i, sp_e, blk_r, o2m, ro_b, fix, nr_m, ro_m, nb_r, nb_b,
-            nb_c, ch_o, bg, e1, e2);
+            mgr,
+            cs,
+            sp_i,
+            sp_e,
+            blk_r,
+            o2m,
+            ro_b,
+            fix,
+            nr_m,
+            ro_m,
+            nb_r,
+            nb_b,
+            nb_c,
+            ch_o,
+            bg,
+            e1,
+            e2);
       });
     }
     detail::sync_dlpack_cuda();
@@ -813,13 +969,14 @@ void execute_dlpack_stream_ig(
         "stream_ig op=7 expects 1 input and attrs");
     int64_t np = iattrs[0], nk = iattrs[1], n2 = iattrs[2];
     check(
-        np >= 0 && nk >= 0 && n2 >= 0
-            && nk <= INT32_MAX - np && n2 <= INT32_MAX - np - nk,
+        np >= 0 && nk >= 0 && n2 >= 0 && nk <= INT32_MAX - np
+            && n2 <= INT32_MAX - np - nk,
         "stream_ig op=7 invalid wide dimensions");
     auto wbytes = in.template v<uint8_t, 1>(0, {(np + nk + n2) * 8});
     check(
         wbytes.data() == nullptr
-            || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double) == 0,
+            || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double)
+                   == 0,
         "stream_ig wide buffer misaligned for double");
     auto bg = OwnedPack<float, 1, D>::empty({np});
     auto e1 = OwnedPack<float, 1, D>::empty({nk});
@@ -884,30 +1041,57 @@ void execute_dlpack_anneal(
   if constexpr (D == Device::CUDA) {
     (void)threads;
     check(
-        in_span[12].data != nullptr && in_span[12].size_bytes() >= 3 * sizeof(uint64_t)
-            && reinterpret_cast<uintptr_t>(in_span[12].data) % alignof(uint64_t) == 0,
+        in_span[12].data != nullptr
+            && in_span[12].size_bytes() >= 3 * sizeof(uint64_t)
+            && reinterpret_cast<uintptr_t>(in_span[12].data) % alignof(uint64_t)
+                   == 0,
         "anneal CUDA requires aligned 24-byte phase seeds");
     AnnealerTrajectoryCounts counts{int(n_trajectories)};
     auto scores = OwnedPack<float, 2, D>::zeros({poses, counts.final});
     auto assign = OwnedPack<I, 3, D>::zeros({poses, counts.final, res});
-    size_t ws_bytes = size_t(CudaAnnealerWorkspace(
-        poses, res, max_rotamers, nb_blk.size(0), nullptr, -1, counts.high).bytes);
+    size_t ws_bytes = size_t(
+        CudaAnnealerWorkspace(
+            poses, res, max_rotamers, nb_blk.size(0), nullptr, -1, counts.high)
+            .bytes);
     auto ws_buf = OwnedPack<uint8_t, 1, D>::empty({int64_t(ws_bytes)});
     CudaAnnealerWorkspace ws(
-        poses, res, max_rotamers, nb_blk.size(0), ws_buf.storage, ws_bytes,
+        poses,
+        res,
+        max_rotamers,
+        nb_blk.size(0),
+        ws_buf.storage,
+        ws_bytes,
         counts.high);
     CudaInteractionGraph<D, int, float> graph{
-        int(max_rotamers), pose_n, n_rot_p, off_p, n_rot_r, oneb, res_rot,
-        int32_t(chunk_size), nb_row, nb_blk, nb_coff, ws.reverse_offsets, coff,
-        e1b, e2b};
+        int(max_rotamers),
+        pose_n,
+        n_rot_p,
+        off_p,
+        n_rot_r,
+        oneb,
+        res_rot,
+        int32_t(chunk_size),
+        nb_row,
+        nb_blk,
+        nb_coff,
+        ws.reverse_offsets,
+        coff,
+        e1b,
+        e2b};
     auto* seeds = reinterpret_cast<const uint64_t*>(in_span[12].data);
+    bool const indep =
+        (poses > 1
+         && in_span[12].size_bytes() == size_t(poses) * 3 * sizeof(uint64_t));
     detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
     if (chunk_size == 16)
-      run_cuda_annealer<16>(ctx, graph, seeds, ws, scores.view, assign.view);
+      run_cuda_annealer<16>(
+          ctx, graph, seeds, ws, scores.view, assign.view, indep);
     else if (chunk_size == 32)
-      run_cuda_annealer<32>(ctx, graph, seeds, ws, scores.view, assign.view);
+      run_cuda_annealer<32>(
+          ctx, graph, seeds, ws, scores.view, assign.view, indep);
     else
-      run_cuda_annealer<0>(ctx, graph, seeds, ws, scores.view, assign.view);
+      run_cuda_annealer<0>(
+          ctx, graph, seeds, ws, scores.view, assign.view, indep);
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(scores).release_dlpack(false);
     out_ptrs[1] = std::move(assign).release_dlpack(false);
@@ -916,7 +1100,8 @@ void execute_dlpack_anneal(
 #else
   (void)max_rotamers;
   check(
-      in_span[12].data != nullptr && in_span[12].size_bytes() >= sizeof(uint64_t),
+      in_span[12].data != nullptr
+          && in_span[12].size_bytes() >= sizeof(uint64_t),
       "anneal CPU requires 8-byte seed buffer");
   AnnealerTrajectoryCounts counts(int(n_trajectories), true);
   bool funnel = threads >= AnnealerTrajectoryCounts::min_cpu_threads;
@@ -928,33 +1113,46 @@ void execute_dlpack_anneal(
   auto cur_assign = OwnedPack<I, 3, D>::zeros({poses, 1, res});
   auto rot_scr = OwnedPack<I, 1, D>::zeros({rots});
   CpuAnnealerContext<score::common::TViewBinder<D>::template View> c{
-      pose_n, n_rot_p, off_p, res_rot, rot_scr.view, nb_blk, n_rot_r, oneb,
-      nb_row, nb_coff, coff, e1b, e2b, scores.view, cur_assign.view,
-      assign.view, int(chunk_size)};
+      pose_n,
+      n_rot_p,
+      off_p,
+      res_rot,
+      rot_scr.view,
+      nb_blk,
+      n_rot_r,
+      oneb,
+      nb_row,
+      nb_coff,
+      coff,
+      e1b,
+      e2b,
+      scores.view,
+      cur_assign.view,
+      assign.view,
+      int(chunk_size)};
   if (funnel) {
     size_t ws_bytes = size_t(CpuFunnelWorkspace(poses, res, counts.high).bytes);
     auto ws_buf = OwnedPack<uint8_t, 1, D>::zeros({int64_t(ws_bytes)});
     CpuFunnelWorkspace ws(poses, res, counts.high, ws_buf.storage, ws_bytes);
-    auto parallel_for = [threads](
-                            int64_t begin, int64_t end, int64_t grain,
-                            auto fn) {
-      if (end <= begin) return;
-      int chunks = int(std::min<int64_t>(
-          threads, (end - begin + grain - 1) / grain));
-      if (chunks <= 1) {
-        fn(begin, end);
-        return;
-      }
-      int64_t sz = (end - begin + chunks - 1) / chunks;
-      std::vector<std::thread> workers;
-      workers.reserve(chunks - 1);
-      for (int t = 1; t < chunks; ++t) {
-        int64_t b = begin + t * sz;
-        if (b < end) workers.emplace_back(fn, b, std::min(end, b + sz));
-      }
-      fn(begin, std::min(end, begin + sz));
-      for (auto& w : workers) w.join();
-    };
+    auto parallel_for =
+        [threads](int64_t begin, int64_t end, int64_t grain, auto fn) {
+          if (end <= begin) return;
+          int chunks = int(
+              std::min<int64_t>(threads, (end - begin + grain - 1) / grain));
+          if (chunks <= 1) {
+            fn(begin, end);
+            return;
+          }
+          int64_t sz = (end - begin + chunks - 1) / chunks;
+          std::vector<std::thread> workers;
+          workers.reserve(chunks - 1);
+          for (int t = 1; t < chunks; ++t) {
+            int64_t b = begin + t * sz;
+            if (b < end) workers.emplace_back(fn, b, std::min(end, b + sz));
+          }
+          fn(begin, std::min(end, begin + sz));
+          for (auto& w : workers) w.join();
+        };
     run_cpu_funnel(c, ws, seed, parallel_for);
   } else {
     run_cpu_annealer(c, seed);
@@ -1024,7 +1222,10 @@ void execute_dlpack_nb_candidates_typed(
         });
     int64_t total = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, counts64.view.data(), offsets64.view.data(), w.n_candidates,
+        mgr,
+        counts64.view.data(),
+        offsets64.view.data(),
+        w.n_candidates,
         tmol::portable::plus_t<int64_t>());
     if (total > INT32_MAX)
       throw std::overflow_error("conformer pair indices exceed int32");
@@ -1056,7 +1257,8 @@ void execute_dlpack_rotamer_candidates(
   Views<D> in{in_span};
   ContextManager mgr;
   if (op == 0) {
-    // spheres + sites: (coords, rot_coord_off, bti_rot, type_n_atoms, nr_blk, ro_blk)
+    // spheres + sites: (coords, rot_coord_off, bti_rot, type_n_atoms, nr_blk,
+    // ro_blk)
     check(in_span.size() == 6, "rot_cand op=0 expects 6 inputs");
     dispatch_real(in_span[0].dtype, [&](auto real_tag) {
       using Real = decltype(real_tag);
@@ -1071,7 +1273,8 @@ void execute_dlpack_rotamer_candidates(
       auto rob = in.template v<I, 2>(5, {p, m});
       auto rsph = OwnedPack<Real, 2, D>::zeros({n, 4});
       auto bsph = OwnedPack<Real, 3, D>::zeros({p, m, 4});
-      RotSpheresCtxT<score::common::TViewBinder<D>::template View, Real, I> rc{};
+      RotSpheresCtxT<score::common::TViewBinder<D>::template View, Real, I>
+          rc{};
       rc.rot_coords = coords;
       rc.rot_coord_offset = rco;
       rc.block_type_ind_for_rot = bti;
@@ -1079,7 +1282,10 @@ void execute_dlpack_rotamer_candidates(
       rc.rot_spheres = rsph.view;
       launch_rotamer_spheres<KernelOps, D, Real, I>(mgr, rc);
       BlockSpheresFromRotCtxT<
-          score::common::TViewBinder<D>::template View, Real, I> bc{};
+          score::common::TViewBinder<D>::template View,
+          Real,
+          I>
+          bc{};
       bc.rot_spheres = rsph.view;
       bc.n_rots_for_block = nrb;
       bc.rot_offset_for_block = rob;
@@ -1092,7 +1298,8 @@ void execute_dlpack_rotamer_candidates(
     });
   } else if (op == 1) {
     // nonbonded_candidates for K reaches in 1 shot:
-    // (bsph, first_bt, nr_blk, ro_blk, rsph, group_blk), iattrs=(begin, count, K), fattrs=reaches[0..K-1]
+    // (bsph, first_bt, nr_blk, ro_blk, rsph, group_blk), iattrs=(begin, count,
+    // K), fattrs=reaches[0..K-1]
     check(
         in_span.size() == 6 && iattrs != nullptr,
         "rot_cand op=1 expects 6 inputs and iattrs");
@@ -1102,7 +1309,8 @@ void execute_dlpack_rotamer_candidates(
           in_span, out_ptrs, begin, count, k_reaches, fattrs);
     });
   } else if (op == 2) {
-    // connected_candidates: (blk_r, pose_r, bti_r, nr_b, grp_b, conns, ro_b) -> (owners, indices)
+    // connected_candidates: (blk_r, pose_r, bti_r, nr_b, grp_b, conns, ro_b) ->
+    // (owners, indices)
     check(in_span.size() == 7, "rot_cand op=2 expects 7 inputs");
     auto blk_r = in.template v<I, 1>(0, {-1});
     int64_t rots = blk_r.size(0);
@@ -1121,7 +1329,10 @@ void execute_dlpack_rotamer_candidates(
     auto offs = OwnedPack<int64_t, 1, D>::zeros({cnt});
     int64_t total_64 = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, counts.view.data(), offs.view.data(), cnt,
+        mgr,
+        counts.view.data(),
+        offs.view.data(),
+        cnt,
         tmol::portable::plus_t<int64_t>());
     int total = score::common::checked_dispatch_size(total_64, "conn total");
     auto owners = OwnedPack<I, 1, D>::zeros({total});
@@ -1129,13 +1340,21 @@ void execute_dlpack_rotamer_candidates(
         mgr, total, offs.view.data(), cnt, owners.view.data());
     auto indices = OwnedPack<I, 2, D>::zeros({3, total});
     score::common::connected_rotamer_fill_native<KernelOps, D, float, I>(
-        mgr, ro_b, blk_r, pose_r, grp_b, conns, offs.view, owners.view,
+        mgr,
+        ro_b,
+        blk_r,
+        pose_r,
+        grp_b,
+        conns,
+        offs.view,
+        owners.view,
         indices.view);
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
     out_ptrs[1] = std::move(indices).release_dlpack(false);
   } else if (op == 3) {
-    // backbone_candidates: (nr_b, fbt, conns, upper_conn, ro_b, grp_b) -> (owners, indices)
+    // backbone_candidates: (nr_b, fbt, conns, upper_conn, ro_b, grp_b) ->
+    // (owners, indices)
     check(in_span.size() == 6, "rot_cand op=3 expects 6 inputs");
     using namespace score::backbone_torsion::potentials;
     auto nr_b = in.template v<I, 2>(0, {-1, -1});
@@ -1152,7 +1371,10 @@ void execute_dlpack_rotamer_candidates(
     auto offs = OwnedPack<int64_t, 2, D>::zeros({p, b});
     int64_t total_64 = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, counts.view.data(), offs.view.data(), cells,
+        mgr,
+        counts.view.data(),
+        offs.view.data(),
+        cells,
         tmol::portable::plus_t<int64_t>());
     int total = score::common::checked_dispatch_size(total_64, "bb total");
     auto owners = OwnedPack<I, 1, D>::zeros({total});
@@ -1160,8 +1382,16 @@ void execute_dlpack_rotamer_candidates(
         mgr, total, offs.view.data(), cells, owners.view.data());
     auto indices = OwnedPack<I, 2, D>::zeros({3, total});
     backbone_rotamer_fill_native<KernelOps, D, float, I>(
-        mgr, ro_b, nr_b, fbt, conns, upper, offs.view, owners.view,
-        indices.view, grp_b);
+        mgr,
+        ro_b,
+        nr_b,
+        fbt,
+        conns,
+        upper,
+        offs.view,
+        owners.view,
+        indices.view,
+        grp_b);
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
     out_ptrs[1] = std::move(indices).release_dlpack(false);
@@ -1185,7 +1415,10 @@ void execute_dlpack_rotamer_candidates(
     auto offs = OwnedPack<int64_t, 1, D>::zeros({rows});
     int64_t total_64 = KernelOps<D>::template scan_and_return_total<
         tmol::portable::scan_type::exclusive>(
-        mgr, counts.view.data(), offs.view.data(), rows,
+        mgr,
+        counts.view.data(),
+        offs.view.data(),
+        rows,
         tmol::portable::plus_t<int64_t>());
     int total = score::common::checked_dispatch_size(total_64, "cnst total");
     auto owners = OwnedPack<I, 1, D>::zeros({total});
@@ -1195,7 +1428,13 @@ void execute_dlpack_rotamer_candidates(
     auto c_atoms = OwnedPack<Vec<I, 4>, 1, D>::zeros({total});
     auto indices = OwnedPack<Vec<I, 3>, 1, D>::zeros({total});
     constraint_candidate_fill_native<KernelOps, D>(
-        mgr, ctx, true, offs.view, owners.view, c_idx.view, c_atoms.view,
+        mgr,
+        ctx,
+        true,
+        offs.view,
+        owners.view,
+        c_idx.view,
+        c_atoms.view,
         indices.view);
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(owners).release_dlpack(false);
@@ -1213,8 +1452,7 @@ struct DlpackExecGuard {
   int prev_dev = -1;
   bool switched = false;
   detail::StreamScope stream_scope;
-  DlpackExecGuard(
-      const DLManagedTensor* const* in_ptrs, int32_t n_in)
+  DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in)
       : stream_scope(nullptr) {
     if constexpr (D == Device::CUDA) {
       check(n_in >= 0, "DLPack negative input count");
@@ -1306,7 +1544,10 @@ int tmol_dlpack_build_ig(
     std::array<tmol::kernels::TensorRef, 32> refs{};
     tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
     tmol::kernels::execute_dlpack_build_ig<TMOL_DLPACK_DEV>(
-        {refs.data(), size_t(n_in)}, out_ptrs, bump_check, chunk_size,
+        {refs.data(), size_t(n_in)},
+        out_ptrs,
+        bump_check,
+        chunk_size,
         i64_as_u8 != 0);
     return 0;
   } catch (const std::exception& e) {
@@ -1350,8 +1591,12 @@ int tmol_dlpack_anneal(
     std::array<tmol::kernels::TensorRef, 32> refs{};
     tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
     tmol::kernels::execute_dlpack_anneal<TMOL_DLPACK_DEV>(
-        {refs.data(), size_t(n_in)}, out_ptrs, chunk_size, max_rotamers,
-        n_trajectories, threads);
+        {refs.data(), size_t(n_in)},
+        out_ptrs,
+        chunk_size,
+        max_rotamers,
+        n_trajectories,
+        threads);
     return 0;
   } catch (const std::exception& e) {
     return tmol::kernels::write_dlpack_error(e.what(), err_buf, err_cap);

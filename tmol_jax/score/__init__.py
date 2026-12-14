@@ -20,6 +20,10 @@ def beta2016_score_function(param_db=None, *, device=None):
 
 
 __all__ = [
+    "BoundEnergyTensors",
+    "EnergyTensorPlan",
+    "EnergyTensorStore",
+    "ScoringTensorParameters",
     "calculate_fragment_interactions",
     "render_fragment_interactions",
     "ScoreFunction",
@@ -27,3 +31,28 @@ __all__ = [
     "EnergyTerm",
     "beta2016_score_function",
 ]
+
+_LAZY_ATTRS = dict.fromkeys(
+    (
+        "BoundEnergyTensors",
+        "EnergyTensorPlan",
+        "EnergyTensorStore",
+        "ScoringTensorParameters",
+    ),
+    "tmol_jax.score.tensor_energy",
+)
+
+
+def __getattr__(name):
+    module_name = _LAZY_ATTRS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

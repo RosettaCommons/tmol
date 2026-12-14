@@ -359,8 +359,11 @@ class WholePosePlan:
         if conns is None:
             for key in ("LKBall", "HBond"):
                 if key in by_name:
+                    tp0 = by_name[key][0].term_parameters[0]
                     conns = _i32(
-                        by_name[key][0].term_parameters[0].inter_residue_connections
+                        tp0
+                        if isinstance(tp0, torch.Tensor)
+                        else tp0.inter_residue_connections
                     )
                     break
         if conns is None:
@@ -378,14 +381,28 @@ class WholePosePlan:
                 tp = by_name["LJLK"][0].term_parameters
                 near_blocks, bondsep, type_n_atoms = _i32(tp[0]), _c(tp[1]), _i32(tp[2])
             else:
-                pose = by_name["LKBall" if "LKBall" in by_name else "HBond"][
-                    0
-                ].term_parameters[0]
-                near_blocks, bondsep, type_n_atoms = (
-                    _i32(pose.inter_block_bondsep.near_blocks),
-                    _c(pose.inter_block_bondsep.bondsep),
-                    _i32(pose.packed_block_types.n_atoms),
-                )
+                src_m = by_name["LKBall" if "LKBall" in by_name else "HBond"][0]
+                tp = src_m.term_parameters
+                if isinstance(tp[0], torch.Tensor):
+                    if src_m.classname == "LKBall":
+                        near_blocks, bondsep, type_n_atoms = (
+                            _i32(tp[20]),
+                            _c(tp[21]),
+                            _i32(tp[1]),
+                        )
+                    else:
+                        near_blocks, bondsep, type_n_atoms = (
+                            _i32(tp[1]),
+                            _c(tp[2]),
+                            _i32(tp[3]),
+                        )
+                else:
+                    pose = tp[0]
+                    near_blocks, bondsep, type_n_atoms = (
+                        _i32(pose.inter_block_bondsep.near_blocks),
+                        _c(pose.inter_block_bondsep.bondsep),
+                        _i32(pose.packed_block_types.n_atoms),
+                    )
         else:
             near_blocks = torch.empty(
                 (poses, blocks, 0, 2), dtype=torch.int32, device=device
@@ -456,64 +473,143 @@ class WholePosePlan:
             )
         if term_mask & PLAN_LK_BALL:
             m_lk = by_name["LKBall"][0]
-            pose, hb_p, lk_p = m_lk.term_parameters[:3]
-            owner, pbt = m_lk.term_score_poses.__self__, pose.packed_block_types
-            gp = owner.ljlk_param_resolver.global_params
-            tail.extend(
-                [
-                    _i32(pbt.n_conn),
-                    _pad_dim1(_i32(pbt.conn_atom), ports, -1),
-                    _i32(pbt.n_all_bonds),
-                    _i32(pbt.all_bonds),
-                    _i32(pbt.atom_all_bond_ranges),
-                    _i32(hb_p.is_hydrogen),
-                    _i32(hb_p.tile_n_donH),
-                    _i32(hb_p.tile_n_acc),
-                    _i32(hb_p.tile_donH_inds),
-                    _i32(hb_p.tile_donH_hvy_inds),
-                    _i32(hb_p.tile_which_donH_of_donH_hvy),
-                    _i32(hb_p.tile_acc_inds),
-                    _i32(hb_p.tile_acceptor_hybridization),
-                    _i32(hb_p.tile_acceptor_n_attached_H),
-                    _c(owner._lk_ball_water_gen_global_params),
-                    _c(gp.lkb_water_tors_sp2.reshape(-1)),
-                    _c(gp.lkb_water_tors_sp3.reshape(-1)),
-                    _c(gp.lkb_water_tors_ring.reshape(-1)),
-                    _i32(pbt.bond_separation),
-                    _i32(lk_p.tile_n_polar_atoms),
-                    _i32(lk_p.tile_n_occluder_atoms),
-                    _i32(lk_p.tile_pol_occ_inds),
-                    _c(lk_p.tile_lk_ball_params),
-                    _c(owner._lk_ball_global_params),
-                ]
-            )
+            if isinstance(m_lk.term_parameters[0], torch.Tensor):
+                tp = m_lk.term_parameters
+                tail.extend(
+                    [
+                        _i32(tp[2]),
+                        _pad_dim1(_i32(tp[3]), ports, -1),
+                        _i32(tp[4]),
+                        _i32(tp[5]),
+                        _i32(tp[6]),
+                        _i32(tp[15]),
+                        _i32(tp[7]),
+                        _i32(tp[8]),
+                        _i32(tp[9]),
+                        _i32(tp[10]),
+                        _i32(tp[11]),
+                        _i32(tp[12]),
+                        _i32(tp[13]),
+                        _i32(tp[14]),
+                        _c(tp[16]),
+                        _c(tp[17].reshape(-1)),
+                        _c(tp[18].reshape(-1)),
+                        _c(tp[19].reshape(-1)),
+                        _i32(tp[26]),
+                        _i32(tp[22]),
+                        _i32(tp[23]),
+                        _i32(tp[24]),
+                        _c(tp[25]),
+                        _c(tp[27]),
+                    ]
+                )
+            else:
+                pose, hb_p, lk_p = m_lk.term_parameters[:3]
+                owner, pbt = m_lk.term_score_poses.__self__, pose.packed_block_types
+                gp = owner.ljlk_param_resolver.global_params
+                tail.extend(
+                    [
+                        _i32(pbt.n_conn),
+                        _pad_dim1(_i32(pbt.conn_atom), ports, -1),
+                        _i32(pbt.n_all_bonds),
+                        _i32(pbt.all_bonds),
+                        _i32(pbt.atom_all_bond_ranges),
+                        _i32(hb_p.is_hydrogen),
+                        _i32(hb_p.tile_n_donH),
+                        _i32(hb_p.tile_n_acc),
+                        _i32(hb_p.tile_donH_inds),
+                        _i32(hb_p.tile_donH_hvy_inds),
+                        _i32(hb_p.tile_which_donH_of_donH_hvy),
+                        _i32(hb_p.tile_acc_inds),
+                        _i32(hb_p.tile_acceptor_hybridization),
+                        _i32(hb_p.tile_acceptor_n_attached_H),
+                        _c(owner._lk_ball_water_gen_global_params),
+                        _c(gp.lkb_water_tors_sp2.reshape(-1)),
+                        _c(gp.lkb_water_tors_sp3.reshape(-1)),
+                        _c(gp.lkb_water_tors_ring.reshape(-1)),
+                        _i32(pbt.bond_separation),
+                        _i32(lk_p.tile_n_polar_atoms),
+                        _i32(lk_p.tile_n_occluder_atoms),
+                        _i32(lk_p.tile_pol_occ_inds),
+                        _c(lk_p.tile_lk_ball_params),
+                        _c(owner._lk_ball_global_params),
+                    ]
+                )
         if term_mask & PLAN_HBOND:
             m_hb = by_name["HBond"][0]
-            pose, hb_p, base_inds = m_hb.term_parameters[:3]
-            owner, pbt = m_hb.term_score_poses.__self__, pose.packed_block_types
-            pair_p, poly_p, glob_p = owner._param_tables(torch.float32)
-            tail.extend(
-                [
-                    _i32(pbt.n_conn),
-                    _pad_dim1(_i32(pbt.conn_atom), ports, -1),
-                    _i32(pbt.n_all_bonds),
-                    _i32(pbt.all_bonds),
-                    _i32(pbt.atom_all_bond_ranges),
-                    _i32(hb_p.is_hydrogen),
-                    _i32(pbt.bond_separation),
-                    _i32(hb_p.tile_n_donH),
-                    _i32(hb_p.tile_n_acc),
-                    _i32(hb_p.tile_donH_inds),
-                    _i32(hb_p.tile_acc_inds),
-                    _i32(hb_p.tile_donorH_type),
-                    _i32(hb_p.tile_acceptor_type),
-                    _i32(hb_p.tile_acceptor_hybridization),
-                    _c(pair_p),
-                    _c(poly_p),
-                    _c(glob_p),
-                    _i32(base_inds),
-                ]
-            )
+            if isinstance(m_hb.term_parameters[0], torch.Tensor):
+                tp = m_hb.term_parameters
+                if len(tp) >= 23 and isinstance(tp[22], torch.Tensor):
+                    base_inds = tp[22]
+                else:
+                    from tmol.score.hbond.potentials._compiled import (
+                        _gen_hbond_base_indices,
+                    )
+
+                    cp_hb = m_hb.common_parameters
+                    dummy = torch.zeros(
+                        (int(cp_hb[1].shape[0]), 3),
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                    with torch.no_grad():
+                        base_inds = _gen_hbond_base_indices(
+                            dummy,
+                            cp_hb[0],
+                            *cp_hb[2:7],
+                            tp[0],
+                            *tp[3:9],
+                            *tp[10:14],
+                            *tp[16:18],
+                        )[1]
+                tail.extend(
+                    [
+                        _i32(tp[4]),
+                        _pad_dim1(_i32(tp[5]), ports, -1),
+                        _i32(tp[6]),
+                        _i32(tp[7]),
+                        _i32(tp[8]),
+                        _i32(tp[17]),
+                        _i32(tp[9]),
+                        _i32(tp[10]),
+                        _i32(tp[11]),
+                        _i32(tp[12]),
+                        _i32(tp[13]),
+                        _i32(tp[14]),
+                        _i32(tp[15]),
+                        _i32(tp[16]),
+                        _c(tp[18]),
+                        _c(tp[19]),
+                        _c(tp[20]),
+                        _i32(base_inds),
+                    ]
+                )
+            else:
+                pose, hb_p, base_inds = m_hb.term_parameters[:3]
+                owner, pbt = m_hb.term_score_poses.__self__, pose.packed_block_types
+                pair_p, poly_p, glob_p = owner._param_tables(torch.float32)
+                tail.extend(
+                    [
+                        _i32(pbt.n_conn),
+                        _pad_dim1(_i32(pbt.conn_atom), ports, -1),
+                        _i32(pbt.n_all_bonds),
+                        _i32(pbt.all_bonds),
+                        _i32(pbt.atom_all_bond_ranges),
+                        _i32(hb_p.is_hydrogen),
+                        _i32(pbt.bond_separation),
+                        _i32(hb_p.tile_n_donH),
+                        _i32(hb_p.tile_n_acc),
+                        _i32(hb_p.tile_donH_inds),
+                        _i32(hb_p.tile_acc_inds),
+                        _i32(hb_p.tile_donorH_type),
+                        _i32(hb_p.tile_acceptor_type),
+                        _i32(hb_p.tile_acceptor_hybridization),
+                        _c(pair_p),
+                        _c(poly_p),
+                        _c(glob_p),
+                        _i32(base_inds),
+                    ]
+                )
         for bit, key, sl in (
             (PLAN_CARTBONDED, "CartBonded", slice(2, 17)),
             (PLAN_DUNBRACK, "Dunbrack", slice(2, 32)),
