@@ -45,6 +45,26 @@ def _run_unified_workflow(mod):
     return score, kin, cart, rel
 
 
+def test_explicit_frontends_survive_switches():
+    from contextvars import copy_context
+
+    tmol = _require_tmol_frontend()
+    pytest.importorskip("jax")
+    torch = tmol.get_backend("torch")
+    jax = tmol.get_backend("jax")
+    torch_db = torch.ParameterDatabase
+    torch_store = torch.score.EnergyTensorStore
+    with tmol.use_backend("jax") as frontend:
+        scoped = copy_context()
+        assert torch.ParameterDatabase is torch_db
+        assert tmol.ParameterDatabase is jax.ParameterDatabase
+        assert torch.score.EnergyTensorStore is torch_store
+        assert frontend.score.EnergyTensorStore is not torch_store
+    assert tmol.ParameterDatabase is torch_db
+    assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
+    assert scoped.run(tmol.get_backend) is jax
+
+
 def test_runtime_backend_switching_and_parity():
     tmol = _require_tmol_frontend()
     pytest.importorskip("torch")

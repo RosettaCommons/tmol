@@ -10,7 +10,6 @@ from tmol_core.backend import (
     active_backend,
     available_backends,
     get_backend,
-    register_switch_listener as _register_switch_listener,
     set_backend,
     use_backend,
 )
@@ -182,20 +181,6 @@ for _module, _names in (
     _LAZY_ATTRS.update(dict.fromkeys(_names, _module))
 del _module, _names
 
-_CACHED_BACKEND_ATTRS: set[str] = set()
-
-
-def _on_backend_switch(target: str) -> None:
-    ns = globals()
-    for attr in tuple(_CACHED_BACKEND_ATTRS):
-        ns.pop(attr, None)
-    _CACHED_BACKEND_ATTRS.clear()
-    if target == "torch":
-        _ensure_torch_initialized()
-
-
-_register_switch_listener(_on_backend_switch)
-
 
 class _TorchBackendView:
     """Explicit view of the PyTorch frontend even while another backend is active."""
@@ -206,10 +191,11 @@ class _TorchBackendView:
         module_name = _LAZY_ATTRS.get(name)
         if module_name is not None:
             _ensure_torch_initialized()
-            return getattr(_import_module(module_name), name)
-        ns = globals()
-        if name in ns and name not in _CACHED_BACKEND_ATTRS:
-            return ns[name]
+            value = getattr(_import_module(module_name), name)
+            setattr(self, name, value)
+            return value
+        if name in globals():
+            return globals()[name]
         try:
             _ensure_torch_initialized()
             return _import_module(f"tmol.{name}")
@@ -233,32 +219,12 @@ def _torch_backend_view():
 
 
 def __getattr__(name):
-    from tmol_core.backend import has_context_override
-
-    cacheable = not has_context_override()
-    if active_backend() == "jax" and name in _LAZY_ATTRS:
-        value = getattr(_import_module("tmol_jax"), name)
-        if cacheable:
-            globals()[name] = value
-            _CACHED_BACKEND_ATTRS.add(name)
-        return value
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is None:
-        if active_backend() == "jax":
-            jax_mod = _import_module("tmol_jax")
-            if hasattr(jax_mod, name):
-                value = getattr(jax_mod, name)
-                if cacheable:
-                    globals()[name] = value
-                    _CACHED_BACKEND_ATTRS.add(name)
-                return value
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    _ensure_torch_initialized()
-    value = getattr(_import_module(module_name), name)
-    if cacheable:
-        globals()[name] = value
-        _CACHED_BACKEND_ATTRS.add(name)
-    return value
+    # Cache exports on each frontend, never on this context-dependent module.
+    if active_backend() == "jax":
+        return getattr(_import_module("tmol_jax"), name)
+    if name in _LAZY_ATTRS:
+        return getattr(_TORCH_VIEW, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
