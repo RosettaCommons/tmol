@@ -588,6 +588,7 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks: torch.Tensor | None = None,
         *,
         include_frozen_energy: bool = True,
+        _allow_mps_offload: bool = True,
     ) -> "WholePoseScoringModule":
         """Render a callable that repeatedly scores one fixed pose topology.
 
@@ -608,7 +609,7 @@ class ScoreFunction(ScoreTermLifecycle):
         self.pre_work_initialization(pose_stack)
         plan = (
             None
-            if cuda_graph
+            if cuda_graph or not _allow_mps_offload
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
         mask = (
@@ -732,6 +733,8 @@ class ScoreFunction(ScoreTermLifecycle):
         self,
         pose_stack: PoseStack,
         rotamer_set: "RotamerSet",  # noqa: F821
+        *,
+        _allow_mps_offload: bool = True,
     ) -> "RotamerScoringModule":
         """Render a weighted sparse scorer for one rotamer set.
 
@@ -747,8 +750,12 @@ class ScoreFunction(ScoreTermLifecycle):
             results may already be coalesced.
         """
         self.pre_work_initialization(pose_stack)
-        plan = self._mps_offload_plan(
-            pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+        plan = (
+            self._mps_offload_plan(
+                pose_stack, _MPS_ROTAMER_SCORE_TYPES, rotamer_set=rotamer_set
+            )
+            if _allow_mps_offload
+            else None
         )
         term_modules = []
         for term in plan.host_terms if plan else self.all_terms():

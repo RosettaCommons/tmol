@@ -231,7 +231,7 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
 
 def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
     torch, t_api, t_dev, jax, j_api, j_dev = both_backends()
-    import tmol
+    import tmol.score
 
     with jax.enable_x64():
         assert (

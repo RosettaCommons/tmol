@@ -547,3 +547,17 @@ def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
     (g_leg,) = torch.autograd.grad(e_leg.sum(), heavy2)
     torch.testing.assert_close(e_leg, e_ref, rtol=1e-5, atol=1e-8)
     torch.testing.assert_close(g_leg, g_ref, rtol=1e-5, atol=1e-8)
+
+
+def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatch):
+    pose = pose_stack_from_file(
+        ubq_pdb, residue_end=12, optimize_hydrogens=False, device=torch.device("cpu")
+    )
+
+    def unexpected_offload(*args, **kwargs):
+        pytest.fail("tensor export tried to split its terms across CPU and Metal")
+
+    monkeypatch.setattr(ScoreFunction, "_mps_offload_plan", unexpected_offload)
+    plan = EnergyTensorPlan.from_pose(pose)
+    assert plan._state["packing"] is not None
+    assert plan.bind().source_heavy_to_packed.device.type == "cpu"

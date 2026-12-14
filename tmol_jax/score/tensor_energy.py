@@ -614,7 +614,9 @@ class _JaxOptHConformerPlan:
             ).reshape(self._dof_count, 9)
         if self._corr_kto_atoms.size > 0:
             kto_np = np.asarray(self._forward_scan(dofs), dtype=np.float64)
-            measured = _dihedral_rad_np(kto_np[self._corr_kto_atoms])
+            # Match coord_dihedrals and the float32 conformer DOFs. The angle
+            # rounds before the float64 subtraction in both Torch paths.
+            measured = _dihedral_rad_np(kto_np[self._corr_kto_atoms]).astype(np.float32)
             delta = (
                 (self._corr_intended - measured + np.pi) % (2.0 * np.pi) - np.pi
             ).astype(np.float32)

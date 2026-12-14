@@ -365,7 +365,9 @@ class _TensorOptHPlan:
         rotamers = conformers.build(pose.coords)
         pbt = pose.packed_block_types
         scoring = _export_scorer(
-            score.render_rotamer_scoring_module(pose, rotamers),
+            score.render_rotamer_scoring_module(
+                pose, rotamers, _allow_mps_offload=False
+            ),
             tuple(rotamers.coords.shape),
             parameters,
             share_block_types=(pbt.chem_db is ParameterDatabase.get_default().chemical),

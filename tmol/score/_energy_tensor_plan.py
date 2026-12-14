@@ -839,7 +839,10 @@ class EnergyTensorPlan:
                 if db is not None
                 else beta2016_score_function(device=pose_stack.device)
             )
-            scorer = base_sfxn.render_whole_pose_scoring_module(pose_stack)
+            # Export requires all terms in one module, including on Apple Silicon.
+            scorer = base_sfxn.render_whole_pose_scoring_module(
+                pose_stack, _allow_mps_offload=False
+            )
         if orientation_score is None and optimize_hydrogens:
             orientation_score = _default_opth_score_function(pose_stack, base_sfxn)
         leaf = _TensorLeafPlan.from_pose(pose_stack, source_heavy_to_packed)
