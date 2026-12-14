@@ -141,13 +141,31 @@ def test_native_gradient_copy_compiles_for_both_torch_abis(tmp_path, stable):
 
 @requires_cxx
 @pytest.mark.parametrize(
-    "filename,run",
-    [("native_headers_freestanding.cc", False), ("dihedral_precision.cc", True)],
+    "header",
+    sorted(
+        p.name
+        for p in (ROOT / "tmol/kernels").glob("[!.]*.hh")
+        if not p.name.endswith("_cuda.hh")
+    ),
 )
-def test_native_headers_and_dihedral_without_frameworks(tmp_path, filename, run):
-    """Freestanding native headers compile and dihedral precision runs without Torch."""
+def test_kernel_header_is_self_contained(tmp_path, header):
+    """Compile each host header first so a sibling cannot supply missing includes."""
+    source = tmp_path / "standalone.cc"
+    source.write_text(f"#include <tmol/kernels/{header}>\n")
+    proc = _compile(source, tmp_path / "standalone")
+    assert proc.returncode == 0, proc.stderr
+
+
+@requires_cxx
+@pytest.mark.parametrize(
+    "filename",
+    ["native_headers_freestanding.cc", "dihedral_precision.cc", "native_buffers.cc"],
+)
+def test_native_headers_without_frameworks(tmp_path, filename):
     out = tmp_path / Path(filename).stem
-    proc = _compile(HERE / filename, out, run=run)
+    run = filename != "native_headers_freestanding.cc"
+    flags = ["-DNDEBUG"] if filename == "native_buffers.cc" else []
+    proc = _compile(HERE / filename, out, defines=flags, run=run)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     if run:
         res = subprocess.run([str(out)], capture_output=True, text=True)

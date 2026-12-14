@@ -1,6 +1,5 @@
 // CPU XLA FFI translation unit and host setup/workspace/spline C exports.
 #include "xla_bridge.hh"
-#include <tmol/kernels/pack_dlpack.hh>
 #include "dlpack_ffi.hh"
 
 #pragma GCC visibility push(default)
@@ -36,11 +35,9 @@ int tmol_bspline_coefficients(
     });
     return 0;
   } catch (const std::exception& e) {
-    if (error && error_size) {
-      std::strncpy(error, e.what(), error_size - 1);
-      error[error_size - 1] = '\0';
-    }
-    return 1;
+    return write_dlpack_error(e.what(), error, error_size);
+  } catch (...) {
+    return write_dlpack_error("unknown spline error", error, error_size);
   }
 }
 

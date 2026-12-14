@@ -250,6 +250,69 @@ def test_eager_output_layouts_and_channel_weights(native_runtime):
         dlpack_combine_channels(np.ones((3, 5), np.float32), (0, 2), (1.0,))
 
 
+def test_eager_row_and_channel_operations(backend, native_runtime):
+    from tmol_jax import _dlpack as dl
+
+    def array(values, dtype=np.float32):
+        return backend.module.device_put(
+            np.asarray(values, dtype=dtype), backend.device
+        )
+
+    src = array([[1, 2], [3, 4], [5, 6]])
+    idx = array([2, 0], np.int32)
+    rows = dl.dlpack_gather_rows(src, idx, leading_zero=True)
+    np.testing.assert_array_equal(rows, [[0, 0], [5, 6], [1, 2]])
+    scattered = dl.dlpack_scatter_rows(rows, idx, 3, src_offset=1)
+    np.testing.assert_array_equal(scattered, [[1, 2], [0, 0], [5, 6]])
+    for bad in (-1, 3):
+        invalid = array([bad], np.int32)
+        with pytest.raises(ValueError, match="gather index"):
+            dl.dlpack_gather_rows(src, invalid)
+        with pytest.raises(ValueError, match="scatter index"):
+            dl.dlpack_scatter_rows(src, invalid, 3)
+    empty = dl.dlpack_gather_rows(src, array([], np.int32))
+    assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
+    assert dl.dlpack_all_finite(src)
+    for value in (np.inf, -np.inf, np.nan):
+        assert not dl.dlpack_all_finite(array([[0, value]]))
+    weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
+    np.testing.assert_array_equal(weighted, [-3, -2])
+    result = dl.dlpack_combine_channels(src, [1], [1], weighted)
+    np.testing.assert_array_equal(result, [0, 2])
+
+
+@pytest.mark.parametrize("failure", ["native", "before", "after"])
+def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failure):
+    from tmol_jax import _dlpack as dl
+
+    released = []
+    tensors = [dl._DLManagedTensor(), dl._DLManagedTensor()]
+    for i, tensor in enumerate(tensors):
+        tensor.deleter = dl._DELETER_FN(lambda ptr, i=i: released.append(i))
+
+    def produce(outputs, error, capacity):
+        outputs[0] = ctypes.addressof(tensors[0])
+        if failure == "native":
+            error.value = b"partial output"
+            return 1
+        outputs[1] = ctypes.addressof(tensors[1])
+        return 0
+
+    def consume(export):
+        if failure == "after":
+            # A DLPack consumer renames the capsule when it takes ownership.
+            ctypes.pythonapi.PyCapsule_SetName(
+                ctypes.py_object(export.__dlpack__()), b"used_dltensor"
+            )
+        raise ValueError("partial output")
+
+    monkeypatch.setattr(dl, "_dlpack_fn", lambda platform, name: produce)
+    monkeypatch.setattr(dl.jax.dlpack, "from_dlpack", consume)
+    with pytest.raises(ValueError, match="partial output"):
+        dl._invoke("test", (), 2, lambda inputs, n, outputs: (outputs,))
+    assert released == {"native": [0], "before": [0, 1], "after": [1]}[failure]
+
+
 def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):
     if backend.requested_device != "cuda":
         pytest.skip("CUDA process placement contract")

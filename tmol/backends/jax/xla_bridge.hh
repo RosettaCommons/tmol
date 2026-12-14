@@ -271,6 +271,19 @@ struct XlaPolicy {
 }  // namespace
 #endif
 
+template <typename Fn>
+ffi::Error ffi_call(Fn fn, ffi::Error (*on_error)(const char*) = nullptr) {
+  try {
+    fn();
+    return ffi::Error::Success();
+  } catch (const std::exception& error) {
+    return on_error ? on_error(error.what())
+                    : ffi::Error::InvalidArgument(error.what());
+  } catch (...) {
+    return ffi::Error::Internal("unknown native exception");
+  }
+}
+
 template <typename Kernel, typename... Attributes>
 ffi::Error run_kernel(
     typename XlaPolicy::Context ctx,
@@ -278,72 +291,72 @@ ffi::Error run_kernel(
     ffi::Result<ffi::AnyBuffer> energy_ret,
     ffi::RemainingRets rets,
     Attributes... attributes) {
-  try {
-    std::array<TensorRef, 64> in_bufs{};
-    std::array<TensorRef, 8> out_bufs{};
-    size_t n_in = bind_args(args, in_bufs);
-    size_t n_out = bind_rets(rets, out_bufs);
-    constexpr size_t extra = Kernel::has_workspace ? 1 : 0;
-    check(
-        n_in > 0 && n_out >= extra && n_out <= extra + 1,
-        "incorrect native FFI operand or result count");
-    TensorRef energy = ffi_to_tensor_ref(*energy_ret);
-    const TensorRef* gradient = n_out > extra ? &out_bufs[0] : nullptr;
-    const TensorRef* workspace =
-        Kernel::has_workspace ? &out_bufs[n_out - 1] : nullptr;
-    auto real =
-        Kernel::real_dispatch ? kernels::require_real(in_bufs[0]) : DType::F64;
-    struct Prep {
-      typename XlaPolicy::Context ctx;
-      TensorRef energy;
-      const TensorRef* gradient;
-      const TensorRef* workspace;
-      uint8_t mask;
-      bool done = false;
-      static void invoke(void* raw, size_t ws_bytes) {
-        auto& self = *static_cast<Prep*>(raw);
-        if (self.done) return;
-        self.done = true;
-        if (self.workspace)
-          kernels::require_workspace(*self.workspace, ws_bytes);
-        XlaPolicy::zero_native(
-            self.ctx,
-            self.energy,
-            self.gradient,
-            self.workspace,
-            (self.mask & 1) != 0,
-            (self.mask & 2) != 0,
-            (self.mask & 4) != 0);
-      }
-    } prep{
-        ctx,
-        energy,
-        gradient,
-        workspace,
-        Kernel::zero_mask(XlaPolicy::device, real)};
-    KernelCtx kc{
-        TensorSpan{in_bufs.data(), n_in},
-        energy,
-        gradient,
-        workspace,
-        &prep,
-        &Prep::invoke};
-    {
-      typename XlaPolicy::Scope guard(ctx);
-      if constexpr (Kernel::real_dispatch) {
-        kernels::dispatch_real(real, [&](auto r) {
-          Kernel::template run<KernelOps, XlaPolicy::device, decltype(r)>(
-              kc, attributes...);
-        });
-      } else {
-        Kernel::template run<KernelOps, XlaPolicy::device>(kc, attributes...);
-      }
-    }
-    XlaPolicy::finish();
-    return ffi::Error::Success();
-  } catch (const std::exception& error) {
-    return XlaPolicy::kernel_error(error.what());
-  }
+  return ffi_call(
+      [&] {
+        std::array<TensorRef, 64> in_bufs{};
+        std::array<TensorRef, 8> out_bufs{};
+        size_t n_in = bind_args(args, in_bufs);
+        size_t n_out = bind_rets(rets, out_bufs);
+        constexpr size_t extra = Kernel::has_workspace ? 1 : 0;
+        check(
+            n_in > 0 && n_out >= extra && n_out <= extra + 1,
+            "incorrect native FFI operand or result count");
+        TensorRef energy = ffi_to_tensor_ref(*energy_ret);
+        const TensorRef* gradient = n_out > extra ? &out_bufs[0] : nullptr;
+        const TensorRef* workspace =
+            Kernel::has_workspace ? &out_bufs[n_out - 1] : nullptr;
+        auto real = Kernel::real_dispatch ? kernels::require_real(in_bufs[0])
+                                          : DType::F64;
+        struct Prep {
+          typename XlaPolicy::Context ctx;
+          TensorRef energy;
+          const TensorRef* gradient;
+          const TensorRef* workspace;
+          uint8_t mask;
+          bool done = false;
+          static void invoke(void* raw, size_t ws_bytes) {
+            auto& self = *static_cast<Prep*>(raw);
+            if (self.done) return;
+            self.done = true;
+            if (self.workspace)
+              kernels::require_workspace(*self.workspace, ws_bytes);
+            XlaPolicy::zero_native(
+                self.ctx,
+                self.energy,
+                self.gradient,
+                self.workspace,
+                (self.mask & 1) != 0,
+                (self.mask & 2) != 0,
+                (self.mask & 4) != 0);
+          }
+        } prep{
+            ctx,
+            energy,
+            gradient,
+            workspace,
+            Kernel::zero_mask(XlaPolicy::device, real)};
+        KernelCtx kc{
+            TensorSpan{in_bufs.data(), n_in},
+            energy,
+            gradient,
+            workspace,
+            &prep,
+            &Prep::invoke};
+        {
+          typename XlaPolicy::Scope guard(ctx);
+          if constexpr (Kernel::real_dispatch) {
+            kernels::dispatch_real(real, [&](auto r) {
+              Kernel::template run<KernelOps, XlaPolicy::device, decltype(r)>(
+                  kc, attributes...);
+            });
+          } else {
+            Kernel::template run<KernelOps, XlaPolicy::device>(
+                kc, attributes...);
+          }
+        }
+        XlaPolicy::finish();
+      },
+      XlaPolicy::kernel_error);
 }
 
 template <typename Stage, typename... Attributes>
@@ -355,7 +368,7 @@ ffi::Error run_stage(
     int64_t extent,
     int64_t width,
     Attributes... attributes) {
-  try {
+  return ffi_call([&] {
     std::array<TensorRef, 64> in_bufs{};
     std::array<TensorRef, 32> out_bufs{};
     size_t n_in = bind_args(args, in_bufs);
@@ -392,10 +405,7 @@ ffi::Error run_stage(
       Stage::template run<KernelOps, XlaPolicy::device>(sc, attributes...);
     }
     XlaPolicy::finish();
-    return ffi::Error::Success();
-  } catch (const std::exception& error) {
-    return ffi::Error::InvalidArgument(error.what());
-  }
+  });
 }
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
@@ -408,7 +418,7 @@ ffi::Error run_kinematic_scan(
     ffi::Result<ffi::AnyBuffer> result_ret,
     ffi::RemainingRets rets,
     Generations generations) {
-  try {
+  return ffi_call([&] {
     std::array<TensorRef, 16> in_bufs{};
     std::array<TensorRef, 8> out_bufs{};
     size_t n_in = bind_args(args, in_bufs);
@@ -424,10 +434,7 @@ ffi::Error run_kinematic_scan(
               generations.begin(),
               generations.size());
     });
-    return ffi::Error::Success();
-  } catch (const std::exception& error) {
-    return ffi::Error::InvalidArgument(error.what());
-  }
+  });
 }
 
 inline ffi::Error run_whole_pose_plan_ffi(
@@ -439,7 +446,7 @@ inline ffi::Error run_whole_pose_plan_ffi(
     int64_t flags,
     double shared_reach,
     bool precise) {
-  try {
+  return ffi_call([&] {
     std::array<TensorRef, 160> in_refs{};
     size_t n_in = bind_args(args, in_refs);
     check(n_in >= 11, "WholePosePlan operand count out of range");
@@ -475,10 +482,7 @@ inline ffi::Error run_whole_pose_plan_ffi(
           precise);
     }
     XlaPolicy::finish();
-    return ffi::Error::Success();
-  } catch (const std::exception& e) {
-    return ffi::Error::InvalidArgument(e.what());
-  }
+  });
 }
 
 #ifdef __CUDACC__
@@ -489,7 +493,7 @@ ffi::Error run_sampling(
     ffi::Result<ffi::AnyBuffer> first,
     ffi::RemainingRets rem,
     int64_t count) {
-  try {
+  return ffi_call([&] {
     XlaPolicy::Scope guard(stream);
     std::array<TensorRef, 40> in_bufs{};
     std::array<TensorRef, 8> out_bufs{};
@@ -510,10 +514,7 @@ ffi::Error run_sampling(
               count);
     });
     XlaPolicy::finish();
-    return ffi::Error::Success();
-  } catch (const std::exception& e) {
-    return ffi::Error::InvalidArgument(e.what());
-  }
+  });
 }
 #endif
 #endif

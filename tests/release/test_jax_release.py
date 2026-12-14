@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_jax_native import stage_native  # noqa: E402
+from build_source import copy_sources, source_identity  # noqa: E402
+from check_pure_artifacts import check_dependencies  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
 
 
@@ -34,8 +36,48 @@ def test_frontends_require_matching_core_and_own_separate_namespaces():
     )
 
 
+def test_release_dependencies_use_normalized_project_names():
+    for name in ("TOrch", "tmol_jax", "tmol.jax"):
+        with pytest.raises(ValueError, match="cannot depend"):
+            check_dependencies("tmol-core", "1.0", [name])
+    requirements = ["TMol_Core==1.0"]
+    check_dependencies("tmol-jax", "1.0", requirements)
+    with pytest.raises(ValueError, match="matching tmol-core"):
+        check_dependencies(
+            "tmol-jax", "1.0", [*requirements, 'tmol.core==0; extra == "foo"']
+        )
+
+
+def test_archive_requires_verified_revision(tmp_path):
+    with pytest.raises(ValueError, match="--source-revision"):
+        source_identity(tmp_path)
+    with pytest.raises(ValueError, match="full Git commit SHA"):
+        source_identity(tmp_path, "abcdef")
+    revision = "a" * 40
+    assert source_identity(tmp_path, revision) == dict(revision=revision, dirty=None)
+
+
+def test_stage_sources_skips_filesystem_metadata(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "nested").mkdir(parents=True)
+    for name in ("kernel.hh", "._kernel.hh", ".DS_Store", "kernel.cu", "cache.pyc"):
+        (src / "nested" / name).touch()
+    copy_sources(src, dst, "*.cu")
+    assert list((dst / "nested").iterdir()) == [dst / "nested/kernel.hh"]
+
+
 def test_native_license_files_and_metadata(tmp_path):
     stage_native(ROOT, tmp_path)
+    sources = json.loads((tmp_path / "tmol_jax_native/source.json").read_text())[
+        "sha256"
+    ]
+    for name in (
+        "tmol_jax_native/__init__.py",
+        "xla_bridge.cpp",
+        "include/tmol/utility/nvtx.hh",
+    ):
+        assert sources[name] == release.digest((tmp_path / name).read_bytes())
+    assert not any("__pycache__" in name for name in sources)
     proj = tomllib.loads((ROOT / "packages/jax-native/pyproject.toml").read_text())[
         "project"
     ]
@@ -94,10 +136,12 @@ def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
         wheels={p: release.wheel_record(w, p, rev) for p, w in wheels.items()},
     )
     release.verify_artifacts(manifest, wheels)
+    original = wheels["tmol_core"].read_bytes()
     wheel("tmol_core", "b" * 40)
     with pytest.raises(ValueError, match="source identity"):
         release.verify_artifacts(manifest, wheels)
-    wheel("tmol_core")
+    # Restore the exact archive, including ZIP timestamps covered by its digest.
+    wheels["tmol_core"].write_bytes(original)
     wheel("tmol_jax_native", binary=b"different")
     with pytest.raises(ValueError, match="binary digest mismatch"):
         release.verify_artifacts(manifest, wheels)

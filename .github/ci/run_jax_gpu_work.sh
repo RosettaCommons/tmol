@@ -17,6 +17,8 @@ strip_cuda_compat_from_ld_path
 "${JAX_BUILD_PYTHON}" scripts/build_jax_native.py --cuda \
   --outdir "${JAX_CUDA_DIST}" --cuda-architectures native
 
+"${JAX_BUILD_PYTHON}" scripts/check_native_abi.py "${JAX_CUDA_DIST}"/tmol_jax_native-*.whl
+
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
 python -m venv "${work}/env"

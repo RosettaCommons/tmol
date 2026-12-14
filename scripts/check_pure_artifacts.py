@@ -8,78 +8,76 @@ import tarfile
 from zipfile import ZipFile
 
 from packaging.requirements import Requirement
-from packaging.utils import parse_sdist_filename, parse_wheel_filename
+from packaging import utils
+
+_REQUIRED = {
+    "tmol-core": {
+        "chemical/patching.py",
+        "default/chemical/chemical.yaml",
+        "default/chemical/metals.yaml",
+        "extern/pysmiles/LICENSE.md",
+    },
+    "tmol-jax": {
+        "database/default/chemical/chemical.yaml",
+        "database/default/scoring/dunbrack.npz",
+    },
+}
+
+
+def check_dependencies(name, version, requirements):
+    forbidden = {"torch", "tmol"}
+    if name == "tmol-core":
+        forbidden.update(("jax", "jaxlib", "tmol-jax"))
+    core = []
+    for raw in requirements:
+        requirement = Requirement(raw)
+        dependency = utils.canonicalize_name(requirement.name)
+        if dependency in forbidden:
+            raise ValueError(f"{name} cannot depend on {raw}")
+        if dependency == "tmol-core":
+            core.append(requirement)
+    if name == "tmol-jax":
+        # Exactly one unconditional dependency, with the same pin on any extras.
+        if sum(r.marker is None for r in core) != 1 or any(
+            str(r.specifier) != f"=={version}" for r in core
+        ):
+            raise ValueError(f"{name} requires a matching tmol-core=={version} pin")
 
 
 def check_pure(wheel, sdist):
-    name, version, _, _ = parse_wheel_filename(wheel.name)
-    source_name, source_version = parse_sdist_filename(sdist.name)
-    assert name == source_name and name in {"tmol-core", "tmol-jax"}
-    assert version == source_version
-    core = name == "tmol-core"
+    name, version, _, _ = utils.parse_wheel_filename(wheel.name)
+    if name not in _REQUIRED or utils.parse_sdist_filename(sdist.name) != (
+        name,
+        version,
+    ):
+        raise ValueError(f"Expected matching core or JAX artifacts: {wheel}, {sdist}")
+    package = name.replace("-", "_")
+    required = {
+        f"{package}/{path}" for path in _REQUIRED[name] | {"NOTICE", "source.json"}
+    }
     with ZipFile(wheel) as archive:
-        names = archive.namelist()
-        metadata = BytesParser().parsebytes(
-            archive.read(next(n for n in names if n.endswith(".dist-info/METADATA")))
-        )
-        requirements = [Requirement(r) for r in metadata.get_all("Requires-Dist", [])]
-        forbidden = (
-            {"torch", "tmol", "jax", "jaxlib", "tmol-jax"}
-            if core
-            else {"torch", "tmol"}
-        )
-        assert not forbidden & {
-            r.name if core else r.name.lower() for r in requirements
-        }
-        if core:
-            packages = {
-                n.split("/")[0] for n in names if "/" in n and ".dist-info/" not in n
-            }
-            assert packages == {"tmol_core"}, packages
-            required = (
-                "tmol_core/default/chemical/chemical.yaml",
-                "tmol_core/default/chemical/metals.yaml",
-                "tmol_core/extern/pysmiles/LICENSE.md",
-                "tmol_core/NOTICE",
+        names = set(archive.namelist())
+        info = f"{package}-{version}.dist-info"
+        metadata = BytesParser().parsebytes(archive.read(f"{info}/METADATA"))
+        check_dependencies(name, version, metadata.get_all("Requires-Dist", []))
+        packages = {path.partition("/")[0] for path in names}
+        if packages != {package, info}:
+            raise ValueError(
+                f"Unexpected wheel contents in {wheel}: {sorted(packages)}"
             )
-            assert any(n.endswith("/licenses/LICENSE") for n in names)
-        else:
-            core_requirements = [r for r in requirements if r.name == "tmol-core"]
-            # Exactly one plain dependency; extras must retain the same version pin.
-            assert len([r for r in core_requirements if r.marker is None]) == 1
-            assert all(str(r.specifier) == f"=={version}" for r in core_requirements)
-            assert not any(n.startswith(("tmol/", "tmol_core/")) for n in names)
-            required = (
-                "database/default/scoring/dunbrack.npz",
-                "database/default/chemical/chemical.yaml",
-            )
-        for suffix in required:
-            assert (
-                suffix in names if core else any(n.endswith(suffix) for n in names)
-            ), suffix
-    with tarfile.open(sdist, "r:*" if core else "r:gz") as archive:
-        names = archive.getnames()
-        required = (
-            (
-                "/pyproject.toml",
-                "/VERSION",
-                "/tmol_core/chemical/patching.py",
-                "/tmol_core/extern/pysmiles/LICENSE.md",
-                "/tmol_core/default/chemical/chemical.yaml",
-            )
-            if core
-            else (
-                "/pyproject.toml",
-                "/tmol_jax/database/default/scoring/dunbrack.npz",
-            )
-        )
-        for suffix in required:
-            assert any(n.endswith(suffix) for n in names), suffix
-        forbidden = ("/tmol/", "/tmol_jax/") if core else ("/tmol/",)
-        assert not any(prefix in n for n in names for prefix in forbidden)
-    print(
-        f"validated {'framework-free' if core else 'Torch-free'} {name} {version} wheel and sdist"
-    )
+        missing = (required | {f"{info}/licenses/LICENSE"}) - names
+        if missing:
+            raise ValueError(f"{wheel} is missing {sorted(missing)}")
+
+    with tarfile.open(sdist) as archive:
+        paths = {path.partition("/")[2] for path in archive.getnames()}
+        missing = (required | {"pyproject.toml", "VERSION"}) - paths
+        if missing:
+            raise ValueError(f"{sdist} is missing {sorted(missing)}")
+        forbidden = {"tmol", "tmol_core", "tmol_jax"} - {package}
+        if any(forbidden.intersection(path.split("/")) for path in paths):
+            raise ValueError(f"{sdist} contains another package's files")
+    print(f"validated {name} {version} wheel and sdist")
 
 
 if __name__ == "__main__":

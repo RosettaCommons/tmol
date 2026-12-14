@@ -37,7 +37,7 @@ TMOL_HOST_DEVICE_FUNC TView<Real, N, D> spline_table_view(
   return TView<Real, N, D>(data, sizes, strides);
 }
 
-constexpr float operator"" _2rad(long double deg) {
+constexpr float operator""_2rad(long double deg) {
   return float(M_PI * deg / 180.);
 }
 

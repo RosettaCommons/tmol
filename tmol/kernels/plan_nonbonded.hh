@@ -28,6 +28,10 @@ TMOL_KERNEL_ELEM_T(score::lk_ball::potentials::LKBallWaterGenGlobalParams, 4);
 TMOL_KERNEL_ELEM_T(score::hbond::potentials::HBondPairParams, 3);
 TMOL_KERNEL_ELEM_T(score::hbond::potentials::HBondGlobalParams, 6);
 
+template <>
+struct IsDualPoly<score::hbond::potentials::HBondPolynomials<double>>
+    : std::true_type {};
+
 enum PlanTermBit : uint64_t {
   PLAN_LJLK_ELEC = 1ULL << 0,
   PLAN_LK_BALL = 1ULL << 1,
@@ -633,7 +637,7 @@ void plan_run_hbond_impl(
       in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
   score.pair_params =
       in.template v<HBondPairParams<Real>, 2>(t0 + 14, {-1, -1});
-  score.pair_polynomials = in.template poly_v<HBondPolynomials<double>, 2>(
+  score.pair_polynomials = in.template v<HBondPolynomials<double>, 2>(
       t0 + 15, {score.pair_params.size(0), score.pair_params.size(1)});
   score.global_params = in.template v<HBondGlobalParams<Real>, 1>(t0 + 16, {1});
   score.derived_atom_inds = in.template v<I, 2>(t0 + 17, {h.natoms, 3});

@@ -8,10 +8,6 @@
 
 namespace tmol::kernels {
 
-template <>
-struct IsDualPoly<score::hbond::potentials::HBondPolynomials<double>>
-    : std::true_type {};
-
 // ---------------------------------------------------------------------------
 // LJLK + Elec (fused & independent, whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------

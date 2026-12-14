@@ -2,15 +2,12 @@
 """Build CPU and optional CUDA XLA bindings from the shared scientific source."""
 
 import argparse
-import hashlib
-import json
 from pathlib import Path
 import os
 import shutil
 import tempfile
-import tomllib
 
-from build_source import build_stage, source_identity
+from build_source import ROOT, build_stage, copy_sources, stamp_package
 
 
 def stage_native_headers(root, stage):
@@ -41,12 +38,12 @@ def stage_native_headers(root, stage):
         "extern/moderngpu",
         "extern/Eigen",
     ):
-        shutil.copytree(
+        copy_sources(
             root / "tmol" / relative,
             stage / "include/tmol" / relative,
-            ignore=shutil.ignore_patterns(
-                "*.py", "*.pyc", "__pycache__", "*.cpp", "*.cu"
-            ),
+            "*.py",
+            "*.cpp",
+            "*.cu",
         )
     for relative in (
         "hbond/identification.hh",
@@ -81,7 +78,8 @@ def stage_native(root, stage, source_revision=None):
     for name in ("pyproject.toml", "setup.py", "NOTICE"):
         shutil.copyfile(package / name, stage / name)
     shutil.copyfile(root / "LICENSE", stage / "LICENSE")
-    shutil.copytree(package / "tmol_jax_native", stage / "tmol_jax_native")
+    shutil.copyfile(root / "tmol/backends/README.md", stage / "README.md")
+    copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native")
     backend = root / "tmol/backends/jax"
     for name in (
         "xla_bridge.cpp",
@@ -92,25 +90,8 @@ def stage_native(root, stage, source_revision=None):
     ):
         shutil.copyfile(backend / name, stage / name)
     stage_native_headers(root, stage)
-    source_files = {
-        str(path.relative_to(stage)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(stage.rglob("*"))
-        if path.is_file()
-    }
-    identity = source_identity(root, source_revision)
-    (stage / "tmol_jax_native/source.json").write_text(
-        json.dumps(
-            {
-                **identity,
-                "sha256": source_files,
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    stamp_package(root, stage, "tmol_jax_native", source_revision, sources=stage)
     stage_native_licenses(root, stage)
-    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    (stage / "VERSION").write_text(project["version"] + "\n")
     (stage / "MANIFEST.in").write_text(
         "include VERSION *.hh *.cu *.cpp\nrecursive-include include *\n"
     )
@@ -128,10 +109,9 @@ def main():
         help="Verified full Git SHA for an immutable source archive",
     )
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="tmol-jax-native-") as temporary:
         stage = Path(temporary)
-        stage_native(root, stage, args.source_revision)
+        stage_native(ROOT, stage, args.source_revision)
         environment = os.environ.copy()
         environment["TMOL_JAX_NATIVE_CUDA"] = "1" if args.cuda else "0"
         if args.cuda_architectures:

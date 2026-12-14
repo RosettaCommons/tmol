@@ -7,21 +7,18 @@ The resulting wheel and standalone sdist have no Torch dependency.
 """
 
 from pathlib import Path
-import argparse
 import inspect
 import shutil
-import tempfile
-import tomllib
-
-import numpy as np
-import attr
-import yaml
 
 from build_core import build_core
-from build_source import build_stage, stamp_package
+from build_source import ROOT, build_pure, copy_sources, pure_parser
 
 
 def export_parameters(source, destination):
+    import attr
+    import numpy as np
+    import yaml
+
     from tmol.database.scoring import (
         RamaDatabase,
         OmegaBBDepDatabase,
@@ -38,12 +35,12 @@ def export_parameters(source, destination):
                 f"Parameter loader {module} does not belong to {loader_root}"
             )
 
-    shutil.copytree(
+    copy_sources(
         source.parent / "score_functions",
         destination / "score_functions",
         dirs_exist_ok=True,
     )
-    for path in source.rglob("*.yaml"):
+    for path in source.rglob("[!.]*.yaml"):
         target = destination / path.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
@@ -118,41 +115,24 @@ def export_parameters(source, destination):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--outdir", type=Path, default=Path("dist"))
+    parser = pure_parser(__doc__)
     parser.add_argument(
         "--export-data",
         type=Path,
         help="Only prepare canonical NumPy/YAML tables for source development",
     )
-    parser.add_argument("--no-isolation", action="store_true")
-    parser.add_argument("--source-revision")
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
-    source = root / "tmol/database/default"
-    if args.export_data is not None:
-        export_parameters(source, args.export_data.resolve())
+    args = vars(parser.parse_args())
+    destination = args.pop("export_data")
+    source = ROOT / "tmol/database/default"
+    if destination is not None:
+        export_parameters(source, destination.resolve())
         return
-    build_core(
-        args.outdir,
-        no_isolation=args.no_isolation,
-        source_revision=args.source_revision,
-    )
-    with tempfile.TemporaryDirectory(prefix="tmol-jax-build-") as temporary:
-        stage = Path(temporary)
-        shutil.copytree(
-            root / "tmol_jax",
-            stage / "tmol_jax",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "default"),
-        )
-        export_parameters(source, stage / "tmol_jax/database/default")
-        shutil.copyfile(root / "packages/jax/pyproject.toml", stage / "pyproject.toml")
-        shutil.copyfile(root / "LICENSE", stage / "LICENSE")
-        shutil.copyfile(root / "docs/jax.md", stage / "README.md")
-        metadata = tomllib.loads((root / "pyproject.toml").read_text())
-        (stage / "VERSION").write_text(metadata["project"]["version"] + "\n")
-        stamp_package(root, stage, "tmol_jax", args.source_revision)
-        build_stage(stage, args.outdir, no_isolation=args.no_isolation)
+
+    def prepare_data(directory):
+        export_parameters(source, directory / "database/default")
+
+    build_core(**args)
+    build_pure("jax", "jax.md", prepare_data, **args)
 
 
 if __name__ == "__main__":

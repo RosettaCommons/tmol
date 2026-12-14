@@ -7,14 +7,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
+#include <tmol/score/common/diamond_macros.hh>
 
 #ifdef __CUDACC__
 #include <cuda_runtime_api.h>
@@ -102,21 +103,14 @@ inline TensorRef dlpack_to_ref(const DLManagedTensor* mt) {
   TensorRef r{};
   r.dtype = dlpack_to_dtype(t.dtype);
   r.ndim = uint8_t(t.ndim);
-  size_t numel = 1;
-  for (int i = 0; i < t.ndim; ++i) {
-    check(t.shape[i] >= 0, "DLPack negative shape");
-    r.shape[i] = t.shape[i];
-    size_t dim = size_t(t.shape[i]);
-    if (dim > 0 && numel > std::numeric_limits<size_t>::max() / dim)
-      throw std::overflow_error("DLPack tensor numel overflow");
-    numel *= dim;
-  }
+  if (t.ndim) std::copy_n(t.shape, t.ndim, r.shape);
+  size_t numel = r.numel();
   if (t.strides != nullptr && numel > 1) {
-    int64_t expected = 1;
+    size_t expected = 1;
     for (int i = t.ndim - 1; i >= 0; --i) {
       if (t.shape[i] > 1) {
         check(
-            t.strides[i] == expected,
+            t.strides[i] >= 0 && size_t(t.strides[i]) == expected,
             "DLPack input tensor must be C-contiguous");
       }
       expected *= t.shape[i];
@@ -128,55 +122,38 @@ inline TensorRef dlpack_to_ref(const DLManagedTensor* mt) {
   return r;
 }
 
+// The descriptor and its shape share a lifetime and one host allocation.
 struct OwnedDlpackCtx {
-  void* ptr = nullptr;
-  int32_t device_type = kDLCPU;
-  int32_t device_id = 0;
+  DLManagedTensor tensor{};
   int64_t shape[7] = {};
 };
 
 template <Device D>
 inline void owned_dlpack_deleter(DLManagedTensor* self) {
   if (!self) return;
-  auto* ctx = static_cast<OwnedDlpackCtx*>(self->manager_ctx);
-  if (ctx) {
-    if (ctx->ptr) {
+  std::unique_ptr<OwnedDlpackCtx> ctx(
+      static_cast<OwnedDlpackCtx*>(self->manager_ctx));
+  auto& tensor = self->dl_tensor;
 #ifdef __CUDACC__
-      if constexpr (D == Device::CUDA) {
-        if (ctx->device_type == kDLCUDA) {
-          int prev_dev = -1;
-          bool got_prev = (cudaGetDevice(&prev_dev) == cudaSuccess);
-          bool switched = false;
-          bool can_free = true;
-          if (!got_prev || prev_dev != ctx->device_id) {
-            if (cudaSetDevice(ctx->device_id) == cudaSuccess)
-              switched = true;
-            else
-              can_free = false;
-          }
-          // Producers synchronize stream 0 before release_dlpack(), so freeing
-          // on stream 0 avoids referencing a caller stream that may no longer
-          // exist when Python GC runs the DLPack deleter.
-          if (can_free) cudaFreeAsync(ctx->ptr, nullptr);
-          if (switched && got_prev && prev_dev >= 0) cudaSetDevice(prev_dev);
-        } else {
-          std::free(ctx->ptr);
-        }
-      } else
-#endif
-      {
-        std::free(ctx->ptr);
-      }
-    }
-    delete ctx;
+  if constexpr (D == Device::CUDA) {
+    int previous = -1;
+    bool known = cudaGetDevice(&previous) == cudaSuccess;
+    int device = tensor.device.device_id;
+    if ((!known || previous != device) && cudaSetDevice(device) != cudaSuccess)
+      return;
+    // The producer synchronized before export. The original stream may be
+    // gone by the time Python releases the descriptor.
+    cudaFreeAsync(tensor.data, nullptr);
+    if (known && previous != device) cudaSetDevice(previous);
+    return;
   }
-  delete self;
+#endif
+  std::free(tensor.data);
 }
 
 template <Device D>
 inline void* alloc_owned_bytes(size_t bytes) {
-  size_t n = std::max<size_t>(bytes, 64);
-  n = (n + 63) & ~size_t(63);
+  size_t n = align_bytes<64>(std::max<size_t>(bytes, 64));
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     void* ptr = nullptr;
@@ -215,78 +192,59 @@ inline void zero_owned_bytes(void* ptr, size_t bytes) {
   std::memset(ptr, 0, bytes);
 }
 
-// Framework-free RAII tensor container compatible with TPack<T, Rank, D>
-// and zero-copy exportable to DLPack!
+template <Device D>
+struct FreeOwnedBytes {
+  void operator()(void* ptr) const { free_owned_bytes<D>(ptr); }
+};
+
+template <Device D>
+using OwnedBytes = std::unique_ptr<void, FreeOwnedBytes<D>>;
+
+// Transfer ownership only after all fallible setup succeeds.
+template <Device D>
+DLManagedTensor* export_dlpack(
+    OwnedBytes<D>& storage, DType dtype, int ndim, const int64_t* shape) {
+  check(ndim >= 0 && ndim <= 7, "DLPack output rank out of range");
+  auto ctx = std::make_unique<OwnedDlpackCtx>();
+  auto& mt = ctx->tensor;
+  auto& tensor = mt.dl_tensor;
+  tensor.device = {kDLCPU, 0};
+#ifdef __CUDACC__
+  if constexpr (D == Device::CUDA) {
+    tensor.device.device_type = kDLCUDA;
+    cudaError_t err = cudaGetDevice(&tensor.device.device_id);
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  }
+#endif
+  if (ndim) std::copy_n(shape, ndim, ctx->shape);
+  tensor.shape = ctx->shape;
+  tensor.ndim = ndim;
+  tensor.dtype = dtype_to_dlpack(dtype);
+  tensor.data = storage.release();
+  mt.deleter = &owned_dlpack_deleter<D>;
+  mt.manager_ctx = ctx.release();
+  return &mt;
+}
+
+// TView carries its own copy of the dimensions and strides.
 template <typename T, size_t Rank, Device D>
 struct OwnedPack {
-  void* storage = nullptr;
-  int64_t shape[Rank] = {};
-  int64_t strides[Rank] = {};
+  OwnedBytes<D> storage;
   size_t count = 0;
   TView<T, Rank, D> view{};
 
-  OwnedPack() = default;
-  OwnedPack(const OwnedPack&) = delete;
-  OwnedPack& operator=(const OwnedPack&) = delete;
-
-  OwnedPack(OwnedPack&& other) noexcept
-      : storage(other.storage), count(other.count), view(other.view) {
-    for (size_t i = 0; i < Rank; ++i) {
-      shape[i] = other.shape[i];
-      strides[i] = other.strides[i];
-    }
-    other.storage = nullptr;
-    other.count = 0;
-    other.view = {};
-  }
-
-  OwnedPack& operator=(OwnedPack&& other) noexcept {
-    if (this != &other) {
-      free_owned_bytes<D>(storage);
-      storage = other.storage;
-      count = other.count;
-      view = other.view;
-      for (size_t i = 0; i < Rank; ++i) {
-        shape[i] = other.shape[i];
-        strides[i] = other.strides[i];
-      }
-      other.storage = nullptr;
-      other.count = 0;
-      other.view = {};
-    }
-    return *this;
-  }
-
-  ~OwnedPack() { free_owned_bytes<D>(storage); }
-
   static OwnedPack empty(const int64_t (&dims)[Rank]) {
-    constexpr size_t maximum = std::numeric_limits<size_t>::max();
+    size_t bytes = tensor_size(dims, Rank, sizeof(T));
     OwnedPack p;
-    size_t n = 1;
-    for (size_t i = 0; i < Rank; ++i) {
-      check(dims[i] >= 0, "OwnedPack negative shape");
-      p.shape[i] = dims[i];
-      size_t const d = size_t(dims[i]);
-      if (d != 0 && n > maximum / d)
-        throw std::overflow_error("OwnedPack element count overflow");
-      n *= d;
-    }
-    if (n > maximum / sizeof(T))
-      throw std::overflow_error("OwnedPack byte size overflow");
-    int64_t s = 1;
-    for (int i = int(Rank) - 1; i >= 0; --i) {
-      p.strides[i] = s;
-      s *= p.shape[i];
-    }
-    p.count = n;
-    p.storage = alloc_owned_bytes<D>(n * sizeof(T));
-    p.view = TView<T, Rank, D>(static_cast<T*>(p.storage), p.shape, p.strides);
+    p.count = bytes / sizeof(T);
+    p.storage.reset(alloc_owned_bytes<D>(bytes));
+    p.view = contiguous_view<T, Rank, D>(p.storage.get(), dims);
     return p;
   }
 
   static OwnedPack zeros(const int64_t (&dims)[Rank]) {
     auto p = empty(dims);
-    zero_owned_bytes<D>(p.storage, p.count * sizeof(T));
+    zero_owned_bytes<D>(p.storage.get(), p.count * sizeof(T));
     return p;
   }
 
@@ -295,7 +253,7 @@ struct OwnedPack {
     if (p.count > 0) {
       int const n_d = score::common::checked_dispatch_size(
           int64_t(p.count), "OwnedPack::full");
-      T* data = static_cast<T*>(p.storage);
+      T* data = p.view.data();
       ContextManager ctx;
       LAUNCH_BOX_128;
       KernelOps<D>::template forall_independent<launch_t>(
@@ -305,48 +263,76 @@ struct OwnedPack {
   }
 
   DLManagedTensor* release_dlpack(bool i64_as_u8 = false) && {
-    auto ctx = std::make_unique<OwnedDlpackCtx>();
-    auto mt = std::make_unique<DLManagedTensor>();
-#ifdef __CUDACC__
-    if constexpr (D == Device::CUDA) {
-      int dev = 0;
-      cudaError_t err = cudaGetDevice(&dev);
-      if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-      ctx->device_type = kDLCUDA;
-      ctx->device_id = dev;
-    } else
-#endif
-    {
-      ctx->device_type = kDLCPU;
-      ctx->device_id = 0;
-    }
-    DType dt = ElemSpec<T>::dtype;
+    int64_t shape[Rank + 2];
+    for (size_t i = 0; i < Rank; ++i) shape[i] = view.size(i);
     int ndim = int(Rank);
-    int extra_dims = (ElemSpec<T>::lanes > 1 ? 1 : 0)
-                     + ((dt == DType::I64 && i64_as_u8) ? 1 : 0);
-    check(ndim + extra_dims <= 7, "DLPack output rank exceeds 7");
-    for (size_t i = 0; i < Rank; ++i) ctx->shape[i] = shape[i];
-    if constexpr (ElemSpec<T>::lanes > 1)
-      ctx->shape[ndim++] = ElemSpec<T>::lanes;
-    if (dt == DType::I64 && i64_as_u8) {
-      dt = DType::U8;
-      ctx->shape[ndim++] = 8;
+    if constexpr (ElemSpec<T>::lanes > 1) shape[ndim++] = ElemSpec<T>::lanes;
+    DType dtype = ElemSpec<T>::dtype;
+    if (dtype == DType::I64 && i64_as_u8) {
+      dtype = DType::U8;
+      shape[ndim++] = 8;
     }
-    ctx->ptr = storage;
-    storage = nullptr;
-    count = 0;
-    view = {};
-    mt->dl_tensor.data = ctx->ptr;
-    mt->dl_tensor.device = {ctx->device_type, ctx->device_id};
-    mt->dl_tensor.ndim = ndim;
-    mt->dl_tensor.dtype = dtype_to_dlpack(dt);
-    mt->dl_tensor.shape = ctx->shape;
-    mt->dl_tensor.strides = nullptr;
-    mt->dl_tensor.byte_offset = 0;
-    mt->manager_ctx = ctx.release();
-    mt->deleter = &owned_dlpack_deleter<D>;
-    return mt.release();
+    return export_dlpack<D>(storage, dtype, ndim, shape);
   }
+};
+
+template <Device D>
+struct DlpackExecGuard {
+#ifdef __CUDACC__
+  int prev_dev = -1;
+  bool switched = false;
+  detail::StreamScope stream_scope;
+  DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in)
+      : stream_scope(nullptr) {
+    if constexpr (D == Device::CUDA) {
+      check(n_in >= 0, "DLPack negative input count");
+      int target_dev = -1;
+      for (int32_t i = 0; i < n_in; ++i) {
+        check(in_ptrs && in_ptrs[i] != nullptr, "null DLManagedTensor");
+        const auto& dev = in_ptrs[i]->dl_tensor.device;
+        check(
+            dev.device_type == kDLCUDA,
+            "CUDA DLPack op received non-CUDA tensor");
+        if (target_dev < 0)
+          target_dev = dev.device_id;
+        else
+          check(
+              dev.device_id == target_dev,
+              "CUDA DLPack op received tensors on different CUDA devices");
+      }
+      if (target_dev >= 0) {
+        cudaError_t err = cudaGetDevice(&prev_dev);
+        if (err != cudaSuccess)
+          throw std::runtime_error(cudaGetErrorString(err));
+        if (prev_dev != target_dev) {
+          err = cudaSetDevice(target_dev);
+          if (err != cudaSuccess)
+            throw std::runtime_error(cudaGetErrorString(err));
+          switched = true;
+        }
+      }
+    }
+  }
+  ~DlpackExecGuard() {
+    if constexpr (D == Device::CUDA) {
+      if (switched && prev_dev >= 0) cudaSetDevice(prev_dev);
+    }
+  }
+#else
+  detail::HostParallelScope host_par{
+      detail::std_host_parallel_chunks,
+      nullptr,
+      detail::default_host_threads()};
+  DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in) {
+    check(n_in >= 0, "DLPack negative input count");
+    for (int32_t i = 0; i < n_in; ++i) {
+      check(in_ptrs && in_ptrs[i] != nullptr, "null DLManagedTensor");
+      check(
+          in_ptrs[i]->dl_tensor.device.device_type == kDLCPU,
+          "CPU DLPack op received non-CPU tensor");
+    }
+  }
+#endif
 };
 
 inline int write_dlpack_error(const char* msg, char* err_buf, size_t err_cap) {

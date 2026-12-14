@@ -14,6 +14,7 @@ core_wheels=("${JAX_DIST}"/tmol_core-*.whl)
 "${work}/env/bin/python" -m pip install "${core_wheels[0]}" "${JAX_DIST}"/tmol_jax-*.whl
 "${work}/env/bin/python" -m pip install build 'setuptools>=77' wheel
 "${work}/env/bin/python" scripts/build_jax_native.py --outdir "${work}/native-dist"
+"${work}/env/bin/python" scripts/check_native_abi.py "${work}/native-dist"/tmol_jax_native-*.whl
 "${work}/env/bin/python" -m pip install "${work}/native-dist"/tmol_jax_native-*.whl
 
 "${work}/env/bin/python" scripts/jax_release_manifest.py --revision "$(git rev-parse HEAD)" \
