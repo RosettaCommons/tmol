@@ -18,14 +18,12 @@ from tmol_core.scoring.channels import (
     coerce_score_type,
 )
 from tmol_core.scoring.plan import (
-    PLAN_BACKBONE,
-    PLAN_CARTBONDED,
-    PLAN_DUNBRACK,
-    PLAN_GENBONDED,
+    PLAN_BONDED_SPECS,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
+    PLAN_SPATIAL,
     PLAN_SPEC_BY_KEY,
     PLAN_WEIGHT_NAMES,
     assemble_plan_operands,
@@ -169,13 +167,13 @@ def _evaluate_whole_pose(coords, prepared, sum_terms, apply_weights, plan):
 
 def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     from tmol_jax.score._native import register
-    from tmol_jax.score.terms import _nonbonded_topology, pose_block_neighbors
+    from tmol_jax.score.terms import _pose_topology, pose_block_neighbors
 
     reaches = ([fused_state.reach] if fused_state is not None else []) + [
         t._reach(s) for t, s in entries if t._is_spatial
     ]
     with jax.default_device(pose_stack.coords.device):
-        topo = _nonbonded_topology(pose_stack)
+        topo = _pose_topology(pose_stack)
         n_atoms = jax.device_put(
             pose_stack.packed_block_types.n_atoms, device=pose_stack.coords.device
         )
@@ -189,16 +187,11 @@ _PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in ("ljlk", "elec"))
 
 def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
-    from tmol_jax.score._native import pose_arguments, whole_pose_plan_energy
-    from tmol_jax.score.terms import _nonbonded_topology
+    from tmol_jax.score.terms import _pose_topology
 
-    def has_params(s):
-        p = getattr(s, "parameters", s) if s is not None else None
-        return (
-            (len(p) > 0 if isinstance(p, (tuple, list)) else True)
-            if p is not None
-            else False
-        )
+    def has_params(state):
+        params = getattr(state, "parameters", state)
+        return bool(params) if isinstance(params, (tuple, list)) else params is not None
 
     by_key, extra = {}, []
     for term, state in entries:
@@ -214,7 +207,8 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     def _reach(k):
         if k in ("ljlk", "elec"):
             return fused_state.reach
-        return by_key[k][1][1] if k == "lk_ball" else by_key[k][0]._reach(by_key[k][1])
+        term, state = by_key[k]
+        return term._reach(state)
 
     term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(by_key, _reach)
     ref_state = by_key["ref"][1] if "ref" in by_key else None
@@ -227,48 +221,20 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     ):
         return None
 
-    with jax.default_device(device):
-        if term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND):
-            topo = _nonbonded_topology(pose_stack)
-            near_blocks, bondsep = topo[5], topo[6]
-        else:
-            offsets, first, bti, _ = pose_arguments(pose_stack)
-            poses, blocks = bti.shape
-            topo = (
-                offsets,
-                first,
-                jax.device_put(
-                    np.tile(np.arange(blocks, dtype=np.int32), poses), device=device
-                ),
-                jax.device_put(
-                    np.repeat(np.arange(poses, dtype=np.int32), blocks), device=device
-                ),
-                bti,
-            )
-            near_blocks = jax.device_put(
-                np.empty((poses, blocks, 0, 2), np.int32), device=device
-            )
-            bondsep = jax.device_put(
-                np.empty((poses, blocks, 0, ports, ports), np.int8), device=device
-            )
-        n_atoms = jax.device_put(pose_stack.packed_block_types.n_atoms, device=device)
+    topo = _pose_topology(pose_stack, spatial=bool(term_mask & PLAN_SPATIAL))
+    n_atoms = jax.device_put(pose_stack.packed_block_types.n_atoms, device=device)
 
     payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
-        payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:19]
+        payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:]
     if term_mask & PLAN_LK_BALL:
         lk_p = by_key["lk_ball"][1][0]
-        payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:33])
+        payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
     if term_mask & PLAN_HBOND:
-        payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:27]
-    for bit, key, sl in (
-        (PLAN_CARTBONDED, "cartbonded", slice(5, 20)),
-        (PLAN_DUNBRACK, "dunbrack", slice(5, 35)),
-        (PLAN_BACKBONE, "backbone_torsion", slice(5, 15)),
-        (PLAN_GENBONDED, "genbonded", slice(5, 18)),
-    ):
-        if term_mask & bit:
-            payloads[bit] = by_key[key][1].parameters[sl]
+        payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]
+    for spec in PLAN_BONDED_SPECS:
+        if term_mask & spec.bit:
+            payloads[spec.bit] = by_key[spec.key][1].parameters[4:]
 
     head, tail, flags = assemble_plan_operands(
         header=(
@@ -278,82 +244,40 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
             pose_stack.inter_residue_connections,
             topo[2],
             topo[3],
-            near_blocks,
-            bondsep,
+            topo[5],
+            topo[6],
             n_atoms,
         ),
         term_mask=term_mask,
         movable=mask,
         ref=ref_state,
-        atom_paths=(
-            by_key["cartbonded" if (term_mask & PLAN_CARTBONDED) else "genbonded"][
-                1
-            ].parameters[4]
-            if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED)
-            else None
-        ),
-        atom_downstream=(
-            by_key["dunbrack" if (term_mask & PLAN_DUNBRACK) else "backbone_torsion"][
-                1
-            ].parameters[4]
-            if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE)
-            else None
-        ),
         payloads=payloads,
     )
-    return (
-        whole_pose_plan_energy,
-        head,
-        tail,
-        term_mask,
-        flags,
-        shared_reach,
-        False,
-        tuple(extra),
-    )
+    return head, tail, term_mask, flags, shared_reach, tuple(extra)
 
 
 def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
-    (
-        plan_w,
-        plan_head,
-        plan_tail,
-        weighted_offset,
-        extra_states,
-        neighbor_topo,
-        chan_w,
-        movable_mask,
-    ) = prepared
-    (
-        whole_pose_plan_energy,
-        term_mask,
-        flags,
-        shared_reach,
-        precise,
-        pose_block_neighbors,
-        extra_specs,
-        channel_index,
-    ) = plan_meta
-    params = (
-        (*plan_head, weighted_offset, *plan_tail)
-        if weighted_offset is not None
-        else (*plan_head, *plan_tail)
+    from tmol_jax.score._native import whole_pose_plan_energy
+
+    plan_w, params, extras = prepared
+    term_mask, flags, shared_reach, pose_block_neighbors, extra_specs, channel_index = (
+        plan_meta
     )
-    run_flags = flags | (PLAN_HAS_OFFSET if weighted_offset is not None else 0)
     result = whole_pose_plan_energy(
         coords,
         plan_w,
         params,
         term_mask=term_mask,
-        flags=run_flags,
+        flags=flags,
         shared_reach=shared_reach,
-        precise=precise,
+        precise=False,
     )
-    if not extra_specs:
+    if extras is None:
         return result
+    extra_states, neighbor_topo, chan_w, movable_mask = extras
     shared_neighbors = (
         pose_block_neighbors(coords, neighbor_topo, shared_reach, movable_mask)
-        if neighbor_topo is not None and any(s[3] for s in extra_specs)
+        if neighbor_topo is not None
         else None
     )
     for (evaluate, weighted, provided, is_spatial, is_movable), state in zip(
@@ -617,73 +541,49 @@ class ScoreFunction(ScoreTermLifecycle):
             if cache is not None
             else None
         )
-        extra_plan_states, plan_meta, plan_head, plan_tail, extra_term_classes = (
-            (),
-            None,
-            None,
-            None,
-            None,
-        )
         if whole_plan is not None:
-            (
-                plan_fn,
-                plan_head,
-                plan_tail,
-                plan_mask,
-                plan_flags,
-                plan_reach,
-                plan_precise,
-                extra_entries,
-            ) = whole_plan
+            head, tail, plan_mask, flags, reach, extra_entries = whole_plan
             extra_terms = tuple(t for t, _ in extra_entries)
-            extra_plan_states = tuple(s for _, s in extra_entries)
-            extra_term_classes = tuple(type(t) for t in extra_terms)
-            plan_meta = (
-                plan_fn,
-                plan_mask,
-                plan_flags,
-                plan_reach if shared_reach is None else max(plan_reach, shared_reach),
-                plan_precise,
-                pose_block_neighbors,
-                make_specs(extra_terms),
-                channel_index,
+            extra_states = tuple(s for _, s in extra_entries)
+            extra_specs = make_specs(extra_terms)
+            extra_classes = tuple(type(t) for t in extra_terms)
+            extra_topology = (
+                neighbor_topology if any(t._is_spatial for t in extra_terms) else None
             )
+            if shared_reach is not None:
+                reach = max(reach, shared_reach)
 
-        def _render_for(prep, has_mask, has_offset, s_terms, a_weights, plan_w=None):
-            if s_terms and a_weights and plan_meta is not None and plan_w is not None:
-                w_off = (
-                    (frozen_offset * prep[4].astype(frozen_offset.dtype)[:, None]).sum(
-                        axis=0
-                    )
-                    if has_offset
+        def _render_for(prep, s_terms, a_weights, plan_w=None, offset=None):
+            has_mask, has_offset = prep[-2] is not None, prep[-1] is not None
+            if s_terms and a_weights and whole_plan is not None:
+                args = (*head, offset, *tail) if has_offset else (*head, *tail)
+                run_flags = flags | (PLAN_HAS_OFFSET if has_offset else 0)
+                extras = (
+                    (extra_states, extra_topology, prep[4], mask)
+                    if extra_specs
                     else None
                 )
-                p_prep = (
-                    plan_w,
-                    plan_head,
-                    plan_tail,
-                    w_off,
-                    extra_plan_states,
-                    neighbor_topology,
-                    prep[4],
-                    mask,
+                meta = (
+                    plan_mask,
+                    run_flags,
+                    reach,
+                    pose_block_neighbors,
+                    extra_specs,
+                    channel_index,
                 )
                 cfg = (
                     "whole_pose_plan",
-                    plan_meta[1],
-                    plan_meta[2] | (PLAN_HAS_OFFSET if has_offset else 0),
-                    plan_meta[3],
-                    plan_meta[4],
-                    pose_block_neighbors is not None,
-                    extra_term_classes,
+                    plan_mask,
+                    run_flags,
+                    reach,
+                    extra_classes,
                     channels,
-                    has_mask,
                 )
                 return render_execution(
                     cache,
                     cfg,
-                    lambda c, p: _evaluate_whole_pose_plan(c, p, plan_meta),
-                    p_prep,
+                    lambda c, p: _evaluate_whole_pose_plan(c, p, meta),
+                    (plan_w, args, extras),
                     shape,
                     native_only=native_only,
                 )
@@ -709,15 +609,15 @@ class ScoreFunction(ScoreTermLifecycle):
         base_head = (tuple(s for _, s in entries), fused_state, neighbor_topology)
         pair_w = put_w(_FUSED_PAIR_TYPES, weights) if fused_terms else None
         chan_w = put_w(channels, weights)
-        plan_w = put_w(_PLAN_SCORE_TYPES, weights) if plan_meta is not None else None
+        plan_w = put_w(_PLAN_SCORE_TYPES, weights) if whole_plan is not None else None
         frozen_offset = None
         if mask is not None and include_frozen_energy and channels:
             with jax.default_device(device):
                 unmasked = _render_for(
-                    (*base_head, pair_w, chan_w, None, None), False, False, False, False
+                    (*base_head, pair_w, chan_w, None, None), False, False
                 )(pose_stack.coords)
                 masked = _render_for(
-                    (*base_head, pair_w, chan_w, mask, None), True, False, False, False
+                    (*base_head, pair_w, chan_w, mask, None), False, False
                 )(pose_stack.coords)
                 frozen_offset = jax.lax.stop_gradient(unmasked - masked)
 
@@ -734,9 +634,7 @@ class ScoreFunction(ScoreTermLifecycle):
                     (shape[0],), dtype=pose_stack.coords.dtype, device=device
                 )
             return WholePoseScorer(
-                lambda st, aw: _render_for(
-                    prep, mask is not None, frozen_offset is not None, st, aw, plw
-                ),
+                lambda st, aw: _render_for(prep, st, aw, plw, offset),
                 s_terms,
                 a_weights,
                 movable_blocks=mask,
@@ -769,7 +667,7 @@ class ScoreFunction(ScoreTermLifecycle):
             return make_scorer(
                 put_w(_FUSED_PAIR_TYPES, ow) if fused_terms else None,
                 put_w(channels, ow),
-                put_w(_PLAN_SCORE_TYPES, ow) if plan_meta is not None else None,
+                put_w(_PLAN_SCORE_TYPES, ow) if whole_plan is not None else None,
                 s_terms,
                 a_weights,
             )

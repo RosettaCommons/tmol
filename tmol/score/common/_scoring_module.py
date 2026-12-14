@@ -94,8 +94,11 @@ class TermScoringModule(torch.nn.Module):
         # Pre-build the non-coordinate argument list used by every forward.
         # Float64 scoring is mainly used by gradcheck, so defer those copies
         # until a float64 input actually arrives.
-        tail = list(self.common_parameters) + list(self.term_parameters)
-        self._static_tail_f32 = tuple(tail) + (block_pair_scoring,)
+        self._static_tail_f32 = (
+            *self.common_parameters,
+            *self.term_parameters,
+            block_pair_scoring,
+        )
         self._static_tail_f64 = None
 
     def _static_tail_for_coords(self, coords: torch.Tensor) -> tuple[object, ...]:
@@ -112,7 +115,7 @@ class TermScoringModule(torch.nn.Module):
             return torch.nn.Parameter(t, requires_grad=False)
 
         for param in params:
-            table += [_p(param) if type(param) is torch.Tensor else param]
+            table.append(_p(param) if type(param) is torch.Tensor else param)
 
 
 class TermPoseScoringModule(TermScoringModule):
@@ -196,6 +199,11 @@ class TermPoseScoringModule(TermScoringModule):
         return scores
 
 
+def _ljlk_elec_payload(lj, elec):
+    """Fused pair parameters shared by per-channel and whole-pose scoring."""
+    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
+
+
 class TermWholePoseScoringModule(TermPoseScoringModule):
     def __init__(
         self,
@@ -213,6 +221,12 @@ class TermWholePoseScoringModule(TermPoseScoringModule):
             term_score_poses,
             block_neighbor_cutoff=block_neighbor_cutoff,
             block_pair_scoring=False,
+        )
+        self._inter_residue_connections = pose_stack.inter_residue_connections
+        self._inter_block_bondsep = (
+            pose_stack.inter_block_bondsep
+            if block_neighbor_cutoff is not None
+            else None
         )
         self.score_only_in_no_grad = score_only_in_no_grad
 

@@ -9,16 +9,19 @@ import torch
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _ljlk_elec_payload,
 )
+from tmol.score._standard_terms import _hbond_tiles, _lk_ball_tiles, _pbt_bond_args
+from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
-    PLAN_CARTBONDED,
-    PLAN_DUNBRACK,
+    PLAN_BONDED_SPECS,
     PLAN_GENBONDED,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
+    PLAN_SPATIAL,
     PLAN_SPEC_BY_CLASSNAME,
     assemble_plan_operands,
     compute_plan_mask_and_reach,
@@ -31,7 +34,7 @@ def _c(t):
 
 
 def _i32(t):
-    return t.to(torch.int32).contiguous()
+    return (t if t.dtype == torch.int32 else t.to(torch.int32)).contiguous()
 
 
 def _f_or_i32(t):
@@ -50,6 +53,54 @@ def _pad_dim1(t: torch.Tensor, width: int, fill: int) -> torch.Tensor:
     pad = [0] * (2 * t.ndim)
     pad[2 * (t.ndim - 2) + 1] = width - t.shape[1]
     return torch.nn.functional.pad(t, pad, value=fill).contiguous()
+
+
+def _bonded_payload(module, bit, ports):
+    # Backbone has an extra block type table before its connections.
+    start = 2 if bit == PLAN_BACKBONE else 1
+    params = module.term_parameters[start : module._movable_blocks_slot]
+    table = _pad_dim1(_i32(params[0]), ports, -1)
+    arrays = [_f_or_i32(t) for t in params[1:]]
+    if bit == PLAN_GENBONDED:
+        for i in (5, 6):
+            arrays[i] = _pad_dim1(arrays[i], ports, 0)
+    return (table, *arrays)
+
+
+def _hydrogen_bond_payload(module, bit, ports):
+    pose, hb, data = module.term_parameters[:3]
+    owner = module.term_score_poses.__self__
+    pbt = pose.packed_block_types
+    _, n_conn, conn_atom, *bonds = _pbt_bond_args(pbt)
+    prefix = (
+        _i32(n_conn),
+        _pad_dim1(_i32(conn_atom), ports, -1),
+        *map(_i32, bonds),
+        _i32(hb.is_hydrogen),
+    )
+    if bit == PLAN_HBOND:
+        return (
+            *prefix,
+            _i32(pbt.bond_separation),
+            *map(_i32, _hbond_tiles(hb)),
+            *map(_c, owner._param_tables(torch.float32)),
+            _i32(data),
+        )
+    gp = owner.ljlk_param_resolver.global_params
+    return (
+        *prefix,
+        *map(_i32, _lk_ball_tiles(hb)),
+        _c(owner._lk_ball_water_gen_global_params),
+        _c(gp.lkb_water_tors_sp2.reshape(-1)),
+        _c(gp.lkb_water_tors_sp3.reshape(-1)),
+        _c(gp.lkb_water_tors_ring.reshape(-1)),
+        _i32(pbt.bond_separation),
+        _i32(data.tile_n_polar_atoms),
+        _i32(data.tile_n_occluder_atoms),
+        _i32(data.tile_pol_occ_inds),
+        _c(data.tile_lk_ball_params),
+        _c(owner._lk_ball_global_params),
+    )
 
 
 class _WholePosePlanFunction(torch.autograd.Function):
@@ -298,206 +349,52 @@ class WholePosePlan:
 
         anchor = next(iter(by_key.values()))[0]
         cp = anchor.common_parameters
-        coord_offset, block_offset, block_type, block_ind, pose_ind = (
-            _i32(cp[0]),
-            _i32(cp[2]),
-            _i32(cp[3]),
-            _i32(cp[4]),
-            _i32(cp[5]),
-        )
-        device = block_type.device
-        if device.type not in ("cpu", "cuda"):
+        device = cp[3].device
+        conns = _i32(anchor._inter_residue_connections)
+        poses, blocks, ports, _ = conns.shape
+        if device.type not in ("cpu", "cuda") or ports > 12:
             return None
-        poses, blocks = int(block_type.shape[0]), int(block_type.shape[1])
-
-        conns = next(
-            (
-                _i32(by_key[k][0].term_parameters[idx])
-                for k, idx in (
-                    ("cartbonded", 0),
-                    ("dunbrack", 0),
-                    ("genbonded", 0),
-                    ("backbone_torsion", 1),
-                )
-                if k in by_key
-            ),
-            None,
-        )
-        if conns is None:
-            conns = next(
-                (
-                    _i32(by_key[k][0].term_parameters[0].inter_residue_connections)
-                    for k in ("lk_ball", "hbond")
-                    if k in by_key
-                ),
-                None,
+        if term_mask & PLAN_SPATIAL:
+            sep = next(
+                m._inter_block_bondsep
+                for m, _ in by_key.values()
+                if m._inter_block_bondsep is not None
             )
-        if conns is None:
-            ports = int(by_key["ljlk"][0].term_parameters[1].shape[3])
-            conns = torch.full(
-                (poses, blocks, ports, 2), -1, dtype=torch.int32, device=device
-            )
+            if sep.bondsep.shape[3:] != (ports, ports):
+                return None
         else:
-            ports = int(conns.shape[2])
-        if ports > 12:
-            return None
+            sep = InterBlockBondsep.empty(poses, blocks, ports, device, n_slots=0)
 
-        if term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND):
-            if term_mask & PLAN_LJLK_ELEC:
-                tp = by_key["ljlk"][0].term_parameters
-                near_blocks, bondsep, type_n_atoms = _i32(tp[0]), _c(tp[1]), _i32(tp[2])
-            else:
-                pose = by_key["lk_ball" if "lk_ball" in by_key else "hbond"][
-                    0
-                ].term_parameters[0]
-                near_blocks, bondsep, type_n_atoms = (
-                    _i32(pose.inter_block_bondsep.near_blocks),
-                    _c(pose.inter_block_bondsep.bondsep),
-                    _i32(pose.packed_block_types.n_atoms),
-                )
-        else:
-            near_blocks = torch.empty(
-                (poses, blocks, 0, 2), dtype=torch.int32, device=device
-            )
-            bondsep = torch.empty(
-                (poses, blocks, 0, ports, ports), dtype=torch.int8, device=device
-            )
-            type_n_atoms = _i32(anchor._neighbor_block_type_n_atoms)
-
-        payloads: dict[int, tuple[torch.Tensor, ...]] = {}
+        payloads = {}
         try:
             if term_mask & PLAN_LJLK_ELEC:
-                lj, el = (
-                    by_key["ljlk"][0].term_parameters,
-                    by_key["elec"][0].term_parameters,
+                pair = _ljlk_elec_payload(
+                    by_key["ljlk"][0].term_parameters, by_key["elec"][0].term_parameters
                 )
-                payloads[PLAN_LJLK_ELEC] = (
-                    _i32(lj[5]),
-                    _i32(lj[6]),
-                    _pad_dim1(_i32(lj[7]), ports, -1),
-                    _i32(lj[8]),
-                    _i32(lj[9]),
-                    _c(lj[10]),
-                    _c(lj[11]),
-                    _c(el[3]),
-                    _i32(el[6]),
-                    _i32(el[7]),
-                    _c(el[9]),
-                )
-            if term_mask & PLAN_LK_BALL:
-                m_lk = by_key["lk_ball"][0]
-                pose, hb_p, lk_p = m_lk.term_parameters[:3]
-                owner, pbt = m_lk.term_score_poses.__self__, pose.packed_block_types
-                gp = owner.ljlk_param_resolver.global_params
-                payloads[PLAN_LK_BALL] = (
-                    _i32(pbt.n_conn),
-                    _pad_dim1(_i32(pbt.conn_atom), ports, -1),
-                    _i32(pbt.n_all_bonds),
-                    _i32(pbt.all_bonds),
-                    _i32(pbt.atom_all_bond_ranges),
-                    _i32(hb_p.is_hydrogen),
-                    _i32(hb_p.tile_n_donH),
-                    _i32(hb_p.tile_n_acc),
-                    _i32(hb_p.tile_donH_inds),
-                    _i32(hb_p.tile_donH_hvy_inds),
-                    _i32(hb_p.tile_which_donH_of_donH_hvy),
-                    _i32(hb_p.tile_acc_inds),
-                    _i32(hb_p.tile_acceptor_hybridization),
-                    _i32(hb_p.tile_acceptor_n_attached_H),
-                    _c(owner._lk_ball_water_gen_global_params),
-                    _c(gp.lkb_water_tors_sp2.reshape(-1)),
-                    _c(gp.lkb_water_tors_sp3.reshape(-1)),
-                    _c(gp.lkb_water_tors_ring.reshape(-1)),
-                    _i32(pbt.bond_separation),
-                    _i32(lk_p.tile_n_polar_atoms),
-                    _i32(lk_p.tile_n_occluder_atoms),
-                    _i32(lk_p.tile_pol_occ_inds),
-                    _c(lk_p.tile_lk_ball_params),
-                    _c(owner._lk_ball_global_params),
-                )
-            if term_mask & PLAN_HBOND:
-                m_hb = by_key["hbond"][0]
-                pose, hb_p, base_inds = m_hb.term_parameters[:3]
-                owner, pbt = m_hb.term_score_poses.__self__, pose.packed_block_types
-                pair_p, poly_p, glob_p = owner._param_tables(torch.float32)
-                payloads[PLAN_HBOND] = (
-                    _i32(pbt.n_conn),
-                    _pad_dim1(_i32(pbt.conn_atom), ports, -1),
-                    _i32(pbt.n_all_bonds),
-                    _i32(pbt.all_bonds),
-                    _i32(pbt.atom_all_bond_ranges),
-                    _i32(hb_p.is_hydrogen),
-                    _i32(pbt.bond_separation),
-                    _i32(hb_p.tile_n_donH),
-                    _i32(hb_p.tile_n_acc),
-                    _i32(hb_p.tile_donH_inds),
-                    _i32(hb_p.tile_acc_inds),
-                    _i32(hb_p.tile_donorH_type),
-                    _i32(hb_p.tile_acceptor_type),
-                    _i32(hb_p.tile_acceptor_hybridization),
-                    _c(pair_p),
-                    _c(poly_p),
-                    _c(glob_p),
-                    _i32(base_inds),
-                )
-            for bit, key, sl in (
-                (PLAN_CARTBONDED, "cartbonded", slice(2, 17)),
-                (PLAN_DUNBRACK, "dunbrack", slice(2, 32)),
-                (PLAN_BACKBONE, "backbone_torsion", slice(3, 13)),
-            ):
+                arrays = [_f_or_i32(t) for t in pair]
+                arrays[2] = _pad_dim1(arrays[2], ports, -1)
+                payloads[PLAN_LJLK_ELEC] = tuple(arrays)
+            for key, bit in (("lk_ball", PLAN_LK_BALL), ("hbond", PLAN_HBOND)):
                 if term_mask & bit:
-                    payloads[bit] = tuple(
-                        _f_or_i32(t) for t in by_key[key][0].term_parameters[sl]
+                    payloads[bit] = _hydrogen_bond_payload(by_key[key][0], bit, ports)
+            for spec in PLAN_BONDED_SPECS:
+                if term_mask & spec.bit:
+                    payloads[spec.bit] = _bonded_payload(
+                        by_key[spec.key][0], spec.bit, ports
                     )
-            if term_mask & PLAN_GENBONDED:
-                payloads[PLAN_GENBONDED] = tuple(
-                    _pad_dim1(_i32(t), ports, 0) if i in (5, 6) else _f_or_i32(t)
-                    for i, t in enumerate(by_key["genbonded"][0].term_parameters[2:15])
-                )
-
-            atom_paths = (
-                _pad_dim1(
-                    _i32(
-                        by_key[
-                            (
-                                "cartbonded"
-                                if (term_mask & PLAN_CARTBONDED)
-                                else "genbonded"
-                            )
-                        ][0].term_parameters[1]
-                    ),
-                    ports,
-                    -1,
-                )
-                if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED)
-                else None
-            )
-            atom_down = (
-                _pad_dim1(
-                    _i32(
-                        by_key["dunbrack"][0].term_parameters[1]
-                        if (term_mask & PLAN_DUNBRACK)
-                        else by_key["backbone_torsion"][0].term_parameters[2]
-                    ),
-                    ports,
-                    -1,
-                )
-                if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE)
-                else None
-            )
         except _UnsupportedPlan:
             return None
         head, tail, flags = assemble_plan_operands(
             header=(
-                coord_offset,
-                block_offset,
-                block_type,
+                _i32(cp[0]),
+                _i32(cp[2]),
+                _i32(cp[3]),
                 conns,
-                block_ind,
-                pose_ind,
-                near_blocks,
-                bondsep,
-                type_n_atoms,
+                _i32(cp[4]),
+                _i32(cp[5]),
+                _i32(sep.near_blocks),
+                _c(sep.bondsep),
+                _i32(anchor._neighbor_block_type_n_atoms),
             ),
             term_mask=term_mask,
             movable=_i32(movable_blocks) if movable_blocks is not None else None,
@@ -506,8 +403,6 @@ class WholePosePlan:
                 if "ref" in by_key
                 else None
             ),
-            atom_paths=atom_paths,
-            atom_downstream=atom_down,
             payloads=payloads,
         )
         src, msk = plan_weight_slots({k: r for k, (_, r) in by_key.items()})

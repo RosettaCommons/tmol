@@ -128,9 +128,8 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
 
         movable = np.zeros(pose.block_type_ind.shape, dtype=bool)
         movable[0, 3:7] = True
-        part_v, part_g = sfxn.render_whole_pose_scoring_module(
-            pose, movable_blocks=movable
-        ).value_and_grad()(pose.coords)
+        masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=movable)
+        part_v, part_g = masked.value_and_grad()(pose.coords)
         np.testing.assert_allclose(
             np.asarray(part_v), np.asarray(full_v), rtol=1e-4, atol=2e-3
         )
@@ -154,6 +153,17 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         sfxn.set_weight(ScoreType.fa_ljrep, 0.25)
         rew = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
         assert np.isfinite(rew).all() and not np.allclose(rew, np.asarray(full_v))
+
+        reweighted = masked.with_weights(sfxn)
+        np.testing.assert_allclose(
+            np.asarray(reweighted(pose.coords)), rew, rtol=1e-4, atol=2e-3
+        )
+        np.testing.assert_allclose(
+            np.asarray(reweighted(pose.coords, sum_terms=False)).sum(axis=0),
+            rew,
+            rtol=1e-4,
+            atol=2e-3,
+        )
 
         soft = tj.beta2016_score_function()
         soft.set_options({"soft_rep": True})
@@ -244,8 +254,11 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             ("ref", "hbond"),
             ("ref", "cart_lengths"),
             ("cart_lengths", "rama"),
+            ("gen_torsions", "rama"),
+            ("fa_ljatr", "fa_elec"),
+            ("fa_ljrep", "fa_elec", "ref"),
         ):
-            backend.molecule(DOMAIN_CASES["ligand"], terms=subset)
+            backend.molecule(DOMAIN_CASES["mixed_batch"], terms=subset)
             coords = backend.coords()
             w = np.array(
                 [
