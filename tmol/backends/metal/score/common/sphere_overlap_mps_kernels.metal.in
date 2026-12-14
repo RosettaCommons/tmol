@@ -48,12 +48,8 @@ kernel void compute_block_spheres_f32(
   threadgroup float reduce_scratch[1];
   SpheresCtx ctx = tmol::score::common::mps_build_ctx<SpheresCtx>(ptrs, meta);
   Lane lane(tid, n_threads, reduce_scratch);
-  compute_block_spheres_body<
-      DeviceOperations,
-      tmol::Device::MPS,
-      float,
-      int32_t,
-      launch_t>(ctx, int(cta), lane);
+  compute_sphere_body<DeviceOperations, tmol::Device::MPS, float, launch_t>(
+      ctx, int(cta), lane);
 }
 
 // One thread per candidate (pose, block pair). Retained candidates claim a
@@ -99,12 +95,8 @@ kernel void compute_rot_spheres_f32(
   threadgroup float reduce_scratch[1];
   RotSpheresCtx ctx = tmol::score::common::mps_build_ctx<RotSpheresCtx>(ptrs, meta);
   Lane lane(tid, n_threads, reduce_scratch);
-  compute_rot_spheres_body<
-      DeviceOperations,
-      tmol::Device::MPS,
-      float,
-      int32_t,
-      launch_t>(ctx, int(cta), lane);
+  compute_sphere_body<DeviceOperations, tmol::Device::MPS, float, launch_t>(
+      ctx, int(cta), lane);
 }
 
 // One thread per (pose, block).

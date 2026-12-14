@@ -289,12 +289,17 @@ WholePoseViews<D, Real> bind_whole_pose(
       conns};
 }
 
-inline size_t pose_neighbor_capacity(int64_t poses, int64_t blocks) {
-  auto pairs = score::common::checked_triangular_size(
-      blocks, true, "native block neighbors");
-  return 1
-         + score::common::checked_dispatch_product(
-             poses, pairs, "native block neighbors");
+inline size_t pose_neighbor_capacity(
+    int64_t poses,
+    int64_t blocks,
+    char const* operation = "native block neighbors") {
+  int const pairs =
+      score::common::checked_triangular_size(blocks, true, operation);
+  int const candidates =
+      score::common::checked_dispatch_product(poses, pairs, operation);
+  // Include the count slot before narrowing the buffer length to int32.
+  return score::common::checked_dispatch_size(
+      int64_t(candidates) + 1, operation);
 }
 
 inline void validate_pose_neighbors(
@@ -327,15 +332,15 @@ void compute_pose_block_neighbors(
     return;
   }
   score::common::sphere_overlap::
-      compute_block_spheres_native<Ops, D, Real, int32_t, true>(
+      launch_block_spheres<Ops, D, Real, int32_t, true>(
           ctx,
-          xyz,
-          rot_coord_offset,
-          block_ind_for_rot,
-          pose_ind_for_rot,
-          block_type_ind_for_rot,
-          block_type_n_atoms,
-          spheres,
+          {xyz,
+           rot_coord_offset,
+           block_ind_for_rot,
+           pose_ind_for_rot,
+           block_type_ind_for_rot,
+           block_type_n_atoms,
+           spheres},
           neighbors.data());
   score::common::sphere_overlap::
       detect_compact_block_neighbors<Ops, D, Real, int32_t>::f(

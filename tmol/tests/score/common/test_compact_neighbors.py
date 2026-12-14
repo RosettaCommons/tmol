@@ -5,7 +5,7 @@ from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize(
-    "shape", [(1, 1), (3, 17), (4, 127), (5, 128), (2, 129), (2, 256)]
+    "shape", [(1, 1), (1, 180), (3, 17), (4, 127), (5, 128), (2, 129), (2, 256)]
 )
 def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
     n_poses, n_blocks = shape
@@ -46,3 +46,26 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
             )
     finally:
         torch.set_num_threads(original_threads)
+
+
+def test_compact_neighbors_use_block_mapping_and_radii(torch_device):
+    # Block centers are 0, 4, 9 and radii are 1. With reach 3, only (0, 1)
+    # overlaps off the diagonal. The distance for (1, 2) is exactly the cutoff.
+    def indices(values):
+        return torch.tensor(values, dtype=torch.int32, device=torch_device)
+
+    coords = torch.zeros((6, 3), device=torch_device)
+    coords[:, 0] = coords.new_tensor([8, 10, -1, 1, 3, 5])
+    (neighbors,) = _build_compact_block_neighbors(
+        coords,
+        indices([0, 2, 4]),
+        indices([[0, 0, 0]]),
+        indices([2, 0, 1]),
+        indices([0, 0, 0]),
+        indices([0, 0, 0]),
+        indices([2]),
+        indices([[1, 1, 1]]),
+        3.0,
+    )
+    count, *candidates = neighbors.cpu().tolist()
+    assert sorted(candidates[:count]) == [0, 1, 3, 5]
