@@ -34,7 +34,7 @@ from tmol_jax._dlpack import (
     dlpack_gather_rows,
     dlpack_scatter_rows,
 )
-from tmol_jax._ffi import encode_i64, read_i64, validate_positive_int32
+from tmol_jax._ffi import encode_i64, read_i64, resolve_device, validate_positive_int32
 from tmol_jax.score._native import cfunc
 from .graph import (
     _annealing_arguments,
@@ -348,6 +348,7 @@ def pack_rotamers(
     n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
     verbose=False,
 ):
+    """Pack a batch using the pose device unless anneal_device is specified."""
     if seed is None:
         seed = int(np.random.SeedSequence().generate_state(1, np.uint64)[0])
     seed = _seed_value(seed)
@@ -387,14 +388,9 @@ def _pack_rotamers(
     if anneal_device is None:
         device = pose_stack.device
     elif isinstance(anneal_device, str):
-        platform, _, index = anneal_device.partition(":")
-        if platform not in ("cpu", "cuda", "gpu"):
+        if anneal_device.partition(":")[0] not in ("cpu", "cuda", "gpu"):
             raise ValueError("annealing supports native CPU and CUDA devices")
-        devices = jax.devices(platform)
-        idx = int(index or 0)
-        if not 0 <= idx < len(devices):
-            raise ValueError("annealing device index is out of range")
-        device = devices[idx]
+        device = resolve_device(anneal_device)
     elif isinstance(anneal_device, jax.Device):
         device = anneal_device
     else:

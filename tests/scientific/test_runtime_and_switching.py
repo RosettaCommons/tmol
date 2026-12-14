@@ -132,6 +132,23 @@ def native_runtime(backend):
     return _native
 
 
+def test_jax_device_resolution(native_runtime):
+    import jax
+    from tmol_jax._ffi import resolve_device
+
+    cpus = jax.devices("cpu")
+    for device in (cpus[0], "cpu", "cpu:0"):
+        assert resolve_device(device) == cpus[0]
+    for default in ("cpu", cpus[0]):
+        with jax.default_device(default):
+            assert resolve_device() == cpus[0]
+    for invalid in ("cpu:", "cpu:-1", "cpu:abc", "cpu:0:1", ":0"):
+        with pytest.raises(ValueError, match="nonnegative index"):
+            resolve_device(invalid)
+    with pytest.raises(ValueError, match="out of range"):
+        resolve_device(f"cpu:{len(cpus)}")
+
+
 @pytest.mark.parametrize("mode", ("env_jax", "lazy_import", "after_jax"))
 def test_fresh_interpreter_import_isolation(native_runtime, mode):
     env = os.environ.copy()
