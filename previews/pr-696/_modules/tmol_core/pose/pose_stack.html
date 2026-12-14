@@ -938,6 +938,9 @@
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__getitem__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">selection</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Select a subset of poses by integer, slice, or 1-D index sequence."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_select_poses</span><span class="p">(</span><span class="n">selection</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_select_poses</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">selection</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
         <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_backend</span><span class="p">()</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">atleast_1d</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_poses</span><span class="p">)[</span><span class="n">selection</span><span class="p">])</span>
         <span class="k">if</span> <span class="n">indices</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
@@ -954,12 +957,15 @@
         <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="n">a</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">b</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="n">idx</span><span class="p">]))</span> <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">is_mutable</span> <span class="k">else</span> <span class="n">a</span><span class="p">[</span><span class="n">idx</span><span class="p">]</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">b</span><span class="o">.</span><span class="n">is_mutable</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">a</span><span class="p">[</span><span class="n">idx</span><span class="p">]</span>
+            <span class="n">sliced</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="n">idx</span><span class="p">])</span>
+            <span class="k">return</span> <span class="n">b</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">sliced</span><span class="p">)</span> <span class="k">if</span> <span class="n">copy</span> <span class="k">else</span> <span class="n">sliced</span>
 
         <span class="n">ibb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">inter_block_bondsep</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">ibb</span><span class="p">,</span> <span class="n">InterBlockBondsep</span><span class="p">):</span>
             <span class="n">new_ibb</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="n">ibb</span><span class="o">.</span><span class="n">take_poses</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">is_mutable</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">is_mutable</span> <span class="ow">and</span> <span class="n">copy</span><span class="p">:</span>
                 <span class="n">new_ibb</span> <span class="o">=</span> <span class="n">new_ibb</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">new_ibb</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">ibb</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">take</span><span class="p">(</span><span class="n">ibb</span><span class="p">)</span>

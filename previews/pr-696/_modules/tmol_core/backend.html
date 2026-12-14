@@ -490,12 +490,13 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">contextmanager</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextvars</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContextVar</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">cache</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">import_module</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_spec</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModuleType</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Iterator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterator</span>
 
 <span class="n">BACKENDS</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"torch"</span><span class="p">,</span> <span class="s2">"jax"</span><span class="p">)</span>
 <span class="n">ENV_VAR</span> <span class="o">=</span> <span class="s2">"TMOL_BACKEND"</span>
@@ -505,8 +506,6 @@
 <span class="n">_CONTEXT_BACKEND</span><span class="p">:</span> <span class="n">ContextVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="n">ContextVar</span><span class="p">(</span>
     <span class="s2">"tmol_context_backend"</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="kc">None</span>
 <span class="p">)</span>
-<span class="n">_OVERRIDE_DEPTH</span> <span class="o">=</span> <span class="mi">0</span>
-<span class="n">_LISTENERS</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="nb">str</span><span class="p">],</span> <span class="kc">None</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
@@ -521,10 +520,11 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_initial_backend</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-    <span class="n">raw</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ENV_VAR</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">raw</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">raw</span><span class="o">.</span><span class="n">strip</span><span class="p">():</span>
-        <span class="k">return</span> <span class="s2">"torch"</span>
-    <span class="k">return</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
+    <span class="n">raw</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ENV_VAR</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">raw</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
+    <span class="n">installed</span> <span class="o">=</span> <span class="n">available_backends</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">installed</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">installed</span> <span class="k">else</span> <span class="s2">"torch"</span>
 
 
 <div class="viewcode-block" id="available_backends">
@@ -540,12 +540,6 @@
 
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">has_context_override</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Whether any thread or async task currently has a ``use_backend`` scope open."""</span>
-    <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_OVERRIDE_DEPTH</span> <span class="o">&gt;</span> <span class="mi">0</span>
-
-
 <div class="viewcode-block" id="active_backend">
 <a class="viewcode-back" href="../../api/top_level.html#tmol.active_backend">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">active_backend</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
@@ -554,18 +548,12 @@
     <span class="k">if</span> <span class="n">scoped</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">scoped</span>
     <span class="k">global</span> <span class="n">_ACTIVE</span>
-    <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">_ACTIVE</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">_ACTIVE</span> <span class="o">=</span> <span class="n">_initial_backend</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">_ACTIVE</span></div>
+    <span class="k">if</span> <span class="n">_ACTIVE</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">_ACTIVE</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">_ACTIVE</span> <span class="o">=</span> <span class="n">_initial_backend</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">_ACTIVE</span></div>
 
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">register_switch_listener</span><span class="p">(</span><span class="n">callback</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">str</span><span class="p">],</span> <span class="kc">None</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Register a callback invoked whenever the active backend changes."""</span>
-    <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">callback</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_LISTENERS</span><span class="p">:</span>
-            <span class="n">_LISTENERS</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="get_backend">
@@ -573,13 +561,15 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">get_backend</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModuleType</span> <span class="o">|</span> <span class="nb">object</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return the frontend namespace for ``name`` (or the active backend)."""</span>
     <span class="n">target</span> <span class="o">=</span> <span class="n">active_backend</span><span class="p">()</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span></div>
+
+
+
+<span class="nd">@cache</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">target</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span>
-    <span class="n">tmol_mod</span> <span class="o">=</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">active_backend</span><span class="p">()</span> <span class="o">==</span> <span class="s2">"torch"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">has_context_override</span><span class="p">():</span>
-        <span class="k">return</span> <span class="n">tmol_mod</span>
-    <span class="k">return</span> <span class="n">tmol_mod</span><span class="o">.</span><span class="n">_torch_backend_view</span><span class="p">()</span></div>
-
+    <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span><span class="o">.</span><span class="n">_torch_backend_view</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="set_backend">
@@ -588,16 +578,12 @@
 <span class="w">    </span><span class="sd">"""Switch the active TMol backend and return the previous backend name."""</span>
     <span class="k">global</span> <span class="n">_ACTIVE</span>
     <span class="n">target</span> <span class="o">=</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">target</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-        <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span>
+    <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>  <span class="c1"># Leave the current backend intact if loading fails.</span>
     <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
         <span class="n">previous</span> <span class="o">=</span> <span class="n">active_backend</span><span class="p">()</span>
         <span class="n">_ACTIVE</span> <span class="o">=</span> <span class="n">target</span>
         <span class="k">if</span> <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">get</span><span class="p">()</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
-        <span class="n">listeners</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_LISTENERS</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">listener</span> <span class="ow">in</span> <span class="n">listeners</span><span class="p">:</span>
-        <span class="n">listener</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">previous</span></div>
 
 
@@ -607,26 +593,12 @@
 <span class="nd">@contextmanager</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">use_backend</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">ModuleType</span> <span class="o">|</span> <span class="nb">object</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Temporarily switch the active TMol backend in the current context."""</span>
-    <span class="k">global</span> <span class="n">_OVERRIDE_DEPTH</span>
     <span class="n">target</span> <span class="o">=</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">target</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-        <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span>
-    <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
-        <span class="n">_OVERRIDE_DEPTH</span> <span class="o">+=</span> <span class="mi">1</span>
-        <span class="n">listeners</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_LISTENERS</span><span class="p">)</span>
     <span class="n">token</span> <span class="o">=</span> <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">listener</span> <span class="ow">in</span> <span class="n">listeners</span><span class="p">:</span>
-        <span class="n">listener</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">yield</span> <span class="n">get_backend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+        <span class="k">yield</span> <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
     <span class="k">finally</span><span class="p">:</span>
-        <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">token</span><span class="p">)</span>
-        <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
-            <span class="n">_OVERRIDE_DEPTH</span> <span class="o">-=</span> <span class="mi">1</span>
-            <span class="n">restored</span> <span class="o">=</span> <span class="n">active_backend</span><span class="p">()</span>
-            <span class="n">listeners</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_LISTENERS</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">listener</span> <span class="ow">in</span> <span class="n">listeners</span><span class="p">:</span>
-            <span class="n">listener</span><span class="p">(</span><span class="n">restored</span><span class="p">)</span></div>
+        <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">token</span><span class="p">)</span></div>
 
 </pre></div>
 

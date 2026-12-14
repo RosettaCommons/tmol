@@ -729,14 +729,24 @@
             <span class="n">defining</span> <span class="o">=</span> <span class="n">source_coords</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">methyl_def_mapping</span><span class="p">]</span>
             <span class="n">present</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">defining</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">))</span>
             <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">present</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
-                <span class="n">volume</span> <span class="o">=</span> <span class="n">_normalized_methyl_volume</span><span class="p">(</span>
-                    <span class="n">defining</span><span class="p">[</span><span class="n">present</span><span class="p">]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+                <span class="c1"># Compute in float64 on CPU when on MPS (MPS lacks float64 support).</span>
+                <span class="n">def_present</span> <span class="o">=</span> <span class="n">defining</span><span class="p">[</span><span class="n">present</span><span class="p">]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+                <span class="n">vol_src</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">def_present</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+                    <span class="k">if</span> <span class="n">def_present</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"mps"</span>
+                    <span class="k">else</span> <span class="n">def_present</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
                 <span class="p">)</span>
+                <span class="n">volume</span> <span class="o">=</span> <span class="n">_normalized_methyl_volume</span><span class="p">(</span><span class="n">vol_src</span><span class="p">)</span>
                 <span class="k">if</span> <span class="nb">bool</span><span class="p">((</span><span class="n">volume</span><span class="o">.</span><span class="n">abs</span><span class="p">()</span> <span class="o">&lt;=</span> <span class="n">_ORIENTATION_ROUNDOFF_BOUND</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
                     <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                         <span class="s2">"Cannot canonically name a planar or numerically unresolved methyl-branch center"</span>
                     <span class="p">)</span>
-                <span class="n">swap_present</span> <span class="o">=</span> <span class="n">volume</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">methyl_desired_sign</span><span class="p">[</span><span class="n">present</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">0</span>
+                <span class="n">desired</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">methyl_desired_sign</span><span class="p">[</span><span class="n">present</span><span class="p">]</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="n">def_present</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"mps"</span>
+                    <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">methyl_desired_sign</span><span class="p">[</span><span class="n">present</span><span class="p">]</span>
+                <span class="p">)</span>
+                <span class="n">swap_present</span> <span class="o">=</span> <span class="p">(</span><span class="n">volume</span> <span class="o">*</span> <span class="n">desired</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">present</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
                 <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">swap_present</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
                     <span class="n">swapped</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">present</span><span class="p">)</span>
                     <span class="n">swapped</span><span class="p">[</span><span class="n">present</span><span class="p">]</span> <span class="o">=</span> <span class="n">swap_present</span>
@@ -1139,7 +1149,7 @@
     <span class="n">strict_atom_types</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">strict_ligands</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">return_context</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Build a PoseStack from a Biotite AtomArray or AtomArrayStack."""</span>
@@ -1263,13 +1273,10 @@
     <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="nb">dict</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">PoseBuildContext</span><span class="p">]:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack</span><span class="w"> </span><span class="kn">import</span> <span class="n">FixedAAChiSampler</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">_construct_single_residue_kinforest</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.input_completion</span><span class="w"> </span><span class="kn">import</span> <span class="n">packer_atom_mask</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.optimize_hydrogens</span><span class="w"> </span><span class="kn">import</span> <span class="n">input_packer_atoms_for_context</span>
 
     <span class="n">samplers</span> <span class="o">=</span> <span class="p">(</span><span class="n">context</span><span class="o">.</span><span class="n">_dunbrack_sampler</span><span class="p">,</span> <span class="n">FixedAAChiSampler</span><span class="p">())</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">packer_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">packer_atom_mask</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">_construct_single_residue_kinforest</span><span class="p">)</span>
+    <span class="n">packer_atoms</span> <span class="o">=</span> <span class="n">input_packer_atoms_for_context</span><span class="p">(</span><span class="n">context</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">atom37_coords</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"find_additional_disulfides"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
@@ -1899,14 +1906,6 @@
         <span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
     <span class="p">)</span></div>
 
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_default_slot_map</span><span class="p">(</span>
-    <span class="n">canonical_ordering</span><span class="p">:</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">atom37_slot_map_for_ordering</span><span class="p">(</span>
-        <span class="n">canonical_ordering</span><span class="p">,</span> <span class="n">ATOMWORKS_ATOM37_NAMES</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_canonical_form_from_atom37</span><span class="p">(</span>

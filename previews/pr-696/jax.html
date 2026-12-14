@@ -507,8 +507,10 @@ kernels are shared with PyTorch through <a class="reference internal" href="shar
 <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>.</p>
 <section id="install">
 <h2>Install<a class="headerlink" href="#install" title="Link to this heading">#</a></h2>
-<p>Requires Python 3.12+ and JAX 0.11.2+. From a TMol source checkout with <code class="docutils literal notranslate"><span class="pre">build</span></code>
-installed:</p>
+<p>Requires Python 3.12+ and JAX 0.11.2+. Build from an editable TMol development
+environment with <code class="docutils literal notranslate"><span class="pre">build</span></code> installed. The exporter uses PyTorch to read legacy
+tables and builds both the core and JAX wheels. The installed JAX packages run
+without PyTorch.</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
@@ -527,8 +529,9 @@ and set <code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DA
 </section>
 <section id="switching-between-pytorch-and-jax">
 <h2>Switching between PyTorch and JAX<a class="headerlink" href="#switching-between-pytorch-and-jax" title="Link to this heading">#</a></h2>
-<p>When both <code class="docutils literal notranslate"><span class="pre">tmol</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol-jax</span></code> are installed, user code can switch frontends
-with one line:</p>
+<p>A JAX-only install selects JAX automatically. When both frontends are
+installed, TMol defaults to PyTorch. You can switch frontends in a scope
+or change the process default.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
 
 <span class="c1"># 1. Scoped switch (automatically restores previous backend)</span>
@@ -540,7 +543,7 @@ with one line:</p>
 <span class="c1"># 2. Process-wide switch</span>
 <span class="n">tmol</span><span class="o">.</span><span class="n">set_backend</span><span class="p">(</span><span class="s2">"jax"</span><span class="p">)</span>  <span class="c1"># or set TMOL_BACKEND=jax before importing tmol</span>
 
-<span class="c1"># 3. Explicit frontend handle without mutating global state</span>
+<span class="c1"># 3. These handles stay bound to their frontend across later switches.</span>
 <span class="n">jax_tmol</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">get_backend</span><span class="p">(</span><span class="s2">"jax"</span><span class="p">)</span>
 <span class="n">torch_tmol</span> <span class="o">=</span> <span class="n">tmol</span><span class="o">.</span><span class="n">get_backend</span><span class="p">(</span><span class="s2">"torch"</span><span class="p">)</span>
 </pre></div>

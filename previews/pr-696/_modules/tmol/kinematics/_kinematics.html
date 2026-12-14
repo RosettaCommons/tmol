@@ -501,20 +501,40 @@
     <span class="n">BondDOFTypes</span><span class="p">,</span>
     <span class="n">JumpDOFTypes</span><span class="p">,</span>
     <span class="n">NodeType</span><span class="p">,</span>
-    <span class="n">chemical</span> <span class="k">as</span> <span class="n">_core_chemical_kinematics</span><span class="p">,</span>
     <span class="n">n_movable_bond_dof_types</span><span class="p">,</span>
     <span class="n">n_movable_jump_dof_types</span><span class="p">,</span>
     <span class="n">prepare_kinematic_forest</span><span class="p">,</span>
     <span class="n">scan_ordering</span> <span class="k">as</span> <span class="n">_core_scan_ordering</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+    <span class="n">BTGenerationalSegScanPathSegs</span><span class="p">,</span>
+    <span class="n">ResidueKinforestData</span><span class="p">,</span>
+    <span class="n">_annotate_block_type_for_in_and_out_pair</span><span class="p">,</span>
+    <span class="n">_annotate_block_type_with_gen_scan_path_segs</span><span class="p">,</span>
+    <span class="n">_annotate_block_type_with_residue_kinforest_data</span><span class="p">,</span>
+    <span class="n">_block_group_kinforest_data</span><span class="p">,</span>
+    <span class="n">_bond_csgraph</span><span class="p">,</span>
+    <span class="n">_gather_scan_path_data</span><span class="p">,</span>
+    <span class="n">_handle_case_of_no_exit_scan_path_segment</span><span class="p">,</span>
+    <span class="n">_handle_case_on_primary_exit_path</span><span class="p">,</span>
+    <span class="n">_mark_kin_uaids_controlling_torsions</span><span class="p">,</span>
+    <span class="n">_record_scan_path_segments</span><span class="p">,</span>
+    <span class="n">_tree_bond_indices</span><span class="p">,</span>
+    <span class="n">empty_packed_kinematic_stencils</span> <span class="k">as</span> <span class="n">_empty_packed_kinematic_stencils</span><span class="p">,</span>
+    <span class="n">prepare_packed_kinematic_stencils</span> <span class="k">as</span> <span class="n">_prepare_packed_kinematic_stencils</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">EdgeType</span><span class="p">,</span> <span class="n">FoldForest</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.move_map</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">CartesianMoveMap</span><span class="p">,</span>
     <span class="n">MoveMap</span> <span class="k">as</span> <span class="n">CoreMoveMap</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.scan_ordering</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+    <span class="n">_get_children</span><span class="p">,</span>
+    <span class="n">_get_scans</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.torsion_updates</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">collect_torsion_labels</span><span class="p">,</span>
     <span class="n">controlling_node</span><span class="p">,</span>
-    <span class="n">is_bonded_node</span><span class="p">,</span>
     <span class="n">require_bonded_node</span><span class="p">,</span>
     <span class="n">set_named_torsions_common</span><span class="p">,</span>
 <span class="p">)</span>
@@ -524,35 +544,6 @@
     <span class="n">_torsion_requests</span><span class="p">,</span>
     <span class="n">residue_label</span><span class="p">,</span>
 <span class="p">)</span>
-
-<span class="c1"># Re-exported chemical/scan helpers for legacy test &amp; internal callers.</span>
-<span class="n">BTGenerationalSegScanPathSegs</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">BTGenerationalSegScanPathSegs</span>
-<span class="n">ResidueKinforestData</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">ResidueKinforestData</span>
-<span class="n">_handle_case_on_primary_exit_path</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_handle_case_on_primary_exit_path</span>
-<span class="p">)</span>
-<span class="n">_handle_case_of_no_exit_scan_path_segment</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_handle_case_of_no_exit_scan_path_segment</span>
-<span class="p">)</span>
-<span class="n">_record_scan_path_segments</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_record_scan_path_segments</span>
-<span class="n">_annotate_block_type_for_in_and_out_pair</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_annotate_block_type_for_in_and_out_pair</span>
-<span class="p">)</span>
-<span class="n">_mark_kin_uaids_controlling_torsions</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_mark_kin_uaids_controlling_torsions</span>
-<span class="p">)</span>
-<span class="n">_gather_scan_path_data</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_gather_scan_path_data</span>
-<span class="n">_bond_csgraph</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_bond_csgraph</span>
-<span class="n">_tree_bond_indices</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_tree_bond_indices</span>
-<span class="n">_block_group_kinforest_data</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_block_group_kinforest_data</span>
-<span class="n">_annotate_block_type_with_residue_kinforest_data</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_annotate_block_type_with_residue_kinforest_data</span>
-<span class="p">)</span>
-<span class="n">_annotate_block_type_with_gen_scan_path_segs</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">_annotate_block_type_with_gen_scan_path_segs</span>
-<span class="p">)</span>
-<span class="n">_get_children</span> <span class="o">=</span> <span class="n">_core_scan_ordering</span><span class="o">.</span><span class="n">_get_children</span>
-<span class="n">_get_scans</span> <span class="o">=</span> <span class="n">_core_scan_ordering</span><span class="o">.</span><span class="n">_get_scans</span>
 
 <span class="n">_FOREST_INDEX_NAMES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"parent"</span><span class="p">,</span> <span class="s2">"frame_x"</span><span class="p">,</span> <span class="s2">"frame_y"</span><span class="p">,</span> <span class="s2">"frame_z"</span><span class="p">,</span> <span class="s2">"doftype"</span><span class="p">)</span>
 <span class="n">CoordArray</span> <span class="o">=</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">double</span><span class="p">][:,</span> <span class="mi">3</span><span class="p">]</span>
@@ -731,7 +722,7 @@
         <span class="n">max_n_nodes_per_gen</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">max_n_torsions</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="p">):</span>
-        <span class="n">arrays</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">empty_packed_kinematic_stencils</span><span class="p">(</span>
+        <span class="n">arrays</span> <span class="o">=</span> <span class="n">_empty_packed_kinematic_stencils</span><span class="p">(</span>
             <span class="n">n_bt</span><span class="p">,</span>
             <span class="n">max_n_input_types</span><span class="p">,</span>
             <span class="n">max_n_output_types</span><span class="p">,</span>
@@ -796,7 +787,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_type_with_gen_scan_path_segs</span><span class="p">(</span><span class="n">pbt</span><span class="p">):</span>
     <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"gen_seg_scan_path_segs"</span><span class="p">):</span>
         <span class="k">return</span>
-    <span class="n">arrays</span> <span class="o">=</span> <span class="n">_core_chemical_kinematics</span><span class="o">.</span><span class="n">prepare_packed_kinematic_stencils</span><span class="p">(</span>
+    <span class="n">arrays</span> <span class="o">=</span> <span class="n">_prepare_packed_kinematic_stencils</span><span class="p">(</span>
         <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
         <span class="n">max_n_atoms</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">,</span>
         <span class="n">max_n_conn</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">,</span>
@@ -1098,14 +1089,14 @@
     <span class="p">)</span>
     <span class="n">kfo_for_atom</span><span class="p">[</span><span class="n">ids</span><span class="o">.</span><span class="n">cpu</span><span class="p">()]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">ids</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
 
-    <span class="n">labels</span><span class="p">,</span> <span class="n">nodes</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">tor_ind</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_torsion_requests</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">):</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="n">_controlling_kfo_node</span><span class="p">(</span>
-            <span class="n">pose_stack</span><span class="p">,</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kfo_for_atom</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">block</span><span class="p">,</span> <span class="n">tor_ind</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="n">is_bonded_node</span><span class="p">(</span><span class="n">node</span><span class="p">,</span> <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span><span class="p">):</span>
-            <span class="n">labels</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">residue_label</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span><span class="w"> </span><span class="n">pose</span><span class="p">,</span><span class="w"> </span><span class="n">block</span><span class="p">)</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-            <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">node</span><span class="p">)</span>
+    <span class="n">labels</span><span class="p">,</span> <span class="n">nodes</span> <span class="o">=</span> <span class="n">collect_torsion_labels</span><span class="p">(</span>
+        <span class="n">pose_stack</span><span class="p">,</span>
+        <span class="n">pose</span><span class="p">,</span>
+        <span class="k">lambda</span> <span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">:</span> <span class="n">_controlling_kfo_node</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">kmd</span><span class="p">,</span> <span class="n">kfo_for_atom</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">),</span>
+        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
+        <span class="n">_torsion_requests</span><span class="p">,</span>
+        <span class="n">residue_label</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="k">return</span> <span class="n">labels</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">nodes</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span></div>
 
 

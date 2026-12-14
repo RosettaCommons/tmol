@@ -510,8 +510,9 @@
     <span class="n">Array</span><span class="p">,</span>
     <span class="n">Device</span><span class="p">,</span>
     <span class="n">backend_for_array</span><span class="p">,</span>
-    <span class="n">backend_for_device</span><span class="p">,</span>
+    <span class="n">backend_name_for_object</span><span class="p">,</span>
     <span class="n">backend_for_pose</span><span class="p">,</span>
+    <span class="n">get_runtime</span><span class="p">,</span>
 <span class="p">)</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
@@ -524,8 +525,20 @@
 <span class="n">ConformerSample</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_i32_indices</span><span class="p">(</span><span class="n">be</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">selected</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
+    <span class="n">counts</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">selected</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
+        <span class="n">idx</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">selected</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">selected</span><span class="p">),</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">idx</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">nonzero_flat</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">counts</span><span class="p">,</span> <span class="n">idx</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_sampler_for_task</span><span class="p">(</span><span class="n">sampler</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Apply an explicit task budget to a private sampler/task view."""</span>
     <span class="n">budget</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="s2">"chi_sample_budget"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">budget</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">budget</span> <span class="o">==</span> <span class="p">(</span>
         <span class="n">sampler</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
@@ -544,14 +557,13 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_checked_sample_count</span><span class="p">(</span><span class="n">counts</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">limit</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Check index capacity and budget before narrowing counts or allocating rows."""</span>
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
-    <span class="n">n_counts</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span>
-    <span class="k">if</span> <span class="n">n_counts</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">n_counts</span> <span class="o">&gt;</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">31</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">checked_sample_count</span><span class="p">(</span><span class="n">n_counts</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">,</span> <span class="n">limit</span><span class="p">)</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">n</span> <span class="o">&gt;</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">31</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">checked_sample_count</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">expanded_limit</span><span class="p">,</span> <span class="n">limit</span><span class="p">)</span>
     <span class="n">arr</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">checked_sample_count</span><span class="p">(</span>
-        <span class="n">n_counts</span><span class="p">,</span>
+        <span class="n">n</span><span class="p">,</span>
         <span class="nb">int</span><span class="p">(</span><span class="n">arr</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)),</span>
         <span class="nb">int</span><span class="p">(</span><span class="n">arr</span><span class="o">.</span><span class="n">min</span><span class="p">()),</span>
         <span class="nb">int</span><span class="p">(</span><span class="n">arr</span><span class="o">.</span><span class="n">max</span><span class="p">()),</span>
@@ -561,13 +573,12 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_check_task_sample_budget</span><span class="p">(</span><span class="n">task</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">samples</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Bound combined sampler/type rows through the common budget policy."""</span>
     <span class="n">budget</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="s2">"chi_sample_budget"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
     <span class="n">shape</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_orig_block_type</span><span class="o">.</span><span class="n">shape</span>
     <span class="k">if</span> <span class="n">budget</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">shape</span><span class="p">):</span>
         <span class="k">return</span>
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">samples</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">])</span>
-    <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">device_kind</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">samples</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]))</span> <span class="o">==</span> <span class="s2">"cpu"</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span> <span class="ow">or</span> <span class="n">be</span><span class="o">.</span><span class="n">device_kind</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">samples</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]))</span> <span class="o">==</span> <span class="s2">"cpu"</span><span class="p">:</span>
         <span class="n">_core_check_task_sample_budget</span><span class="p">(</span>
             <span class="n">shape</span><span class="p">,</span>
             <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">),</span>
@@ -579,11 +590,12 @@
     <span class="n">counts</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span>
         <span class="n">be</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">))</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="n">samples</span><span class="p">],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span>
     <span class="p">)</span>
-    <span class="n">per_block</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
-    <span class="p">)</span>
     <span class="n">per_block</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">scatter_add</span><span class="p">(</span>
-        <span class="n">per_block</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span> <span class="o">*</span> <span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span> <span class="n">counts</span>
+        <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+            <span class="p">(</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
+        <span class="p">),</span>
+        <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span> <span class="o">*</span> <span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span>
+        <span class="n">counts</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">arr</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">per_block</span><span class="p">)</span>
     <span class="n">idx</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">arr</span><span class="o">.</span><span class="n">argmax</span><span class="p">())</span>
@@ -631,27 +643,22 @@
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return the stable name used for sampler-specific annotations."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Attach optional sampler metadata to one residue type."""</span>
         <span class="k">pass</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Attach optional sampler metadata to packed block types."""</span>
         <span class="k">pass</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return whether this sampler supports a residue type."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return a per-index boolean mask indicating whether each block type is supported."""</span>
         <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">block_type_inds</span><span class="p">)</span>
         <span class="n">size</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">)</span>
@@ -677,32 +684,14 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Return side-chain roots used to transfer main-chain geometry."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return counts, considered-block index per rotamer, and sampler data."""</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
-        <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span><span class="p">,</span>
-        <span class="n">orig_kinforest</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
-        <span class="n">orig_dofs_kto</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">gbt_for_conformer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">block_type_ind_for_conformer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">n_dof_atoms_offset_for_conformer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">conformer_built_by_sampler</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">conf_inds_for_sampler</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">sampler_n_rots_for_gbt</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">sampler_gbt_for_rotamer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-        <span class="n">sample_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
-        <span class="n">conf_dofs_kto</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Write this sampler's conformer degrees of freedom in place."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
 
@@ -714,32 +703,24 @@
 
     <span class="n">_cast_chi_to_coords_dtype</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
 
-<div class="viewcode-block" id="ChiSampler.create_samples_for_poses">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ChiSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Create chi samples and preserve their defining atoms and angles."""</span>
-        <span class="n">n_rots_for_gbt</span><span class="p">,</span> <span class="n">gbt_for_rotamer</span><span class="p">,</span> <span class="n">chi_atoms</span><span class="p">,</span> <span class="n">chi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sample_chi_for_poses</span><span class="p">(</span>
-            <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span>
-        <span class="p">)</span>
+        <span class="n">n_rots</span><span class="p">,</span> <span class="n">gbt</span><span class="p">,</span> <span class="n">chi_atoms</span><span class="p">,</span> <span class="n">chi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sample_chi_for_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
         <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cast_chi_to_coords_dtype</span> <span class="ow">and</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
             <span class="n">chi</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">chi</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="k">return</span> <span class="p">(</span>
-            <span class="n">n_rots_for_gbt</span><span class="p">,</span>
-            <span class="n">gbt_for_rotamer</span><span class="p">,</span>
+            <span class="n">n_rots</span><span class="p">,</span>
+            <span class="n">gbt</span><span class="p">,</span>
             <span class="nb">dict</span><span class="p">(</span><span class="n">chi_defining_atom_for_rotamer</span><span class="o">=</span><span class="n">chi_atoms</span><span class="p">,</span> <span class="n">chi_for_rotamers</span><span class="o">=</span><span class="n">chi</span><span class="p">),</span>
-        <span class="p">)</span></div>
-
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">()</span>
 
-<div class="viewcode-block" id="ChiSampler.fill_dofs_for_samples">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ChiSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -756,6 +737,7 @@
         <span class="n">sample_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
         <span class="n">conf_dofs_kto</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">del</span> <span class="n">orig_kinforest</span><span class="p">,</span> <span class="n">conformer_built_by_sampler</span>
         <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">pack_fill_dofs</span><span class="p">(</span>
             <span class="s2">"chi"</span><span class="p">,</span>
             <span class="bp">self</span><span class="p">,</span>
@@ -771,7 +753,6 @@
             <span class="n">sample_dict</span><span class="p">,</span>
             <span class="n">conf_dofs_kto</span><span class="p">,</span>
         <span class="p">)</span></div>
-</div>
 
 
 
@@ -781,23 +762,15 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">IncludeCurrentSampler</span><span class="p">(</span><span class="n">ConformerSampler</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Add each packable residue's current conformation to its rotamer set."""</span>
 
-<div class="viewcode-block" id="IncludeCurrentSampler.sampler_name">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__name__</span></div>
+        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__name__</span>
 
-
-<div class="viewcode-block" id="IncludeCurrentSampler.defines_rotamers_for_residue_type">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">True</span></div>
+        <span class="k">return</span> <span class="kc">True</span>
 
-
-<div class="viewcode-block" id="IncludeCurrentSampler.defines_rotamers_for_block_types">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.defines_rotamers_for_block_types">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -810,32 +783,18 @@
             <span class="n">block_type_inds</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
             <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span></div>
+        <span class="p">)</span>
 
-
-<div class="viewcode-block" id="IncludeCurrentSampler.first_sc_atoms_for_residue_type">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span></div>
-
+        <span class="k">return</span> <span class="p">(</span><span class="n">residue_type</span><span class="o">.</span><span class="n">default_jump_connection_atom</span><span class="p">,)</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_result</span><span class="p">(</span><span class="n">be</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">selected</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
-        <span class="n">counts</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">selected</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
-        <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-            <span class="n">indices</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-                <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">selected</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-                <span class="n">device</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">selected</span><span class="p">),</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
-            <span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">indices</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">nonzero_flat</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
+        <span class="n">counts</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="n">_i32_indices</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">counts</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="p">{</span><span class="s2">"copy_input_coordinates"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>
 
-<div class="viewcode-block" id="IncludeCurrentSampler.create_samples_for_poses">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
@@ -848,11 +807,8 @@
                     <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span> <span class="n">sampler_ind</span>
                 <span class="p">],</span>
             <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span>
 
-
-<div class="viewcode-block" id="IncludeCurrentSampler.fill_dofs_for_samples">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.IncludeCurrentSampler.fill_dofs_for_samples">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fill_dofs_for_samples</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -869,6 +825,12 @@
         <span class="n">sample_dict</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
         <span class="n">conf_dofs_kto</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">del</span> <span class="p">(</span>
+            <span class="n">orig_kinforest</span><span class="p">,</span>
+            <span class="n">conformer_built_by_sampler</span><span class="p">,</span>
+            <span class="n">sampler_n_rots_for_gbt</span><span class="p">,</span>
+            <span class="n">sample_dict</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="n">sampler_gbt_for_rotamer</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">return</span>
         <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">pack_fill_dofs</span><span class="p">(</span>
@@ -882,7 +844,6 @@
             <span class="n">orig_dofs_kto</span><span class="p">,</span>
             <span class="n">conf_dofs_kto</span><span class="p">,</span>
         <span class="p">)</span></div>
-</div>
 
 
 
@@ -894,8 +855,6 @@
 
     <span class="n">samples_after_other_samplers</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
 
-<div class="viewcode-block" id="FallbackSampler.create_samples_for_poses">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FallbackSampler.create_samples_for_poses">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
@@ -920,17 +879,16 @@
                     <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                         <span class="s2">"built counts must have one row per considered choice"</span>
                     <span class="p">)</span>
-                <span class="n">built</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">built_rotamer_counts</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
-                <span class="n">covered</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-                    <span class="n">task</span><span class="o">.</span><span class="n">per_block_n_considered_block_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
-                    <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
-                    <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-                <span class="p">)</span>
                 <span class="n">covered</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">scatter_add</span><span class="p">(</span>
-                    <span class="n">covered</span><span class="p">,</span> <span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">),</span> <span class="n">built</span>
+                    <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+                        <span class="n">task</span><span class="o">.</span><span class="n">per_block_n_considered_block_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span>
+                        <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
+                        <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+                    <span class="p">),</span>
+                    <span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">),</span>
+                    <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">built_rotamer_counts</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)),</span>
                 <span class="p">)</span>
                 <span class="n">other_built</span> <span class="o">=</span> <span class="n">covered</span><span class="p">[</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span>
-
             <span class="n">no_allowed</span> <span class="o">=</span> <span class="o">~</span><span class="n">be</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)[</span>
                 <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span>
             <span class="p">]</span>
@@ -950,7 +908,6 @@
                 <span class="p">],</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_result</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span></div>
-</div>
 
 
 
@@ -962,23 +919,15 @@
 
     <span class="n">_cast_chi_to_coords_dtype</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
 
-<div class="viewcode-block" id="FixedAAChiSampler.sampler_name">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.sampler_name">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"FixedAAChiSampler"</span></div>
+        <span class="k">return</span> <span class="s2">"FixedAAChiSampler"</span>
 
-
-<div class="viewcode-block" id="FixedAAChiSampler.defines_rotamers_for_residue_type">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.defines_rotamers_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
-
-<div class="viewcode-block" id="FixedAAChiSampler.defines_rotamers_for_block_types">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.defines_rotamers_for_block_types">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
@@ -989,41 +938,34 @@
             <span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span></div>
+        <span class="k">return</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">block_type_inds</span><span class="p">]</span>
 
-
-<div class="viewcode-block" id="FixedAAChiSampler.first_sc_atoms_for_residue_type">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.first_sc_atoms_for_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="n">fixed_amino_acid_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="n">fixed_amino_acid_roots</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
 
-
-<div class="viewcode-block" id="FixedAAChiSampler.annotate_residue_type">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.annotate_residue_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
             <span class="nb">setattr</span><span class="p">(</span>
                 <span class="n">residue_type</span><span class="p">,</span>
                 <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">,</span>
                 <span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">residue_type</span><span class="p">),</span>
-            <span class="p">)</span></div>
+            <span class="p">)</span>
 
-
-<div class="viewcode-block" id="FixedAAChiSampler.annotate_packed_block_types">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.FixedAAChiSampler.annotate_packed_block_types">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">packed_block_types</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">):</span>
             <span class="k">return</span>
-        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
-        <span class="n">builds_bt</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="nb">setattr</span><span class="p">(</span>
+            <span class="n">pbt</span><span class="p">,</span>
+            <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">,</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+                <span class="p">[</span><span class="n">is_fixed_amino_acid</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">],</span>
+                <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">),</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+            <span class="p">),</span>
         <span class="p">)</span>
-        <span class="nb">setattr</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="s2">"fixed_aa_chi_sampler_builds_bt"</span><span class="p">,</span> <span class="n">builds_bt</span><span class="p">)</span></div>
-
 
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">SetPackerTask</span>
@@ -1032,27 +974,21 @@
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
         <span class="k">with</span> <span class="n">be</span><span class="o">.</span><span class="n">device_scope</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
-            <span class="n">builds</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">]</span>
-            <span class="n">allowed</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[</span>
-                <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span> <span class="n">sampler_ind</span>
-            <span class="p">]</span>
-            <span class="n">bt_allowed</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>
-            <span class="n">selected</span> <span class="o">=</span> <span class="n">allowed</span> <span class="o">&amp;</span> <span class="n">builds</span> <span class="o">&amp;</span> <span class="n">bt_allowed</span>
-            <span class="n">counts</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">selected</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
-            <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
-                <span class="n">gbt_for_rotamer</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-                    <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">selected</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-                    <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-                    <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
-                <span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">gbt_for_rotamer</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">nonzero_flat</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">))</span>
-            <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">gbt_for_rotamer</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
-            <span class="n">chi</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-            <span class="n">atoms</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
-                <span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+            <span class="n">selected</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[</span>
+                    <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span> <span class="n">sampler_ind</span>
+                <span class="p">]</span>
+                <span class="o">&amp;</span> <span class="n">pbt</span><span class="o">.</span><span class="n">fixed_aa_chi_sampler_builds_bt</span><span class="p">[</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">]</span>
+                <span class="o">&amp;</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_is_block_type_allowed</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>
             <span class="p">)</span>
-            <span class="k">return</span> <span class="n">counts</span><span class="p">,</span> <span class="n">gbt_for_rotamer</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">chi</span></div>
+            <span class="n">counts</span><span class="p">,</span> <span class="n">gbt</span> <span class="o">=</span> <span class="n">_i32_indices</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span>
+            <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">gbt</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+            <span class="k">return</span> <span class="p">(</span>
+                <span class="n">counts</span><span class="p">,</span>
+                <span class="n">gbt</span><span class="p">,</span>
+                <span class="n">be</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+                <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+            <span class="p">)</span></div>
 
 
 
@@ -1064,24 +1000,18 @@
 
     <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ConformerSampler</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
 
-<div class="viewcode-block" id="SidechainSampler.from_database">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.SidechainSampler.from_database">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">Device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SidechainSampler</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Bundle the rotamer-library and fixed-chi samplers for ``param_db``."""</span>
-        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="p">((</span><span class="n">be</span><span class="o">.</span><span class="n">dunbrack_sampler</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="n">FixedAAChiSampler</span><span class="p">()))</span></div>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">get_runtime</span><span class="p">(</span>
+            <span class="n">backend_name_for_object</span><span class="p">(</span><span class="n">device</span><span class="p">)</span> <span class="ow">or</span> <span class="n">backend_name_for_object</span><span class="p">(</span><span class="n">param_db</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">((</span><span class="n">be</span><span class="o">.</span><span class="n">dunbrack_sampler</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="n">FixedAAChiSampler</span><span class="p">()))</span>
 
-
-<div class="viewcode-block" id="SidechainSampler.expand_into_task">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.SidechainSampler.expand_into_task">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Register each bundled sampler on ``task``."""</span>
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">samplers</span><span class="p">:</span>
             <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span></div>
-</div>
 
 
 
@@ -1093,16 +1023,719 @@
 
     <span class="n">sidechain</span><span class="p">:</span> <span class="n">SidechainSampler</span>
 
-<div class="viewcode-block" id="ConjugatedSCSampler.expand_into_task">
-<a class="viewcode-back" href="../../../api/pack.html#tmol.pack.ConjugatedSCSampler.expand_into_task">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_into_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Register the side-chain bundle, then group conjugated residues."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sidechain</span><span class="o">.</span><span class="n">expand_into_task</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
         <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">add_conjugated_group_sampler</span><span class="p">(</span>
             <span class="n">task</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span>
         <span class="p">)</span></div>
-</div>
 
+
+
+<span class="c1"># ---------------------------------------------------------------------------</span>
+<span class="c1"># Shared OptH, NA-chi, and Conjugated-group sampler implementations</span>
+<span class="c1"># ---------------------------------------------------------------------------</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_residue_kinematics</span><span class="p">(</span><span class="n">restype</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">backend</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotate_residue_rotamer_kinematics</span>
+
+    <span class="n">be</span> <span class="o">=</span> <span class="n">get_runtime</span><span class="p">()</span> <span class="k">if</span> <span class="n">backend</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">backend</span>
+    <span class="n">annotate_residue_rotamer_kinematics</span><span class="p">(</span><span class="n">restype</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">inverse_kinematics_cpu</span><span class="p">)</span>
+
+
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">OptHSamplerBase</span><span class="p">(</span><span class="n">IncludeCurrentSampler</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Shared proton-chi and NHQ-flip conformer sampler."""</span>
+
+    <span class="n">flip_NHQ</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">100</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1000</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">__attrs_post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">chi_sample_budget</span>
+
+        <span class="n">exp</span><span class="p">,</span> <span class="n">lim</span> <span class="o">=</span> <span class="n">chi_sample_budget</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span>
+        <span class="p">)</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"flip_NHQ"</span><span class="p">,</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">))</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"chi_sample_expanded_limit"</span><span class="p">,</span> <span class="n">exp</span><span class="p">)</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"chi_sample_limit"</span><span class="p">,</span> <span class="n">lim</span><span class="p">)</span>
+
+    <span class="n">budget</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">)</span>
+    <span class="p">)</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"OptHSampler"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span>
+        <span class="n">budget</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">backend</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotate_opth_residue</span>
+
+        <span class="n">b_exp</span><span class="p">,</span> <span class="n">b_lim</span> <span class="o">=</span> <span class="n">budget</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">budget</span>
+        <span class="k">return</span> <span class="n">annotate_opth_residue</span><span class="p">(</span>
+            <span class="n">residue_type</span><span class="p">,</span>
+            <span class="n">b_exp</span><span class="p">,</span>
+            <span class="n">b_lim</span><span class="p">,</span>
+            <span class="k">lambda</span> <span class="n">rt</span><span class="p">:</span> <span class="n">_annotate_residue_kinematics</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">backend</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="n">_annotate_residue_type</span> <span class="o">=</span> <span class="n">annotate_residue_type</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">budget</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+            <span class="n">OptHSamplerPackedBlockTypeCache</span><span class="p">,</span>
+            <span class="n">pack_opth_metadata</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="n">b_exp</span><span class="p">,</span> <span class="n">b_lim</span> <span class="o">=</span> <span class="n">budget</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">budget</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span><span class="n">b_exp</span><span class="p">,</span> <span class="n">b_lim</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_opth_sampler_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span>
+            <span class="n">pbt</span><span class="p">,</span> <span class="s2">"opth_sample_cache"</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="n">pack_opth_metadata</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="p">(</span><span class="n">b_exp</span><span class="p">,</span> <span class="n">b_lim</span><span class="p">),</span> <span class="n">backend</span><span class="o">=</span><span class="n">be</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
+            <span class="p">],</span>
+            <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_atoms</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="n">OptHSamplerPackedBlockTypeCache</span><span class="p">(</span>
+            <span class="o">**</span><span class="p">{</span>
+                <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">host</span><span class="p">,</span> <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="n">OptHSamplerPackedBlockTypeCache</span><span class="p">)</span>
+            <span class="p">}</span>
+        <span class="p">)</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_opth_sampler_host_cache</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_opth_sampler_key</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">cache</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">,</span>
+            <span class="n">key</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">cache</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_builds_residue</span>
+
+        <span class="k">return</span> <span class="n">opth_builds_residue</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span><span class="o">.</span><span class="n">opth_sample_for_bt</span><span class="p">[</span>
+            <span class="n">block_type_inds</span>
+        <span class="p">]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)</span>
+        <span class="n">chis</span> <span class="o">=</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_col</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">chis</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"chi</span><span class="si">{</span><span class="n">cache</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="n">chis</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_assert_no_dun_opth_conflict</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">be</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">sampler_idx</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">opt_allowed</span> <span class="o">=</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">sampler_idx</span><span class="p">]</span>
+        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">other</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">conformer_samplers</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">other</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span> <span class="ow">and</span> <span class="n">other</span><span class="o">.</span><span class="n">sampler_name</span><span class="p">()</span> <span class="o">==</span> <span class="s2">"DunbrackChiSampler"</span><span class="p">:</span>
+                <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span>
+                    <span class="n">be</span><span class="o">.</span><span class="n">any</span><span class="p">(</span>
+                        <span class="n">opt_allowed</span> <span class="o">&amp;</span> <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">i</span><span class="p">]</span>
+                    <span class="p">)</span>
+                <span class="p">):</span>
+                    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                        <span class="s2">"OptHSampler and DunbrackChiSampler cannot both be assigned "</span>
+                        <span class="s2">"to the same block. DunbrackChiSampler already samples proton "</span>
+                        <span class="s2">"chi angles as part of each library rotamer."</span>
+                    <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_measure_flips</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">be</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
+        <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span>
+        <span class="n">host</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
+        <span class="n">orig_types</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span>
+        <span class="n">physical</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+        <span class="n">p</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="n">physical</span> <span class="o">//</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">physical</span> <span class="o">%</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_blocks</span>
+        <span class="n">atoms</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">p</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_pose_atoms</span>
+            <span class="o">+</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">)[</span><span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
+            <span class="o">+</span> <span class="n">host</span><span class="o">.</span><span class="n">nhq_chi_4atoms</span><span class="p">[</span><span class="n">orig_types</span><span class="p">[</span><span class="n">p</span><span class="p">,</span> <span class="n">b</span><span class="p">]]</span>
+        <span class="p">)</span>
+        <span class="k">with</span> <span class="n">be</span><span class="o">.</span><span class="n">device_scope</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">):</span>
+            <span class="n">c</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span>
+                <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">)</span>
+            <span class="p">]</span>
+            <span class="n">measured</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">coord_dihedrals</span><span class="p">(</span>
+                <span class="n">c</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">c</span><span class="p">[:,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">output_dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">)</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">scatter_set</span><span class="p">(</span>
+                <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+                    <span class="n">orig_types</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span>
+                <span class="p">),</span>
+                <span class="p">(</span>
+                    <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">),</span>
+                    <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">idx_dtype</span><span class="p">),</span>
+                <span class="p">),</span>
+                <span class="n">measured</span><span class="p">,</span>
+            <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_fill_opth_samples</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">be</span><span class="p">,</span>
+        <span class="n">pose</span><span class="p">,</span>
+        <span class="n">task</span><span class="p">,</span>
+        <span class="n">sampler_idx</span><span class="p">,</span>
+        <span class="n">host</span><span class="p">,</span>
+        <span class="n">c_types</span><span class="p">,</span>
+        <span class="n">c_poses</span><span class="p">,</span>
+        <span class="n">c_blocks</span><span class="p">,</span>
+        <span class="n">orig_types</span><span class="p">,</span>
+        <span class="n">flips</span><span class="p">,</span>
+        <span class="n">counts</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_sampling_fill</span>
+
+        <span class="n">owners</span><span class="p">,</span> <span class="n">chi_atoms</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">opth_sampling_fill</span><span class="p">(</span>
+            <span class="n">c_types</span><span class="p">,</span>
+            <span class="n">c_poses</span><span class="p">,</span>
+            <span class="n">c_blocks</span><span class="p">,</span>
+            <span class="n">orig_types</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">nhq_chi_atom</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">is_his</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">has_proton_chi</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">chi_defining_atom</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">n_samples_per_chi</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">expanded_samples</span><span class="p">,</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">flips</span><span class="p">),</span>
+            <span class="n">counts</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">val_dtype</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span> <span class="k">else</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">chi_atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">val_dtype</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">create_samples_for_poses</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ConformerSample</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">opth_sampling_counts</span>
+
+        <span class="n">be</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">sampler_idx</span> <span class="o">=</span> <span class="n">_selection_inputs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="n">configured</span><span class="p">,</span> <span class="n">task</span> <span class="o">=</span> <span class="n">_sampler_for_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">configured</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">configured</span><span class="o">.</span><span class="n">create_samples_for_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_assert_no_dun_opth_conflict</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">sampler_idx</span><span class="p">)</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_opth_sampler_host_cache"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">host</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">cache</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">opth_sample_cache</span>
+            <span class="n">host</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_opth_sampler_host_cache</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="n">cache</span><span class="p">)(</span>
+                <span class="o">**</span><span class="p">{</span>
+                    <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">cache</span><span class="p">,</span> <span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">))</span>
+                    <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">cache</span><span class="p">))</span>
+                <span class="p">}</span>
+            <span class="p">)</span>
+        <span class="n">c_types</span><span class="p">,</span> <span class="n">c_poses</span><span class="p">,</span> <span class="n">c_blocks</span><span class="p">,</span> <span class="n">orig_types</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="p">(</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">,</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">counts</span><span class="p">,</span> <span class="n">measure</span> <span class="o">=</span> <span class="n">opth_sampling_counts</span><span class="p">(</span>
+            <span class="n">c_types</span><span class="p">,</span>
+            <span class="n">c_poses</span><span class="p">,</span>
+            <span class="n">c_blocks</span><span class="p">,</span>
+            <span class="n">orig_types</span><span class="p">,</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">is_cons_bt_allowed</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">sampler_idx</span><span class="p">]</span>
+            <span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">n_samples_for_bt_by_orig_bt</span><span class="p">,</span>
+            <span class="n">host</span><span class="o">.</span><span class="n">nhq_chi_col</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">total</span> <span class="o">=</span> <span class="n">checked_sample_count</span><span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">host</span><span class="o">.</span><span class="n">expanded_samples</span><span class="o">.</span><span class="n">size</span> <span class="o">+</span> <span class="n">orig_types</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">31</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">OverflowError</span><span class="p">(</span><span class="s2">"OptH parameter source indices exceed int32"</span><span class="p">)</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">counts_dev</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+            <span class="n">counts</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">extra</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"opth_dof_initialization"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span> <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span> <span class="k">else</span> <span class="p">{}</span>
+        <span class="k">if</span> <span class="n">total</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">w</span> <span class="o">=</span> <span class="n">host</span><span class="o">.</span><span class="n">expanded_samples</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+            <span class="n">vdt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"jax"</span> <span class="k">else</span> <span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">)</span>
+            <span class="k">return</span> <span class="p">(</span>
+                <span class="n">counts_dev</span><span class="p">,</span>
+                <span class="n">be</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+                <span class="p">{</span>
+                    <span class="s2">"chi_defining_atom_for_rotamer"</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span>
+                        <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">w</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+                    <span class="p">),</span>
+                    <span class="s2">"chi_for_rotamers"</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="n">w</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">vdt</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+                    <span class="o">**</span><span class="n">extra</span><span class="p">,</span>
+                <span class="p">},</span>
+            <span class="p">)</span>
+        <span class="n">physical</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">c_poses</span><span class="p">[</span><span class="n">measure</span><span class="p">]</span> <span class="o">*</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_blocks</span> <span class="o">+</span> <span class="n">c_blocks</span><span class="p">[</span><span class="n">measure</span><span class="p">])</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">flip_NHQ</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">measure</span><span class="p">)</span>
+            <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">flips</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_measure_flips</span><span class="p">(</span><span class="n">be</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">orig_types</span><span class="p">,</span> <span class="n">physical</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">physical</span><span class="p">)</span>
+            <span class="k">else</span> <span class="n">be</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">orig_types</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">owners_dev</span><span class="p">,</span> <span class="n">atoms_dev</span><span class="p">,</span> <span class="n">values_dev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fill_opth_samples</span><span class="p">(</span>
+            <span class="n">be</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">task</span><span class="p">,</span>
+            <span class="n">sampler_idx</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">,</span>
+            <span class="n">c_types</span><span class="p">,</span>
+            <span class="n">c_poses</span><span class="p">,</span>
+            <span class="n">c_blocks</span><span class="p">,</span>
+            <span class="n">orig_types</span><span class="p">,</span>
+            <span class="n">flips</span><span class="p">,</span>
+            <span class="n">counts</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">counts_dev</span><span class="p">,</span>
+            <span class="n">owners_dev</span><span class="p">,</span>
+            <span class="p">{</span>
+                <span class="s2">"chi_defining_atom_for_rotamer"</span><span class="p">:</span> <span class="n">atoms_dev</span><span class="p">,</span>
+                <span class="s2">"chi_for_rotamers"</span><span class="p">:</span> <span class="n">values_dev</span><span class="p">,</span>
+                <span class="o">**</span><span class="n">extra</span><span class="p">,</span>
+            <span class="p">},</span>
+        <span class="p">)</span>
+
+
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">NaChiSamplerBase</span><span class="p">(</span><span class="n">ChiSampler</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Shared DNA/RNA glycosidic and proton chi sampler."""</span>
+
+    <span class="n">_cast_chi_to_coords_dtype</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+
+    <span class="n">params</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="n">element_for_atom_type</span><span class="p">:</span> <span class="nb">dict</span>
+    <span class="n">chi_sample_level</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="n">sample_syn</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">100</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1000</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"NaChiRotamerSampler"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_annotation_key</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">,</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">element_for_atom_type</span><span class="o">.</span><span class="n">items</span><span class="p">())),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">backend</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotate_na_sampler_residue</span>
+
+        <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
+        <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">residue_type</span><span class="p">,</span> <span class="s2">"_na_chi_sampler_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span>
+            <span class="n">residue_type</span><span class="p">,</span> <span class="s2">"na_chi_sampler_params"</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">na_chi_sampler_params</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">annotate_na_sampler_residue</span><span class="p">(</span>
+            <span class="n">residue_type</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">element_for_atom_type</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">,</span>
+            <span class="k">lambda</span> <span class="n">rt</span><span class="p">:</span> <span class="n">_annotate_residue_kinematics</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">backend</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="n">residue_type</span><span class="o">.</span><span class="n">na_chi_sampler_params</span><span class="p">,</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">_na_chi_sampler_key</span> <span class="o">=</span> <span class="n">p</span><span class="p">,</span> <span class="n">key</span>
+        <span class="k">return</span> <span class="n">p</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">annotate_packed_block_types</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">pack_na_sampler_params</span>
+
+        <span class="n">key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">()</span>
+        <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_na_chi_sampler_key"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span>
+            <span class="n">pbt</span><span class="p">,</span> <span class="s2">"na_chi_sampler_cache"</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="n">pbt</span><span class="o">.</span><span class="n">na_chi_sampler_cache</span>
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">)</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="n">pack_na_sampler_params</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="n">be</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
+            <span class="p">]</span>
+        <span class="p">)</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">k</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)</span> <span class="k">else</span> <span class="n">v</span>
+            <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">host</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="p">}</span>
+        <span class="n">pbt</span><span class="o">.</span><span class="n">na_chi_sampler_cache</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">_na_chi_sampler_key</span> <span class="o">=</span> <span class="n">cache</span><span class="p">,</span> <span class="n">key</span>
+        <span class="k">return</span> <span class="n">cache</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">residue_type</span><span class="p">)[</span><span class="s2">"base"</span><span class="p">]</span> <span class="o">&gt;=</span> <span class="mi">0</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_block_types</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">block_type_inds</span><span class="p">:</span> <span class="n">Array</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)[</span><span class="s2">"builds_bt"</span><span class="p">][</span><span class="n">block_type_inds</span><span class="p">]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">residue_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span>
+            <span class="n">residue_type</span><span class="p">,</span>
+            <span class="p">(</span><span class="s2">"chi1"</span><span class="p">,)</span> <span class="o">+</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">residue_type</span><span class="o">.</span><span class="n">chi_samples</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_param_value</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
+            <span class="k">else</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_compute_pucker</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">be</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">active_gbt</span><span class="p">,</span> <span class="n">c_poses</span><span class="p">,</span> <span class="n">c_blocks</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">na_sampling_pucker</span>
+
+        <span class="n">pucker</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">c_poses</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">active_gbt</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">pucker</span>
+        <span class="n">coords_np</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
+        <span class="n">types_np</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">offsets_np</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">ug</span><span class="p">,</span> <span class="n">inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span>
+            <span class="n">c_poses</span><span class="p">[</span><span class="n">active_gbt</span><span class="p">]</span> <span class="o">*</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_blocks</span> <span class="o">+</span> <span class="n">c_blocks</span><span class="p">[</span><span class="n">active_gbt</span><span class="p">],</span>
+            <span class="n">return_inverse</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">up</span><span class="p">,</span> <span class="n">ub</span> <span class="o">=</span> <span class="n">ug</span> <span class="o">//</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_blocks</span><span class="p">,</span> <span class="n">ug</span> <span class="o">%</span> <span class="n">pose</span><span class="o">.</span><span class="n">max_n_blocks</span>
+        <span class="n">bt</span><span class="p">,</span> <span class="n">ring_table</span> <span class="o">=</span> <span class="n">types_np</span><span class="p">[</span><span class="n">up</span><span class="p">,</span> <span class="n">ub</span><span class="p">],</span> <span class="n">host</span><span class="p">[</span><span class="s2">"ring"</span><span class="p">]</span>
+        <span class="n">rings</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">ring_table</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">bt</span><span class="p">,</span> <span class="mi">0</span><span class="p">)]</span>
+            <span class="k">if</span> <span class="n">ring_table</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">ug</span><span class="p">),</span> <span class="mi">5</span><span class="p">),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">flat</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">offsets_np</span><span class="p">[</span><span class="n">up</span><span class="p">,</span> <span class="n">ub</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">rings</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+            <span class="o">+</span> <span class="n">up</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">coords_np</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="n">pucker</span><span class="p">[</span><span class="n">active_gbt</span><span class="p">]</span> <span class="o">=</span> <span class="n">na_sampling_pucker</span><span class="p">(</span>
+            <span class="n">coords_np</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
+            <span class="n">flat</span><span class="p">,</span>
+            <span class="p">(</span><span class="n">rings</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">bt</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_value</span><span class="p">(</span><span class="s2">"pucker_temperature"</span><span class="p">))),</span>
+        <span class="p">)[</span><span class="n">inv</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">pucker</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_fill_na_samples</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">be</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">cache</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">c_types</span><span class="p">,</span> <span class="n">pucker</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">n_rots</span>
+    <span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">na_chi_fill</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">N_BASE_PER_POLYMER</span><span class="p">,</span> <span class="n">SYN_MEAN</span>
+
+        <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">chi</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">na_chi_fill</span><span class="p">(</span>
+            <span class="n">c_types</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"base"</span><span class="p">],</span>
+            <span class="n">pucker</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"n_combos"</span><span class="p">],</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"chi_atom"</span><span class="p">],</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"proton"</span><span class="p">],</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_value</span><span class="p">(</span><span class="s2">"chi_means"</span><span class="p">)),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_value</span><span class="p">(</span><span class="s2">"sdev_chi"</span><span class="p">)),</span>
+            <span class="n">steps</span><span class="p">,</span>
+            <span class="n">counts</span><span class="p">,</span>
+            <span class="n">bases_per_polymer</span><span class="o">=</span><span class="n">N_BASE_PER_POLYMER</span><span class="p">,</span>
+            <span class="n">syn_mean</span><span class="o">=</span><span class="n">SYN_MEAN</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">owners</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">)),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">chi</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">)),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample_chi_for_poses</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.na_sampling</span><span class="w"> </span><span class="kn">import</span> <span class="n">CHI_STEPS</span><span class="p">,</span> <span class="n">MAX_SYN_WELL</span><span class="p">,</span> <span class="n">na_chi_counts</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">N_BASE_PER_POLYMER</span>
+
+        <span class="n">be</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">sampler_idx</span> <span class="o">=</span> <span class="n">_selection_inputs</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">check_database</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">)</span>
+        <span class="n">configured</span><span class="p">,</span> <span class="n">task</span> <span class="o">=</span> <span class="n">_sampler_for_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">configured</span> <span class="ow">is</span> <span class="ow">not</span> <span class="bp">self</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">configured</span><span class="o">.</span><span class="n">sample_chi_for_poses</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="n">cache</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">)</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">if</span> <span class="n">be</span><span class="o">.</span><span class="n">is_array</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">else</span> <span class="n">v</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">cache</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+        <span class="n">c_poses</span><span class="p">,</span> <span class="n">c_blocks</span><span class="p">,</span> <span class="n">c_types</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">a</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">active</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">sampler_idx</span><span class="p">]</span>
+            <span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)[</span><span class="n">c_poses</span><span class="p">,</span> <span class="n">c_blocks</span><span class="p">]</span>
+            <span class="o">&amp;</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">is_cons_bt_allowed</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="o">&amp;</span> <span class="n">host</span><span class="p">[</span><span class="s2">"builds_bt"</span><span class="p">][</span><span class="n">c_types</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="n">pucker</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compute_pucker</span><span class="p">(</span>
+            <span class="n">be</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">active</span><span class="p">),</span> <span class="n">c_poses</span><span class="p">,</span> <span class="n">c_blocks</span>
+        <span class="p">)</span>
+        <span class="n">steps</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">CHI_STEPS</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_level</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+        <span class="n">counts</span> <span class="o">=</span> <span class="n">na_chi_counts</span><span class="p">(</span>
+            <span class="n">c_types</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"base"</span><span class="p">],</span>
+            <span class="n">pucker</span><span class="p">,</span>
+            <span class="n">host</span><span class="p">[</span><span class="s2">"n_combos"</span><span class="p">],</span>
+            <span class="n">active</span><span class="p">,</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_param_value</span><span class="p">(</span><span class="s2">"well_chi_syn"</span><span class="p">)),</span>
+            <span class="n">steps</span><span class="p">,</span>
+            <span class="n">sample_syn</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">sample_syn</span><span class="p">,</span>
+            <span class="n">bases_per_polymer</span><span class="o">=</span><span class="n">N_BASE_PER_POLYMER</span><span class="p">,</span>
+            <span class="n">max_syn_well</span><span class="o">=</span><span class="n">MAX_SYN_WELL</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">n_rots</span> <span class="o">=</span> <span class="n">checked_sample_count</span><span class="p">(</span>
+            <span class="n">counts</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">owners</span><span class="p">,</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">chi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fill_na_samples</span><span class="p">(</span>
+            <span class="n">be</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cache</span><span class="p">,</span> <span class="n">host</span><span class="p">,</span> <span class="n">c_types</span><span class="p">,</span> <span class="n">pucker</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">n_rots</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+                <span class="n">counts</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
+                <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+                <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
+            <span class="p">),</span>
+            <span class="n">owners</span><span class="p">,</span>
+            <span class="n">atoms</span><span class="p">,</span>
+            <span class="n">chi</span><span class="p">,</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">conjugated_groups_for_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Detect covalently conjugated block groups on any backend's ``PoseStack``."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.packed</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypesData</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">conjugation_connections</span><span class="p">,</span>
+        <span class="n">find_conjugated_groups</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">to_numpy</span>
+
+    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span>
+    <span class="n">types</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
+    <span class="k">return</span> <span class="n">find_conjugated_groups</span><span class="p">(</span>
+        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
+        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
+        <span class="n">conjugation_connections</span><span class="p">(</span>
+            <span class="n">types</span><span class="p">,</span> <span class="n">PackedBlockTypesData</span><span class="o">.</span><span class="n">join_kinematic_connections</span><span class="p">(</span><span class="n">types</span><span class="p">)</span>
+        <span class="p">),</span>
+        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_conn</span><span class="p">),</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">([</span><span class="n">bt</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">is_polymer</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">types</span><span class="p">]),</span>
+    <span class="p">)</span>
+
+
+<span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">ConjugatedChiSamplerBase</span><span class="p">(</span><span class="n">ChiSampler</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Shared joint planning and enumeration for covalently conjugated groups."""</span>
+
+    <span class="n">chi_sample_expanded_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">100</span>
+    <span class="n">chi_sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1000</span>
+    <span class="n">library_sampler</span><span class="p">:</span> <span class="nb">object</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">include_current</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sampler_name</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"ConjugatedChiSampler"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="n">has_conjugation_connection</span>
+
+        <span class="k">return</span> <span class="n">has_conjugation_connection</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">first_sc_atoms_for_residue_type</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="n">_sc_roots_for_chis</span><span class="p">(</span>
+            <span class="n">rt</span><span class="p">,</span> <span class="p">[</span><span class="n">cs</span><span class="o">.</span><span class="n">chi_dihedral</span> <span class="k">for</span> <span class="n">cs</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">chi_samples</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">cs</span><span class="o">.</span><span class="n">is_proton</span><span class="p">]</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_find_groups</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">conjugated_groups_for_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_group_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="n">cached_group_sampling_topology</span>
+
+        <span class="k">return</span> <span class="n">cached_group_sampling_topology</span><span class="p">(</span>
+            <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
+            <span class="n">group</span><span class="p">,</span>
+            <span class="n">block_types</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">)],</span>
+            <span class="n">fixed_owners</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_sampling_plans</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">block_types</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">allowed_rows</span><span class="o">=</span><span class="kc">None</span>
+    <span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="n">group_sampling_plans</span>
+
+        <span class="k">return</span> <span class="n">group_sampling_plans</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_find_groups</span><span class="p">(</span><span class="n">pose</span><span class="p">),</span>
+            <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
+            <span class="n">block_types</span><span class="p">,</span>
+            <span class="n">allowed_rows</span><span class="p">,</span>
+            <span class="n">include_anchor</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">library_sampler</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">topology_for_group</span><span class="o">=</span><span class="k">lambda</span> <span class="n">g</span><span class="p">,</span> <span class="n">f</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_group_topology</span><span class="p">(</span>
+                <span class="n">pose</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">f</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_measure_group_angles</span><span class="p">(</span><span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">columns</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.query</span><span class="w"> </span><span class="kn">import</span> <span class="n">_measure_torsions</span><span class="p">,</span> <span class="n">_torsion_requests</span>
+
+        <span class="k">return</span> <span class="n">_measure_torsions</span><span class="p">(</span>
+            <span class="n">pose</span><span class="p">,</span>
+            <span class="p">[</span>
+                <span class="n">req</span>
+                <span class="k">for</span> <span class="n">owner</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">_b</span><span class="p">,</span> <span class="n">_c</span> <span class="ow">in</span> <span class="n">columns</span>
+                <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="n">_torsion_requests</span><span class="p">(</span>
+                    <span class="n">pose</span><span class="p">,</span> <span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">[</span><span class="n">owner</span><span class="p">],</span> <span class="n">name</span>
+                <span class="p">)</span>
+            <span class="p">],</span>
+            <span class="n">degrees</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">group_conformers</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">anchor_chi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">plans</span><span class="o">=</span><span class="kc">None</span>
+    <span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="n">enumerate_group_conformers</span>
+
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">plans</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">plans</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_plans</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="n">expanded</span><span class="p">,</span> <span class="n">limit</span> <span class="o">=</span> <span class="n">budget</span> <span class="ow">or</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_expanded_limit</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">chi_sample_limit</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">enumerate_group_conformers</span><span class="p">(</span>
+            <span class="n">plans</span><span class="p">,</span>
+            <span class="n">anchor_chi</span><span class="p">,</span>
+            <span class="n">expanded</span><span class="p">,</span>
+            <span class="n">limit</span><span class="p">,</span>
+            <span class="n">include_anchor</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">library_sampler</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">include_current</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">include_current</span><span class="p">,</span>
+            <span class="n">measure_angles</span><span class="o">=</span><span class="k">lambda</span> <span class="n">g</span><span class="p">,</span> <span class="n">cols</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_measure_group_angles</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">cols</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">anchor_library_chi</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">groups_or_plans</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">plans</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+            <span class="n">GroupSamplingPlan</span><span class="p">,</span>
+            <span class="n">collect_anchor_library_chi</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+        <span class="n">bt_np</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+        <span class="n">dev</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"device"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">or</span> <span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">plans</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">plans</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">groups_or_plans</span>
+                <span class="k">if</span> <span class="n">groups_or_plans</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">groups_or_plans</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">GroupSamplingPlan</span><span class="p">)</span>
+                <span class="k">else</span> <span class="p">[</span>
+                    <span class="n">GroupSamplingPlan</span><span class="p">(</span>
+                        <span class="n">g</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_group_topology</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">bt_np</span><span class="p">,</span> <span class="p">()),</span> <span class="p">()</span>
+                    <span class="p">)</span>
+                    <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="n">groups_or_plans</span>
+                <span class="p">]</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">collect_anchor_library_chi</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">library_sampler</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">task</span><span class="p">,</span>
+            <span class="n">plans</span><span class="p">,</span>
+            <span class="n">block_type_ind</span><span class="o">=</span><span class="n">bt_np</span><span class="p">,</span>
+            <span class="n">mask_to_device</span><span class="o">=</span><span class="k">lambda</span> <span class="n">arr</span><span class="p">:</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
+                <span class="n">arr</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"bool"</span><span class="p">)</span>
+            <span class="p">),</span>
+            <span class="n">to_numpy</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_plan_group_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">task</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="n">group_sample_layout</span><span class="p">,</span> <span class="n">group_task_rows</span>
+
+        <span class="n">be</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">index</span> <span class="o">=</span> <span class="n">_selection_inputs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+        <span class="n">types</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span>
+        <span class="n">allowed</span> <span class="o">=</span> <span class="n">group_task_rows</span><span class="p">(</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="p">),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block</span><span class="p">),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_block_type</span><span class="p">),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">is_cons_bt_allowed</span><span class="p">),</span>
+            <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">per_block_conformer_sampler_allowed</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">index</span><span class="p">]),</span>
+        <span class="p">)</span>
+        <span class="n">plans</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sampling_plans</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">allowed</span><span class="p">)</span>
+        <span class="n">groups</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">group_conformers</span><span class="p">(</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">anchor_library_chi</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">plans</span><span class="p">,</span> <span class="n">plans</span><span class="o">=</span><span class="n">plans</span><span class="p">),</span>
+            <span class="nb">getattr</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="s2">"chi_sample_budget"</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+            <span class="n">plans</span><span class="o">=</span><span class="n">plans</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">counts</span><span class="p">,</span> <span class="n">choices</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">correlated</span> <span class="o">=</span> <span class="n">group_sample_layout</span><span class="p">(</span>
+            <span class="n">plans</span><span class="p">,</span>
+            <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">s</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">s</span> <span class="ow">in</span> <span class="n">groups</span><span class="p">],</span>
+            <span class="n">allowed</span><span class="p">,</span>
+            <span class="n">types</span><span class="p">,</span>
+            <span class="nb">int</span><span class="p">(</span><span class="n">task</span><span class="o">.</span><span class="n">cons_bt_pose</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">be</span><span class="p">,</span> <span class="n">plans</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">choices</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">correlated</span>
 </pre></div>
 
                 </article>
