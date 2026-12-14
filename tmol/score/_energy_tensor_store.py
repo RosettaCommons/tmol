@@ -15,7 +15,6 @@ from tmol.score._energy_tensor_plan import (
     ScoringTensorParameters,
     _AttachHeavyGrad,
 )
-from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
@@ -138,11 +137,8 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             and len(keys) > 1
             and not torch.cuda.is_current_stream_capturing()
         )
-        pool = (
-            _get_exec_streams(self.device, min(len(keys), self.cuda_streams))
-            if parallel and self.cuda_streams > 1
-            else []
-        )
+        count = min(len(set(keys)), self.cuda_streams) if parallel else 0
+        pool = _get_exec_streams(self.device, count) if count > 1 else []
         streams = _pose_streams(keys, pool)
         if pool:
             caller = torch.cuda.current_stream(self.device)
@@ -163,15 +159,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                         comps.append(
                             b._leaf(h.detach().to(torch.float32), _check_finite=False)
                         )
-                _run_batch_opth_inplace(
-                    [b._opth for b in bounds],
-                    comps,
-                    [b._hydrogen for b in bounds],
-                    seeds,
-                    DEFAULT_ANNEAL_TRAJECTORIES,
-                    streams,
-                    self._pack_batch,
-                )
+                _run_batch_opth_inplace(bounds, comps, seeds, streams, self._pack_batch)
 
         results = []
         for i, (b, h, stream) in enumerate(zip(bounds, heavies, streams, strict=True)):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
 import threading
 from typing import Any
@@ -19,12 +18,16 @@ from tmol_core.io.tensor_plan import (
 )
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._energy_tensor_plan import (
+    BoundEnergyTensors,
     ScoringTensorParameters,
     _bind_scorer,
     _export_scorer,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
-from tmol_core.pack.annealing import validate_anneal_trajectories
+from tmol_core.pack.annealing import (
+    DEFAULT_ANNEAL_TRAJECTORIES,
+    validate_anneal_trajectories,
+)
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.tensor_store import (
@@ -261,31 +264,19 @@ class _TensorOptHPlan:
         }
         return replace(self, conformers=self.conformers.to(device), **moved)
 
-    def bind(
-        self, parameters: ScoringTensorParameters, *, max_cached_entry_bytes: int = 0
-    ) -> _BoundTensorOptH:
+    def bind(self, parameters: ScoringTensorParameters) -> _BoundTensorOptH:
         if parameters.device != self.block_types.device:
             raise ValueError("Stage the OptH plan on the parameter bundle's device")
         scorer, _, _ = _bind_scorer(self.scoring, parameters, torch.float32)
         if not isinstance(scorer, RotamerScoringModule):
             raise ValueError("OptH requires a rotamer scoring plan")
-        return _BoundTensorOptH(self, scorer, max_cached_entry_bytes)
+        return _BoundTensorOptH(self, scorer)
 
 
 class _BoundTensorOptH:
-    def __init__(
-        self,
-        plan: _TensorOptHPlan,
-        scorer: RotamerScoringModule,
-        max_cached_entry_bytes: int = 0,
-    ) -> None:
-        if type(max_cached_entry_bytes) is not int or max_cached_entry_bytes < 0:
-            raise ValueError(
-                "The sparse entry cache budget must be a nonnegative integer"
-            )
+    def __init__(self, plan: _TensorOptHPlan, scorer: RotamerScoringModule) -> None:
         self.plan = plan
         self.scorer = scorer
-        self.max_cached_entry_bytes = max_cached_entry_bytes
         device = plan.block_types.device
         self.device = device
         self.chunk_size = interaction_graph_chunk_size(device.type)
@@ -307,7 +298,6 @@ class _BoundTensorOptH:
         self._static_ig_tail: tuple[torch.Tensor, ...] = ()
         self._anneal_prefix: tuple[torch.Tensor, ...] = ()
         if self._has_molten_blocks:
-
             self._ig_prefix, self._static_ig_tail, self._anneal_prefix = _ig_tensors(
                 rot_idx, ret, device
             )
@@ -446,38 +436,28 @@ def _batch_static_pack(data, device):
 
 @torch.no_grad()
 def _run_batch_opth_inplace(
-    opths: Sequence[_BoundTensorOptH | None],
+    bounds: Sequence[BoundEnergyTensors],
     coords_list: Sequence[torch.Tensor],
-    hydrogens: Sequence[torch.Tensor],
     seeds: Sequence[int],
-    n_anneal_trajectories: int,
     streams: Sequence[torch.cuda.Stream | None],
     pack_batch: Callable,
 ) -> None:
-    """Execute OptH across a batch using 1-pass IG + 1 unified multi-pose anneal."""
+    """Run one CUDA anneal for all poses with movable hydrogens."""
     active = [
-        (i, o) for i, o in enumerate(opths) if o is not None and o._has_molten_blocks
+        (i, b._opth)
+        for i, b in enumerate(bounds)
+        if b._opth is not None and b._opth._has_molten_blocks
     ]
     if not active:
         return
-    first = active[0][1]
-    device = first.device
-    if len(active) == 1 or device.type != "cuda":
-        for i, opth in active:
-            with (
-                torch.cuda.stream(streams[i])
-                if streams[i] is not None
-                else nullcontext()
-            ):
-                pk = opth(
-                    coords_list[i],
-                    seed=seeds[i],
-                    n_anneal_trajectories=n_anneal_trajectories,
-                )
-                coords_list[i][0, hydrogens[i]] = pk[0, hydrogens[i]]
+    if len(active) == 1:
+        i, _ = active[0]
+        with torch.cuda.stream(streams[i]):
+            bounds[i]._apply_opth(coords_list[i], seeds[i])
         return
 
-    caller = torch.cuda.current_stream(device)
+    first = active[0][1]
+    caller = torch.cuda.current_stream(first.device)
     rot_coords_list, inds_list, vals_list = [], [], []
     for i, opth in active:
         with torch.cuda.stream(streams[i]):
@@ -490,10 +470,10 @@ def _run_batch_opth_inplace(
     active_streams = {streams[i] for i, _ in active} - {None}
     for s in active_streams:
         caller.wait_stream(s)
-    for rc, ii, vv in zip(rot_coords_list, inds_list, vals_list, strict=True):
-        rc.record_stream(caller)
-        ii.record_stream(caller)
-        vv.record_stream(caller)
+    # Only sparse entries cross to the caller. Rotamers stay on their pose stream.
+    if active_streams:
+        for tensor in (*inds_list, *vals_list):
+            tensor.record_stream(caller)
 
     ig_prefix, static_tail, anneal_prefix, ind_shifts, max_rots_pose, mb_widths = (
         pack_batch(_batch_static_pack, [opth for _, opth in active])
@@ -509,17 +489,16 @@ def _run_batch_opth_inplace(
         torch.cat(shifted_inds, dim=1),
         torch.cat(vals_list),
         [seeds[i] for i, _ in active],
-        validate_anneal_trajectories(n_anneal_trajectories),
+        DEFAULT_ANNEAL_TRAJECTORIES,
     )
 
     for s in active_streams:
         s.wait_stream(caller)
+        assignment.record_stream(s)
     for m, (idx, o) in enumerate(active):
         es = streams[idx]
         top_m = assignment[m : m + 1, : mb_widths[m]]
-        if es is not None:
-            top_m.record_stream(es)
-            rot_coords_list[m].record_stream(es)
         with torch.cuda.stream(es):
             pk = o._scatter_chosen(rot_coords_list[m], top_m)
-            coords_list[idx][0, hydrogens[idx]] = pk[0, hydrogens[idx]]
+            h = bounds[idx]._hydrogen
+            coords_list[idx][0, h] = pk[0, h]

@@ -1385,6 +1385,7 @@ class BaseEnergyTensorStore:
         return cls(root, **kwargs)
 
     _parameter_suffixes = (".bin",)
+    _resident = False
 
     def __init__(
         self,
@@ -1581,6 +1582,8 @@ class BaseEnergyTensorStore:
         return key in self.rows
 
     def to(self, device: Any) -> BaseEnergyTensorStore:
+        if self._resident:
+            raise ValueError("Bind in-memory plans on the requested device first")
         return type(self)(  # type: ignore[call-arg]
             self.root,
             max_cached_gpu_bytes=self.max_cached_gpu_bytes,
@@ -1763,7 +1766,10 @@ class BaseEnergyTensorStore:
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         resolved = cls._param_cls._resolve_device(device)
         inst = cls.__new__(cls)
-        inst.root = inst.records_root = Path(".")
+        # Bound plans are the source of truth. There is no backing directory.
+        inst._resident = True
+        if rows.keys() != bounds.keys():
+            raise ValueError("Expected one bound plan per row")
         sample = next(iter(bounds.values()), None)
         params = cls._param_cls(rid)
         params.device, params._sealed = resolved, True
@@ -1829,8 +1835,9 @@ class BaseEnergyTensorStore:
 
     def clear_cache(self) -> None:
         self._packed_batches.cache_clear()
-        self._gpu_cache.clear()
-        self._cached_gpu_bytes = 0
+        if not self._resident:
+            self._gpu_cache.clear()
+            self._cached_gpu_bytes = 0
         self._deferred_keys = None
         with self._prefetch_lock:
             futs = [fut for _, fut in self._prefetched.values()]
@@ -1840,6 +1847,9 @@ class BaseEnergyTensorStore:
             fut.cancel()
 
     def close(self) -> None:
+        if self._resident:
+            self._gpu_cache.clear()
+            self._cached_gpu_bytes = 0
         self.clear_cache()
         if self._executor is not None:
             self._executor.shutdown(wait=True, cancel_futures=True)
@@ -2049,6 +2059,17 @@ class BaseEnergyTensorStore:
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
+        if self._resident:
+            staged = {}
+            for key in map(str, keys):
+                if key in staged:
+                    continue
+                _, bound, version = self._gpu_cache[key]
+                if self._bound_version(bound) != version:
+                    raise ValueError(f"Bound atom mapping changed for {key!r}")
+                staged[key] = bound
+            self._cache_hits += len(staged)
+            return staged
         sizes = self._batch_sizes(keys)
         return self._acquire_missing_plans(sizes) if sizes else {}
 

@@ -1,14 +1,6 @@
 #pragma once
 
-// Bodies of the two sphere-overlap kernels the pose-scoring terms need.
-//
-// Separated from sphere_overlap.impl.hh -- which holds the host launchers and
-// therefore reaches the torch tensor layer -- so that a Metal translation
-// unit can include just the kernels. Everything named here is freestanding.
-//
-// The bodies are templated on their context type, so the CPU and CUDA builds
-// pass TView-backed state while a `.metal` entry passes MetalView-backed
-// state and runs the same code.
+// Shared CPU, CUDA and Metal sphere and neighbor kernels.
 
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
@@ -26,21 +18,18 @@ namespace score {
 namespace common {
 namespace sphere_overlap {
 
-// Bounding sphere of one block: the centre of mass of its atoms and the
-// distance from that centre to the furthest atom.
+// One workgroup per rotamer. Pose scoring has one rotamer per block.
+// The context maps the result to [pose, block, :] or [rotamer, :].
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
     typename Real,
-    typename Int,
     typename launch_t,
     typename Ctx>
-TMOL_HOST_DEVICE_FUNC void compute_block_spheres_body(
+TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
     TMOL_THREAD Ctx const& ctx, int cta, WorkgroupLane<D> lane = {}) {
   CTA_LAUNCH_T_PARAMS;
 
-  int const pose_ind = ctx.pose_ind_for_rot[cta];
-  int const block_ind = ctx.block_ind_for_rot[cta];
   int const block_type = ctx.block_type_ind_for_rot[cta];
   int const coord_offset = ctx.rot_coord_offset[cta];
 
@@ -70,9 +59,7 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_body(
       DeviceDispatch<D>::template shuffle_reduce_and_broadcast_in_workgroup<nt>(
           local_coords, tmol::portable::plus_t<Real>(), lane);
 
-  Real dmax(0);
   Real d2max(0);
-  TMOL_THREAD_PTR(Real) dmax_p = &dmax;
   TMOL_THREAD_PTR(Real) d2max_p = &d2max;
   auto per_thread_dist_to_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
     for (int i = tid; i < n_atoms; i += nt) {
@@ -85,36 +72,22 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_body(
         *d2max_p = d2;
       }
     }
-    // The scalar workgroup implementation is faster taking the square root
-    // before the reduction; the parallel backends reduce squared distances so
-    // that one square root runs per block rather than one per thread.
-    if (D == tmol::Device::CPU) {
-      *dmax_p = tmol::portable::math::sqrt(*d2max_p);
-    }
   });
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(
       per_thread_dist_to_com, lane);
 
-  if (D == tmol::Device::CPU) {
-    dmax = DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-        dmax, tmol::portable::maximum_t<Real>(), lane);
-  } else {
+  // Only the output lane needs the radius. CPU workgroups have one lane.
+  if constexpr (D != tmol::Device::CPU) {
     d2max = DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
         d2max, tmol::portable::maximum_t<Real>(), lane);
-    dmax = tmol::portable::math::sqrt(d2max);
   }
-
-  auto thread0_write_out_result =
-      ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-        if (tid == 0) {
-          ctx.block_spheres[pose_ind][block_ind][0] = com[0];
-          ctx.block_spheres[pose_ind][block_ind][1] = com[1];
-          ctx.block_spheres[pose_ind][block_ind][2] = com[2];
-          ctx.block_spheres[pose_ind][block_ind][3] = dmax;
-        }
-      });
-  DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-      thread0_write_out_result, lane);
+  auto write_sphere = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
+    if (tid != 0) return;
+    auto out = ctx.sphere(cta);
+    for (int j = 0; j < 3; ++j) out[j] = com[j];
+    out[3] = tmol::portable::math::sqrt(d2max);
+  });
+  DeviceDispatch<D>::template for_each_in_workgroup<nt>(write_sphere, lane);
 }
 
 // Whether candidate (pose, upper-triangle block pair) belongs in the compact
@@ -151,14 +124,6 @@ TMOL_HOST_DEVICE_FUNC bool block_pair_is_neighbor(
   return d2 < threshold * threshold;
 }
 
-// ---------------------------------------------------------------------------
-// Rotamer-pair dispatch.
-//
-// Unlike the two kernels above -- whose host launchers still carry their own
-// copy of the body as a device lambda -- these four are called from both
-// paths: the generic launcher builds a TView-backed context and invokes the
-// same function the Metal entry point does. One body, three backends.
-
 // Largest value the dispatch index type can hold, without <limits>, which
 // Metal has no standard library for.
 template <typename Int>
@@ -166,98 +131,8 @@ TMOL_HOST_DEVICE_FUNC Int sphere_overlap_int_max() {
   return Int(~(Int(1) << (sizeof(Int) * 8 - 1)));
 }
 
-// Bounding sphere of one rotamer: the centre of mass of its atoms and the
-// distance from that centre to the furthest atom. One workgroup per rotamer.
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Real,
-    typename Int,
-    typename launch_t,
-    typename Ctx>
-TMOL_HOST_DEVICE_FUNC void compute_rot_spheres_body(
-    TMOL_THREAD Ctx const& ctx, int cta, WorkgroupLane<D> lane = {}) {
-  CTA_LAUNCH_T_PARAMS;
-
-  int const rot_ind = cta;
-  int const coord_offset = ctx.rot_coord_offset[rot_ind];
-  int const block_type = ctx.block_type_ind_for_rot[rot_ind];
-
-  if (block_type < 0) return;
-  int const n_atoms = ctx.block_type_n_atoms[block_type];
-
-  tmol::portable::Vec<Real, 3> local_coords{0, 0, 0};
-  // See compute_block_spheres_body: by-reference capture is illegal in an
-  // extended __device__ lambda, so the accumulator is reached by pointer.
-  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_coords_p = &local_coords;
-  auto per_thread_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
-      auto ci = ctx.rot_coords[coord_offset + i];
-      for (int j = 0; j < 3; ++j) {
-        (*local_coords_p)[j] += ci[j];
-      }
-    }
-    for (int j = 0; j < 3; ++j) {
-      (*local_coords_p)[j] /= n_atoms;
-    }
-  });
-  DeviceDispatch<D>::template for_each_in_workgroup<nt>(per_thread_com, lane);
-
-  DeviceDispatch<D>::synchronize_workgroup(lane);
-  tmol::portable::Vec<Real, 3> com =
-      DeviceDispatch<D>::template shuffle_reduce_and_broadcast_in_workgroup<nt>(
-          local_coords, tmol::portable::plus_t<Real>(), lane);
-
-  Real dmax(0);
-  Real d2max(0);
-  TMOL_THREAD_PTR(Real) dmax_p = &dmax;
-  TMOL_THREAD_PTR(Real) d2max_p = &d2max;
-  auto per_thread_dist_to_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
-      auto ci = ctx.rot_coords[coord_offset + i];
-      Real d2 =
-          ((ci[0] - com[0]) * (ci[0] - com[0])
-           + (ci[1] - com[1]) * (ci[1] - com[1])
-           + (ci[2] - com[2]) * (ci[2] - com[2]));
-      if (d2 > *d2max_p) {
-        *d2max_p = d2;
-      }
-    }
-    // See compute_block_spheres_body: the scalar backend is faster taking the
-    // square root before the reduction, the parallel ones after.
-    if (D == tmol::Device::CPU) {
-      *dmax_p = tmol::portable::math::sqrt(*d2max_p);
-    }
-  });
-  DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-      per_thread_dist_to_com, lane);
-
-  if (D == tmol::Device::CPU) {
-    dmax = DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-        dmax, tmol::portable::maximum_t<Real>(), lane);
-  } else {
-    d2max = DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-        d2max, tmol::portable::maximum_t<Real>(), lane);
-    dmax = tmol::portable::math::sqrt(d2max);
-  }
-
-  auto thread0_write_out_result =
-      ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-        if (tid == 0) {
-          ctx.rot_spheres[rot_ind][0] = com[0];
-          ctx.rot_spheres[rot_ind][1] = com[1];
-          ctx.rot_spheres[rot_ind][2] = com[2];
-          ctx.rot_spheres[rot_ind][3] = dmax;
-        }
-      });
-  DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-      thread0_write_out_result, lane);
-}
-
 // A block's bounding sphere from the spheres of the rotamers that can occupy
-// it. One thread per (pose, block); the serial loop over rotamers is what
-// keeps this free of the write races compute_block_spheres would have when
-// launched per rotamer.
+// it. One thread per (pose, block) avoids races between rotamers.
 template <tmol::Device D, typename Real, typename Int, typename Ctx>
 TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
     TMOL_THREAD Ctx const& ctx, int index) {

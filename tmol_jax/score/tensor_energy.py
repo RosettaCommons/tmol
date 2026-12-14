@@ -1568,12 +1568,10 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     def bind(
         self,
         parameters: ScoringTensorParameters | None = None,
-        max_cached_opth_entry_bytes: int = 32 * 2**20,
         *,
         dtype: Any = None,
         device: jax.Device | str | None = None,
     ) -> BoundEnergyTensors:
-        del max_cached_opth_entry_bytes
         score_dtype = _resolve_jax_score_dtype(dtype)
         st = self._state
         parameters = self._parameters(parameters, device)

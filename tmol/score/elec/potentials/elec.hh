@@ -71,34 +71,6 @@ struct ElecBlockPairSharedData {
   unsigned char conn_seps[MAX_N_CONN * MAX_N_CONN];  // 144 bytes
 };
 
-// Count-pair separation for an inter-residue atom pair.
-//
-// Lives here rather than in elec_pose_score.impl.hh -- which it used to share
-// a file with -- because the kernel bodies call it, and they are compiled by
-// the Metal toolchain, which cannot see the torch tensor layer that the
-// dispatch entry points reach.
-template <int TILE, template <typename> typename InterEnergyData, typename Real>
-TMOL_HOST_DEVICE_FUNC int interres_count_pair_separation(
-    TMOL_THREAD InterEnergyData<Real> const& inter_dat,
-    int atom_tile_ind1,
-    int atom_tile_ind2,
-    bool crossover_3full) {
-  int separation = inter_dat.min_separation;
-  if (separation <= inter_dat.max_important_bond_separation) {
-    separation = common::count_pair::shared_mem_inter_block_separation<TILE>(
-        inter_dat.max_important_bond_separation,
-        atom_tile_ind1,
-        atom_tile_ind2,
-        inter_dat.r1.n_conn,
-        inter_dat.r2.n_conn,
-        inter_dat.r1.path_dist,
-        inter_dat.r2.path_dist,
-        inter_dat.conn_seps);
-  }
-  if (crossover_3full && (separation == 3 || separation == 4)) separation = 5;
-  return separation;
-}
-
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,

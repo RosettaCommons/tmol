@@ -637,7 +637,6 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     def bind(
         self,
         parameters: ScoringTensorParameters | None = None,
-        max_cached_opth_entry_bytes: int = 32 * 2**20,
         *,
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
@@ -665,7 +664,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
                 _OptHConformerPlan.from_state(pk["conformers"], target),
                 pk["scoring"],
                 **_move_tensor_state(pk["topology"], target),
-            ).bind(parameters, max_cached_entry_bytes=max_cached_opth_entry_bytes)
+            ).bind(parameters)
         return BoundEnergyTensors(
             leaf,
             opth,

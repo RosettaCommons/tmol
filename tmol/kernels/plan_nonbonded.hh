@@ -8,9 +8,9 @@
 #include <type_traits>
 
 #include <tmol/kernels/ops.hh>
+#include <tmol/kernels/registry.hh>
 #include <tmol/kernels/tensor_ref.hh>
 #include <tmol/score/common/sphere_overlap_dispatch.hh>
-#include <tmol/score/common/sphere_overlap_preparation.hh>
 #include <tmol/score/elec/potentials/elec_pose_kernels.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
@@ -61,14 +61,6 @@ enum PlanFlagBit : uint64_t {
 // [20]    ref
 inline constexpr int kPlanWeightCount = 21;
 
-inline size_t plan_neighbor_capacity(int64_t poses, int64_t blocks) {
-  auto pairs = score::common::checked_triangular_size(
-      blocks, true, "WholePosePlan neighbors");
-  return 1
-         + score::common::checked_dispatch_product(
-             poses, pairs, "WholePosePlan neighbors");
-}
-
 template <typename Real, bool Precise>
 struct PlanWorkspace {
   using AccumReal = std::conditional_t<Precise, double, Real>;
@@ -117,7 +109,8 @@ struct PlanWorkspace {
     accum_energy = storage.take<double>(size_t(poses));
     accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
     if (has_spatial) {
-      neighbor_capacity = plan_neighbor_capacity(poses, blocks);
+      neighbor_capacity =
+          pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
       spheres = storage.take<Real>(rots * 4);
       neighbors = storage.take<int32_t>(neighbor_capacity);
     }

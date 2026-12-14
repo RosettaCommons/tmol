@@ -314,21 +314,29 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             {"ids": ["ubq_a", "rna_a", "ubq_a"]},
             {"ids": ["ubq_b", "ubq_a", "ubq_a"]},
         ]
-        for batch in store.prefetch_loader(batches, "ids"):
+        for n, batch in enumerate(store.prefetch_loader(batches, "ids")):
+            store.cuda_streams = 4 if n else 1
             coords = [
                 (heavy_by_key[k] + (0.01 + 0.003 * j) * heavy_by_key[k].sin())
                 .detach()
                 .requires_grad_()
                 for j, k in enumerate(batch["ids"])
             ]
-            energies = store(batch["ids"], coords, seed=19)
-            grads = torch.autograd.grad(energies.sum(), coords)
-            for k, c, e, g in zip(batch["ids"], coords, energies, grads, strict=True):
+            seeds = [19, 19, 19] if not n else [5, 11, 17]
+            padded = torch.nn.utils.rnn.pad_sequence(coords, batch_first=True)
+            energies = store(
+                batch["ids"], padded if n else coords, seed=seeds if n else 19
+            )
+            weights = energies.new_tensor([0.7, -1.3, 0.2])
+            grads = torch.autograd.grad(energies, coords, weights)
+            for k, c, e, g, seed, w in zip(
+                batch["ids"], coords, energies, grads, seeds, weights, strict=True
+            ):
                 c_ref = c.detach().clone().requires_grad_()
-                e_ref = store[k](c_ref, seed=19).squeeze(0)
+                e_ref = store[k](c_ref, seed=seed).squeeze(0)
                 torch.testing.assert_close(e, e_ref, rtol=1e-5, atol=1e-8)
                 torch.testing.assert_close(
-                    g, torch.autograd.grad(e_ref.sum(), c_ref)[0], rtol=1e-5, atol=1e-8
+                    g, torch.autograd.grad(e_ref, c_ref, w)[0], rtol=1e-5, atol=1e-8
                 )
         assert store.stats()["loads"] == 3 and store.stats()["cache_hits"] >= 1
 
@@ -369,6 +377,12 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             pdb_dir / "short_ubq.pdb", optimize_hydrogens=False, device=torch_device
         )
         heavy = sc.heavy_coords(real_pose)
+        with EnergyTensorStore.from_bound(
+            {"k": {}}, {"k": sc}, device=torch_device
+        ) as hot:
+            hot.clear_cache()
+            assert hot.acquire_batch(["k", "k"]) == {"k": sc}
+            torch.testing.assert_close(hot.score("k", heavy), sc(heavy))
         padded = (
             torch.nn.functional.pad(heavy, (0, 0, 0, 4))[None].detach().requires_grad_()
         )
@@ -468,7 +482,7 @@ def test_cpu_export_matches_cuda_packing_and_backward(ubq_pdb, tmp_path):
     params = ScoringTensorParameters.load(
         tmp_path / "shared.pt", "cross-device", device=cuda
     )
-    bound = plan.to(cuda).bind(params, max_cached_entry_bytes=32 * 2**20)
+    bound = plan.to(cuda).bind(params)
     target.coords = target.coords + 0.029 * target.coords.sin()
     expected = pack_rotamers(
         target,

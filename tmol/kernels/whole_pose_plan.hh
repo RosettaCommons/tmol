@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <tmol/kernels/plan_nonbonded.hh>
+#include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
 
 namespace tmol::kernels {
@@ -411,33 +412,19 @@ void execute_whole_pose_plan_typed(
     if (!has_spatial) return;
     neighbors = contiguous_view<int32_t, 1, D>(
         work.neighbors, {int64_t(work.neighbor_capacity)});
-    if (h.rots == 0) {
-      int32_t* nb = work.neighbors;
-      KernelOps<D>::template forall_independent<launch_t>(
-          ctx, 1, [=] TMOL_DEVICE_FUNC(int) { nb[0] = 0; });
-    } else {
-      auto spheres =
-          contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 4});
-      score::common::sphere_overlap::
-          compute_block_spheres_native<KernelOps, D, Real, int32_t, true>(
-              ctx,
-              h.xyz,
-              h.coord_offset,
-              h.block_ind,
-              h.pose_ind,
-              h.type_ind,
-              h.type_n_atoms,
-              spheres,
-              work.neighbors);
-      score::common::sphere_overlap::
-          detect_compact_block_neighbors<KernelOps, D, Real, int32_t>::f(
-              ctx,
-              h.block_type,
-              spheres,
-              neighbors,
-              h.movable,
-              Real(shared_reach));
-    }
+    compute_pose_block_neighbors<KernelOps, D, Real>(
+        ctx,
+        h.xyz,
+        h.coord_offset,
+        h.block_ind,
+        h.pose_ind,
+        h.type_ind,
+        h.type_n_atoms,
+        h.block_type,
+        contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 4}),
+        neighbors,
+        Real(shared_reach),
+        h.movable);
   };
 
 #ifdef __CUDACC__

@@ -43,7 +43,7 @@ void launch_rotamer_spheres(Context& mgr, Ctx const& ctx) {
   int const n = checked_dispatch_size(
       ctx.rot_coord_offset.size(0), "rotamer dispatch stage");
   auto run = ([=] TMOL_DEVICE_FUNC(int cta) {
-    compute_rot_spheres_body<Ops, D, Real, Int, launch_t>(ctx, cta);
+    compute_sphere_body<Ops, D, Real, launch_t>(ctx, cta);
   });
   Ops<D>::template foreach_independent_workgroup<launch_t>(mgr, n, run);
 }

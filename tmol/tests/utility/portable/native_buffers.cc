@@ -1,6 +1,7 @@
 // Exercise layout arithmetic and ownership with release-mode checks.
 #include <tmol/kernels/dlpack.hh>
 #include <tmol/kernels/host_parallel.hh>
+#include <tmol/kernels/registry.hh>
 #include <atomic>
 #include <limits>
 #include <stdexcept>
@@ -57,6 +58,12 @@ int main() {
   padded.take<uint8_t>(1);
   check(padded.take<double>(1) == reinterpret_cast<double*>(data + 64));
   check(padded.size_bytes() == 128);
+
+  // The live count occupies one slot in the int32-indexed neighbor buffer.
+  check(pose_neighbor_capacity(0, 1) == 1);
+  check(pose_neighbor_capacity(INT32_MAX - 1, 1) == INT32_MAX);
+  expect_error<std::overflow_error>(
+      [] { pose_neighbor_capacity(INT32_MAX, 1); });
 
   constexpr size_t max = std::numeric_limits<size_t>::max();
   expect_error<std::overflow_error>([&] { padded.take<double>(max); });
