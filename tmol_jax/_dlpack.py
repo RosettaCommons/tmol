@@ -174,15 +174,14 @@ def _invoke(
     err = ctypes.create_string_buffer(256)
     status = fn(*build_args(in_ptrs, len(inputs), out_ptrs), err, len(err))
     del capsules
-    if status != 0:
-        msg = err.value.decode("utf-8", errors="replace")
-        raise (OverflowError if ("exceed" in msg or "overflow" in msg) else ValueError)(
-            msg
-        )
-    if not n_outputs:
-        return ()
     results, i = [], 0
     try:
+        # A native error may occur after earlier outputs transferred ownership.
+        if status != 0:
+            msg = err.value.decode("utf-8", errors="replace")
+            if "exceed" in msg or "overflow" in msg:
+                raise OverflowError(msg)
+            raise ValueError(msg)
         for i in range(n_outputs):
             ptr = out_ptrs[i]
             mt = ctypes.cast(ptr, ctypes.POINTER(_DLManagedTensor))

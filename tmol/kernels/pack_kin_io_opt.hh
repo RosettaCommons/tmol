@@ -218,7 +218,7 @@ struct HistidineStage : StageBase {
     auto a0 = in.template v<Vec<Real, 3>, 3>(0, {-1, -1, -1});
     auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
     auto src = in.template v<I, 2>(2, {p, r});
-    auto a3 = in.w(3, {-1});
+    auto a3 = in.template v<int64_t, 1>(3, {-1});
     auto a6 = in.template v<
         io::details::compiled::HisAtomIndsInCanonicalOrdering<I>,
         1>(6, {-1});
@@ -276,7 +276,7 @@ struct HydrogenStage : StageBase {
           "invalid hydrogen parent distance tolerance");
       auto a0 = in.template v<V, 3>(0, {-1, -1, -1});
       auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
-      auto a3 = in.template w<2>(3, {-1, n});
+      auto a3 = in.template v<int64_t, 2>(3, {-1, n});
       HydrogenInputContext<Real, I, D> c{
           in(1, {p, r}),
           a0,

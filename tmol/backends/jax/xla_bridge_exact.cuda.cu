@@ -2,7 +2,6 @@
 // kinematics).
 #define TMOL_JAX_EXCLUDE_NONBONDED
 #include "xla_bridge.hh"
-#include <tmol/kernels/pack_dlpack.hh>
 #include "dlpack_ffi.hh"
 
 #pragma GCC visibility push(default)

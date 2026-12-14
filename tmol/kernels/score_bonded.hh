@@ -922,8 +922,8 @@ struct ConnectionTopologyStage : StageBase {
     auto run_op = [&](auto... common) {
       ContextManager mgr;
       if (s.op) {
-        auto e0 = in.w(extra, {c.rots});
-        auto e1 = in.w(extra + 1, {c.rots});
+        auto e0 = in.template v<int64_t, 1>(extra, {c.rots});
+        auto e1 = in.template v<int64_t, 1>(extra + 1, {c.rots});
         auto o0 = out.template v<I, 2>(0, {3, -1});
         auto o1 = out.template v<I, 2>(1, {Metal ? 3 : 2, o0.size(1)});
         check(
@@ -959,7 +959,7 @@ struct ConnectionTopologyStage : StageBase {
                   s.width,
                   lock);
       } else {
-        auto o0 = out.w(0, {c.rots});
+        auto o0 = out.template v<int64_t, 1>(0, {c.rots});
         s.clear();
         if constexpr (Metal)
           score::metal::potentials::metal_rotamer_count_native<Ops, D, Real, I>(

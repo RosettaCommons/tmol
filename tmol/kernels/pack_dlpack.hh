@@ -309,7 +309,7 @@ void execute_dlpack_stream_ig(
         float>
         c{};
     c.block_ind_for_rot = in.template v<I, 1>(0, {-1});
-    c.orig_block_to_molten = in.template i64_v<2>(1, {-1, -1});
+    c.orig_block_to_molten = in.template v<int64_t, 2>(1, {-1, -1});
     c.block_adjacency = in.template v<I, 3>(2, {-1, -1, -1});
     c.sparse_inds = in.template v<I, 2>(3, {3, -1});
     c.max_n_molten_blocks = int(c.block_adjacency.size(1));
@@ -351,11 +351,11 @@ void execute_dlpack_stream_ig(
         c{};
     c.rot_offset_for_block = in.template v<I, 2>(0, {-1, -1});
     c.block_ind_for_rot = in.template v<I, 1>(1, {-1});
-    c.orig_block_to_molten = in.template i64_v<2>(2, {-1, -1});
+    c.orig_block_to_molten = in.template v<int64_t, 2>(2, {-1, -1});
     c.n_bc_rots_for_molten_block = in.template v<I, 2>(3, {-1, -1});
-    c.neighbor_row_offsets = in.template i64_v<1>(4, {-1});
+    c.neighbor_row_offsets = in.template v<int64_t, 1>(4, {-1});
     c.neighbor_blocks = in.template v<I, 1>(5, {-1});
-    c.neighbor_chunk_bitset_offsets = in.template i64_v<1>(6, {-1});
+    c.neighbor_chunk_bitset_offsets = in.template v<int64_t, 1>(6, {-1});
     c.chunk_adjacency = in.template v<I, 1>(7, {-1});
     c.sparse_inds = in.template v<I, 2>(8, {3, -1});
     c.chunk_size = int(iattrs[0]);
@@ -380,11 +380,11 @@ void execute_dlpack_stream_ig(
     bool wide_f64 = iattrs[3] != 0;
     auto nr_m = in.template v<I, 2>(0, {-1, -1});
     int64_t p = nr_m.size(0);
-    auto nb_row = in.template i64_v<1>(1, {-1});
+    auto nb_row = in.template v<int64_t, 1>(1, {-1});
     auto nb_blk = in.template v<I, 1>(2, {-1});
     int n_edges = int(nb_blk.size(0));
-    auto nb_ch_off = in.template i64_v<1>(3, {n_edges});
-    auto nb_bs_off = in.template i64_v<1>(4, {n_edges});
+    auto nb_ch_off = in.template v<int64_t, 1>(3, {n_edges});
+    auto nb_bs_off = in.template v<int64_t, 1>(4, {n_edges});
     auto ch_adj = in.template v<I, 1>(5, {-1});
     auto r = stream_ig_finalize_chunks<D, I, OwnedPack>(
         mgr, cs, nr_m, nb_row, nb_blk, nb_ch_off, nb_bs_off, ch_adj, false);
@@ -418,15 +418,15 @@ void execute_dlpack_stream_ig(
     bool wide_f64 = iattrs[1] != 0;
     auto sp_i = in.template v<I, 2>(0, {3, -1});
     auto blk_r = in.template v<I, 1>(2, {-1});
-    auto o2m = in.template i64_v<2>(3, {-1, -1});
+    auto o2m = in.template v<int64_t, 2>(3, {-1, -1});
     auto ro_b = in.template v<I, 2>(4, {-1, -1});
-    auto fix = in.template i64_v<2>(5, {-1, -1});
+    auto fix = in.template v<int64_t, 2>(5, {-1, -1});
     auto nr_m = in.template v<I, 2>(6, {-1, -1});
     auto ro_m = in.template v<I, 2>(7, {-1, -1});
-    auto nb_r = in.template i64_v<1>(8, {-1});
+    auto nb_r = in.template v<int64_t, 1>(8, {-1});
     auto nb_b = in.template v<I, 1>(9, {-1});
-    auto nb_c = in.template i64_v<1>(10, {-1});
-    auto ch_o = in.template i64_v<1>(11, {-1});
+    auto nb_c = in.template v<int64_t, 1>(10, {-1});
+    auto ch_o = in.template v<int64_t, 1>(11, {-1});
     if (wide_f64) {
       check(in_span.size() == 13, "stream_ig wide accum expects 13 inputs");
       int64_t np = iattrs[2], nk = iattrs[3], n2 = iattrs[4];
@@ -562,10 +562,10 @@ void execute_dlpack_anneal(
   int64_t rots = res_rot.size(0);
   int64_t const pose_res = int64_t(
       score::common::checked_dispatch_product(poses, res, "anneal poses*res"));
-  auto nb_row = in.template i64_v<1>(6, {pose_res + 1});
+  auto nb_row = in.template v<int64_t, 1>(6, {pose_res + 1});
   auto nb_blk = in.template v<I, 1>(7, {-1});
-  auto nb_coff = in.template i64_v<1>(8, {nb_blk.size(0)});
-  auto coff = in.template i64_v<1>(9, {-1});
+  auto nb_coff = in.template v<int64_t, 1>(8, {nb_blk.size(0)});
+  auto coff = in.template v<int64_t, 1>(9, {-1});
   auto e1b = in.template v<float, 1>(10, {rots});
   auto e2b = in.template v<float, 1>(11, {-1});
 
@@ -682,8 +682,8 @@ void execute_dlpack_nb_candidates_typed(
     check(
         std::isfinite(fattrs[r]) && fattrs[r] >= 0.0,
         "rot_cand op=1 reach must be finite and nonnegative");
-    zero_owned_bytes<D>(counts.storage, size_t(w.n_candidates) * sizeof(I));
-    zero_owned_bytes<D>(overflow.storage, sizeof(int64_t));
+    zero_owned_bytes<D>(counts.view.data(), size_t(w.n_candidates) * sizeof(I));
+    zero_owned_bytes<D>(overflow.view.data(), sizeof(int64_t));
     RotPairListCtxT<score::common::TViewBinder<D>::template View, Real, I> c{};
     c.block_spheres = bsph;
     c.pose_stack_block_type = fbt;
@@ -935,199 +935,113 @@ void execute_dlpack_rotamer_candidates(
   }
 }
 
-template <Device D>
-struct DlpackExecGuard {
-#ifdef __CUDACC__
-  int prev_dev = -1;
-  bool switched = false;
-  detail::StreamScope stream_scope;
-  DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in)
-      : stream_scope(nullptr) {
-    if constexpr (D == Device::CUDA) {
-      check(n_in >= 0, "DLPack negative input count");
-      int target_dev = -1;
-      for (int32_t i = 0; i < n_in; ++i) {
-        check(in_ptrs && in_ptrs[i] != nullptr, "null DLManagedTensor");
-        const auto& dev = in_ptrs[i]->dl_tensor.device;
-        check(
-            dev.device_type == kDLCUDA,
-            "CUDA DLPack op received non-CUDA tensor");
-        if (target_dev < 0)
-          target_dev = dev.device_id;
-        else
-          check(
-              dev.device_id == target_dev,
-              "CUDA DLPack op received tensors on different CUDA devices");
-      }
-      if (target_dev >= 0) {
-        cudaError_t err = cudaGetDevice(&prev_dev);
-        if (err != cudaSuccess)
-          throw std::runtime_error(cudaGetErrorString(err));
-        if (prev_dev != target_dev) {
-          err = cudaSetDevice(target_dev);
-          if (err != cudaSuccess)
-            throw std::runtime_error(cudaGetErrorString(err));
-          switched = true;
-        }
-      }
-    }
+template <Device D, typename Real>
+void combine_channels_typed(
+    TensorSpan in_span,
+    DLManagedTensor** out_ptrs,
+    int32_t n_sel,
+    const int32_t* sel_idx,
+    const double* weights,
+    bool has_accum) {
+  Views<D> in{in_span};
+  auto vals = in.template v<Real, 2>(0, {-1, -1});
+  int64_t c = vals.size(0), n = vals.size(1);
+  check(n_sel >= 0 && n_sel <= 8, "combine_channels supports up to 8 channels");
+  std::array<int32_t, 8> sidx{};
+  std::array<Real, 8> warr{};
+  for (int i = 0; i < n_sel; ++i) {
+    check(sel_idx[i] >= 0 && sel_idx[i] < c, "combine_channels index OOB");
+    sidx[i] = sel_idx[i];
+    warr[i] = Real(weights[i]);
   }
-  ~DlpackExecGuard() {
-    if constexpr (D == Device::CUDA) {
-      if (switched && prev_dev >= 0) cudaSetDevice(prev_dev);
-    }
-  }
-#else
-  detail::HostParallelScope host_par{
-      detail::std_host_parallel_chunks,
-      nullptr,
-      detail::default_host_threads()};
-  DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in) {
-    check(n_in >= 0, "DLPack negative input count");
-    for (int32_t i = 0; i < n_in; ++i) {
-      check(in_ptrs && in_ptrs[i] != nullptr, "null DLManagedTensor");
-      check(
-          in_ptrs[i]->dl_tensor.device.device_type == kDLCPU,
-          "CPU DLPack op received non-CPU tensor");
-    }
-  }
-#endif
-};
+  int n_d = score::common::checked_dispatch_size(n, "combine_channels");
+  ContextManager mgr;
+  LAUNCH_BOX_128;
+  TView<Real, 1, D> acc;
+  if (has_accum) acc = in.template v<Real, 1>(1, {n});
+  auto out = OwnedPack<Real, 1, D>::empty({n});
+  auto out_v = out.view;
+  KernelOps<D>::template forall_independent<launch_t>(
+      mgr, n_d, [=] TMOL_DEVICE_FUNC(int j) {
+        Real sum = has_accum ? acc[j] : Real(0);
+        for (int k = 0; k < n_sel; ++k) sum += vals[sidx[k]][j] * warr[k];
+        out_v[j] = sum;
+      });
+  detail::sync_dlpack_cuda();
+  out_ptrs[0] = std::move(out).release_dlpack();
+}
 
-template <Device D>
-inline int dlpack_bind_inputs(
-    const DLManagedTensor* const* in_ptrs,
-    int32_t n_in,
-    std::array<TensorRef, 32>& refs) {
-  if (n_in < 0 || size_t(n_in) > refs.size())
-    throw std::invalid_argument("DLPack input count out of range");
-  constexpr int32_t expected_dev = (D == Device::CUDA) ? kDLCUDA : kDLCPU;
-  for (int32_t i = 0; i < n_in; ++i) {
-    check(in_ptrs && in_ptrs[i] != nullptr, "null DLManagedTensor");
-    check(
-        in_ptrs[i]->dl_tensor.device.device_type == expected_dev,
-        "DLPack input device mismatch");
-    refs[i] = dlpack_to_ref(in_ptrs[i]);
+template <Device D, typename Real>
+void index_rows_typed(
+    int32_t op,
+    TensorSpan in_span,
+    DLManagedTensor** out_ptrs,
+    int64_t param0,
+    int64_t param1) {
+  check(op == 0 || op == 1 || op == 2, "invalid index_rows op");
+  Views<D> in{in_span};
+  auto src = in.template v<Real, 2>(0, {-1, -1});
+  int64_t cols = src.size(1);
+  ContextManager mgr;
+  LAUNCH_BOX_128;
+  if (op == 2) {
+    // all_finite check: src [N, cols] -> int32[1] (1 if all finite else 0)
+    int64_t total_f = score::common::checked_dispatch_product(
+        src.size(0), cols, "all_finite");
+    auto flag = OwnedPack<int32_t, 1, D>::full({1}, 1);
+    auto fv = flag.view;
+    const Real* ptr = src.data();
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, int(total_f), [=] TMOL_DEVICE_FUNC(int k) {
+          Real v = ptr[k];
+          if (!(v == v) || v - v != Real(0))
+            KernelOps<D>::store_idempotent(fv[0], 0);
+        });
+    detail::sync_dlpack_cuda();
+    out_ptrs[0] = std::move(flag).release_dlpack();
+    return;
   }
-  return n_in;
+  auto idx = in.template v<int32_t, 1>(1, {-1});
+  int64_t n = idx.size(0);
+  int64_t total_elems =
+      score::common::checked_dispatch_product(n, cols, "index_rows");
+  // Gather pads the destination. Scatter skips a prefix of the source.
+  bool const gather = op == 0;
+  if (gather)
+    check(param0 >= 0 && param0 <= INT32_MAX - n, "index_rows invalid pad");
+  else
+    check(
+        param0 >= 0 && param1 >= 0 && param1 <= src.size(0) - n,
+        "index_rows invalid scatter bounds");
+  int64_t out_rows = gather ? n + param0 : param0;
+  int64_t limit = gather ? src.size(0) : out_rows;
+  int64_t offset = gather ? param0 : param1;
+  auto out = OwnedPack<Real, 2, D>::zeros({out_rows, cols});
+  if (total_elems) {
+    auto bad = OwnedPack<int32_t, 1, D>::zeros({1});
+    auto bv = bad.view;
+    auto ov = out.view;
+    int width = int(cols);
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, int(total_elems), [=] TMOL_DEVICE_FUNC(int k) {
+          int i = k / width, c = k % width;
+          int row = idx[i];
+          if (row < 0 || row >= limit) {
+            KernelOps<D>::bitwise_or(bv[0], 1);
+          } else if (gather) {
+            ov[i + offset][c] = src[row][c];
+          } else {
+            ov[row][c] = src[i + offset][c];
+          }
+        });
+    if (KernelOps<D>::reduce(
+            mgr, bv.data(), 1, tmol::portable::plus_t<int32_t>()))
+      throw std::out_of_range(
+          gather ? "index_rows gather index out of bounds"
+                 : "index_rows scatter index out of bounds");
+  }
+  detail::sync_dlpack_cuda();
+  out_ptrs[0] = std::move(out).release_dlpack();
 }
 
 }  // namespace tmol::kernels
-
-#ifdef __CUDACC__
-#define TMOL_DLPACK_DEV tmol::Device::CUDA
-#else
-#define TMOL_DLPACK_DEV tmol::Device::CPU
-#endif
-
-#pragma GCC visibility push(default)
-extern "C" {
-
-int tmol_dlpack_build_ig(
-    const tmol::kernels::DLManagedTensor* const* in_ptrs,
-    int32_t n_in,
-    tmol::kernels::DLManagedTensor** out_ptrs,
-    int64_t bump_check,
-    int64_t chunk_size,
-    int64_t i64_as_u8,
-    char* err_buf,
-    size_t err_cap) {
-  try {
-    tmol::kernels::DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
-    std::array<tmol::kernels::TensorRef, 32> refs{};
-    tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
-    tmol::kernels::execute_dlpack_build_ig<TMOL_DLPACK_DEV>(
-        {refs.data(), size_t(n_in)},
-        out_ptrs,
-        bump_check,
-        chunk_size,
-        i64_as_u8 != 0);
-    return 0;
-  } catch (const std::exception& e) {
-    return tmol::kernels::write_dlpack_error(e.what(), err_buf, err_cap);
-  } catch (...) {
-    return tmol::kernels::write_dlpack_error(
-        "unknown native exception", err_buf, err_cap);
-  }
-}
-
-int tmol_dlpack_stream_ig(
-    int64_t op,
-    const tmol::kernels::DLManagedTensor* const* in_ptrs,
-    int32_t n_in,
-    tmol::kernels::DLManagedTensor** out_ptrs,
-    const int64_t* iattrs,
-    int64_t i64_as_u8,
-    char* err_buf,
-    size_t err_cap) {
-  try {
-    tmol::kernels::DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
-    std::array<tmol::kernels::TensorRef, 32> refs{};
-    tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
-    tmol::kernels::execute_dlpack_stream_ig<TMOL_DLPACK_DEV>(
-        op, {refs.data(), size_t(n_in)}, out_ptrs, iattrs, i64_as_u8 != 0);
-    return 0;
-  } catch (const std::exception& e) {
-    return tmol::kernels::write_dlpack_error(e.what(), err_buf, err_cap);
-  } catch (...) {
-    return tmol::kernels::write_dlpack_error(
-        "unknown native exception", err_buf, err_cap);
-  }
-}
-
-int tmol_dlpack_anneal(
-    const tmol::kernels::DLManagedTensor* const* in_ptrs,
-    int32_t n_in,
-    tmol::kernels::DLManagedTensor** out_ptrs,
-    int64_t chunk_size,
-    int64_t max_rotamers,
-    int64_t n_trajectories,
-    int64_t threads,
-    char* err_buf,
-    size_t err_cap) {
-  try {
-    tmol::kernels::DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
-    std::array<tmol::kernels::TensorRef, 32> refs{};
-    tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
-    tmol::kernels::execute_dlpack_anneal<TMOL_DLPACK_DEV>(
-        {refs.data(), size_t(n_in)},
-        out_ptrs,
-        chunk_size,
-        max_rotamers,
-        n_trajectories,
-        threads);
-    return 0;
-  } catch (const std::exception& e) {
-    return tmol::kernels::write_dlpack_error(e.what(), err_buf, err_cap);
-  } catch (...) {
-    return tmol::kernels::write_dlpack_error(
-        "unknown native exception", err_buf, err_cap);
-  }
-}
-
-int tmol_dlpack_rotamer_candidates(
-    int64_t op,
-    const tmol::kernels::DLManagedTensor* const* in_ptrs,
-    int32_t n_in,
-    tmol::kernels::DLManagedTensor** out_ptrs,
-    const int64_t* iattrs,
-    const double* fattrs,
-    char* err_buf,
-    size_t err_cap) {
-  try {
-    tmol::kernels::DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
-    std::array<tmol::kernels::TensorRef, 32> refs{};
-    tmol::kernels::dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
-    tmol::kernels::execute_dlpack_rotamer_candidates<TMOL_DLPACK_DEV>(
-        op, {refs.data(), size_t(n_in)}, out_ptrs, iattrs, fattrs);
-    return 0;
-  } catch (const std::exception& e) {
-    return tmol::kernels::write_dlpack_error(e.what(), err_buf, err_cap);
-  } catch (...) {
-    return tmol::kernels::write_dlpack_error(
-        "unknown native exception", err_buf, err_cap);
-  }
-}
-
-}  // extern "C"
-#pragma GCC visibility pop
