@@ -461,7 +461,38 @@ def _resolve_graph_mode(cuda_graph: bool | None, pose_stack: Any) -> bool:
     )
 
 
-class CartesianRelaxMinimizer:
+class _RelaxMinimizer:
+    def __init__(self, move_map: Any, cuda_graph: bool | None, options: dict[str, Any]):
+        self.move_map = move_map
+        self.cuda_graph = cuda_graph
+        self.options = options
+        self._minimizer: Any = None
+
+    @property
+    def minimizer(self) -> Any:
+        """Reuse the backend minimizer across relax stages."""
+        if self._minimizer is None:
+            from tmol_core.runtime import get_runtime
+
+            self._minimizer = self._create_minimizer(get_runtime())
+        return self._minimizer
+
+    def _create_minimizer(self, runtime: Any) -> Any:
+        raise NotImplementedError
+
+    @minimizer.setter
+    def minimizer(self, value: Any) -> None:
+        self._minimizer = value
+
+    def release_retained_state(self) -> None:
+        """Release scorer and optimizer storage between relax stages."""
+        if self._minimizer is not None and hasattr(
+            self._minimizer, "release_retained_state"
+        ):
+            self._minimizer.release_retained_state()
+
+
+class CartesianRelaxMinimizer(_RelaxMinimizer):
     """FastRelax minimization of atom coordinates across PyTorch and JAX."""
 
     def __init__(
@@ -482,31 +513,11 @@ class CartesianRelaxMinimizer:
             "CartesianRelaxMinimizer",
             "; use KinematicRelaxMinimizer for a MoveMap",
         )
-        self.move_map = move_map
-        self.cuda_graph = cuda_graph
+        super().__init__(move_map, cuda_graph, options)
         self.max_iter = max_iter
-        self.options = options
-        self._minimizer: Any = None
 
-    @property
-    def minimizer(self) -> Any:
-        """Lazily materialized backend minimizer (reusable CartesianMinimizer on Torch)."""
-        if self._minimizer is None:
-            from tmol.optimization._minimizers import CartesianMinimizer
-
-            self._minimizer = CartesianMinimizer()
-        return self._minimizer
-
-    @minimizer.setter
-    def minimizer(self, value: Any) -> None:
-        self._minimizer = value
-
-    def release_retained_state(self) -> None:
-        """Release scorer and optimizer storage between relax stages."""
-        if self._minimizer is not None and hasattr(
-            self._minimizer, "release_retained_state"
-        ):
-            self._minimizer.release_retained_state()
+    def _create_minimizer(self, runtime: Any) -> Any:
+        return runtime.create_cartesian_minimizer()
 
     def __call__(
         self,
@@ -518,44 +529,12 @@ class CartesianRelaxMinimizer:
     ) -> Any:
         from tmol_core.runtime import backend_for_pose
 
-        if backend_for_pose(pose_stack).name == "jax":
-            from tmol_jax.optimization import run_cart_min
-
-            options = dict(self.options)
-            if self.max_iter is not None:
-                options.setdefault("max_iter", self.max_iter)
-            if (
-                options.get("optimizer", "armijo") != "strong_wolfe"
-                and rtol is not None
-            ):
-                conv = dict(options.pop("optimizer_kwargs", {}) or {})
-                conv["rtol"] = rtol
-                options["optimizer_kwargs"] = conv
-            return run_cart_min(
-                pose_stack,
-                sfxn,
-                self.move_map.coord_mask,
-                verbose=verbose,
-                cuda_graph=self.cuda_graph,
-                **options,
-            )
-        optimizer_kwargs: dict[str, object] = {"verbose": verbose}
-        if rtol is not None:
-            optimizer_kwargs["rtol"] = rtol
-        if self.max_iter is not None:
-            optimizer_kwargs["max_iter"] = self.max_iter
-        runner = self.minimizer
-        runner.cuda_graph = _resolve_graph_mode(self.cuda_graph, pose_stack)
-        return runner(
-            pose_stack,
-            sfxn,
-            coord_mask=self.move_map.coord_mask,
-            verbose=verbose,
-            optimizer_kwargs=optimizer_kwargs,
+        return backend_for_pose(pose_stack).run_relax_cartesian_min(
+            self, pose_stack, sfxn, rtol=rtol, verbose=verbose
         )
 
 
-class KinematicRelaxMinimizer:
+class KinematicRelaxMinimizer(_RelaxMinimizer):
     """FastRelax minimization of kinematic DOFs (torsions and jumps)."""
 
     def __init__(
@@ -575,31 +554,11 @@ class KinematicRelaxMinimizer:
                 "KinematicRelaxMinimizer",
                 "; use CartesianRelaxMinimizer for a CartesianMoveMap",
             )
-        self.move_map = move_map
+        super().__init__(move_map, cuda_graph, options)
         self.fold_forest = fold_forest
-        self.cuda_graph = cuda_graph
-        self.options = options
-        self._minimizer: Any = None
 
-    @property
-    def minimizer(self) -> Any:
-        """Lazily materialized backend minimizer (reusable KinematicMinimizer on Torch)."""
-        if self._minimizer is None:
-            from tmol.optimization._minimizers import KinematicMinimizer
-
-            self._minimizer = KinematicMinimizer()
-        return self._minimizer
-
-    @minimizer.setter
-    def minimizer(self, value: Any) -> None:
-        self._minimizer = value
-
-    def release_retained_state(self) -> None:
-        """Release scorer and optimizer storage between relax stages."""
-        if self._minimizer is not None and hasattr(
-            self._minimizer, "release_retained_state"
-        ):
-            self._minimizer.release_retained_state()
+    def _create_minimizer(self, runtime: Any) -> Any:
+        return runtime.create_kinematic_minimizer()
 
     def __call__(
         self,
@@ -609,49 +568,8 @@ class KinematicRelaxMinimizer:
         rtol: float | None = None,
         verbose: bool = False,
     ) -> Any:
-        from tmol_core.kinematics.fold_forest import FoldForest
         from tmol_core.runtime import backend_for_pose
 
-        if backend_for_pose(pose_stack).name == "jax":
-            from tmol_jax.kinematics import MoveMap as JaxMoveMap
-            from tmol_jax.optimization import run_kin_min
-
-            move_map, fold_forest = default_kinematic_relax_args(
-                pose_stack, self.move_map, self.fold_forest, JaxMoveMap, FoldForest
-            )
-            options = dict(self.options)
-            if options.get("optimizer", "armijo") != "strong_wolfe":
-                conv = {
-                    **KINEMATIC_RELAX_LBFGS_OPTIONS,
-                    **(options.pop("optimizer_kwargs", {}) or {}),
-                }
-                if rtol is not None:
-                    conv["rtol"] = rtol
-                options["optimizer_kwargs"] = conv
-            return run_kin_min(
-                pose_stack,
-                sfxn,
-                fold_forest,
-                move_map,
-                verbose=verbose,
-                cuda_graph=self.cuda_graph,
-                **options,
-            )
-        from tmol.kinematics._kinematics import MoveMap as TorchMoveMap
-
-        move_map, fold_forest = default_kinematic_relax_args(
-            pose_stack, self.move_map, self.fold_forest, TorchMoveMap, FoldForest
-        )
-        runner = self.minimizer
-        runner.cuda_graph = _resolve_graph_mode(self.cuda_graph, pose_stack)
-        options = dict(KINEMATIC_RELAX_LBFGS_OPTIONS, verbose=verbose)
-        if rtol is not None:
-            options["rtol"] = rtol
-        return runner(
-            pose_stack,
-            sfxn,
-            fold_forest,
-            move_map,
-            verbose=verbose,
-            optimizer_kwargs=options,
+        return backend_for_pose(pose_stack).run_relax_kinematic_min(
+            self, pose_stack, sfxn, rtol=rtol, verbose=verbose
         )

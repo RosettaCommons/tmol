@@ -57,6 +57,22 @@ void launch_ig_initialize_pose(
   Ops<D>::template forall<launch_t>(mgr, n_poses, initialize_pose);
 }
 
+TMOL_HOST_DEVICE_FUNC int ig_popcount32(uint32_t x) {
+#ifdef __CUDA_ARCH__
+  return __popc(x);
+#else
+  return __builtin_popcount(x);
+#endif
+}
+
+TMOL_HOST_DEVICE_FUNC int ig_ctz32(uint32_t x) {
+#ifdef __CUDA_ARCH__
+  return __ffs(static_cast<int>(x)) - 1;
+#else
+  return __builtin_ctz(x);
+#endif
+}
+
 template <
     template <Device> class Ops,
     Device D,
@@ -66,6 +82,7 @@ template <
 void launch_ig_count_neighbors(
     Context& mgr, Adjacency block_adjacency, Wide n_neighbors_for_block) {
   int const max_n_molten_blocks = block_adjacency.size(1);
+  int const n_words = block_adjacency.size(2);
   int const n_rows = score::common::checked_dispatch_product(
       block_adjacency.size(0), max_n_molten_blocks, "graph rows");
   LAUNCH_BOX_32;
@@ -73,10 +90,14 @@ void launch_ig_count_neighbors(
     int const pose = row / max_n_molten_blocks;
     int const block = row % max_n_molten_blocks;
     int64_t count = 0;
-    for (int neighbor = 0; neighbor < max_n_molten_blocks; ++neighbor) {
-      count += ig_blocks_are_adjacent(block_adjacency, pose, block, neighbor)
-                   ? 1
-                   : 0;
+    for (int w = 0; w < n_words; ++w) {
+      uint32_t word = static_cast<uint32_t>(block_adjacency[pose][block][w]);
+      int const rem = max_n_molten_blocks - w * 32;
+      if (rem < 32) {
+        if (rem <= 0) break;
+        word &= (uint32_t(1) << rem) - uint32_t(1);
+      }
+      count += ig_popcount32(word);
     }
     n_neighbors_for_block[row] = count;
   });
@@ -100,6 +121,7 @@ void launch_ig_fill_neighbors(
     Indices neighbor_blocks,
     Wide n_chunks_for_neighbor_pair) {
   int const max_n_molten_blocks = n_bc_rots_for_molten_block.size(1);
+  int const n_words = block_adjacency.size(2);
   int const n_rows = score::common::checked_dispatch_product(
       n_bc_rots_for_molten_block.size(0), max_n_molten_blocks, "graph rows");
   LAUNCH_BOX_32;
@@ -109,15 +131,23 @@ void launch_ig_fill_neighbors(
     int64_t output = neighbor_row_offsets[row];
     int const n_rots1 = n_bc_rots_for_molten_block[pose][block];
     int const n_chunks1 = n_rots1 == 0 ? 0 : (n_rots1 - 1) / chunk_size + 1;
-    for (int neighbor = 0; neighbor < max_n_molten_blocks; ++neighbor) {
-      if (!ig_blocks_are_adjacent(block_adjacency, pose, block, neighbor)) {
-        continue;
+    for (int w = 0; w < n_words; ++w) {
+      uint32_t word = static_cast<uint32_t>(block_adjacency[pose][block][w]);
+      int const rem = max_n_molten_blocks - w * 32;
+      if (rem < 32) {
+        if (rem <= 0) break;
+        word &= (uint32_t(1) << rem) - uint32_t(1);
       }
-      int const n_rots2 = n_bc_rots_for_molten_block[pose][neighbor];
-      int const n_chunks2 = (n_rots2 - 1) / chunk_size + 1;
-      neighbor_blocks[output] = neighbor;
-      n_chunks_for_neighbor_pair[output] = int64_t(n_chunks1) * n_chunks2;
-      ++output;
+      while (word != 0) {
+        int const bit = ig_ctz32(word);
+        word &= word - uint32_t(1);
+        int const neighbor = w * 32 + bit;
+        int const n_rots2 = n_bc_rots_for_molten_block[pose][neighbor];
+        int const n_chunks2 = (n_rots2 - 1) / chunk_size + 1;
+        neighbor_blocks[output] = neighbor;
+        n_chunks_for_neighbor_pair[output] = int64_t(n_chunks1) * n_chunks2;
+        ++output;
+      }
     }
   });
   Ops<D>::template forall<launch_t>(mgr, n_rows, fill_neighbors);

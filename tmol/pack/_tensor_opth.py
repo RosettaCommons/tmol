@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
 import threading
@@ -26,7 +25,6 @@ from tmol_core.pack.annealing import validate_anneal_trajectories
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.tensor_store import (
-    pack_batch_static_ig_numpy,
     precompute_static_retained_ig,
 )
 
@@ -36,8 +34,6 @@ _ROTAMER_IDX_FIELDS = tuple(
     "group_for_block first_rot_block_type max_n_rots_per_pose pose_ind_for_atom".split()
 )
 _KIN_FIELDS = ("id", "doftype", "parent", "frame_x", "frame_y", "frame_z")
-_BATCH_STATIC_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, ...]] = OrderedDict()
-_BATCH_CACHE_LOCK = threading.Lock()
 _RNG_TLS = threading.local()
 
 
@@ -619,9 +615,7 @@ class _BoundTensorOptH:
         return self._scatter_chosen(rotamers.coords, assignment[:, 0, :])
 
 
-def _batch_static_pack(
-    opths: Sequence[_BoundTensorOptH], device: torch.device
-) -> tuple[
+def _batch_static_pack(m: dict[str, Any], device: torch.device) -> tuple[
     tuple[torch.Tensor, ...],
     tuple[torch.Tensor, ...],
     tuple[torch.Tensor, ...],
@@ -629,21 +623,6 @@ def _batch_static_pack(
     int,
     list[int],
 ]:
-    cache_key = (
-        device.type,
-        -1 if device.index is None else int(device.index),
-        *(id(o) for o in opths),
-    )
-    with _BATCH_CACHE_LOCK:
-        hit = _BATCH_STATIC_CACHE.get(cache_key)
-        if hit is not None:
-            _BATCH_STATIC_CACHE.move_to_end(cache_key)
-            return hit  # type: ignore[return-value]
-
-    m = pack_batch_static_ig_numpy(
-        [o._rot_np for o in opths], [o._ret_np for o in opths]
-    )
-
     def up(arr: np.ndarray) -> torch.Tensor:
         return torch.from_numpy(np.ascontiguousarray(arr)).to(device)
 
@@ -678,7 +657,7 @@ def _batch_static_pack(
         up(m["bc_off_mb"].astype(np.int32)),
         up(m["mb_for_rot"].astype(np.int32)),
     )
-    packed = (
+    return (
         ig_prefix,
         static_tail,
         anneal_prefix,
@@ -686,11 +665,6 @@ def _batch_static_pack(
         int(m["max_rots_pose"]),
         m["mb_widths"],
     )
-    with _BATCH_CACHE_LOCK:
-        _BATCH_STATIC_CACHE[cache_key] = packed
-        while len(_BATCH_STATIC_CACHE) > 256:
-            _BATCH_STATIC_CACHE.popitem(last=False)
-    return packed
 
 
 @torch.no_grad()
@@ -700,7 +674,8 @@ def _run_batch_opth_inplace(
     hydrogens: Sequence[torch.Tensor],
     seeds: Sequence[int],
     n_anneal_trajectories: int,
-    streams: Sequence[torch.cuda.Stream],
+    streams: Sequence[torch.cuda.Stream | None],
+    pack_batch: Callable,
 ) -> None:
     """Execute OptH across a batch using 1-pass IG + 1 unified multi-pose anneal."""
     from tmol.pack.compiled._compiled import _bridge
@@ -715,7 +690,7 @@ def _run_batch_opth_inplace(
         for idx in molten_idx:
             o = opths[idx]
             assert o is not None
-            es = streams[idx % len(streams)] if streams else None
+            es = streams[idx]
             with (
                 torch.cuda.device(device) if es is not None else nullcontext(),
                 torch.cuda.stream(es) if es is not None else nullcontext(),
@@ -738,7 +713,7 @@ def _run_batch_opth_inplace(
     for m, idx in enumerate(molten_idx):
         o = active_opths[m]
         assert o is not None
-        es = streams[m % len(streams)] if streams else None
+        es = streams[idx]
         with (
             torch.cuda.device(device) if es is not None else nullcontext(),
             torch.cuda.stream(es) if es is not None else nullcontext(),
@@ -749,7 +724,8 @@ def _run_batch_opth_inplace(
             inds_list[m] = inds
             vals_list[m] = vals
 
-    for s in streams:
+    active_streams = {streams[idx] for idx in molten_idx} - {None}
+    for s in active_streams:
         caller.wait_stream(s)
     for rc, ii, vv in zip(rot_coords_list, inds_list, vals_list, strict=True):
         rc.record_stream(caller)
@@ -757,7 +733,7 @@ def _run_batch_opth_inplace(
         vv.record_stream(caller)
 
     ig_prefix, static_tail, anneal_prefix, ind_shifts, max_rots_pose, mb_widths = (
-        _batch_static_pack(active_opths, device)  # type: ignore[arg-type]
+        pack_batch(_batch_static_pack, active_opths)
     )
     shifted_inds = [
         ii + ind_shifts[m] if m > 0 else ii for m, ii in enumerate(inds_list)
@@ -791,12 +767,12 @@ def _run_batch_opth_inplace(
         ],
     )
 
-    for s in streams:
+    for s in active_streams:
         s.wait_stream(caller)
     for m, idx in enumerate(molten_idx):
         o = active_opths[m]
         assert o is not None
-        es = streams[m % len(streams)] if streams else None
+        es = streams[idx]
         top_m = assignment[m : m + 1, 0, : mb_widths[m]]
         if es is not None:
             top_m.record_stream(es)

@@ -7,6 +7,7 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
 from tmol_core.io.canonical_records import (  # noqa: F401
@@ -29,6 +30,7 @@ from tmol_core.io.residue_blocks import prepare_residue_block_coordinates
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._ffi import resolve_device as _device
 from tmol_jax.database import ParameterDatabase
+from tmol_jax.io import _SHARED
 from tmol_jax.pose.packed_block_types import PackedBlockTypes
 
 _CONTEXTS = WeakIdentityLRU()
@@ -543,148 +545,46 @@ def redetect_metal_coordination(
 ):
     """Redeclare metal coordination sites on a JAX ``PoseStack`` from its coordinates."""
     import jax.numpy as jnp
-    from tmol_core.io.canonical import _create_bt_to_canonical_atom_mapping
-    from tmol_core.io.metal_detection import (
-        GEOMETRY_NAMES,
-        find_metal_geometries,
-        metal_connection_rows,
-        metal_table,
-    )
+    from tmol_core.io.metal_detection import GEOMETRY_NAMES, plan_metal_redetection
     from .pose_stack_construction import pose_stack_from_canonical_form
 
     pbt = pose_stack.packed_block_types
-    geometry_of = {
-        i: bt.metal_sites[0].geometry
-        for i, bt in enumerate(pbt.active_block_types)
-        if bt.metal_sites
-    }
-    if not geometry_of:
-        return pose_stack
-    bti = np.asarray(pose_stack.block_type_ind, dtype=np.int64)
-    present_metals = [
-        (int(p), int(b)) for p, b in zip(*np.nonzero(np.isin(bti, list(geometry_of))))
-    ]
-    if not present_metals:
-        return pose_stack
-
     co = canonical_ordering or CanonicalOrdering.from_chemdb(pbt.chem_db)
-    orig_dtype = pose_stack.coords.dtype
-    geometries = {pm: geometry_of[int(bti[pm])] for pm in present_metals}
-
-    # Export to canonical host representation so metal geometry matching sees
-    # current coordinates and existing declared connections.
-    n_poses, max_n_res = pose_stack.n_poses, pose_stack.max_n_blocks
-    max_can = co.max_n_canonical_atoms
-    bt_classes, can_map = _create_bt_to_canonical_atom_mapping(co, pbt)
-    is_real = bti >= 0
-    cf_res_types = np.full((n_poses, max_n_res), -1, dtype=np.int32)
-    cf_res_types[is_real] = bt_classes[bti[is_real]]
-    coords_np = np.asarray(pose_stack.coords, dtype=np.float32)
-    offsets_np = np.asarray(pose_stack.block_coord_offset, dtype=np.int64)
-    cf_coords = np.full((n_poses, max_n_res, max_can, 3), np.nan, dtype=np.float32)
-    n_atoms_arr = np.asarray(pbt.n_atoms, dtype=np.int64)
-    for p, b in zip(*np.nonzero(is_real)):
-        bt_i = int(bti[p, b])
-        off = int(offsets_np[p, b])
-        na = int(n_atoms_arr[bt_i])
-        slots = can_map[bt_i, :na]
-        valid = slots >= 0
-        cf_coords[p, b, slots[valid]] = coords_np[p, off : off + na][valid]
-
-    irc = np.asarray(pose_stack.inter_residue_connections, dtype=np.int64)
-    held = []
-    for p, m in present_metals:
-        mbt = pbt.active_block_types[int(bti[p, m])]
-        site_names = sorted({s.conn for s in mbt.metal_sites})
-        for k, name in enumerate(site_names):
-            partner, pconn = irc[p, m, mbt.connection_to_cidx[name]]
-            if partner >= 0:
-                other = pbt.active_block_types[int(bti[p, partner])]
-                atom_name = other.atoms[other.connections[int(pconn)].atom_index].name
-                can_idx = co.restypes_atom_index_mapping[other.io_equiv_class][
-                    atom_name
-                ]
-                held.append((p, m, k, int(partner), int(can_idx)))
-
-    droppable = (
-        None
-        if drop_existing is True
-        else (set() if drop_existing is False else {int(b) for b in drop_existing})
-    )
-    required = {}
-    for p, m, _, donor, atom in held:
-        if droppable is None or donor in droppable:
-            continue
-        required.setdefault((p, m), set()).add((donor, atom))
-
-    excluded = None
-    if only_donor_blocks is not None:
-        excluded = np.ones((n_poses, max_n_res), dtype=bool)
-        for blk in only_donor_blocks:
-            excluded[:, int(blk)] = False
-
-    _, assignments = find_metal_geometries(
+    plan = plan_metal_redetection(
+        pose_stack,
         co,
-        pbt.chem_db,
-        cf_res_types,
-        cf_coords,
-        geometries=geometries,
+        protonated_donors=protonated_donors,
         tolerance=tolerance,
-        excluded_donor_residues=excluded,
-        required_donors=required,
-        protonated_donors=(
-            None if protonated_donors is None else np.asarray(protonated_donors, bool)
-        ),
+        only_donor_blocks=only_donor_blocks,
+        drop_existing=drop_existing,
     )
-    sites_in = {g["name"]: len(g["vertices"]) for g in metal_table()["geometries"]}
-    rows = [
-        tuple(map(int, row))
-        for row in metal_connection_rows(assignments)
-        if row[2] < sites_in.get(geometries.get((int(row[0]), int(row[1])), ""), 0)
-    ]
-    if sorted(rows) == sorted(held):
+    if plan is None:
         return pose_stack
-
-    # Rebuild pose with updated metal coordination declarations.
+    geometries, rows, cf_coords = plan
+    orig_dtype = pose_stack.coords.dtype
     atom_arr = atom_array_from_pose_stack(pose_stack, canonical_ordering=co)
     cf = canonical_form_from_biotite(atom_arr, canonical_ordering=co)
-    cf["canonical_ordering"] = co
-    cf["coords"] = cf_coords.copy()
-    for p, m in {(r[0], r[1]) for r in rows}:
-        mbt = pbt.active_block_types[int(bti[p, m])]
-        idx_map = co.restypes_atom_index_mapping[mbt.io_equiv_class]
-        for site in mbt.metal_sites:
-            for vname in site.site_virts:
-                if vname in idx_map:
-                    cf["coords"][p, m, idx_map[vname]] = np.nan
-    cf["metal_sites"] = np.asarray(
-        [
-            [p, m, GEOMETRY_NAMES.index(name)]
-            for (p, m), name in sorted(geometries.items())
-        ],
-        dtype=np.int64,
+    cf.update(
+        canonical_ordering=co,
+        coords=cf_coords,
+        metal_sites=np.asarray(
+            [
+                [p, m, GEOMETRY_NAMES.index(name)]
+                for (p, m), name in sorted(geometries.items())
+            ],
+            dtype=np.int64,
+        ),
+        metal_coordination=(
+            np.asarray(rows, dtype=np.int64)
+            if rows
+            else np.empty((0, 5), dtype=np.int64)
+        ),
+        find_additional_metal_coordination=False,
     )
-    cf["metal_coordination"] = (
-        np.asarray(rows, dtype=np.int64) if rows else np.empty((0, 5), dtype=np.int64)
-    )
-    cf["find_additional_metal_coordination"] = False
-    rebuilt = pose_stack_from_canonical_form(cf, pbt, device=pose_stack.device)
+    rebuilt = pose_stack_from_canonical_form(cf, pbt)
     if orig_dtype != rebuilt.coords.dtype:
         rebuilt = rebuilt.replace(coords=jnp.asarray(rebuilt.coords, dtype=orig_dtype))
     return rebuilt
 
 
-def __getattr__(name):
-    if name in ("view", "switchable_view", "overlay_view", "selection_gallery"):
-        from tmol_core.io import visualize
-
-        val = getattr(visualize, name)
-        globals()[name] = val
-        return val
-    if name in ("atom_array_from_file", "file_from_atom_array", "file_from_pose_stack"):
-        from tmol_core.io import structure_io
-
-        val = getattr(structure_io, name)
-        globals()[name] = val
-        return val
-    raise AttributeError(name)
+__getattr__, __dir__ = _lazy_exports(globals(), _SHARED)

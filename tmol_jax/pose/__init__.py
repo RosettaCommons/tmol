@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import importlib
-
+from tmol_core._exports import lazy_exports as _lazy_exports
 import tmol_jax._backend  # noqa: F401
 
 _EXPORTS = {
@@ -35,12 +34,5 @@ _EXPORTS = {
     ),
 }
 
-
-def __getattr__(name: str):
-    module_path = _EXPORTS.get(name)
-    if module_path is None:
-        raise AttributeError(f"module 'tmol_jax.pose' has no attribute {name!r}")
-    return getattr(importlib.import_module(module_path), name)
-
-
 __all__ = list(_EXPORTS)
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

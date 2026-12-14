@@ -389,3 +389,104 @@ def run_optimize_hydrogens(
         return result, None
     new_for_old = build_new_for_old_atom_map(plan, pose_stack.coords.shape)
     return result, to_device_int64(new_for_old)
+
+
+def measure_opth_dihedrals_pose(
+    pose_stack, packed, anc_uaids, downstream, *, flip_NHQ: bool = False
+):
+    """Measure moved-leaf dihedrals between ``pose_stack`` and ``packed`` via ``to_numpy``."""
+    from tmol_core.runtime import to_numpy
+
+    pbt = packed.packed_block_types
+    return plan_optimized_leaf_dihedrals(
+        pbt.active_block_types,
+        to_numpy(pbt.n_atoms),
+        to_numpy(pbt.atom_is_hydrogen),
+        pbt.max_n_atoms,
+        to_numpy(anc_uaids),
+        to_numpy(downstream),
+        to_numpy(pose_stack.block_type_ind),
+        to_numpy(pose_stack.block_coord_offset),
+        to_numpy(pose_stack.coords),
+        to_numpy(packed.block_type_ind),
+        to_numpy(packed.block_coord_offset),
+        to_numpy(packed.inter_residue_connections),
+        to_numpy(packed.coords),
+        flip_NHQ=flip_NHQ,
+    )
+
+
+def optimize_hydrogens_pose(
+    pose_stack, *, pack, measure_plan, rebuild_wave, flip_NHQ: bool = False
+):
+    """Backend-agnostic wrapper over :func:`run_optimize_hydrogens`."""
+    be, device = pose_stack._backend(), pose_stack.device
+
+    def scatter_retyped(orig, packed, plan):
+        src = plan["has_source"]
+        p = be.from_numpy(plan["pose"][src], device=device, dtype=be.idx_dtype)
+        dst = be.from_numpy(plan["ind"][src], device=device, dtype=be.idx_dtype)
+        s = be.from_numpy(plan["source"][src], device=device, dtype=be.idx_dtype)
+        base = be.full(
+            packed.coords.shape, float("nan"), dtype=packed.coords.dtype, device=device
+        )
+        return be.scatter_set(base, (p, dst), orig.coords[p, s])
+
+    def replace_pose(base, orig, coords):
+        return base.replace(
+            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
+        )
+
+    return run_optimize_hydrogens(
+        pose_stack,
+        pack=pack,
+        measure_plan=measure_plan,
+        scatter_retyped=scatter_retyped,
+        rebuild_wave=rebuild_wave,
+        to_numpy=be.to_numpy,
+        replace_pose=replace_pose,
+        to_device_int64=lambda arr: be.from_numpy(
+            arr, device=device, dtype=be.idx_dtype
+        ),
+        flip_NHQ=flip_NHQ,
+    )
+
+
+def minimize_proton_chis_pose(pose_stack, sfxn, *, move_map_cls, run_kin_min):
+    """Minimize only proton-chi torsions on ``pose_stack`` using shared options."""
+    from tmol_core.kinematics.fold_forest import FoldForest
+
+    be, pbt = pose_stack._backend(), pose_stack.packed_block_types
+    max_n_torsions = max((len(bt.torsions) for bt in pbt.active_block_types), default=0)
+    if not max_n_torsions:
+        return pose_stack
+    types = be.to_numpy(pose_stack.block_type_ind)
+    selected = (types >= 0)[..., None] & proton_chi_torsion_mask(
+        pbt.active_block_types, max_n_torsions
+    )[np.maximum(types, 0)]
+    if not np.any(selected):
+        return pose_stack
+    mm = move_map_cls.from_pose_stack(pose_stack)
+    mm.set_move_named_torsion_for_blocks(*np.nonzero(selected))
+    return run_kin_min(
+        pose_stack,
+        sfxn,
+        FoldForest.reasonable_fold_forest(pose_stack),
+        mm,
+        optimizer_kwargs=PROTON_CHI_MIN_OPTIONS,
+    )
+
+
+def input_packer_atoms_for_context(context):
+    """Return the per-residue-type side-chain mask placed by packing samplers."""
+    from functools import partial
+    from tmol_core.pack.input_completion import packer_atom_mask
+    from tmol_core.pack.samplers import FixedAAChiSampler, _annotate_residue_kinematics
+    from tmol_core.runtime import backend_for_pose
+
+    be = backend_for_pose(context.packed_block_types)
+    return partial(
+        packer_atom_mask,
+        samplers=(context._dunbrack_sampler, FixedAAChiSampler()),
+        prepare_kinematics=partial(_annotate_residue_kinematics, backend=be),
+    )

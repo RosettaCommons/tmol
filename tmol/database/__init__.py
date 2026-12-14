@@ -27,6 +27,7 @@ from tmol_core.chemical.default import default_patched_chemical_database
 class ParameterDatabase(_ParameterDatabase):
     """Immutable parameter context with Torch scoring-table storage."""
 
+    _backend = "torch"
     __default = None
     _load_scoring = staticmethod(ScoringDatabase.from_file)
     _with_mirrored_libraries = staticmethod(_with_mirrored_libraries)

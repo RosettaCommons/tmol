@@ -79,6 +79,19 @@ def torsion_deltas(requests, targets, current):
     return targets - current
 
 
+def collect_torsion_labels(
+    pose_stack, pose, resolve_node, doftype, requests_fn, label_fn
+):
+    """Collect residue labels and bonded kinforest nodes for one pose."""
+    labels, nodes = [], []
+    for _, block, torsion, name in requests_fn(pose_stack, pose, None, None):
+        node = resolve_node(pose, block, torsion)
+        if is_bonded_node(node, doftype):
+            labels.append(f"{label_fn(pose_stack, pose, block)} {name}")
+            nodes.append(node)
+    return labels, nodes
+
+
 def set_named_torsions_common(
     pose_stack,
     poses,

@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include <tmol/score/common/counting.hh>
@@ -25,6 +27,7 @@
 #include <moderngpu/cta_reduce.hxx>
 #include <moderngpu/kernel_reduce.hxx>
 #include <moderngpu/kernel_scan.hxx>
+#include <moderngpu/kernel_segsort.hxx>
 #include <moderngpu/loadstore.hxx>
 #include <tmol/score/common/segmented_scan_cuda.cuh>
 #endif
@@ -39,6 +42,7 @@ using ParallelChunksFn = void (*)(void*, int, int, ParallelRangeBody, void*);
 struct HostParallelHook {
   ParallelChunksFn fn = nullptr;
   void* ctx = nullptr;
+  int num_threads = 1;
 };
 
 inline HostParallelHook& tu_host_parallel() {
@@ -46,10 +50,63 @@ inline HostParallelHook& tu_host_parallel() {
   return h;
 }
 
+inline int host_parallel_threads() {
+  auto h = tu_host_parallel();
+  return h.fn ? std::max(1, h.num_threads) : 1;
+}
+
+inline int default_host_threads() {
+  unsigned hw = std::thread::hardware_concurrency();
+  return hw > 1 ? int(std::min<unsigned>(hw, 16u)) : 1;
+}
+
+inline void std_host_parallel_chunks(
+    void*,
+    int count,
+    int min_parallel,
+    ParallelRangeBody body,
+    void* body_ctx) {
+  int const threads = default_host_threads();
+  if (count < min_parallel || threads <= 1) {
+    body(body_ctx, 0, count);
+    return;
+  }
+  int const chunks = std::min(count, threads);
+  int const base = count / chunks;
+  int const extra = count % chunks;
+  std::vector<std::thread> workers;
+  workers.reserve(size_t(chunks - 1));
+  std::vector<std::exception_ptr> excs(size_t(chunks - 1));
+  int offset = 0;
+  for (int c = 0; c < chunks - 1; ++c) {
+    int const begin = offset;
+    int const end = begin + base + (c < extra ? 1 : 0);
+    offset = end;
+    workers.emplace_back([body, body_ctx, begin, end, &exc = excs[size_t(c)]] {
+      try {
+        body(body_ctx, begin, end);
+      } catch (...) {
+        exc = std::current_exception();
+      }
+    });
+  }
+  std::exception_ptr main_exc;
+  try {
+    body(body_ctx, offset, count);
+  } catch (...) {
+    main_exc = std::current_exception();
+  }
+  for (auto& w : workers) w.join();
+  if (main_exc) std::rethrow_exception(main_exc);
+  for (auto& e : excs)
+    if (e) std::rethrow_exception(e);
+}
+
 struct HostParallelScope {
   HostParallelHook prev;
-  HostParallelScope(ParallelChunksFn fn, void* ctx) : prev(tu_host_parallel()) {
-    tu_host_parallel() = {fn, ctx};
+  HostParallelScope(ParallelChunksFn fn, void* ctx, int num_threads = 1)
+      : prev(tu_host_parallel()) {
+    tu_host_parallel() = {fn, ctx, num_threads};
   }
   ~HostParallelScope() { tu_host_parallel() = prev; }
 };
@@ -73,9 +130,15 @@ struct KernelOps;
 
 template <>
 struct KernelOps<Device::CPU> {
-  static void store_idempotent(int32_t& t, int32_t v) { t = v; }
-  static void store_idempotent(int64_t& t, int64_t v) { t = v; }
-  static void bitwise_or(int32_t& t, int32_t v) { t |= v; }
+  static void store_idempotent(int32_t& t, int32_t v) {
+    __atomic_store_n(&t, v, __ATOMIC_RELAXED);
+  }
+  static void store_idempotent(int64_t& t, int64_t v) {
+    __atomic_store_n(&t, v, __ATOMIC_RELAXED);
+  }
+  static void bitwise_or(int32_t& t, int32_t v) {
+    __atomic_fetch_or(&t, v, __ATOMIC_RELAXED);
+  }
 
   template <typename Launch, typename F>
   static void foreach_pose_workgroup(
@@ -141,44 +204,54 @@ struct KernelOps<Device::CPU> {
 #endif
     for (int i = 0; i < n; ++i) f(i);
   }
-  template <int N, int Width, typename T>
+  template <int N, int Width, typename T, Device LaneD = Device::CPU>
   static void copy_contiguous_data(
       T* __restrict__ dst,
       T* __restrict__ src,
       int n,
-      score::common::WorkgroupLane<Device::CPU> = {}) {
+      score::common::WorkgroupLane<LaneD> = {}) {
     for (int i = 0; i < n; ++i) dst[i] = src[i];
   }
-  template <int N, int Width, typename T, typename U>
+  template <
+      int N,
+      int Width,
+      typename T,
+      typename U,
+      Device LaneD = Device::CPU>
   static void copy_contiguous_data_and_cast(
       T* __restrict__ dst,
       const U* __restrict__ src,
       int n,
-      score::common::WorkgroupLane<Device::CPU> = {}) {
+      score::common::WorkgroupLane<LaneD> = {}) {
     for (int i = 0; i < n; ++i) dst[i] = static_cast<T>(src[i]);
   }
-  template <int N, typename F>
+  template <int N, typename F, Device LaneD = Device::CPU>
   static void for_each_in_workgroup(
-      F f, score::common::WorkgroupLane<Device::CPU> = {}) {
+      F f, score::common::WorkgroupLane<LaneD> = {}) {
     for (int i = 0; i < N; ++i) f(i);
   }
-  template <int N, typename T, typename Shared, typename Op>
+  template <
+      int N,
+      typename T,
+      typename Shared,
+      typename Op,
+      Device LaneD = Device::CPU>
   static T reduce_in_workgroup(
-      T v, Shared&, Op, score::common::WorkgroupLane<Device::CPU> = {}) {
+      T v, Shared&, Op, score::common::WorkgroupLane<LaneD> = {}) {
     return v;
   }
-  template <int N, typename T, typename Op>
+  template <int N, typename T, typename Op, Device LaneD = Device::CPU>
   static T shuffle_reduce_in_workgroup(
-      T v, Op, score::common::WorkgroupLane<Device::CPU> = {}) {
+      T v, Op, score::common::WorkgroupLane<LaneD> = {}) {
     return v;
   }
-  template <int N, typename T, typename Op>
+  template <int N, typename T, typename Op, Device LaneD = Device::CPU>
   static T shuffle_reduce_and_broadcast_in_workgroup(
-      T v, Op, score::common::WorkgroupLane<Device::CPU> = {}) {
+      T v, Op, score::common::WorkgroupLane<LaneD> = {}) {
     return v;
   }
-  static void synchronize_workgroup(
-      score::common::WorkgroupLane<Device::CPU> = {}) {}
+  template <Device LaneD = Device::CPU>
+  static void synchronize_workgroup(score::common::WorkgroupLane<LaneD> = {}) {}
 
   template <tmol::portable::scan_type Scan, typename T, typename Op>
   static T scan_and_return_total(
@@ -188,8 +261,9 @@ struct KernelOps<Device::CPU> {
     if constexpr (Scan == tmol::portable::scan_type::exclusive) {
       dst[0] = T{};
       for (int i = 1; i < n; ++i) {
+        T v = src[i];
         dst[i] = acc;
-        acc = op(acc, src[i]);
+        acc = op(acc, v);
       }
     } else {
       dst[0] = acc;
@@ -200,6 +274,32 @@ struct KernelOps<Device::CPU> {
     }
     return acc;
   }
+
+  template <typename Int, typename F>
+  static void foreach_combination_triple(
+      ContextManager&, Int dim1, Int dim2, Int dim3, F f) {
+    for (Int i = 0; i < dim1; ++i)
+      for (Int j = 0; j < dim2; ++j)
+        for (Int k = 0; k < dim3; ++k) f(i, j, k);
+  }
+
+  template <typename T, typename Int, typename Comp>
+  static void segmented_sort(
+      ContextManager&,
+      T* keys,
+      int n,
+      const Int* starts,
+      int n_segs,
+      Comp comp) {
+    if (n <= 1) return;
+    for (int i = 0; i < n_segs; ++i) {
+      int const start = int(starts[i]);
+      int const end = i + 1 < n_segs ? int(starts[i + 1]) : n;
+      std::sort(keys + start, keys + end, comp);
+    }
+  }
+
+  static void synchronize_device() {}
 
   template <typename T, typename Op>
   static T reduce(ContextManager&, const T* src, int n, Op op) {
@@ -230,19 +330,18 @@ struct KernelOps<Device::CPU> {
       int segments,
       Op op,
       T id,
-      score::common::SegmentedScanWorkspace<T, Device::CPU>) {
-    for (int s = 0; s < segments; ++s) {
-      int b = starts[s], e = (s + 1 < segments) ? starts[s + 1] : count;
-      T acc = id;
-      for (int i = b; i < e; ++i) {
-        if constexpr (Scan == tmol::portable::scan_type::exclusive) {
-          dst[i] = acc;
-          acc = op(acc, src[i]);
-        } else {
-          acc = op(acc, src[i]);
-          dst[i] = acc;
-        }
+      score::common::SegmentedScanWorkspace<T, Device::CPU> = {}) {
+    T acc = id;
+    int seg = 0;
+    for (int i = 0; i < count; ++i) {
+      T v = src[i];
+      while (seg < segments && i == int(starts[seg])) {
+        acc = id;
+        ++seg;
       }
+      T next = op(acc, v);
+      dst[i] = (Scan == tmol::portable::scan_type::exclusive) ? acc : next;
+      acc = next;
     }
   }
 };
@@ -293,12 +392,16 @@ struct CudaWorkerPool {
     int dev = -1;
     cudaStream_t streams[kWorkers] = {};
     cudaEvent_t fork_ev = nullptr;
+    cudaEvent_t nb_ev = nullptr;
+    cudaEvent_t water_ev = nullptr;
     cudaEvent_t join_ev[kWorkers] = {};
     ~Entry() {
       for (int i = 0; i < kWorkers; ++i) {
         if (join_ev[i]) cudaEventDestroy(join_ev[i]);
         if (streams[i]) cudaStreamDestroy(streams[i]);
       }
+      if (water_ev) cudaEventDestroy(water_ev);
+      if (nb_ev) cudaEventDestroy(nb_ev);
       if (fork_ev) cudaEventDestroy(fork_ev);
     }
   };
@@ -360,7 +463,11 @@ struct CudaWorkerPool {
       if (exchanged) cudaThreadExchangeStreamCaptureMode(&mode);
     };
     if (cudaEventCreateWithFlags(&e->fork_ev, cudaEventDisableTiming)
-        != cudaSuccess) {
+            != cudaSuccess
+        || cudaEventCreateWithFlags(&e->nb_ev, cudaEventDisableTiming)
+               != cudaSuccess
+        || cudaEventCreateWithFlags(&e->water_ev, cudaEventDisableTiming)
+               != cudaSuccess) {
       restore();
       return {};
     }
@@ -431,7 +538,10 @@ struct KernelMgpuContext final : public mgpu::context_t {
     else
       std::free(p);
   }
-  void synchronize() override { cudaStreamSynchronize(s); }
+  void synchronize() override {
+    cudaError_t err = cudaStreamSynchronize(s);
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  }
   cudaEvent_t event() override { return nullptr; }
   void timer_begin() override {}
   double timer_end() override { return 0.0; }
@@ -472,7 +582,7 @@ struct KernelOps<Device::CUDA> {
     constexpr int nt = Launch::sm_ptx::nt;
     if (n > 0)
       detail::kernel_independent<Launch, detail::TuMathTag>
-          <<<(n + nt - 1) / nt, nt, 0, detail::tu_cuda_stream()>>>(n, f);
+          <<<(n - 1) / nt + 1, nt, 0, detail::tu_cuda_stream()>>>(n, f);
   }
   template <typename Launch, typename F>
   static void foreach_workgroup(ContextManager&, int n, F f) {
@@ -493,105 +603,144 @@ struct KernelOps<Device::CUDA> {
   static void forall_independent(ContextManager& ctx, int n, F f) {
     forall<Launch>(ctx, n, f);
   }
-  template <int N, int Width, typename T>
+  template <int N, int Width, typename T, Device LaneD = Device::CUDA>
   __device__ static void copy_contiguous_data(
       T* __restrict__ dst,
       T* __restrict__ src,
       int n,
-      score::common::WorkgroupLane<Device::CUDA> = {}) {
+      score::common::WorkgroupLane<LaneD> = {}) {
     mgpu::mem_to_shared<N, Width>(src, threadIdx.x, n, dst, false);
   }
-  template <int N, int Width, typename T, typename U>
+  template <
+      int N,
+      int Width,
+      typename T,
+      typename U,
+      Device LaneD = Device::CUDA>
   __device__ static void copy_contiguous_data_and_cast(
       T* __restrict__ dst,
       const U* __restrict__ src,
       int n,
-      score::common::WorkgroupLane<Device::CUDA> = {}) {
+      score::common::WorkgroupLane<LaneD> = {}) {
     for (int i = threadIdx.x; i < n; i += N) dst[i] = static_cast<T>(src[i]);
   }
-  template <int N, typename F>
+  template <int N, typename F, Device LaneD = Device::CUDA>
   __device__ static void for_each_in_workgroup(
-      F f, score::common::WorkgroupLane<Device::CUDA> = {}) {
+      F f, score::common::WorkgroupLane<LaneD> = {}) {
     f(threadIdx.x);
   }
-  template <int N, typename T, typename Shared, typename Op>
+  template <
+      int N,
+      typename T,
+      typename Shared,
+      typename Op,
+      Device LaneD = Device::CUDA>
   __device__ static T reduce_in_workgroup(
-      T v, Shared& s, Op op, score::common::WorkgroupLane<Device::CUDA> = {}) {
+      T v, Shared& s, Op op, score::common::WorkgroupLane<LaneD> = {}) {
     return mgpu::cta_reduce_t<N, T>().reduce(threadIdx.x, v, s.reduce, N, op);
   }
+  template <Device LaneD = Device::CUDA>
   __device__ static void synchronize_workgroup(
-      score::common::WorkgroupLane<Device::CUDA> = {}) {
+      score::common::WorkgroupLane<LaneD> = {}) {
     __syncthreads();
   }
-  template <int N, typename T, typename Op>
+  template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
   __device__ static T shuffle_reduce_in_workgroup(
-      T v, Op op, score::common::WorkgroupLane<Device::CUDA> = {}) {
+      T v, Op op, score::common::WorkgroupLane<LaneD> = {}) {
     static_assert(N <= 32);
     auto group = cooperative_groups::coalesced_threads();
     return score::common::reduce<Device::CUDA, T>::reduce_to_head(group, v, op);
   }
-  template <int N, typename T, typename Op>
+  template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
   __device__ static T shuffle_reduce_and_broadcast_in_workgroup(
-      T v, Op op, score::common::WorkgroupLane<Device::CUDA> = {}) {
+      T v, Op op, score::common::WorkgroupLane<LaneD> = {}) {
     static_assert(N <= 32);
     auto group = cooperative_groups::coalesced_threads();
     return score::common::reduce<Device::CUDA, T>::reduce_to_all(group, v, op);
   }
 
+  struct ScalarD2HScratch {
+    static constexpr int kMaxDevices = 32;
+    void* dev_buf[kMaxDevices] = {};
+    void* host_buf = nullptr;
+    ~ScalarD2HScratch() {
+      int prev_dev = -1;
+      bool got_prev = (cudaGetDevice(&prev_dev) == cudaSuccess);
+      for (int d = 0; d < kMaxDevices; ++d) {
+        if (dev_buf[d]) {
+          if (cudaSetDevice(d) == cudaSuccess) cudaFree(dev_buf[d]);
+          dev_buf[d] = nullptr;
+        }
+      }
+      if (got_prev && prev_dev >= 0) cudaSetDevice(prev_dev);
+      if (host_buf) {
+        cudaFreeHost(host_buf);
+        host_buf = nullptr;
+      }
+    }
+    template <typename T>
+    T* device_slot() {
+      int dev = 0;
+      if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices)
+        throw std::runtime_error("Invalid CUDA device for scalar staging");
+      if (!dev_buf[dev]) {
+        if (cudaMalloc(&dev_buf[dev], 16) != cudaSuccess)
+          throw std::bad_alloc();
+      }
+      return static_cast<T*>(dev_buf[dev]);
+    }
+    template <typename T>
+    T* host_slot() {
+      if (!host_buf) {
+        if (cudaMallocHost(&host_buf, 16) != cudaSuccess)
+          throw std::bad_alloc();
+      }
+      return static_cast<T*>(host_buf);
+    }
+  };
+  static ScalarD2HScratch& scalar_scratch() {
+    thread_local ScalarD2HScratch s;
+    return s;
+  }
+
   template <tmol::portable::scan_type Scan, typename T, typename Op>
   static T scan_and_return_total(
       ContextManager&, const T* src, T* dst, int n, Op op) {
+    static_assert(sizeof(T) <= 16);
     if (n <= 0) return T{};
     cudaStream_t s = detail::tu_cuda_stream();
     detail::KernelMgpuContext mctx(s);
-    struct AsyncBuf {
-      T* p = nullptr;
-      cudaStream_t s;
-      explicit AsyncBuf(cudaStream_t stream) : s(stream) {
-        if (cudaMallocAsync(&p, sizeof(T), s) != cudaSuccess)
-          throw std::bad_alloc();
-      }
-      ~AsyncBuf() {
-        if (p) cudaFreeAsync(p, s);
-      }
-    } dev_total(s);
+    auto& scratch = scalar_scratch();
+    T* dev_total = scratch.template device_slot<T>();
+    T* host_total = scratch.template host_slot<T>();
     constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
                               ? mgpu::scan_type_inc
                               : mgpu::scan_type_exc;
-    mgpu::scan<kind>(src, n, dst, op, dev_total.p, mctx);
-    T host_total{};
+    mgpu::scan<kind>(src, n, dst, op, dev_total, mctx);
     cudaError_t err = cudaMemcpyAsync(
-        &host_total, dev_total.p, sizeof(T), cudaMemcpyDeviceToHost, s);
+        host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, s);
     if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     err = cudaStreamSynchronize(s);
     if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    return host_total;
+    return *host_total;
   }
 
   template <typename T, typename Op>
   static T reduce(ContextManager&, const T* src, int n, Op op) {
+    static_assert(sizeof(T) <= 16);
     if (n <= 0) return T{};
     cudaStream_t s = detail::tu_cuda_stream();
     detail::KernelMgpuContext mctx(s);
-    struct AsyncBuf {
-      T* p = nullptr;
-      cudaStream_t s;
-      explicit AsyncBuf(cudaStream_t stream) : s(stream) {
-        if (cudaMallocAsync(&p, sizeof(T), s) != cudaSuccess)
-          throw std::bad_alloc();
-      }
-      ~AsyncBuf() {
-        if (p) cudaFreeAsync(p, s);
-      }
-    } dev_total(s);
-    mgpu::reduce(src, n, dev_total.p, op, mctx);
-    T host_total{};
+    auto& scratch = scalar_scratch();
+    T* dev_total = scratch.template device_slot<T>();
+    T* host_total = scratch.template host_slot<T>();
+    mgpu::reduce(src, n, dev_total, op, mctx);
     cudaError_t err = cudaMemcpyAsync(
-        &host_total, dev_total.p, sizeof(T), cudaMemcpyDeviceToHost, s);
+        host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, s);
     if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     err = cudaStreamSynchronize(s);
     if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    return host_total;
+    return *host_total;
   }
 
   template <typename Offset, typename Int>
@@ -610,7 +759,7 @@ struct KernelOps<Device::CUDA> {
     constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
                               ? mgpu::scan_type_inc
                               : mgpu::scan_type_exc;
-    mgpu::scan<kind>(src, n, dst, op, mctx);
+    mgpu::scan<kind>(src, n, dst, op, mgpu::discard_iterator_t<T>(), mctx);
   }
 
   template <tmol::portable::scan_type Scan, typename T, typename I, typename Op>
@@ -627,6 +776,33 @@ struct KernelOps<Device::CUDA> {
     detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
     score::common::segmented_scan_into_cuda<Scan>(
         mctx, src, starts, dst, count, segments, op, id, ws);
+  }
+  template <typename Int, typename F>
+  static void foreach_combination_triple(
+      ContextManager& ctx, Int dim1, Int dim2, Int dim3, F f) {
+    int const dim23 = score::common::checked_dispatch_product(
+        dim2, dim3, "CUDA combination dispatch");
+    int const n_items = score::common::checked_dispatch_product(
+        dim1, dim23, "CUDA combination dispatch");
+    LAUNCH_BOX_128;
+    forall<launch_t>(ctx, n_items, [=] __device__(int index) {
+      int i = index / dim23;
+      index %= dim23;
+      f(Int(i), Int(index / dim3), Int(index % dim3));
+    });
+  }
+
+  template <typename T, typename Int, typename Comp>
+  static void segmented_sort(
+      ContextManager&, T* keys, int n, Int* starts, int n_segs, Comp comp) {
+    if (n <= 1) return;
+    detail::KernelMgpuContext mctx(detail::tu_cuda_stream());
+    mgpu::segmented_sort(keys, n, starts, n_segs, comp, mctx);
+  }
+
+  static void synchronize_device() {
+    cudaError_t err = cudaStreamSynchronize(detail::tu_cuda_stream());
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
   }
 };
 #endif

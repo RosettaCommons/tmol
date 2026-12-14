@@ -324,87 +324,70 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   // 2. there is at least one rotamer of that block with a best energy
   // better +5
 
-  auto compute_best_energy_for_rotamers = ([=] TMOL_DEVICE_FUNC(int cta) {
-    int const rot1 = cta / sizes.blocks;
-    int const block2 = cta % sizes.blocks;
+  // One workgroup (warp) per rotamer: scans only adjacent blocks in a tight
+  // loop and writes best_energy_for_rot[rot1] once with zero atomics.
+  auto compute_best_energy_for_rotamers = ([=] TMOL_DEVICE_FUNC(int rot1) {
     int const block1 = data.block_ind_for_rot[rot1];
     int const pose = data.pose_for_rot[rot1];
-    int const n_rots_block1 = data.n_rots_for_block[pose][block1];
-    int const n_chunks1 = (n_rots_block1 - 1) / data.chunk_size + 1;
     int const rot_in_block1 = rot1 - data.rot_offset_for_block[pose][block1];
     int const chunk1 = rot_in_block1 / data.chunk_size;
     int const rot_ind_wi_chunk1 = rot_in_block1 - chunk1 * data.chunk_size;
-    int const overhang1 = n_rots_block1 - chunk1 * data.chunk_size;
-    int const chunk1_size =
-        (overhang1 > data.chunk_size ? data.chunk_size : overhang1);
 
-    if (block2 == block1) {
-      auto accum_one_body_energy = ([&] TMOL_DEVICE_FUNC(int tid) {
-        if (tid == 0) {
-          Real one_body_energy = data.energy1b[rot1];
-          score::common::accumulate<D, Real>::add(
-              data.best_energy_for_rot[rot1], one_body_energy);
-        }
-      });
-      DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-          accum_one_body_energy);
-      return;
-    }
+    auto find_min_for_rot1 = ([&] TMOL_DEVICE_FUNC(int tid) {
+      Real rot_best_total = tid == 0 ? data.energy1b[rot1] : Real(0);
+      for (int block2 = 0; block2 < sizes.blocks; ++block2) {
+        if (block2 == block1) continue;
+        int64_t const block_pair_chunk_offset =
+            data.chunk_pair_offset_for_block_pair[pose][block1][block2];
+        if (block_pair_chunk_offset == -1) continue;
 
-    int64_t const block_pair_chunk_offset =
-        data.chunk_pair_offset_for_block_pair[pose][block1][block2];
-    if (block_pair_chunk_offset == -1) {
-      return;
-    }
-    auto find_min_energy_for_rotamer_and_block2 = ([&] TMOL_DEVICE_FUNC(
-                                                       int tid) {
-      bool first_rotamer = true;
-      Real best_energy_for_rot1_w_block2 = 1234;
-      int const n_rots_block2 = data.n_rots_for_block[pose][block2];
-      int const n_chunks2 = (n_rots_block2 - 1) / data.chunk_size + 1;
-      for (int local_rot2 = tid; local_rot2 < n_rots_block2; local_rot2 += nt) {
-        int const chunk2 = local_rot2 / data.chunk_size;
-        int const rot_ind_wi_chunk2 = local_rot2 - chunk2 * data.chunk_size;
+        bool first_rotamer = true;
+        Real best_energy_for_rot1_w_block2 = 1234;
+        int const n_rots_block2 = data.n_rots_for_block[pose][block2];
+        int const n_chunks2 = (n_rots_block2 - 1) / data.chunk_size + 1;
+        for (int local_rot2 = tid; local_rot2 < n_rots_block2;
+             local_rot2 += nt) {
+          int const chunk2 = local_rot2 / data.chunk_size;
+          int const rot_ind_wi_chunk2 = local_rot2 - chunk2 * data.chunk_size;
 
-        int const overhang2 = n_rots_block2 - chunk2 * data.chunk_size;
-        int const chunk2_size =
-            (overhang2 > data.chunk_size ? data.chunk_size : overhang2);
+          int const overhang2 = n_rots_block2 - chunk2 * data.chunk_size;
+          int const chunk2_size =
+              (overhang2 > data.chunk_size ? data.chunk_size : overhang2);
 
-        int64_t const chunk_pair_offset =
-            data.chunk_pair_offsets
-                [block_pair_chunk_offset + chunk1 * n_chunks2 + chunk2];
-        if (chunk_pair_offset == -1) {
-          continue;
+          int64_t const chunk_pair_offset =
+              data.chunk_pair_offsets
+                  [block_pair_chunk_offset + chunk1 * n_chunks2 + chunk2];
+          if (chunk_pair_offset == -1) continue;
+
+          Real e2b = data.energy2b
+                         [chunk_pair_offset + rot_ind_wi_chunk1 * chunk2_size
+                          + rot_ind_wi_chunk2];
+          if (first_rotamer || e2b < best_energy_for_rot1_w_block2) {
+            best_energy_for_rot1_w_block2 = e2b;
+            first_rotamer = false;
+          }
         }
 
-        Real e2b = data.energy2b
-                       [chunk_pair_offset + rot_ind_wi_chunk1 * chunk2_size
-                        + rot_ind_wi_chunk2];
-        if (first_rotamer || e2b < best_energy_for_rot1_w_block2) {
-          best_energy_for_rot1_w_block2 = e2b;
-          first_rotamer = false;
+        bool all_first_rotamer =
+            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
+                first_rotamer, tmol::portable::minimum_t<bool>());
+        Real best_energy =
+            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
+                best_energy_for_rot1_w_block2,
+                tmol::portable::minimum_t<Real>());
+
+        if (!all_first_rotamer && tid == 0 && best_energy != Real(0)) {
+          rot_best_total += best_energy;
         }
       }
-
-      bool all_first_rotamer =
-          DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-              first_rotamer, tmol::portable::minimum_t<bool>());
-      Real best_energy =
-          DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-              best_energy_for_rot1_w_block2, tmol::portable::minimum_t<Real>());
-
-      if (!all_first_rotamer && tid == 0) {
-        if (best_energy != 0.0) {
-          score::common::accumulate<D, Real>::add(
-              data.best_energy_for_rot[rot1], best_energy);
-        }
+      if (tid == 0) {
+        data.best_energy_for_rot[rot1] = rot_best_total;
       }
     });
-    DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-        find_min_energy_for_rotamer_and_block2);
+    DeviceDispatch<D>::template for_each_in_workgroup<nt>(find_min_for_rot1);
   });
-  DeviceDispatch<D>::template foreach_grouped_workgroup<launch_t>(
-      mgr, sizes.rotamers, sizes.blocks, compute_best_energy_for_rotamers);
+  DeviceDispatch<D>::template foreach_independent_workgroup<launch_t>(
+      mgr, sizes.rotamers, compute_best_energy_for_rotamers);
 
   // Now let's figure out the best energy for each block
   // assign a CTA to each block and stride across the data.energy2b table to

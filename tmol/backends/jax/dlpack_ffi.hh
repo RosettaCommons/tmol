@@ -17,9 +17,11 @@
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/pack_dlpack.hh>
 
-namespace tmol::kernels {
+namespace tmol::jax {
 
 namespace dlffi {
+
+using namespace tmol::kernels;
 
 struct LocalFfiError {
   std::string message;
@@ -288,12 +290,24 @@ void index_rows_typed(
     int64_t pad = param0;
     auto out = OwnedPack<Real, 2, D>::zeros({n + pad, cols});
     auto ov = out.view;
+    auto bad_flag = OwnedPack<int32_t, 1, D>::zeros({1});
+    auto bv = bad_flag.view;
+    int64_t const src_rows = src.size(0);
     int c_i = int(cols), pad_i = int(pad);
     KernelOps<D>::template forall_independent<launch_t>(
         mgr, int(total_elems), [=] TMOL_DEVICE_FUNC(int k) {
           int i = k / c_i, c = k % c_i;
-          ov[i + pad_i][c] = src[idx[i]][c];
+          int row = idx[i];
+          if (row < 0 || row >= src_rows) {
+            KernelOps<D>::bitwise_or(bv[0], 1);
+            return;
+          }
+          ov[i + pad_i][c] = src[row][c];
         });
+    if (total_elems > 0
+        && KernelOps<D>::reduce(
+            mgr, bad_flag.view.data(), 1, tmol::portable::plus_t<int32_t>()))
+      throw std::out_of_range("index_rows gather index out of bounds");
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(out).release_dlpack(false);
   } else {
@@ -304,12 +318,23 @@ void index_rows_typed(
     int64_t out_rows = param0, src_off = param1;
     auto out = OwnedPack<Real, 2, D>::zeros({out_rows, cols});
     auto ov = out.view;
+    auto bad_flag = OwnedPack<int32_t, 1, D>::zeros({1});
+    auto bv = bad_flag.view;
     int c_i = int(cols), so_i = int(src_off);
     KernelOps<D>::template forall_independent<launch_t>(
         mgr, int(total_elems), [=] TMOL_DEVICE_FUNC(int k) {
           int i = k / c_i, c = k % c_i;
-          ov[idx[i]][c] = src[i + so_i][c];
+          int row = idx[i];
+          if (row < 0 || row >= out_rows) {
+            KernelOps<D>::bitwise_or(bv[0], 1);
+            return;
+          }
+          ov[row][c] = src[i + so_i][c];
         });
+    if (total_elems > 0
+        && KernelOps<D>::reduce(
+            mgr, bad_flag.view.data(), 1, tmol::portable::plus_t<int32_t>()))
+      throw std::out_of_range("index_rows scatter index out of bounds");
     detail::sync_dlpack_cuda();
     out_ptrs[0] = std::move(out).release_dlpack(false);
   }
@@ -317,7 +342,7 @@ void index_rows_typed(
 
 }  // namespace dlffi
 
-}  // namespace tmol::kernels
+}  // namespace tmol::jax
 
 #pragma GCC visibility push(default)
 extern "C" {
@@ -343,9 +368,18 @@ int tmol_dlpack_call_ffi(
     char* err_buf,
     size_t err_cap) {
   using namespace tmol::kernels;
+  namespace dlffi = tmol::jax::dlffi;
   try {
     check(handler_ptr != nullptr, "null FFI handler pointer");
     check(n_in >= 0 && n_out >= 0 && n_attrs >= 0, "negative FFI arg count");
+    check(
+        n_out == 0
+            || (out_dtypes != nullptr && out_ndims != nullptr
+                && out_ptrs != nullptr),
+        "null FFI output metadata");
+    check(
+        n_attrs == 0 || (attr_names != nullptr && attr_kinds != nullptr),
+        "null FFI attribute metadata");
     DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
 
     // Bind inputs to XLA_FFI_Buffer.
@@ -381,16 +415,24 @@ int tmol_dlpack_call_ffi(
       DType dt = dlffi::code_to_dtype(out_dtypes[i]);
       int nd = out_ndims[i];
       check(nd >= 0 && nd <= 7, "FFI output rank out of range");
+      constexpr size_t kMaxSize = std::numeric_limits<size_t>::max();
       size_t elems = 1;
       owned_out[i].dtype = dt;
       owned_out[i].ndim = nd;
+      check(nd == 0 || out_shapes != nullptr, "null FFI output shapes");
       for (int d = 0; d < nd; ++d) {
         int64_t dim = out_shapes[shape_pos++];
         check(dim >= 0, "negative FFI output shape");
         owned_out[i].shape[d] = dim;
-        elems *= size_t(dim);
+        size_t const ud = size_t(dim);
+        if (ud != 0 && elems > kMaxSize / ud)
+          throw std::overflow_error("FFI output element count overflow");
+        elems *= ud;
       }
-      owned_out[i].nbytes = elems * dlffi::dtype_bytes(dt);
+      size_t const elem_bytes = dlffi::dtype_bytes(dt);
+      if (elems > kMaxSize / elem_bytes)
+        throw std::overflow_error("FFI output byte size overflow");
+      owned_out[i].nbytes = elems * elem_bytes;
       owned_out[i].ptr =
           alloc_owned_bytes<TMOL_DLPACK_DEV>(owned_out[i].nbytes);
       int32_t alias_idx = out_alias ? out_alias[i] : -1;
@@ -457,7 +499,11 @@ int tmol_dlpack_call_ffi(
         a_ptrs[k] = &a_scalars[k];
       } else if (kind == 4) {
         a_types[k] = XLA_FFI_AttrType_ARRAY;
+        check(attr_i32_offs != nullptr, "null FFI int32 array offsets");
         int32_t beg = attr_i32_offs[idx], end = attr_i32_offs[idx + 1];
+        check(
+            beg >= 0 && end >= beg && (end == beg || attr_i32_arr != nullptr),
+            "invalid FFI int32 array bounds");
         a_arrays[k] = {
             XLA_FFI_DataType_S32,
             size_t(end - beg),
@@ -506,6 +552,8 @@ int tmol_dlpack_call_ffi(
     return 0;
   } catch (const std::exception& e) {
     return write_dlpack_error(e.what(), err_buf, err_cap);
+  } catch (...) {
+    return write_dlpack_error("unknown native exception", err_buf, err_cap);
   }
 }
 
@@ -519,8 +567,13 @@ int tmol_dlpack_combine_channels(
     char* err_buf,
     size_t err_cap) {
   using namespace tmol::kernels;
+  namespace dlffi = tmol::jax::dlffi;
   try {
     check(n_in == 1 || n_in == 2, "combine_channels expects 1 or 2 inputs");
+    check(out_ptrs != nullptr, "combine_channels null output pointer");
+    check(
+        n_sel == 0 || (sel_idx != nullptr && weights != nullptr),
+        "combine_channels null selection or weights");
     DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
     std::array<TensorRef, 32> refs{};
     dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
@@ -536,6 +589,8 @@ int tmol_dlpack_combine_channels(
     return 0;
   } catch (const std::exception& e) {
     return write_dlpack_error(e.what(), err_buf, err_cap);
+  } catch (...) {
+    return write_dlpack_error("unknown native exception", err_buf, err_cap);
   }
 }
 
@@ -549,8 +604,10 @@ int tmol_dlpack_index_rows(
     char* err_buf,
     size_t err_cap) {
   using namespace tmol::kernels;
+  namespace dlffi = tmol::jax::dlffi;
   try {
     check(n_in == (op == 2 ? 1 : 2), "index_rows input count mismatch");
+    check(out_ptrs != nullptr, "index_rows null output pointer");
     DlpackExecGuard<TMOL_DLPACK_DEV> guard(in_ptrs, n_in);
     std::array<TensorRef, 32> refs{};
     dlpack_bind_inputs<TMOL_DLPACK_DEV>(in_ptrs, n_in, refs);
@@ -561,6 +618,8 @@ int tmol_dlpack_index_rows(
     return 0;
   } catch (const std::exception& e) {
     return write_dlpack_error(e.what(), err_buf, err_cap);
+  } catch (...) {
+    return write_dlpack_error("unknown native exception", err_buf, err_cap);
   }
 }
 

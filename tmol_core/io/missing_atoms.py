@@ -536,18 +536,6 @@ def prepare_h_completion_metadata(block_types, atom_is_hydrogen, max_n_atoms):
     )
 
 
-def prepare_leaf_atom_metadata(block_types, atom_is_hydrogen, max_n_atoms):
-    """Prepare all common flags/frames using the caller's chemical H identity."""
-    flags = prepare_leaf_atom_flags(block_types, atom_is_hydrogen, max_n_atoms)
-    return SimpleNamespace(
-        **vars(flags),
-        icoors=prepare_leaf_icoor_metadata(block_types, atom_is_hydrogen, max_n_atoms),
-        h_completion=prepare_h_completion_metadata(
-            block_types, atom_is_hydrogen, max_n_atoms
-        ),
-    )
-
-
 LIGAND_HYDROGEN_MODES = ("input", "names", "rebuild")
 BONDED_H_TOLERANCE = 0.4
 

@@ -1,61 +1,6 @@
 #pragma once
-#include <tmol/score/common/connected_rotamer_dispatch.hh>
 #include <tmol/score/genbonded/potentials/genbonded_pose_kernels.hh>
 namespace tmol::score::genbonded::potentials {
-// Sparse connected/intra-residue enumeration and physics. The caller supplies
-// zeroed counts, score/gradient outputs, exclusive offsets and work-item
-// owners. Lockstep groups and explicit source parameter identities remain in
-// this core.
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-void genbonded_rotamer_count_native(
-    ContextManager& mgr,
-    TView<Int, 1, D> block_ind_for_rot,
-    TView<Int, 1, D> pose_ind_for_rot,
-    TView<Int, 1, D> block_type_ind_for_rot,
-    TView<Int, 2, D> n_rots_for_block,
-    TView<Int, 2, D> lockstep_group_for_block,
-    TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-    TView<int64_t, 1, D> n_output_intxns_for_rot_conn) {
-  tmol::score::common::connected_rotamer_count_native<DeviceOps, D, Real, Int>(
-      mgr,
-      block_ind_for_rot,
-      pose_ind_for_rot,
-      block_type_ind_for_rot,
-      n_rots_for_block,
-      lockstep_group_for_block,
-      pose_stack_inter_block_connections,
-      n_output_intxns_for_rot_conn);
-}
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-void genbonded_rotamer_fill_native(
-    ContextManager& mgr,
-    TView<Int, 2, D> first_rot_for_block,
-    TView<Int, 1, D> block_ind_for_rot,
-    TView<Int, 1, D> pose_ind_for_rot,
-    TView<Int, 2, D> lockstep_group_for_block,
-    TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-    TView<int64_t, 1, D> n_output_intxns_for_rot_conn_offset,
-    TView<Int, 1, D> rotconn_for_output_intxn,
-    TView<Int, 2, D> dispatch_indices) {
-  tmol::score::common::connected_rotamer_fill_native<DeviceOps, D, Real, Int>(
-      mgr,
-      first_rot_for_block,
-      block_ind_for_rot,
-      pose_ind_for_rot,
-      lockstep_group_for_block,
-      pose_stack_inter_block_connections,
-      n_output_intxns_for_rot_conn_offset,
-      rotconn_for_output_intxn,
-      dispatch_indices);
-}
 template <
     bool Backward,
     template <tmol::Device> class DeviceOps,

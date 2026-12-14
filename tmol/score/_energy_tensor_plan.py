@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 from dataclasses import fields
 from functools import cache
-import importlib
 from pathlib import Path
+from types import MethodType
 from typing import Any
 
 import numpy as np
@@ -65,16 +65,6 @@ _HB_WATER_ATTRS = (
 _LK_TILE_ATTRS = (
     "tile_n_polar_atoms tile_n_occluder_atoms tile_pol_occ_inds tile_lk_ball_params"
 ).split()
-_COMPILED_TERMS = (
-    "BackboneTorsion:backbone_torsion:_backbone_torsion_pose_score:_backbone_torsion_rotamer_score:1",
-    "CartBonded:cartbonded:_cartbonded_pose_scores:_cartbonded_rotamer_scores:1",
-    "Disulfide:disulfide:_disulfide_pose_scores:_disulfide_rotamer_scores:0",
-    "Dunbrack:dunbrack:_dunbrack_pose_scores:_dunbrack_rotamer_scores:0",
-    "Elec:elec:_elec_pose_scores:_elec_rotamer_scores_shared:0",
-    "GenBonded:genbonded:genbonded_pose_scores:genbonded_rotamer_scores:1",
-    "LJLK:ljlk:_ljlk_pose_scores:_ljlk_rotamer_scores:0",
-    "MetalCoordination:metal:_metal_coordination_pose_scores:_metal_coordination_rotamer_scores:0",
-)
 
 
 def _torch_to_numpy(val: Any) -> np.ndarray | None:
@@ -303,6 +293,17 @@ def _tensor_lk_ball_rotamers(*args: Any):
 @cache
 def _term_specs() -> dict[str, tuple[Any, Any, Any, tuple[int, ...], Any]]:
     import attr
+    from tmol.score import _standard_terms
+    from tmol.score.elec.potentials._compiled import (
+        _elec_pose_scores,
+        _elec_rotamer_scores_shared,
+    )
+    from tmol.score.ljlk.potentials._compiled import (
+        _ljlk_pose_scores,
+        _ljlk_rotamer_scores,
+    )
+    from tmol.score.na_torsion import _na_torsion_energy_term as na
+    from tmol_core.scoring.channels import TERM_CLASSES
     from tmol.score._standard_terms import (
         ScoringDunbrackDatabaseView,
         _eval_ref_energy_for_pose,
@@ -338,13 +339,23 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any, tuple[int, ...], Any]]:
             lk_b,
         ),
     }
-    for row in _COMPILED_TERMS:
-        name, pkg, p_fn, r_fn, has_it = row.split(":")
-        mod = importlib.import_module(f"tmol.score.{pkg}.potentials._compiled")
-        it = getattr(mod, "_iter_packing_rotamer_scores") if has_it == "1" else None
-        g_sh, b_sh = sh_map[name]
-        specs[name] = (getattr(mod, p_fn), getattr(mod, r_fn), it, tuple(g_sh), b_sh)
-    na = importlib.import_module("tmol.score.na_torsion._na_torsion_energy_term")
+    for name, pose, rotamer in (
+        ("Elec", _elec_pose_scores, _elec_rotamer_scores_shared),
+        ("LJLK", _ljlk_pose_scores, _ljlk_rotamer_scores),
+    ):
+        specs[name] = (pose, rotamer, None, *sh_map[name])
+    for cls_name in TERM_CLASSES.values():
+        cls = getattr(_standard_terms, cls_name, None)
+        if (ops := getattr(cls, "_exact_ops", None)) is not None:
+            name = cls.class_name()
+            global_indices, block_indices = sh_map[name]
+            specs[name] = (
+                ops.pose,
+                ops.rotamer,
+                ops.packing if ops.lockstep else None,
+                tuple(global_indices),
+                block_indices,
+            )
     specs["NaTorsion"] = (
         na._eval_na_torsion_for_pose,
         na._eval_na_torsion_for_rotamers,
@@ -369,6 +380,16 @@ def _expand_shared(spec: Any, n: int) -> tuple[int, ...]:
     for item in spec:
         out.extend(range(*item.indices(n)) if isinstance(item, slice) else (int(item),))
     return tuple(out)
+
+
+def _same_kernel(fn: Any, expected: Any) -> bool:
+    # Accessing an adapter method produces a fresh bound method each time.
+    return fn is expected or (
+        isinstance(fn, MethodType)
+        and isinstance(expected, MethodType)
+        and fn.__self__ is expected.__self__
+        and fn.__func__ is expected.__func__
+    )
 
 
 def _export_term_arguments(
@@ -401,7 +422,7 @@ def _export_term_arguments(
             raise ValueError(f"Unsupported custom score kernel: {term.classname}")
         args = arg_fn(term)
     else:
-        if term.term_score_poses is not (rot_fn if rotamers else pose_fn):
+        if not _same_kernel(term.term_score_poses, rot_fn if rotamers else pose_fn):
             raise ValueError(f"Unsupported score kernel: {term.classname}")
         args = tuple(term.term_parameters)
     shared = g_sh + _expand_shared(b_spec, len(args)) if share_block_types else g_sh
@@ -557,7 +578,7 @@ def _export_one_term(
                 is not HBondEnergyTerm.iter_packing_rotamer_scores
             ):
                 raise ValueError("Unsupported H-bond packing iterator")
-        elif it is not None and it is not specs[term.classname][2]:
+        elif it is not None and not _same_kernel(it, specs[term.classname][2]):
             raise ValueError("Unsupported packing iterator")
         entry.update(
             accepts_shared_dispatch=term.accepts_shared_dispatch,

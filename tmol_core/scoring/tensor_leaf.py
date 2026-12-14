@@ -11,7 +11,11 @@ import numpy as np
 from tmol_core.chemical import _metal_table
 from tmol_core.io.context import _BlockBuild, _geometry
 from tmol_core.io.metal_geometry import _best_rotation, _unit
-from tmol_core.io.missing_atoms import prepare_leaf_atom_metadata
+from tmol_core.io.missing_atoms import (
+    prepare_h_completion_metadata,
+    prepare_leaf_atom_flags,
+    prepare_leaf_icoor_metadata,
+)
 
 
 def _np(x: Any, dtype: Any = None) -> np.ndarray:
@@ -314,9 +318,8 @@ def prepare_tensor_leaf_plan_numpy(
     if bool((hydrogen & ~missing).any()):
         raise ValueError("Source atoms must exclude hydrogens")
 
-    meta = prepare_leaf_atom_metadata(
-        pbt.active_block_types, host.atom_is_hydrogen, pbt.max_n_atoms
-    )
+    inputs = (pbt.active_block_types, host.atom_is_hydrogen, pbt.max_n_atoms)
+    meta = prepare_leaf_atom_flags(*inputs)
     is_leaf_bt = meta.is_leaf_atom[bt] & real
     sib_bt = meta.terminal_chi_sibling[bt]
     has_sib = (sib_bt >= 0) & real
@@ -340,12 +343,12 @@ def prepare_tensor_leaf_plan_numpy(
         raise ValueError("Missing atoms require additional live context")
 
     h_frames = _hydrogen_frames_numpy(
-        host, meta.h_completion, leaf, offsets, types, conns
+        host, prepare_h_completion_metadata(*inputs), leaf, offsets, types, conns
     )
     used, mapped = np.unique(types[types >= 0], return_inverse=True)
     local = np.full_like(types, -1)
     local[types >= 0] = mapped.astype(np.int32)
-    ann = meta.icoors
+    ann = prepare_leaf_icoor_metadata(*inputs)
     tables = (
         np.asarray(host.n_atoms, dtype=np.int32),
         np.asarray(host.atom_downstream_of_conn, dtype=np.int32),

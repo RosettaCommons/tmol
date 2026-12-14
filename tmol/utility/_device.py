@@ -15,10 +15,12 @@ def resolve_device(device: torch.device | str | None) -> torch.device:
 
 
 def _synchronize_device(device: torch.device) -> None:
-    """Wait for queued CUDA work on ``device``; do nothing for CPU devices."""
+    """Wait for queued CUDA or MPS work on ``device``; no-op on CPU."""
     device = resolve_device(device)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
+    elif device.type == "mps":
+        torch.mps.synchronize()
 
 
 def _comparable_device(device: torch.device | str) -> torch.device:

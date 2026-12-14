@@ -738,10 +738,28 @@ TMOL_HOST_DEVICE_FUNC int interres_count_pair_separation(
   return separation;
 }
 
+template <typename Real, typename CoordsView, typename DerivedCoordsView>
+TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
+    CoordsView rot_coords,
+    DerivedCoordsView derived_coords,
+    int atom_ind,
+    int slot,
+    int source_ind) {
+  using Real3 = tmol::portable::Vec<Real, 3>;
+  if (derived_coords.size(0) == 0) {
+    if (source_ind >= 0) return rot_coords[source_ind];
+    if (source_ind == -2) return Real3{Real(0), Real(0), Real(0)};
+    Real qnan = tmol::portable::math::quiet_nan<Real>();
+    return Real3{qnan, qnan, qnan};
+  }
+  return derived_coords[atom_ind][slot];
+}
+
 template <
     int TILE_SIZE,
     typename Real,
     typename Int,
+    typename CoordsView,
     typename DerivedCoordsView,
     typename DerivedAtomIndsView,
     typename PairParamsView,
@@ -757,6 +775,7 @@ TMOL_DEVICE_FUNC Real hbond_atom_energy_full(
     TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
     TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
     int cp_separation,
+    CoordsView rot_coords,
     // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
     // by the global pose-atom index (the same index that addresses
     // rot_coords / dV_dcoords):
@@ -785,14 +804,19 @@ TMOL_DEVICE_FUNC Real hbond_atom_energy_full(
         acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
     // An undefined donor or acceptor base (index -1) leaves NaN derived
     // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    if (derived_atom_inds[H_pose_atom_ind][0] < 0
-        || derived_atom_inds[A_pose_atom_ind][1] < 0) {
+    int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
+    int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
+    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
       return 0;
     }
+    int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
 
-    Real3 Dxyz = derived_coords[H_pose_atom_ind][0];
-    Real3 Bxyz = derived_coords[A_pose_atom_ind][1];
-    Real3 B0xyz = derived_coords[A_pose_atom_ind][2];
+    Real3 Dxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
+    Real3 Bxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
+    Real3 B0xyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
 
     int dt = don_dat.donH_type[donH_ind];
     int at = acc_dat.acc_type[acc_ind];
@@ -816,6 +840,7 @@ template <
     tmol::Device Dev,
     typename Real,
     typename Int,
+    typename CoordsView,
     typename DerivedCoordsView,
     typename DerivedAtomIndsView,
     typename PairParamsView,
@@ -833,6 +858,7 @@ TMOL_DEVICE_FUNC Real hbond_atom_derivs(
     TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
     int cp_separation,
     Real dTdV,
+    CoordsView rot_coords,
     // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
     // by the global pose-atom index (the same index that addresses
     // rot_coords / dV_dcoords):
@@ -862,18 +888,19 @@ TMOL_DEVICE_FUNC Real hbond_atom_derivs(
         acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
     // An undefined donor or acceptor base (index -1) leaves NaN derived
     // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    if (derived_atom_inds[H_pose_atom_ind][0] < 0
-        || derived_atom_inds[A_pose_atom_ind][1] < 0) {
-      return 0;
-    }
-
-    Real3 Dxyz = derived_coords[H_pose_atom_ind][0];
-    Real3 Bxyz = derived_coords[A_pose_atom_ind][1];
-    Real3 B0xyz = derived_coords[A_pose_atom_ind][2];
-
     int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
     int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
+    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
+      return 0;
+    }
     int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
+
+    Real3 Dxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
+    Real3 Bxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
+    Real3 B0xyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
 
     int dt = don_dat.donH_type[donH_ind];
     int at = acc_dat.acc_type[acc_ind];
@@ -917,6 +944,7 @@ template <
     typename Real,
     typename Int,
     typename GradReal = Real,
+    typename CoordsView,
     typename DerivedCoordsView,
     typename DerivedAtomIndsView,
     typename PairParamsView,
@@ -933,6 +961,7 @@ TMOL_DEVICE_FUNC Real hbond_atom_energy_and_derivs_full(
     TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
     TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
     int cp_separation,
+    CoordsView rot_coords,
     // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
     // by the global pose-atom index (the same index that addresses
     // rot_coords / dV_dcoords):
@@ -963,18 +992,19 @@ TMOL_DEVICE_FUNC Real hbond_atom_energy_and_derivs_full(
         acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
     // An undefined donor or acceptor base (index -1) leaves NaN derived
     // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    if (derived_atom_inds[H_pose_atom_ind][0] < 0
-        || derived_atom_inds[A_pose_atom_ind][1] < 0) {
-      return 0;
-    }
-
-    Real3 Dxyz = derived_coords[H_pose_atom_ind][0];
-    Real3 Bxyz = derived_coords[A_pose_atom_ind][1];
-    Real3 B0xyz = derived_coords[A_pose_atom_ind][2];
-
     int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
     int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
+    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
+      return 0;
+    }
     int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
+
+    Real3 Dxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
+    Real3 Bxyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
+    Real3 B0xyz = hbond_load_base_coord<Real>(
+        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
 
     int dt = don_dat.donH_type[donH_ind];
     int at = acc_dat.acc_type[acc_ind];

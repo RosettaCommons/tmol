@@ -9,10 +9,12 @@ from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 
 
 class _Store(BaseEnergyTensorStore):
-    def __init__(self, budget):
+    def __init__(self, budget, cache_bytes=0):
         self.loads = Counter()
         rows = {k: {"record": {"decoded_bytes": 1}} for k in ("aa", "bb", "cc")}
-        self._configure_common({}, "test", None, None, None, rows, (0, budget, 0), 1, 1)
+        self._configure_common(
+            {}, "test", None, None, None, rows, (cache_bytes, budget, 0), 1, 1
+        )
 
     def _load_plan_worker(self, key):
         self.loads[key] += 1
@@ -61,3 +63,66 @@ def test_abandoned_iterator_and_invalid_batches_do_not_poison_next_read():
             store.acquire_batch([""])
         assert list(store.acquire_batch(["aa"])) == ["aa"]
         assert store.loads == {"aa": 1}
+
+
+def test_warm_requests_update_recency_and_acquisition_still_checks_budget():
+    with _Store(2) as store:
+        store.prefetch(["aa", "bb"])
+        store.prefetch(["aa", "aa"])
+        store.prefetch(["cc"])
+        assert list(store._prefetched) == ["aa", "cc"]
+        with pytest.raises(ValueError, match="max_batch_bytes"):
+            store.acquire_batch(["aa", "bb", "cc"])
+        assert list(store.acquire_batch(["aa", "aa", "cc"])) == ["aa", "cc"]
+
+
+def test_indexed_rows_for_sparse_and_full_reports(tmp_path):
+    from tmol_core.scoring.tensor_store import (
+        BaseEnergyTensorStoreWriter,
+        SqliteRowMap,
+        write_sqlite_index,
+    )
+
+    rows = {f"key-{i:04d}": {"id": str(i)} for i in range(2050)}
+    spec = write_sqlite_index(tmp_path, rows.items())
+    writer = BaseEnergyTensorStoreWriter.__new__(BaseEnergyTensorStoreWriter)
+    writer.root = tmp_path
+    writer.reusable_manifest = lambda **kw: {"rows_sqlite": spec}
+    pending = {"key-0002": 2, "missing": None}
+    for key, row in writer.indexed_rows(pending):
+        assert row["id"] == str(pending.pop(key))
+    assert pending == {"missing": None}
+    assert dict(writer.indexed_rows(rows)) == rows
+    index = SqliteRowMap(tmp_path / spec["file"], expected_count=len(rows))
+    try:
+        it = iter(index)
+        assert index[next(it)] == {"id": "0"}
+        assert list(it) == list(rows)[1:]
+    finally:
+        index.close()
+
+
+def test_packed_batch_cache_is_local_and_does_not_pin_evicted_plans(monkeypatch):
+    from weakref import ref
+    from tmol_core.scoring import tensor_store
+
+    class Plan:
+        _rot_np = _ret_np = {}
+
+    monkeypatch.setattr(
+        tensor_store, "pack_batch_static_ig_numpy", lambda *args: object()
+    )
+
+    def build(data, device):
+        return data
+
+    with _Store(1, cache_bytes=1) as store:
+        a, b = Plan(), Plan()
+        packed = store._pack_batch(build, [a, b])
+        assert store._pack_batch(build, [a, b]) is packed
+        assert store._pack_batch(build, [b, a]) is not packed
+        old = ref(a)
+        del a
+        assert old() is None
+        store.clear_cache()
+        assert store._packed_batches.cache_info().currsize == 0

@@ -154,6 +154,9 @@ inline void owned_dlpack_deleter(DLManagedTensor* self) {
             else
               can_free = false;
           }
+          // Producers synchronize stream 0 before release_dlpack(), so freeing
+          // on stream 0 avoids referencing a caller stream that may no longer
+          // exist when Python GC runs the DLPack deleter.
           if (can_free) cudaFreeAsync(ctx->ptr, nullptr);
           if (switched && got_prev && prev_dev >= 0) cudaSetDevice(prev_dev);
         } else {
@@ -257,13 +260,19 @@ struct OwnedPack {
   ~OwnedPack() { free_owned_bytes<D>(storage); }
 
   static OwnedPack empty(const int64_t (&dims)[Rank]) {
+    constexpr size_t maximum = std::numeric_limits<size_t>::max();
     OwnedPack p;
     size_t n = 1;
     for (size_t i = 0; i < Rank; ++i) {
       check(dims[i] >= 0, "OwnedPack negative shape");
       p.shape[i] = dims[i];
-      n *= size_t(dims[i]);
+      size_t const d = size_t(dims[i]);
+      if (d != 0 && n > maximum / d)
+        throw std::overflow_error("OwnedPack element count overflow");
+      n *= d;
     }
+    if (n > maximum / sizeof(T))
+      throw std::overflow_error("OwnedPack byte size overflow");
     int64_t s = 1;
     for (int i = int(Rank) - 1; i >= 0; --i) {
       p.strides[i] = s;
@@ -284,11 +293,13 @@ struct OwnedPack {
   static OwnedPack full(const int64_t (&dims)[Rank], T val) {
     auto p = empty(dims);
     if (p.count > 0) {
+      int const n_d = score::common::checked_dispatch_size(
+          int64_t(p.count), "OwnedPack::full");
       T* data = static_cast<T*>(p.storage);
       ContextManager ctx;
       LAUNCH_BOX_128;
       KernelOps<D>::template forall_independent<launch_t>(
-          ctx, int(p.count), [=] TMOL_DEVICE_FUNC(int i) { data[i] = val; });
+          ctx, n_d, [=] TMOL_DEVICE_FUNC(int i) { data[i] = val; });
     }
     return p;
   }
@@ -311,6 +322,9 @@ struct OwnedPack {
     }
     DType dt = ElemSpec<T>::dtype;
     int ndim = int(Rank);
+    int extra_dims = (ElemSpec<T>::lanes > 1 ? 1 : 0)
+                     + ((dt == DType::I64 && i64_as_u8) ? 1 : 0);
+    check(ndim + extra_dims <= 7, "DLPack output rank exceeds 7");
     for (size_t i = 0; i < Rank; ++i) ctx->shape[i] = shape[i];
     if constexpr (ElemSpec<T>::lanes > 1)
       ctx->shape[ndim++] = ElemSpec<T>::lanes;

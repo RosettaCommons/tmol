@@ -299,7 +299,12 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         ) as writer:
             for key, pose in dataset_items[shard_idx::2]:
                 with writer.lock(key):
-                    row = writer.add_pose(key, pose, metadata={"tag": key})
+                    row = writer.add_pose(
+                        key,
+                        pose,
+                        metadata={"tag": key},
+                        optimize_hydrogens=key != "ubq_b",
+                    )
                     writer.update_metadata(key, {"reentrant_lock_ok": True})
                 assert row["record"]["decoded_bytes"] < 1_000_000
 
@@ -326,7 +331,11 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             k: p.coords[0, store[k].source_heavy_to_packed].detach()
             for k, p in dataset_items
         }
-        batches = [{"ids": ["ubq_a", "rna_a", "ubq_a"]}, {"ids": ["ubq_b", "ubq_a"]}]
+        # An inactive first pose must not shift the streams of the active subset.
+        batches = [
+            {"ids": ["ubq_a", "rna_a", "ubq_a"]},
+            {"ids": ["ubq_b", "ubq_a", "ubq_a"]},
+        ]
         for batch in store.prefetch_loader(batches, "ids"):
             coords = [
                 (heavy_by_key[k] + (0.01 + 0.003 * j) * heavy_by_key[k].sin())
@@ -569,3 +578,13 @@ def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatc
     plan = EnergyTensorPlan.from_pose(pose)
     assert plan._state["packing"] is not None
     assert plan.bind().source_heavy_to_packed.device.type == "cpu"
+
+
+def test_batch_stream_ownership():
+    from tmol.score._energy_tensor_store import _pose_streams
+
+    keys = ["idle", "a", "b", "a", "c"]
+    assert _pose_streams(keys, []) == [None] * len(keys)
+    pool = [object(), object(), object()]
+    streams = _pose_streams(keys, pool)
+    assert streams == [pool[0], pool[1], pool[2], pool[1], pool[0]]

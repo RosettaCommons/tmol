@@ -3,7 +3,11 @@
 from types import SimpleNamespace
 import attr
 import numpy
-from tmol_core.chemical import N_VARIANT_INDICES, _special_case_variant_index
+from tmol_core.chemical import (
+    N_VARIANT_INDICES,
+    _site_connections,
+    _special_case_variant_index,
+)
 
 CONTEXT_PREFIX = "context_"
 
@@ -191,6 +195,18 @@ def _create_bt_to_canonical_atom_mapping(co, pbt):
     return bt_ind_to_canonical_ind, bt_canonical_atom_ind
 
 
+def declared_metal_connections(co, block_types, type_indices, connections, pose, metal):
+    """Yield occupied sites in the declaration order used for canonical I/O."""
+    block = block_types[type_indices[pose, metal]]
+    for site, name in enumerate(_site_connections(block)):
+        partner, conn = connections[pose, metal, block.connection_to_cidx[name]]
+        if partner >= 0:
+            other = block_types[type_indices[pose, partner]]
+            atom = other.connections[conn].atom
+            index = co.restypes_atom_index_mapping[other.io_equiv_class][atom]
+            yield pose, metal, site, int(partner), int(index)
+
+
 def prepare_conjugations(block_types):
     """Annotate per block type its attachments (connections but up, down, disulfide and
     metal sites) as (is_metal, atom), its name without them, and the reverse lookup."""
@@ -204,11 +220,7 @@ def prepare_conjugations(block_types):
             bt.up_connection_ind,
             bt.connection_to_cidx.get("dslf", -1),
         }
-        structural |= {
-            bt.connection_to_cidx[name]
-            for site in bt.metal_sites
-            for name in site.site_connections
-        }
+        structural |= {bt.connection_to_cidx[name] for name in _site_connections(bt)}
         conjugations = [
             conn for ind, conn in enumerate(bt.connections) if ind not in structural
         ]

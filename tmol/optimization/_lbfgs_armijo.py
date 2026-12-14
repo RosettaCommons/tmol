@@ -12,31 +12,41 @@ from tmol_core.optimization.segmented import SegmentedLBFGSPolicy
 from tmol_core.optimization.setup import (
     LBFGS_DEFAULTS,
     migrate_settings,
+    prepare_segments_host,
     validate_settings,
 )
 
 _bridge = _load_bridge()
 
 
+def _armijo_call(op, tensors, s0, s1):
+    dev = tensors[0].device
+    if dev.type == "mps":
+        return [
+            t.to(dev) for t in _bridge.armijo(op, [t.cpu() for t in tensors], s0, s1)
+        ]
+    return _bridge.armijo(op, tensors, s0, s1)
+
+
 def _armijo_start(searching, alpha0):
-    return _bridge.armijo(0, [searching, alpha0], 0.0, 0.0)[0]
+    return _armijo_call(0, [searching, alpha0], 0.0, 0.0)[0]
 
 
 def _armijo_classify(searching, alpha, phi, phi0, derphi0, sigma_inc, sigma_dec):
     return tuple(
-        _bridge.armijo(1, [searching, alpha, phi, phi0, derphi0], sigma_inc, sigma_dec)
+        _armijo_call(1, [searching, alpha, phi, phi0, derphi0], sigma_inc, sigma_dec)
     )
 
 
 def _armijo_trial(status, alpha, accepted, factor):
-    return _bridge.armijo(2, [status, alpha, accepted], factor, 0.0)[0]
+    return _armijo_call(2, [status, alpha, accepted], factor, 0.0)[0]
 
 
 def _armijo_update(
     status, trial, accepted, phi_acc, phi, phi_trial, phi0, derphi0, sigma_dec, minstep
 ):
     return tuple(
-        _bridge.armijo(
+        _armijo_call(
             3,
             [status, trial, accepted, phi_acc, phi, phi_trial, phi0, derphi0],
             sigma_dec,
@@ -47,7 +57,7 @@ def _armijo_update(
 
 def _armijo_finalize(status, derphi0, accepted, start, searching, minstep):
     return tuple(
-        _bridge.armijo(4, [status, derphi0, accepted, start, searching], minstep, 0.0)
+        _armijo_call(4, [status, derphi0, accepted, start, searching], minstep, 0.0)
     )
 
 
@@ -75,6 +85,11 @@ class _TorchCompactLBFGS:
 
 
 def _lbfgs_two_loop_impl(grad, dirs, stps, history_start=0, double_scratch=None):
+    if grad.device.type == "mps":
+        dev = grad.device
+        return _lbfgs_two_loop_impl(
+            grad.cpu(), dirs.cpu(), stps.cpu(), history_start, double_scratch
+        ).to(dev)
     promoted_history = None
     if double_scratch is not None and stps.dtype != torch.float64:
         m = stps.shape[0]
@@ -246,13 +261,30 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         self._sum_scratch = None
         self._double_history_scratch = None
         self._sy_cache = None
+        self._lbfgs_q_buf = None
+        self._lbfgs_small_buf = None
+        self._step_gpu_buf = None
+        param = self._params[0]
         if segment_ids is None:
             segment_ids = torch.zeros(
-                self._params[0].numel(),
-                dtype=torch.int64,
-                device=self._params[0].device,
+                param.numel(), dtype=torch.int64, device=param.device
             )
-        self._init_segments(segment_ids, n_segments)
+            if n_segments is None and param.numel():
+                self._segment_ids = segment_ids
+                self._n_segments, self._segment_size = 1, param.numel()
+                self._segments_are_dense, self._pad_index = True, None
+                return
+        ids = segment_ids.reshape(-1).to(dtype=torch.int64, device=param.device)
+        if ids.numel() != param.numel():
+            raise AssertionError("segment_ids needs one entry per parameter element")
+        self._segment_ids = ids
+        _, self._n_segments, self._segment_size, pad = prepare_segments_host(
+            ids.cpu().numpy(), n_segments, dtype="int64"
+        )
+        self._segments_are_dense = pad is None
+        self._pad_index = (
+            None if pad is None else torch.as_tensor(pad, device=param.device)
+        )
 
     def __setstate__(self, state):
         super().__setstate__(state)
@@ -282,34 +314,6 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         if self._sy_cache is not None:
             self._sy_cache = (*self._sy_cache[:3], False)
 
-    def _init_segments(self, segment_ids, n_segments=None):
-        assert len(self._params) == 1, "segment_ids requires a single tensor"
-        super()._init_segments(segment_ids, n_segments)
-
-    _parameter_size = staticmethod(torch.Tensor.numel)
-    _segment_vector = staticmethod(lambda ids: ids.reshape(-1).to(torch.int64))
-    _all_true = staticmethod(lambda v: bool(v.all()))
-    _max_index = staticmethod(lambda v: int(v.max().item()))
-    _segment_counts = staticmethod(
-        lambda ids, n_seg: torch.bincount(ids, minlength=n_seg)
-    )
-    _dense_segment_order = staticmethod(
-        lambda ids, n_seg, size: torch.equal(
-            ids, torch.arange(n_seg, device=ids.device).repeat_interleave(size)
-        )
-    )
-
-    @staticmethod
-    def _segment_ranks(segment_ids, counts):
-        order = torch.argsort(segment_ids, stable=True)
-        offsets = torch.cumsum(counts, 0) - counts
-        rank = torch.empty_like(order)
-        rank[order] = (
-            torch.arange(segment_ids.numel(), device=order.device)
-            - offsets[segment_ids[order]]
-        )
-        return rank
-
     def _seg_sum(self, values):
         if self._segments_are_dense:
             return values.view(self._n_segments, self._segment_size).sum(-1)
@@ -324,14 +328,15 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     def _double_history(self, hist):
         if hist.dtype == torch.float64:
             return None
+        dev = torch.device("cpu") if hist.device.type == "mps" else hist.device
         scratch = self._double_history_scratch
         if (
             scratch is None
             or scratch[0].shape != hist.shape
-            or scratch[0].device != hist.device
+            or scratch[0].device != dev
         ):
             scratch = tuple(
-                torch.empty(hist.shape, dtype=torch.float64, device=hist.device)
+                torch.empty(hist.shape, dtype=torch.float64, device=dev)
                 for _ in range(2)
             )
             self._double_history_scratch = scratch
@@ -450,28 +455,102 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         return torch.full((self._n_segments,), value, dtype=x.dtype, device=x.device)
 
     def _update_trial(self, ctx, step):
+        if self._n_segments == 1:
+            torch.add(ctx.x_backup, ctx.d, alpha=float(step.item()), out=ctx.x)
+            return
+        if step.device != ctx.x.device:
+            if (
+                self._step_gpu_buf is None
+                or self._step_gpu_buf.shape != step.shape
+                or self._step_gpu_buf.dtype != ctx.x.dtype
+                or self._step_gpu_buf.device != ctx.x.device
+            ):
+                self._step_gpu_buf = torch.empty(
+                    step.shape, dtype=ctx.x.dtype, device=ctx.x.device
+                )
+            self._step_gpu_buf.copy_(step, non_blocking=True)
+            step = self._step_gpu_buf
         torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
+
+    def _segment_line_search(self, ctx, linefn_vec):
+        # On CUDA with <= 64 segments, run the tiny Armijo state machine on CPU
+        # so each eval incurs at most 1 tiny D2H sync and 0 Armijo GPU launches.
+        if (
+            ctx.x.device.type in ("cuda", "mps")
+            and self._n_segments <= 64
+            and not self.value_only_line_search
+            and not torch.is_grad_enabled()
+        ):
+            searching, start_t = self._search_prep(ctx)
+            scalars_c = torch.stack((ctx.gtd_seg, ctx.prev_loss_vec, start_t)).cpu()
+            gtd_c, phi0_c, start_c = scalars_c[0], scalars_c[1], scalars_c[2]
+            searching_c = searching.cpu()
+
+            def linefn_cpu(alpha_c):
+                return linefn_vec(alpha_c).cpu()
+
+            accepted_c, _, ls_evals, status_c, trial_is_accepted = (
+                armijo_linesearch_segmented(
+                    linefn_cpu,
+                    gtd_c,
+                    phi0_c,
+                    start_c,
+                    searching_c,
+                    factor=0.5,
+                    sigma_decrease=0.1,
+                    sigma_increase=0.8,
+                    minstep=self._minstep,
+                    execution=_TorchArmijoExecution,
+                    combine_checks=False,
+                )
+            )
+            ctx.ls_evals = ls_evals
+            if not trial_is_accepted:
+                self._update_trial(ctx, accepted_c)
+                ctx.closure()
+            ctx.loss_vec = self._last_loss_vec
+            ctx.loss = self._total_loss(ctx.loss_vec) if self.verbose else None
+            t_c, failed_c = _armijo_finalize(
+                status_c, gtd_c, accepted_c, start_c, searching_c, self._minstep
+            )
+            ctx.t.copy_(t_c, non_blocking=True)
+            any_failed = bool(failed_c.any())
+            if any_failed:
+                self._record_failures(ctx, failed_c.to(ctx.x.device))
+            ctx.any_needs_reset = any_failed
+            return
+        super()._segment_line_search(ctx, linefn_vec)
 
     def _ensure_sy_cache(self, ctx):
         cap, poses, seg_size = ctx.old_dirs_mat.shape
         device = ctx.old_dirs_mat.device
+        cache_dev = torch.device("cpu") if device.type == "mps" else device
         cache = self._sy_cache
         if (
             cache is None
             or cache[0].shape != (poses, cap, seg_size)
-            or cache[0].device != device
+            or cache[0].device != cache_dev
         ):
-            Y = torch.zeros((poses, cap, seg_size), dtype=torch.float64, device=device)
-            S = torch.zeros((poses, cap, seg_size), dtype=torch.float64, device=device)
-            SY = torch.zeros((poses, cap, cap), dtype=torch.float64, device=device)
+            Y = torch.zeros(
+                (poses, cap, seg_size), dtype=torch.float64, device=cache_dev
+            )
+            S = torch.zeros(
+                (poses, cap, seg_size), dtype=torch.float64, device=cache_dev
+            )
+            SY = torch.zeros((poses, cap, cap), dtype=torch.float64, device=cache_dev)
             valid = False
         else:
             Y, S, SY, valid = cache
         if not valid:
             m = ctx.history_count
             if m > 0:
-                Y[:, :m].copy_(ctx.old_dirs_mat[:m].swapaxes(0, 1))
-                S[:, :m].copy_(ctx.old_stps_mat[:m].swapaxes(0, 1))
+                src_dirs = ctx.old_dirs_mat[:m].swapaxes(0, 1)
+                src_stps = ctx.old_stps_mat[:m].swapaxes(0, 1)
+                if src_dirs.device != Y.device:
+                    src_dirs = src_dirs.cpu()
+                    src_stps = src_stps.cpu()
+                Y[:, :m].copy_(src_dirs)
+                S[:, :m].copy_(src_stps)
                 if poses == 1:
                     torch.mm(S[0, :m], Y[0, :m].T, out=SY[0, :m, :m])
                 else:
@@ -484,6 +563,36 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         return self._sy_cache
 
     def _write_history(self, ctx, idx, y, s, keep):
+        if (
+            self._segments_are_dense
+            and ctx.x.device.type in ("cpu", "cuda")
+            and not (torch.is_grad_enabled() and ctx.old_dirs_mat.requires_grad)
+        ):
+            Y, S, SY, _ = self._ensure_sy_cache(ctx)
+            m = max(ctx.history_count, idx + 1)
+            keep_arg = (
+                keep.new_empty((0,), dtype=torch.bool)
+                if self._n_segments == 1
+                else keep
+            )
+            _bridge.lbfgs_op(
+                1,
+                [
+                    ctx.old_dirs_mat[idx],
+                    ctx.old_stps_mat[idx],
+                    Y,
+                    S,
+                    SY,
+                    ctx.x_ref,
+                    y,
+                    s,
+                    ctx.x,
+                    keep_arg,
+                ],
+                int(idx),
+                int(m),
+            )
+            return
         if self._n_segments == 1:
             ctx.old_dirs_mat[idx, 0].copy_(y)
             ctx.old_stps_mat[idx, 0].copy_(s)
@@ -501,8 +610,13 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         if not (torch.is_grad_enabled() and ctx.old_dirs_mat.requires_grad):
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
             m = max(ctx.history_count, idx + 1)
-            Y[:, idx].copy_(ctx.old_dirs_mat[idx])
-            S[:, idx].copy_(ctx.old_stps_mat[idx])
+            src_d = ctx.old_dirs_mat[idx]
+            src_s = ctx.old_stps_mat[idx]
+            if src_d.device != Y.device:
+                src_d = src_d.cpu()
+                src_s = src_s.cpu()
+            Y[:, idx].copy_(src_d)
+            S[:, idx].copy_(src_s)
             if Y.shape[0] == 1:
                 torch.mv(Y[0, :m], S[0, idx], out=SY[0, idx, :m])
                 torch.mv(S[0, :m], Y[0, idx], out=SY[0, :m, idx])
@@ -520,6 +634,66 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             out=None if self._segments_are_dense else ctx.state["grad_pad"],
         )
         m, poses = old_dirs_view.shape[0], grad_pad.shape[0]
+        if (
+            grad_pad.device.type in ("cpu", "cuda", "mps")
+            and 1 <= m <= 256
+            and not (
+                torch.is_grad_enabled()
+                and (
+                    grad_pad.requires_grad
+                    or old_dirs_view.requires_grad
+                    or old_stps_view.requires_grad
+                )
+            )
+        ):
+            Y, S, SY, _ = self._ensure_sy_cache(ctx)
+            seg_size = grad_pad.shape[1]
+            op_dev = Y.device
+            grad_in = grad_pad.cpu() if grad_pad.device != op_dev else grad_pad
+            q_buf = self._lbfgs_q_buf
+            if (
+                q_buf is None
+                or q_buf.shape != (poses, seg_size)
+                or q_buf.device != op_dev
+            ):
+                q_buf = torch.empty(
+                    (poses, seg_size), dtype=torch.float64, device=op_dev
+                )
+                self._lbfgs_q_buf = q_buf
+            small_need = 4 * poses * Y.shape[1]
+            small_buf = self._lbfgs_small_buf
+            if (
+                small_buf is None
+                or small_buf.numel() < small_need
+                or small_buf.device != op_dev
+            ):
+                small_buf = torch.empty(
+                    (small_need,), dtype=torch.float64, device=op_dev
+                )
+                self._lbfgs_small_buf = small_buf
+            if self._segments_are_dense and grad_pad.device == op_dev:
+                d_out = ctx.d.view(poses, seg_size)
+                _bridge.lbfgs_op(
+                    0,
+                    [grad_in, Y, S, SY, q_buf, small_buf, d_out],
+                    int(m),
+                    int(ctx.history_start),
+                )
+                return ctx.d
+            d_pad = (
+                torch.empty_like(grad_in)
+                if grad_pad.device != op_dev
+                else ctx.state["grad_pad"]
+            )
+            _bridge.lbfgs_op(
+                0,
+                [grad_in, Y, S, SY, q_buf, small_buf, d_pad],
+                int(m),
+                int(ctx.history_start),
+            )
+            if grad_pad.device != op_dev:
+                d_pad = d_pad.to(grad_pad.device)
+            return ctx.d.copy_(self._unpad(d_pad))
         if not (
             torch.is_grad_enabled()
             and (
@@ -529,22 +703,30 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             )
         ):
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
-            return ctx.d.copy_(
-                self._unpad(
-                    compact_lbfgs_direction(
-                        grad_pad,
-                        old_dirs_view,
-                        old_stps_view,
-                        ctx.history_start,
-                        execution=_TorchCompactLBFGS,
-                        promoted_history=(Y[:, :m], S[:, :m]),
-                        pose_major=True,
-                        precomputed_sy=SY[:, :m, :m],
-                        single_segment=poses == 1 and grad_pad.dtype == torch.float32,
-                        use_bmm=poses > 1,
-                    )
-                )
+            grad_in = grad_pad.cpu() if grad_pad.device != Y.device else grad_pad
+            d_pad = compact_lbfgs_direction(
+                grad_in,
+                (
+                    old_dirs_view.cpu()
+                    if old_dirs_view.device != Y.device
+                    else old_dirs_view
+                ),
+                (
+                    old_stps_view.cpu()
+                    if old_stps_view.device != Y.device
+                    else old_stps_view
+                ),
+                ctx.history_start,
+                execution=_TorchCompactLBFGS,
+                promoted_history=(Y[:, :m], S[:, :m]),
+                pose_major=True,
+                precomputed_sy=SY[:, :m, :m],
+                single_segment=poses == 1 and grad_in.dtype == torch.float32,
+                use_bmm=poses > 1,
             )
+            if d_pad.device != grad_pad.device:
+                d_pad = d_pad.to(grad_pad.device)
+            return ctx.d.copy_(self._unpad(d_pad))
         return ctx.d.copy_(
             self._unpad(
                 _lbfgs_two_loop_impl(

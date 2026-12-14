@@ -24,6 +24,10 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from tmol_core.ligand._conformer_generation import _embed_ligand
+from tmol_core.ligand.execution import (
+    current_conformer_execution,
+    use_conformer_execution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,17 +132,21 @@ def _forcefield_minimize(mol: Chem.Mol, *, steps: int, frozen=()) -> None:
 
 @lru_cache(maxsize=128)
 def _seeded_coordinates(smiles: str, seed: int, conformer_execution=None) -> np.ndarray:
-    return _generate_coordinates(smiles, seed, conformer_execution=conformer_execution)
+    with use_conformer_execution(conformer_execution):
+        return _generate_coordinates(smiles, seed)
 
 
 def _generate_coordinates(
     smiles: str, seed: Optional[int], conformer_execution=None
 ) -> np.ndarray:
     """Embedded and force-field cleaned coordinates in _smiles_to_mol atom order."""
-    mol = _smiles_to_mol(smiles)
-    coords, frozen = _embed_ligand(
-        mol, smiles, seed=seed, execution=conformer_execution
+    execution = (
+        current_conformer_execution()
+        if conformer_execution is None
+        else conformer_execution
     )
+    mol = _smiles_to_mol(smiles)
+    coords, frozen = _embed_ligand(mol, smiles, seed=seed, execution=execution)
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.SetPositions(np.asarray(coords, dtype=np.float64))
     mol.AddConformer(conformer, assignId=True)
@@ -150,12 +158,17 @@ def _generate_coordinates(
 
 def _conformer(smiles: str, seed: Optional[int], conformer_execution=None) -> Chem.Mol:
     """The molecule of smiles carrying one generated conformer."""
-    mol = _smiles_to_mol(smiles)
-    coords = (
-        _generate_coordinates(smiles, seed, conformer_execution=conformer_execution)
-        if seed is None
-        else _seeded_coordinates(smiles, seed, conformer_execution)
+    execution = (
+        current_conformer_execution()
+        if conformer_execution is None
+        else conformer_execution
     )
+    mol = _smiles_to_mol(smiles)
+    if seed is None:
+        with use_conformer_execution(execution):
+            coords = _generate_coordinates(smiles, seed)
+    else:
+        coords = _seeded_coordinates(smiles, seed, execution)
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.SetPositions(np.array(coords, dtype=np.float64))
     mol.AddConformer(conformer, assignId=True)

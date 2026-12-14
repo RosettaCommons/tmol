@@ -1,5 +1,6 @@
 """Side-chain packing tasks, energy tables, and annealing."""
 
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.pack.task import SetPackerTask  # noqa: F401
 from . import _pack_rotamers  # noqa: F401
 
@@ -38,17 +39,4 @@ _LAZY_ATTRS = {
     "create_dunbrack_sampler_from_database": "tmol.pack.rotamer._samplers",
 }
 
-
-def __getattr__(name):
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    value = getattr(import_module(module_name), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

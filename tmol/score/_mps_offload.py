@@ -225,6 +225,54 @@ class OffloadedWholePoseScoringModule:
 
         return self.plan.unsplit_lanes(*self._run(coords, call, call))
 
+    def value_and_grad(
+        self,
+        coords: torch.Tensor,
+        *,
+        copy_grad: bool = True,
+        use_graph: bool | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        if self.weights.requires_grad:
+            return None
+        if coords.dtype != torch.float32:
+            if self._host_twin is None:
+                self._host_twin = self._render_host_twin()
+                self._synced_weights_key = None
+            self._sync_weights()
+            gpu_res = self._host_twin.value_and_grad(
+                coords, copy_grad=copy_grad, use_graph=use_graph
+            )
+            if gpu_res is None:
+                return None
+            if self.host is None:
+                return gpu_res
+            host_res = self.host.value_and_grad(
+                coords, copy_grad=False, use_graph=use_graph
+            )
+            if host_res is None:
+                return None
+            return host_res[0] + gpu_res[0], host_res[1] + gpu_res[1]
+        if self.host is not None:
+            plan = self.host._get_whole_pose_plan(coords)
+            if plan is None or plan._extra_terms:
+                return None
+        self._sync_weights()
+        with torch.enable_grad():
+            c_mps = coords.detach().to(_MPS).requires_grad_(True)
+            e_mps = self.gpu(c_mps)
+            (g_mps,) = torch.autograd.grad(e_mps.sum(), c_mps)
+        _commit_mps()
+        host_res = (
+            self.host.value_and_grad(coords, copy_grad=False, use_graph=use_graph)
+            if self.host is not None
+            else None
+        )
+        e_gpu = e_mps.detach().to(coords.device)
+        g_gpu = g_mps.detach().to(coords.device)
+        if host_res is None:
+            return e_gpu, g_gpu
+        return host_res[0] + e_gpu, host_res[1] + g_gpu
+
 
 class OffloadedRotamerScoringModule:
     """A RotamerScoringModule split between the host and the GPU.

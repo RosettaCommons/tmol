@@ -367,9 +367,15 @@ struct lk_ball_weighted_dVt {
   Real3 dJ;
   WatersMat dWI;
   WatersMat dWJ;
+  Real weighted_V;
 
   static def Zero() -> lk_ball_weighted_dVt {
-    return {Real3::Zero(), Real3::Zero(), WatersMat::Zero(), WatersMat::Zero()};
+    return {
+        Real3::Zero(),
+        Real3::Zero(),
+        WatersMat::Zero(),
+        WatersMat::Zero(),
+        Real(0)};
   }
 };
 
@@ -576,7 +582,7 @@ struct lk_ball_score {
         i.is_carbon_lk && j.is_carbon_lk);
 
     auto frac_desolv = lk_fraction<Real, MAX_WATER>::V_dV(WI, J, j.lj_radius);
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 900
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     // Hopper has enough shared memory to keep occupancy while these values
     // leave registers during the bridge calculation. Each lane owns its
     // column; volatile stores and reloads shorten the register lifetimes.
@@ -603,7 +609,7 @@ struct lk_ball_score {
       frac_bridge = {0.0, decltype(frac_bridge.dV)::Zero()};
     }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 900
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     if constexpr (UseSharedScratch) {
       frac_desolv.V = desolv_scratch[0][threadIdx.x];
 #pragma unroll
@@ -625,6 +631,10 @@ struct lk_ball_score {
                               + weights[w_lk_bridge_uncpl] * Real(0.5);
     Real3 const d_iso_dI = lk_iso.dV_ddist * dist.dV_dA;
 
+    Real const weighted_V =
+        lk_iso.V * iso_scale
+        + weights[w_lk_bridge_uncpl] * Real(0.5) * frac_bridge.V;
+
     return lk_ball_weighted_dVt<Real, MAX_WATER>{
         d_iso_dI * iso_scale + frac_bridge.dV.dI * bridge_scale,
         -d_iso_dI * iso_scale
@@ -632,7 +642,8 @@ struct lk_ball_score {
             + frac_bridge.dV.dJ * bridge_scale,
         frac_desolv.dV.dWI * (weights[w_lk_ball] * lk_iso.V)
             + frac_bridge.dV.dWI * bridge_scale,
-        frac_bridge.dV.dWJ * bridge_scale};
+        frac_bridge.dV.dWJ * bridge_scale,
+        weighted_V};
   }
 };
 
@@ -1405,7 +1416,7 @@ template <
     typename GradReal = Real,
     typename PoseDerivView = void,
     typename WaterDerivView = void>
-TMOL_DEVICE_FUNC void lk_ball_atom_derivs_full(
+TMOL_DEVICE_FUNC Real lk_ball_atom_derivs_full(
     int polar_ind,               // in [0:n_polar)
     int occluder_ind,            // in [0:n_occluders)
     int polar_atom_tile_ind,     // in [0:TileSize)
@@ -1429,7 +1440,7 @@ TMOL_DEVICE_FUNC void lk_ball_atom_derivs_full(
   using tmol::score::common::coord_from_shared;
 
   if (cp_separation <= 3) {
-    return;
+    return Real(0);
   }
 
   Real3 polar_xyz =
@@ -1441,7 +1452,7 @@ TMOL_DEVICE_FUNC void lk_ball_atom_derivs_full(
       block_pair_dat.global_params.distance_threshold;
   if ((polar_xyz - occluder_xyz).squaredNorm()
       >= distance_threshold * distance_threshold)
-    return;
+    return Real(0);
 
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_polar;
   tmol::portable::Mat<Real, MaxNWater, 3> wmat_occluder;
@@ -1515,6 +1526,7 @@ TMOL_DEVICE_FUNC void lk_ball_atom_derivs_full(
     water_accum_derivs(
         occluder_block_dat, occluder_start + occluder_atom_tile_ind, i, dV.dWJ);
   }
+  return dV.weighted_V;
 }
 
 template <

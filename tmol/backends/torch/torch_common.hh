@@ -38,24 +38,6 @@ inline DType torch_to_dtype(tmol::native::ScalarType st) {
   TORCH_CHECK(false, "unsupported tensor dtype in torch_bridge");
 }
 
-template <typename Real>
-inline tmol::native::ScalarType scalar_type_of() {
-  if constexpr (std::is_same_v<Real, float>)
-    return tmol::native::ScalarType::Float;
-  if constexpr (std::is_same_v<Real, double>)
-    return tmol::native::ScalarType::Double;
-  if constexpr (std::is_same_v<Real, int32_t>)
-    return tmol::native::ScalarType::Int;
-  if constexpr (std::is_same_v<Real, int64_t>)
-    return tmol::native::ScalarType::Long;
-  if constexpr (std::is_same_v<Real, int8_t>)
-    return tmol::native::ScalarType::Char;
-  if constexpr (std::is_same_v<Real, uint8_t>)
-    return tmol::native::ScalarType::Byte;
-  if constexpr (std::is_same_v<Real, bool>)
-    return tmol::native::ScalarType::Bool;
-}
-
 inline Tensor ensure_contig(const Tensor& t) {
   return (!t.defined() || t.is_contiguous()) ? t : t.contiguous();
 }
@@ -96,43 +78,16 @@ TView<T, R, D> tv(const Tensor& t) {
   return kernels::ref_view<T, R, D>(r);
 }
 
-template <typename T, size_t R, Device D>
-struct DevBuf {
-  Tensor tensor;
-  TView<T, R, D> view;
-};
-
-template <typename T, size_t R, Device D>
-DevBuf<T, R, D> make_buf(
-    const tmol::native::TensorOptions& base_opts,
-    std::initializer_list<int64_t> dims,
-    bool zero) {
-  using S = kernels::ElemSpec<T>;
-  std::vector<int64_t> shape(dims.begin(), dims.end());
-  if constexpr (S::lanes > 1) shape.push_back(S::lanes);
-  auto st = [&]() {
-    switch (S::dtype) {
-      case DType::F32:
-        return tmol::native::ScalarType::Float;
-      case DType::F64:
-        return tmol::native::ScalarType::Double;
-      case DType::I32:
-        return tmol::native::ScalarType::Int;
-      case DType::I64:
-        return tmol::native::ScalarType::Long;
-      case DType::I8:
-        return tmol::native::ScalarType::Char;
-      case DType::U8:
-        return tmol::native::ScalarType::Byte;
-      case DType::Bool:
-        return tmol::native::ScalarType::Bool;
-    }
-    return tmol::native::ScalarType::Float;
-  }();
-  auto opts = base_opts.dtype(st);
-  Tensor t = zero ? tmol::native::zeros(shape, opts)
-                  : tmol::native::empty(shape, opts);
-  return {t, tv<T, R, D>(t)};
+inline void torch_host_parallel_chunks(
+    void*,
+    int count,
+    int,
+    kernels::detail::ParallelRangeBody body,
+    void* body_ctx) {
+  tmol::native::parallel_for(
+      0, count, 1, [body, body_ctx](int64_t b, int64_t e) {
+        body(body_ctx, int(b), int(e));
+      });
 }
 
 template <Device D, typename Fn>
@@ -148,7 +103,15 @@ void with_device_guard(const Tensor& anchor, Fn&& fn) {
 #else
   (void)anchor;
 #endif
+  kernels::detail::HostParallelScope hps(
+      torch_host_parallel_chunks, nullptr, tmol::native::get_num_threads());
   fn();
+}
+
+inline std::vector<Tensor> contig_vec(const std::vector<Tensor>& args_in) {
+  std::vector<Tensor> a(args_in.size());
+  for (size_t i = 0; i < args_in.size(); ++i) a[i] = ensure_contig(args_in[i]);
+  return a;
 }
 
 template <Device D, typename Fn>
@@ -163,6 +126,22 @@ void dispatch_float_dev(const Tensor& anchor, Fn&& fn) {
       TORCH_CHECK(false, "torch_bridge op requires float32 or float64 tensor");
     }
   });
+}
+
+template <Device D, typename Fn>
+auto dispatch_float_ret(const Tensor& anchor, Fn&& fn) {
+  using Ret = decltype(fn(float{}));
+  Ret out{};
+  dispatch_float_dev<D>(anchor, [&](auto r) { out = fn(r); });
+  return out;
+}
+
+template <Device D, typename Fn>
+auto with_device_ret(const Tensor& anchor, Fn&& fn) {
+  using Ret = decltype(fn());
+  Ret out{};
+  with_device_guard<D>(anchor, [&] { out = fn(); });
+  return out;
 }
 
 inline ContextManager& shared_ctx_mgr() {

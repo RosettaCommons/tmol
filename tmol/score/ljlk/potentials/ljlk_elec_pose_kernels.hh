@@ -39,7 +39,7 @@ struct SingleResData {
   int n_atoms;
   int n_conn;
   Real* coords;
-  LJLKTypeParams<Real>* ljlk_params;
+  int32_t* atom_types;
   Real* charges;
   unsigned char* ljlk_path_dist;
   unsigned char* elec_path_dist;
@@ -69,8 +69,8 @@ template <typename Real>
 struct SharedData {
   Real coords1[tile_size * 3];
   Real coords2[tile_size * 3];
-  LJLKTypeParams<Real> ljlk_params1[tile_size];
-  LJLKTypeParams<Real> ljlk_params2[tile_size];
+  int32_t atom_types1[tile_size];
+  int32_t atom_types2[tile_size];
   Real charges1[tile_size];
   Real charges2[tile_size];
   int conn_ats1[max_n_conn];
@@ -128,6 +128,7 @@ score_atom_pair(
     Real dist2,
     int ljlk_separation,
     int elec_separation,
+    TView<LJLKTypeParams<Real>, 1, D> ljlk_type_params,
     TView<tmol::portable::Vec<GradReal, 3>, 2, D> dV_dcoords,
     TView<Real, 1, D> score_weights,
     Real derivative_scale) {
@@ -136,8 +137,8 @@ score_atom_pair(
   }
   using Real3 = tmol::portable::Vec<Real, 3>;
   Real const dist = tmol::portable::math::sqrt(dist2);
-  auto const& p1 = data.r1.ljlk_params[atom1];
-  auto const& p2 = data.r2.ljlk_params[atom2];
+  int32_t const t1 = data.r1.atom_types[atom1];
+  int32_t const t2 = data.r2.atom_types[atom2];
 
   Real ljatr = 0;
   Real ljrep = 0;
@@ -145,8 +146,11 @@ score_atom_pair(
   Real ljatr_deriv = 0;
   Real ljrep_deriv = 0;
   Real lk_deriv = 0;
-  if (dist2
-      < data.ljlk_global_params.max_dis * data.ljlk_global_params.max_dis) {
+  if (t1 >= 0 && t2 >= 0
+      && dist2 < data.ljlk_global_params.max_dis
+                     * data.ljlk_global_params.max_dis) {
+    auto const p1 = ljlk_type_params[t1];
+    auto const p2 = ljlk_type_params[t2];
     if (require_gradient) {
       auto const lj = lj_score<Real>::V_dV(
           dist,
@@ -344,7 +348,8 @@ auto ljlk_elec_native_forward(
     Int n_valid_rots,
     TView<Real, 4, D> output,
     TView<tmol::portable::Vec<GradReal, 3>, 2, D> dV_dcoords,
-    double* pose_accum) -> void {
+    double* pose_accum,
+    bool allow_split_pairs = false) -> void {
   using namespace ljlk_elec_detail;
   using Real3 = tmol::portable::Vec<Real, 3>;
   // Pair physics stays in Real; callers may widen only the atomic sum.
@@ -430,6 +435,12 @@ auto ljlk_elec_native_forward(
       rot_ind2 = rotamer_dispatch_indices[2][candidate];
       block_ind1 = block_ind_for_rot[rot_ind1];
       block_ind2 = block_ind_for_rot[rot_ind2];
+    } else if (pair_mode == common::TilePairMode::Intra) {
+      pose_ind = candidate / max_n_blocks;
+      block_ind1 = candidate % max_n_blocks;
+      block_ind2 = block_ind1;
+      rot_ind1 = rot_offset_for_block[pose_ind][block_ind1];
+      rot_ind2 = rot_ind1;
     } else {
       pose_ind = candidate / max_n_upper_triangle_inds;
       auto const pair = common::upper_triangle_inds_from_linear_index(
@@ -441,8 +452,6 @@ auto ljlk_elec_native_forward(
     }
     if constexpr (pair_mode == common::TilePairMode::Inter) {
       if (block_ind1 == block_ind2) return;
-    } else if constexpr (pair_mode == common::TilePairMode::Intra) {
-      if (block_ind1 != block_ind2) return;
     }
     if (rot_ind1 < 0 || rot_ind2 < 0) {
       if (rotamer_pairs) output[0][0][0][candidate] = 0;
@@ -493,8 +502,8 @@ auto ljlk_elec_native_forward(
       data.in_count_pair_striking_dist = data.min_separation <= 4;
       data.r1.coords = sm.m.coords1;
       data.r2.coords = sm.m.coords2;
-      data.r1.ljlk_params = sm.m.ljlk_params1;
-      data.r2.ljlk_params = sm.m.ljlk_params2;
+      data.r1.atom_types = sm.m.atom_types1;
+      data.r2.atom_types = sm.m.atom_types2;
       data.r1.charges = sm.m.charges1;
       data.r2.charges = sm.m.charges2;
       data.r1.ljlk_path_dist = sm.m.ljlk_path_dist1;
@@ -519,7 +528,7 @@ auto ljlk_elec_native_forward(
                           ScoringData<Real>& data,
                           SingleResData<Real>& residue,
                           Real* coord_dst,
-                          LJLKTypeParams<Real>* params_dst,
+                          int32_t* atom_type_dst,
                           Real* charge_dst,
                           unsigned char* lj_path_dst,
                           unsigned char* elec_path_dst,
@@ -532,8 +541,8 @@ auto ljlk_elec_native_forward(
       auto load_atom_data = ([=](int tid) {
         for (int atom = tid; atom < count; atom += score_nt) {
           int const atid = start + atom;
-          int const atom_type = block_type_atom_types[residue.block_type][atid];
-          if (atom_type >= 0) params_dst[atom] = ljlk_type_params[atom_type];
+          atom_type_dst[atom] =
+              int32_t(block_type_atom_types[residue.block_type][atid]);
           charge_dst[atom] =
               block_type_partial_charge[residue.block_type][atid];
           if (!data.in_count_pair_striking_dist) continue;
@@ -605,7 +614,7 @@ auto ljlk_elec_native_forward(
           data,
           data.r1,
           sm.m.coords1,
-          sm.m.ljlk_params1,
+          sm.m.atom_types1,
           sm.m.charges1,
           sm.m.ljlk_path_dist1,
           sm.m.elec_path_dist1,
@@ -623,7 +632,7 @@ auto ljlk_elec_native_forward(
           data,
           data.r2,
           sm.m.coords2,
-          sm.m.ljlk_params2,
+          sm.m.atom_types2,
           sm.m.charges2,
           sm.m.ljlk_path_dist2,
           sm.m.elec_path_dist2,
@@ -688,6 +697,7 @@ auto ljlk_elec_native_forward(
             dist2,
             lj_sep,
             elec_sep,
+            ljlk_type_params,
             dV_dcoords,
             score_weights,
             derivative_scale);
@@ -785,7 +795,7 @@ auto ljlk_elec_native_forward(
           data,
           data.r1,
           sm.m.coords1,
-          sm.m.ljlk_params1,
+          sm.m.atom_types1,
           sm.m.charges1,
           sm.m.ljlk_path_dist1,
           sm.m.elec_path_dist1,
@@ -798,7 +808,7 @@ auto ljlk_elec_native_forward(
                             ScoringData<Real>& data,
                             shared_mem_union& sm) {
       data.r2.coords = sm.m.coords2;
-      data.r2.ljlk_params = sm.m.ljlk_params2;
+      data.r2.atom_types = sm.m.atom_types2;
       data.r2.charges = sm.m.charges2;
       load_tile(
           start,
@@ -806,7 +816,7 @@ auto ljlk_elec_native_forward(
           data,
           data.r2,
           sm.m.coords2,
-          sm.m.ljlk_params2,
+          sm.m.atom_types2,
           sm.m.charges2,
           sm.m.ljlk_path_dist2,
           sm.m.elec_path_dist2,
@@ -819,10 +829,10 @@ auto ljlk_elec_native_forward(
                                   ScoringData<Real>& data) {
       bool const same_tile = tile1 == tile2;
       data.r1.coords = sm.m.coords1;
-      data.r1.ljlk_params = sm.m.ljlk_params1;
+      data.r1.atom_types = sm.m.atom_types1;
       data.r1.charges = sm.m.charges1;
       data.r2.coords = same_tile ? sm.m.coords1 : sm.m.coords2;
-      data.r2.ljlk_params = same_tile ? sm.m.ljlk_params1 : sm.m.ljlk_params2;
+      data.r2.atom_types = same_tile ? sm.m.atom_types1 : sm.m.atom_types2;
       data.r2.charges = same_tile ? sm.m.charges1 : sm.m.charges2;
     });
     auto eval_intra =
@@ -907,10 +917,11 @@ auto ljlk_elec_native_forward(
     }
   }
   if constexpr (!rotamer_pairs) {
-    // Specialization amortizes the second launch only on larger stacks.
+    // The dense intra pass requires every diagonal pair. A supplied list can
+    // omit any of them, even when its storage has full capacity.
     // Derivative evaluation has enough work to benefit at a smaller size.
     constexpr int min_split_rots = require_gradient ? 1024 : 2048;
-    if (max_n_blocks > 1 && n_valid_rots >= min_split_rots
+    if (allow_split_pairs && max_n_blocks > 1 && n_valid_rots >= min_split_rots
         && shared_compact_block_neighbors.size(0) - 1 >= (1 << 15)) {
       auto eval_inter = ([=] TMOL_DEVICE_FUNC(int candidate) {
         eval_pair(
@@ -930,16 +941,8 @@ auto ljlk_elec_native_forward(
           n_poses,
           max_n_blocks,
           eval_inter);
-      common::sphere_overlap::launch_precomputed_block_neighbors<
-          DeviceOperations,
-          D,
-          launch_t,
-          Int>(
-          mgr,
-          shared_compact_block_neighbors,
-          n_poses,
-          max_n_blocks,
-          eval_intra);
+      DeviceOperations<D>::template foreach_pose_workgroup<launch_t>(
+          mgr, n_poses, max_n_blocks, eval_intra);
       finalize_pose_scores();
       return;
     }

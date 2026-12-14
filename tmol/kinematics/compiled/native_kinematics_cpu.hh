@@ -1,5 +1,6 @@
 #pragma once
 #include "native_kinematics.hh"
+#include <tmol/kernels/ops.hh>
 namespace tmol {
 namespace kinematics {
 template <class Real, class Int>
@@ -25,9 +26,9 @@ void forward_kinematics_cpu_native(
     }
   });
 
-  for (int i = 0; i < num_atoms; i++) {
-    k_dof2ht(i);
-  }
+  kernels::detail::run_host_parallel(num_atoms, 2048, [&](int b, int e) {
+    for (int i = b; i < e; ++i) k_dof2ht(i);
+  });
 
   // scan and accumulate HTs down atom tree
   auto k_compose =
@@ -53,9 +54,9 @@ void forward_kinematics_cpu_native(
     xs[i] = HTs[i].block(3, 0, 1, 3).transpose();
   });
 
-  for (int i = 0; i < num_atoms; i++) {
-    k_getcoords(i);
-  }
+  kernels::detail::run_host_parallel(num_atoms, 2048, [&](int b, int e) {
+    for (int i = b; i < e; ++i) k_getcoords(i);
+  });
 }
 
 template <class Real, class Int>
@@ -80,9 +81,9 @@ void kin_derivatives_cpu_native(
     f1f2s[i].bottomRows(3) = dVdx[i];
   });
 
-  for (int i = 0; i < num_atoms; i++) {
-    k_f1f2s(i);
-  }
+  kernels::detail::run_host_parallel(num_atoms, 2048, [&](int b, int e) {
+    for (int i = b; i < e; ++i) k_f1f2s(i);
+  });
 
   // scan and accumulate f1s/f2s up atom tree
   auto k_compose =
@@ -119,9 +120,9 @@ void kin_derivatives_cpu_native(
     }
   });
 
-  for (int i = 0; i < num_atoms; i++) {
-    k_f1f2s2derivs(i);
-  }
+  kernels::detail::run_host_parallel(num_atoms, 2048, [&](int b, int e) {
+    for (int i = b; i < e; ++i) k_f1f2s2derivs(i);
+  });
 }
 }  // namespace kinematics
 }  // namespace tmol

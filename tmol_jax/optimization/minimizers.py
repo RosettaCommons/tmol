@@ -10,11 +10,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.optimization.lbfgs import two_loop_direction
+from tmol_core.optimization.setup import (
+    DEFAULT_REPULSIVE_RAMP,
+    validated_repulsive_ramp as _validated_ramp,
+)
 from tmol_core.optimization.strong_wolfe import lbfgs_minimize as _strong_wolfe_min
 from tmol_jax._compilation import jit_without_autotuning
 from .armijo import armijo_minimize
-
-DEFAULT_REPULSIVE_RAMP = (0.02, 0.25, 0.55, 1.0)
 
 
 class JaxStrongWolfeExecution:
@@ -251,6 +253,7 @@ def _minimize_pose_variables(
     coordinate_scorer=None,
     coordinate_map=None,
     minimize=armijo_minimize,
+    return_result=True,
 ):
     shape = initial.shape
     selected = np.flatnonzero(np.asarray(mask).reshape(-1))
@@ -283,18 +286,23 @@ def _minimize_pose_variables(
                 if coordinate_map is None
                 else coordinate_map.initial_dofs.shape
             )
-            objective, deriv = coordinate_scorer.compact_objective(
-                ref, selected, active, coordinate_map
-            )
-            execution = dict(value_only=objective, value_and_grad=deriv)
-            if minimize is armijo_minimize and hasattr(
-                coordinate_scorer, "_traceable_compact_objective"
+            if (
+                minimize is armijo_minimize
+                and not settings.get("verbose")
+                and hasattr(coordinate_scorer, "_traceable_compact_objective")
             ):
                 execution["_compiled_objective"] = (
                     coordinate_scorer._traceable_compact_objective(
                         ref, selected, active, coordinate_map
                     )
                 )
+            else:
+                objective, deriv = coordinate_scorer.compact_objective(
+                    ref, selected, active, coordinate_map
+                )
+                execution.update(value_only=objective, value_and_grad=deriv)
+        if minimize is armijo_minimize:
+            execution["_return_state"] = return_result
         result = minimize(
             objective, flat[selected], segment_ids=ids, **execution, **settings
         )
@@ -330,10 +338,11 @@ def _minimize_pose_variables(
                 if not fin:
                     raise FloatingPointError(f"optimizer {name} must be finite")
         result["x"] = expand(result["x"])
-        result["grad"] = (
-            jnp.zeros_like(flat).at[selected].set(result["grad"]).reshape(shape)
-        )
-        result["active_poses"] = active
+        if return_result:
+            result["grad"] = (
+                jnp.zeros_like(flat).at[selected].set(result["grad"]).reshape(shape)
+            )
+            result["active_poses"] = active
         return result
 
 
@@ -404,6 +413,7 @@ def _minimize_selected(
     verbose,
     optimizer,
     optimizer_kwargs,
+    return_result,
     coordinate_scorer=None,
     coordinate_map=None,
 ):
@@ -458,7 +468,8 @@ def _minimize_selected(
             settings,
             coordinate_scorer=coordinate_scorer,
             coordinate_map=coordinate_map,
-            **({"minimize": optimizer} if callable(optimizer) else {}),
+            minimize=optimizer if callable(optimizer) else armijo_minimize,
+            return_result=return_result,
         )
     )
 
@@ -467,11 +478,8 @@ def _finish(pose_stack, coords, result, return_result):
     out_pose = pose_stack.replace(coords=coords)
     if not return_result:
         return out_pose
-    out = dict(
-        result,
-        initial_fun=result.get("_initial_fun_float", float(result["initial_fun"])),
-    )
-    out.pop("_initial_fun_float", None)
+    out = dict(result)
+    out["initial_fun"] = out.pop("_initial_fun_float")
     return out_pose, out
 
 
@@ -536,6 +544,7 @@ def run_cart_min(
         verbose,
         optimizer,
         optimizer_kwargs,
+        return_result,
         coordinate_scorer=scorer if hasattr(scorer, "compact_objective") else None,
     )
     return _finish(
@@ -611,6 +620,7 @@ def run_kin_min(
         verbose,
         optimizer,
         optimizer_kwargs,
+        return_result,
         coordinate_scorer=(
             scorer if movable and hasattr(scorer, "compact_objective") else None
         ),
@@ -622,19 +632,6 @@ def run_kin_min(
         else coords
     )
     return _finish(pose_stack, final_coords, result, return_result)
-
-
-def _validated_ramp(schedule: Sequence[float]) -> tuple[float, ...]:
-    ramp = tuple(float(v) for v in schedule)
-    if not ramp:
-        raise ValueError("ramp_schedule must not be empty")
-    if any(not math.isfinite(v) or not 0.0 < v <= 1.0 for v in ramp):
-        raise ValueError("ramp values must be finite and in (0, 1]")
-    if any(r < lv for lv, r in zip(ramp, ramp[1:])):
-        raise ValueError("ramp_schedule must be nondecreasing")
-    if ramp[-1] != 1.0:
-        raise ValueError("ramp_schedule must end at full repulsive weight (1.0)")
-    return ramp
 
 
 def run_cart_relax(

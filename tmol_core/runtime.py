@@ -1,4 +1,4 @@
-"""Framework-free Backend protocol and runtime registry for tmol_core.
+"""Framework-free Backend base class and runtime registry for tmol_core.
 
 This module imports neither ``torch`` nor ``jax``. Backends register lazily
 on demand, and shared container classes can declare JAX pytree specs here
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from importlib import import_module
 import threading
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -25,231 +25,68 @@ _INSTANCES: dict[str, Backend] = {}
 _PYTREE_SPECS: list[tuple[type, Callable[..., Any], Callable[..., Any]]] = []
 _PYTREE_HOOKS: list[Callable[[type, Callable[..., Any], Callable[..., Any]], None]] = []
 
-_DEFAULT_MODULES = {
-    "torch": ("tmol._backend", "get_torch_backend"),
-    "jax": ("tmol_jax._backend", "get_jax_backend"),
-}
+_DEFAULT_MODULES = {"torch": "tmol._backend", "jax": "tmol_jax._backend"}
 
 
-@runtime_checkable
-class Backend(Protocol):
-    """Minimal tensor, device, and native-capability protocol."""
+def lazy_method(module: str, attr: str) -> Callable[..., Any]:
+    """Return a Backend method forwarding ``*args, **kwargs`` to ``module.attr``."""
+    target = None
+
+    def _call(self, *args: Any, **kwargs: Any) -> Any:
+        nonlocal target
+        if target is None:
+            target = getattr(import_module(module), attr)
+        return target(*args, **kwargs)
+
+    _call.__name__ = attr
+    return _call
+
+
+class Backend:
+    """Shared base for Torch and JAX runtime adapters."""
 
     name: str
     is_mutable: bool
     idx_dtype: DType
-
-    def resolve_device(self, device: Device = None) -> Device:
-        pass
-
-    def device_of(self, arr: Array) -> Device:
-        pass
-
-    def device_kind(self, device: Device) -> str:
-        pass
-
-    def same_device(self, *named: tuple[str, Any]) -> Device:
-        pass
-
-    def device_scope(self, device: Device) -> Any:
-        pass
-
-    def synchronize(self, device: Device = None) -> None:
-        pass
-
-    def is_array(self, value: Any) -> bool:
-        pass
-
-    def is_tracer(self, value: Any) -> bool:
-        pass
-
-    def default_param_db(self) -> Any:
-        pass
-
-    def check_float64_allowed(self) -> None:
-        pass
-
-    def is_float_dtype(self, arr: Array) -> bool:
-        pass
-
-    def is_bool_dtype(self, arr: Array) -> bool:
-        pass
+    _dtypes: dict[str, DType]
+    _score_type_module: str
+    _param_db_module: str
+    _restype_set_module: str
 
     def dtype(self, name: str) -> DType:
-        pass
+        return self._dtypes[name]
 
-    def from_numpy(
-        self, arr: Any, *, device: Device = None, dtype: DType = None
-    ) -> Array:
-        pass
+    def is_tracer(self, value: Any) -> bool:
+        return False
 
-    def to_numpy(self, arr: Array) -> np.ndarray:
-        pass
-
-    def to_device(self, arr: Array, device: Device) -> Array:
-        pass
-
-    def cast(self, arr: Array, dtype: DType) -> Array:
-        pass
-
-    def clone(self, arr: Array) -> Array:
-        pass
+    def check_float64_allowed(self) -> None:
+        return None
 
     def detach(self, arr: Array) -> Array:
-        pass
+        return arr
 
-    def zeros(self, shape: tuple[int, ...], *, dtype: DType, device: Device) -> Array:
-        pass
-
-    def ones(self, shape: tuple[int, ...], *, dtype: DType, device: Device) -> Array:
-        pass
-
-    def full(
-        self, shape: tuple[int, ...], fill_value: Any, *, dtype: DType, device: Device
-    ) -> Array:
-        pass
-
-    def empty(self, shape: tuple[int, ...], *, dtype: DType, device: Device) -> Array:
-        pass
-
-    def arange(
-        self, start: int, stop: int | None = None, *, dtype: DType, device: Device
-    ) -> Array:
-        pass
-
-    def concatenate(self, arrays: Any, axis: int = 0) -> Array:
-        pass
-
-    def stack(self, arrays: Any, axis: int = 0) -> Array:
-        pass
-
-    def pad(self, arr: Array, pad_width: Any, value: Any = 0) -> Array:
-        pass
-
-    def tile(self, arr: Array, reps: Any) -> Array:
-        pass
-
-    def repeat_interleave(
-        self, arr: Array, repeats: Any, axis: int | None = None
-    ) -> Array:
-        pass
-
-    def broadcast_to(self, arr: Array, shape: tuple[int, ...]) -> Array:
-        pass
-
-    def clip_min(self, arr: Array, minimum: Any) -> Array:
-        pass
-
-    def where(self, cond: Array, x: Any, y: Any) -> Array:
-        pass
-
-    def sum(self, arr: Array, axis: int | None = None) -> Array:
-        pass
-
-    def any(self, arr: Array, axis: int | None = None) -> Array:
-        pass
-
-    def all(self, arr: Array, axis: int | None = None) -> Array:
-        pass
-
-    def isfinite(self, arr: Array) -> Array:
-        pass
-
-    def equal(self, left: Array, right: Array) -> bool:
-        pass
-
-    def argsort(self, arr: Array, axis: int = -1, *, stable: bool = True) -> Array:
-        pass
-
-    def take_along_axis(self, arr: Array, indices: Array, axis: int = -1) -> Array:
-        pass
-
-    def nonzero_flat(self, mask: Array) -> Array:
-        pass
-
-    def nonzero_tuple(self, mask: Array) -> tuple[Array, ...]:
-        pass
-
-    def scatter_set(self, arr: Array, indices: Any, values: Any) -> Array:
-        pass
-
-    def scatter_add(self, arr: Array, indices: Any, values: Any) -> Array:
-        pass
-
-    def cumsum(self, arr: Array, axis: int = 0) -> Array:
-        pass
-
-    def exclusive_cumsum2d(self, arr: Array) -> Array:
-        pass
-
-    def coord_dihedrals(
-        self, p0: Array, p1: Array, p2: Array, p3: Array, *, output_dtype: DType = None
-    ) -> Array:
-        pass
-
-    def fit_bspline_coefficients(self, values: np.ndarray) -> np.ndarray:
-        pass
-
-    def beta2016_score_function(
-        self, *, param_db: Any = None, device: Device = None
-    ) -> Any:
-        pass
-
-    def pack_rotamers(
-        self,
-        pose_stack: Any,
-        sfxn: Any,
-        task: Any,
-        *,
-        seed: int | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        pass
-
-    def dunbrack_sampler(self, param_db: Any, *, device: Device = None) -> Any:
-        pass
-
-    def add_conjugated_group_sampler(
-        self, task: Any, pose_stack: Any, sampler: Any = None, exclude: Any = ()
-    ) -> Any:
-        pass
-
-    def pack_fill_dofs(self, kind: str, *args: Any, **kwargs: Any) -> None:
-        pass
+    def default_param_db(self) -> Any:
+        return import_module(self._param_db_module).ParameterDatabase.get_default()
 
     def opth_score_function(self, param_db: Any, *, device: Device = None) -> Any:
-        pass
+        from tmol_core.pack.input_completion import opth_score_function_from
 
-    def na_sampler(self, param_db: Any, *, device: Device = None) -> Any:
-        pass
-
-    def prepare_ligands_from_smiles(self, smiles: Any, *, param_db: Any = None) -> Any:
-        pass
+        st = import_module(self._score_type_module).ScoreType
+        return opth_score_function_from(
+            self.beta2016_score_function, st, param_db=param_db, device=device
+        )
 
     def restype_set_for_db(self, param_db: Any) -> Any:
-        pass
+        rts = import_module(self._restype_set_module).ResidueTypeSet
+        if param_db is self.default_param_db():
+            return rts.get_default()
+        return rts.from_database(param_db.chemical)
 
-    def packed_block_types_for_db(
-        self, restype_set: Any, *, device: Device = None, default_db: bool = False
-    ) -> Any:
-        pass
+    def create_cartesian_minimizer(self) -> Any:
+        return None
 
-    def apply_torsion_deltas(self, pose_stack: Any, requests: Any, deltas: Any) -> Any:
-        pass
-
-    def pose_stack_from_atom_array(
-        self, array: Any, *, device: Device = None, **kwargs: Any
-    ) -> Any:
-        pass
-
-    def canonical_ordering_default(self) -> Any:
-        pass
-
-    def canonical_ordering_cls(self) -> type:
-        pass
-
-    def minimize_proton_chis(self, pose_stack: Any, sfxn: Any) -> Any:
-        pass
+    def create_kinematic_minimizer(self) -> Any:
+        return None
 
 
 def register_backend(name: str, factory: Callable[[], Backend]) -> None:
@@ -260,22 +97,19 @@ def register_backend(name: str, factory: Callable[[], Backend]) -> None:
 
 
 def get_runtime(name: str | None = None) -> Backend:
-    """Return the singleton :class:`Backend` for ``name`` (or active backend)."""
+    """Return the adapter for a frontend, importing it only on first use."""
     target = active_backend() if name is None else name
-    with _LOCK:
-        inst = _INSTANCES.get(target)
-        if inst is not None:
-            return inst
-        factory = _FACTORIES.get(target)
-    if factory is None:
-        spec = _DEFAULT_MODULES.get(target)
-        if spec is None:
+    runtime = _INSTANCES.get(target)
+    if runtime is not None:
+        return runtime
+    if target not in _FACTORIES:
+        module = _DEFAULT_MODULES.get(target)
+        if module is None:
             raise ValueError(f"unknown TMol runtime backend: {target!r}")
-        mod = import_module(spec[0])
-        factory = getattr(mod, spec[1])
-    inst = factory()
+        import_module(module)
     with _LOCK:
-        _INSTANCES.setdefault(target, inst)
+        if target not in _INSTANCES:
+            _INSTANCES[target] = _FACTORIES[target]()
         return _INSTANCES[target]
 
 
@@ -303,18 +137,11 @@ def backend_name_for_object(obj: Any) -> str | None:
 
 
 def backend_for_array(arr: Any) -> Backend:
-    """Return the :class:`Backend` owning ``arr``, falling back to active backend."""
     return get_runtime(backend_name_for_object(arr))
 
 
-def backend_for_pose(pose: Any) -> Backend:
-    """Return the :class:`Backend` owning ``pose``."""
-    return get_runtime(backend_name_for_object(pose))
-
-
-def backend_for_device(device: Any) -> Backend:
-    """Return the :class:`Backend` owning ``device`` (or active backend for strings/None)."""
-    return get_runtime(backend_name_for_object(device))
+backend_for_pose = backend_for_array
+backend_for_device = backend_for_array
 
 
 def to_numpy(arr: Any, dtype: Any = None) -> np.ndarray:

@@ -99,7 +99,7 @@ void check_cuda(cudaError_t err) {
 }
 
 // Clear up to 3 separate XLA allocations in one launch (1 buffer uses memset).
-__global__ void zero_native_buffers(
+__global__ __launch_bounds__(256) void zero_native_buffers(
     uint32_t* a,
     size_t na,
     uint32_t* b,
@@ -235,7 +235,15 @@ struct XlaPolicy {
     ffi::ThreadPool pool;
     kernels::detail::HostParallelScope hook;
     explicit Scope(ffi::ThreadPool p)
-        : pool(p), hook(&xla_parallel_chunks, &pool) {}
+        : pool(p),
+          hook(
+              p.num_threads() > 1 ? &xla_parallel_chunks
+                                  : kernels::detail::tu_host_parallel().fn,
+              p.num_threads() > 1 ? static_cast<void*>(&pool)
+                                  : kernels::detail::tu_host_parallel().ctx,
+              p.num_threads() > 1
+                  ? int(p.num_threads())
+                  : kernels::detail::tu_host_parallel().num_threads) {}
   };
   static void zero_native(
       ffi::ThreadPool,
@@ -623,8 +631,13 @@ uint64_t tmol_kinematic_scan_workspace_bytes(
     int64_t generation_count,
     int bits,
     int derivative) {
-  return tmol::kernels::kinematic_workspace_bytes<tmol::jax::XlaPolicy::device>(
-      count, generations, generation_count, bits, derivative);
+  try {
+    return tmol::kernels::kinematic_workspace_bytes<
+        tmol::jax::XlaPolicy::device>(
+        count, generations, generation_count, bits, derivative);
+  } catch (...) {
+    return UINT64_MAX;
+  }
 }
 }  // extern "C"
 

@@ -22,32 +22,6 @@ from ._conformer_generation import (
 )
 
 
-class RefinementOperations(Protocol):
-    def gather(self, coordinates, indices):
-        """Gather rows with repeated-index gradient accumulation."""
-        ...
-
-    def clamp_min(self, values, minimum):
-        """Clamp squared distances away from zero."""
-        ...
-
-    def relu(self, values):
-        """Apply the bound and chirality hinge."""
-        ...
-
-    def sqrt(self, values):
-        """Compute nonnegative distances."""
-        ...
-
-    def cross(self, first, second):
-        """Cross products along the last coordinate axis."""
-        ...
-
-    def eigvalsh(self, matrix):
-        """Ascending eigenvalues of a symmetric covariance matrix."""
-        ...
-
-
 @dataclass(frozen=True)
 class RefinementParameters:
     pair_i: object

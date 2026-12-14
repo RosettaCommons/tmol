@@ -257,7 +257,9 @@ def _source_path(parent, name):
         if name.endswith(suffix):
             root = pathlib.Path(__file__).resolve().parents[1]
             rel = parent.resolve().relative_to(root)
-            return root / "backends" / backend / rel / name
+            return pathlib.Path(
+                os.path.normpath(root / "backends" / backend / rel / name)
+            )
     return parent / name
 
 

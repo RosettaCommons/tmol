@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable
-from importlib import import_module
+from dataclasses import dataclass
+from functools import cache
 from typing import Any, TYPE_CHECKING
 
 import torch
@@ -21,6 +22,39 @@ if TYPE_CHECKING:
     from tmol.pack import RotamerSet
 
 
+@cache
+def _exact_bridge():
+    from tmol._load_ext import _load_bridge
+
+    return _load_bridge()
+
+
+@dataclass(frozen=True)
+class _ExactScoreOps:
+    """Arguments shared by the six ExactScoreOp entries in torch_exact_kernels.hh."""
+
+    op_id: int
+    lockstep: bool = False
+
+    def pose(self, rot_coords, *rest):
+        # The native interface takes tensors only. Drop max_n_rots_per_pose.
+        args = [*rest[:11], *rest[12:-1]]
+        return _exact_bridge().exact_pose_score(
+            rot_coords, args, self.op_id, bool(rest[-1])
+        )
+
+    def rotamer(self, rot_coords, *rest, topology_only=False):
+        # Rotamer tails insert lockstep_group_for_block before max_n_rots_per_pose.
+        common = 12 if self.lockstep else 11
+        args = [*rest[:common], *rest[13:-1]]
+        return _exact_bridge().exact_rotamer_score(
+            rot_coords, args, self.op_id, bool(rest[-1]), bool(topology_only)
+        )
+
+    def packing(self, rot_coords, *rest):
+        yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
+
+
 class EnergyTerm:
     """Base protocol for topology setup and rendering of one energy term."""
 
@@ -30,9 +64,7 @@ class EnergyTerm:
     _takes_movable_blocks: bool = False
     _shared_rotamer_dispatch: bool = False
     _rotamer_dispatch_key: Hashable | None = None
-    _pose_op: tuple[str, str] | None = None
-    _rotamer_op: tuple[str, str] | None = None
-    _packing_op: tuple[str, str] | None = None
+    _exact_ops: _ExactScoreOps | None = None
     score_only_in_no_grad: bool = False
 
     def __init__(self, **kwargs):
@@ -63,11 +95,10 @@ class EnergyTerm:
     def rotamer_dispatch_key(self) -> Hashable | None:
         return self._rotamer_dispatch_key
 
-    def _resolve_op(self, spec: tuple[str, str] | None) -> Callable | None:
-        return None if spec is None else getattr(import_module(spec[0]), spec[1])
-
     def get_packing_rotamer_score_term_function(self) -> Callable | None:
-        return self._resolve_op(self._packing_op)
+        if self._exact_ops is not None and self._exact_ops.lockstep:
+            return self._exact_ops.packing
+        return None
 
     def setup_block_type(self, block_type: RefinedResidueType) -> None:
         pass
@@ -85,16 +116,14 @@ class EnergyTerm:
         raise NotImplementedError()
 
     def get_pose_score_term_function(self):
-        op = self._resolve_op(self._pose_op)
-        if op is None:
+        if self._exact_ops is None:
             raise NotImplementedError()
-        return op
+        return self._exact_ops.pose
 
     def get_rotamer_score_term_function(self):
-        op = self._resolve_op(self._rotamer_op)
-        if op is None:
+        if self._exact_ops is None:
             raise NotImplementedError()
-        return op
+        return self._exact_ops.rotamer
 
     def get_block_neighbor_cutoff(self) -> float | None:
         return None

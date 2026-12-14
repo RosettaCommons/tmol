@@ -365,7 +365,8 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
     const std::vector<Tensor>& a,
     double max_dis,
     bool output_block_pair,
-    bool compute_derivs) {
+    bool compute_derivs,
+    bool /*allow_split_pairs*/) {
   check_mps_f32(rot_coords, "nb_pose_fwd");
   auto& mgr = shared_ctx_mgr();
   int64_t n_atoms = rot_coords.size(0);
@@ -645,10 +646,13 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
       empty_g.tensor.squeeze(0)};
 }
 
-std::vector<Tensor> MpsDispatch::hbond_bases(const std::vector<Tensor>& a) {
+std::vector<Tensor> MpsDispatch::hbond_bases(
+    bool compute_coords, const std::vector<Tensor>& a) {
   check_mps_f32(a[0], "hbond_bases");
   int64_t n_atoms = a[0].size(0), n_rots = a[1].size(0);
-  auto dc = TPack<Vec<Real, 3>, 2, D>::full({n_atoms, 3}, Real(NAN));
+  auto dc = compute_coords
+                ? TPack<Vec<Real, 3>, 2, D>::full({n_atoms, 3}, Real(NAN))
+                : TPack<Vec<Real, 3>, 2, D>::empty({0, 3});
   auto di = TPack<Int, 2, D>::full({n_atoms, 3}, -1);
   score::hbond::potentials::
       HBondBasesCtxT<score::common::TViewBinder<D>::template View, Real, Int>
@@ -677,7 +681,7 @@ std::vector<Tensor> MpsDispatch::hbond_bases(const std::vector<Tensor>& a) {
   c.derived_atom_inds = di.view;
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kHBondBasesMetalShaderSource),
-      "hbond_bases_gen_f32",
+      compute_coords ? "hbond_bases_gen_f32" : "hbond_bases_indices_f32",
       c,
       n_rots,
       true);
@@ -826,7 +830,9 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_bwd(
     const std::vector<Tensor>& a,
     const Tensor& block_neighbors,
     const Tensor& dTdV_in,
-    bool block_pair_scoring) {
+    bool block_pair_scoring,
+    bool /*allow_split_pairs*/,
+    const std::vector<Tensor>& /*water_meta*/) {
   check_mps_f32(rot_coords, "lk_ball_pose_bwd");
   int64_t n_atoms = water_coords.size(0), max_blocks = a[2].size(1);
   Tensor dTdV = tmol::native::realigned_copy(dTdV_in);

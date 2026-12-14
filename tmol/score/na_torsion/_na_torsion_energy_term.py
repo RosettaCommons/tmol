@@ -10,7 +10,7 @@ import numpy
 import torch
 
 from .._energy_term import EnergyTerm
-from .._annotation_cache import AnnotationKey, _cached_annotation, _store_annotation
+from .._annotation_cache import AnnotationKey, _get_or_store_annotation
 
 from tmol.database import ParameterDatabase
 from tmol.chemical import RefinedResidueType
@@ -67,107 +67,80 @@ class NaTorsionEnergyTerm(EnergyTerm):
             param_db.chemical, settings=(self.device,)
         )
 
-    @classmethod
-    def class_name(cls) -> str:
-        return "NaTorsion"
-
-    _term_key = "na_torsion"
-
-    def n_bodies(self) -> int:
-        return 2
+    _class_name, _term_key, _n_bodies = "NaTorsion", "na_torsion", 2
 
     def setup_block_type(
         self, block_type: RefinedResidueType
     ) -> dict[str, int | numpy.ndarray]:
-        super(NaTorsionEnergyTerm, self).setup_block_type(block_type)
-        cached = _cached_annotation(
-            block_type, "_na_torsion_annotation", self._block_annotation_key
-        )
-        if cached is not None:
-            return cached
-        params = _block_type_params(block_type, self.element_for_atom_type)
-        setattr(block_type, "na_torsion_params", params)
-        return _store_annotation(
+        super().setup_block_type(block_type)
+        return _get_or_store_annotation(
             block_type,
             "_na_torsion_annotation",
             self._block_annotation_key,
-            params,
-            fields=("na_torsion_params",),
+            lambda: _block_type_params(block_type, self.element_for_atom_type),
+            attr="na_torsion_params",
         )
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
     ) -> tuple[torch.Tensor, ...]:
-        super(NaTorsionEnergyTerm, self).setup_packed_block_types(packed_block_types)
-        cached = _cached_annotation(
-            packed_block_types,
-            "_na_torsion_annotation",
-            self._packed_annotation_key,
+        super().setup_packed_block_types(packed_block_types)
+        pbt = packed_block_types
+        fields = (
+            "na_torsion_base",
+            "na_torsion_uaids",
+            "na_torsion_ring",
+            "na_torsion_down",
         )
-        if cached is not None:
-            return cached
 
-        bts = packed_block_types.active_block_types
-        packed = pack_na_block_parameters([self.setup_block_type(bt) for bt in bts])
+        def build():
+            packed = pack_na_block_parameters(
+                [self.setup_block_type(bt) for bt in pbt.active_block_types]
+            )
+            vals = tuple(
+                torch.tensor(packed[k], dtype=torch.int32, device=self.device)
+                for k in ("base", "uaids", "ring", "down")
+            )
+            for name, v in zip(fields, vals):
+                setattr(pbt, name, v)
+            return vals
 
-        def to_t(arr):
-            return torch.tensor(arr, dtype=torch.int32, device=self.device)
-
-        setattr(packed_block_types, "na_torsion_base", to_t(packed["base"]))
-        setattr(packed_block_types, "na_torsion_uaids", to_t(packed["uaids"]))
-        setattr(packed_block_types, "na_torsion_ring", to_t(packed["ring"]))
-        setattr(packed_block_types, "na_torsion_down", to_t(packed["down"]))
-        return _store_annotation(
-            packed_block_types,
+        return _get_or_store_annotation(
+            pbt,
             "_na_torsion_annotation",
             self._packed_annotation_key,
-            (
-                packed_block_types.na_torsion_base,
-                packed_block_types.na_torsion_uaids,
-                packed_block_types.na_torsion_ring,
-                packed_block_types.na_torsion_down,
-            ),
-            fields=(
-                "na_torsion_base",
-                "na_torsion_uaids",
-                "na_torsion_ring",
-                "na_torsion_down",
-            ),
-            bindings=tuple(
-                (block_type, "na_torsion_params")
-                for block_type in packed_block_types.active_block_types
-            ),
+            build,
+            fields=fields,
+            bindings=tuple((bt, "na_torsion_params") for bt in pbt.active_block_types),
         )
 
     def setup_poses(
         self, pose_stack: PoseStack
     ) -> tuple[tuple[torch.Tensor, ...], bool]:
-        super(NaTorsionEnergyTerm, self).setup_poses(pose_stack)
-        cached = _cached_annotation(
-            pose_stack, "_na_torsion_annotation", self._pose_annotation_key
-        )
-        if cached is not None:
-            return cached
+        super().setup_poses(pose_stack)
 
-        pbt = pose_stack.packed_block_types
-        params = _pose_indices(
-            pose_stack.block_type_ind_for_rot,
-            pbt.na_torsion_base,
-            pbt.na_torsion_uaids,
-            pbt.na_torsion_ring,
-            pbt.na_torsion_down,
-            pbt.atom_downstream_of_conn,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-            pose_stack.max_n_pose_atoms,
-        )
-        pose_stack.na_torsion_pose_params = params
-        pose_stack.na_torsion_has_na = bool(params[1].any())
-        return _store_annotation(
+        def build():
+            pbt = pose_stack.packed_block_types
+            params = _pose_indices(
+                pose_stack.block_type_ind_for_rot,
+                pbt.na_torsion_base,
+                pbt.na_torsion_uaids,
+                pbt.na_torsion_ring,
+                pbt.na_torsion_down,
+                pbt.atom_downstream_of_conn,
+                pose_stack.block_coord_offset,
+                pose_stack.inter_residue_connections,
+                pose_stack.max_n_pose_atoms,
+            )
+            pose_stack.na_torsion_pose_params = params
+            pose_stack.na_torsion_has_na = bool(params[1].any())
+            return (params, pose_stack.na_torsion_has_na)
+
+        return _get_or_store_annotation(
             pose_stack,
             "_na_torsion_annotation",
             self._pose_annotation_key,
-            (params, pose_stack.na_torsion_has_na),
+            build,
             fields=("na_torsion_pose_params", "na_torsion_has_na"),
         )
 
@@ -265,131 +238,44 @@ class NaTorsionEnergyTerm(EnergyTerm):
         return [*self.get_score_term_attributes(pose_stack), *indices]
 
 
-def _eval_na_torsion_for_pose(
-    # common args
-    rot_coords,
-    _rot_coord_offset,
-    _pose_ind_for_atom,
-    _first_rot_for_block,
-    _first_rot_block_type,
-    _block_ind_for_rot,
-    _pose_ind_for_rot,
-    block_type_ind_for_rot,
-    _n_rots_for_pose,
-    _rot_offset_for_pose,
-    _n_rots_for_block,
-    _rot_offset_for_block,
-    _max_n_rots_per_pose,
-    # term args
-    has_na,
-    pose_base,
-    pose_is_na,
-    pose_torsion_indices,
-    pose_torsion_ok,
-    pose_ring_indices,
-    pose_ring_ok,
-    pose_prev,
-    bt_base,
-    bt_uaids,
-    bt_ring,
-    bt_down,
-    atom_downstream_of_conn,
-    block_coord_offset,
-    inter_residue_connections,
-    backbone_means,
-    backbone_sdev,
-    sugar_means,
-    chi_means,
-    sdev_sugar,
-    sdev_chi,
-    well_pucker,
-    well_alpha_gamma,
-    well_bibii_pucker,
-    well_alphanext_bibii,
-    well_chi_syn,
-    is_north,
-    pucker_temperature,
-    bin_blend_sdev,
-    weight_bb,
-    weight_chi,
-    weight_sugar,
-    output_block_pair_energies: bool,
-):
+def _eval_na_torsion_for_pose(*args):
     """Evaluate nucleic-acid torsion energies for packed rotamer coordinates."""
+    rot_coords = args[0]
+    has_na = args[13]
+    pose_topo = args[14:21]
+    block_coord_offset = args[26]
+    energy_tables = args[28:40]
+    pucker_temp, bin_blend, w_bb, w_chi, w_sugar, output_bp = args[40:46]
     if not has_na:
-        n_poses, max_n_blocks = block_coord_offset.shape
         zero = torch.zeros(
-            (n_poses, max_n_blocks), dtype=rot_coords.dtype, device=rot_coords.device
+            block_coord_offset.shape, dtype=rot_coords.dtype, device=rot_coords.device
         )
-        return _finish((zero, zero), output_block_pair_energies)
-
-    if rot_coords.device.type in ("cpu", "cuda") and not output_block_pair_energies:
+        return _finish((zero, zero), output_bp)
+    if rot_coords.device.type in ("cpu", "cuda") and not output_bp:
         from .potentials._compiled import _na_torsion_pose_score
 
         return _na_torsion_pose_score(
             rot_coords,
-            pose_base,
-            pose_is_na,
-            pose_torsion_indices,
-            pose_torsion_ok,
-            pose_ring_indices,
-            pose_ring_ok,
-            pose_prev,
-            backbone_means,
-            backbone_sdev,
-            sugar_means,
-            chi_means,
-            sdev_sugar,
-            sdev_chi,
-            well_pucker,
-            well_alpha_gamma,
-            well_bibii_pucker,
-            well_alphanext_bibii,
-            well_chi_syn,
-            is_north,
-            weight_bb,
-            weight_chi,
-            weight_sugar,
-            pucker_temperature,
-            bin_blend_sdev,
+            *pose_topo,
+            *energy_tables,
+            w_bb,
+            w_chi,
+            w_sugar,
+            pucker_temp,
+            bin_blend,
         )
-
     e_bb, e_chi, e_sugar, e_well = _pose_subterms(
-        rot_coords,
-        pose_base,
-        pose_is_na,
-        pose_torsion_indices,
-        pose_torsion_ok,
-        pose_ring_indices,
-        pose_ring_ok,
-        pose_prev,
-        backbone_means,
-        backbone_sdev,
-        sugar_means,
-        chi_means,
-        sdev_sugar,
-        sdev_chi,
-        well_pucker,
-        well_alpha_gamma,
-        well_bibii_pucker,
-        well_alphanext_bibii,
-        well_chi_syn,
-        is_north,
-        pucker_temperature,
-        bin_blend_sdev,
+        rot_coords, *pose_topo, *energy_tables, pucker_temp, bin_blend
     )
-    poly = _polymer_index(pose_base)
-    harmonic = (
-        weight_bb[poly] * e_bb + weight_chi[poly] * e_chi + weight_sugar[poly] * e_sugar
-    )
-    well = e_well
+    poly = _polymer_index(pose_topo[0])
+    harmonic = w_bb[poly] * e_bb + w_chi[poly] * e_chi + w_sugar[poly] * e_sugar
     zero = torch.zeros_like(harmonic)
     return _finish(
         (
-            torch.where(pose_is_na, harmonic, zero),
-            torch.where(pose_is_na, well, zero),
+            torch.where(pose_topo[1], harmonic, zero),
+            torch.where(pose_topo[1], e_well, zero),
         ),
-        output_block_pair_energies,
+        output_bp,
     )
 
 
@@ -478,20 +364,7 @@ def _na_torsion_subterms(
     atom_downstream_of_conn,
     block_coord_offset,
     inter_residue_connections,
-    backbone_means,
-    backbone_sdev,
-    sugar_means,
-    chi_means,
-    sdev_sugar,
-    sdev_chi,
-    well_pucker,
-    well_alpha_gamma,
-    well_bibii_pucker,
-    well_alphanext_bibii,
-    well_chi_syn,
-    is_north,
-    pucker_temperature,
-    bin_blend_sdev,
+    *energy_params,
 ):
     """Per-block (bb, chi, sugar, well) energies, the mask, and the base index.
 
@@ -511,24 +384,7 @@ def _na_torsion_subterms(
         rot_coords.shape[0] // n_poses,
     )
     base, is_na = indices[:2]
-    energies = _pose_subterms(
-        rot_coords,
-        *indices,
-        backbone_means,
-        backbone_sdev,
-        sugar_means,
-        chi_means,
-        sdev_sugar,
-        sdev_chi,
-        well_pucker,
-        well_alpha_gamma,
-        well_bibii_pucker,
-        well_alphanext_bibii,
-        well_chi_syn,
-        is_north,
-        pucker_temperature,
-        bin_blend_sdev,
-    )
+    energies = _pose_subterms(rot_coords, *indices, *energy_params)
     return (*energies, is_na, base)
 
 
@@ -727,112 +583,52 @@ def _rotamer_indices(
     return tuple(value.to(device=device) for value in result)
 
 
-def _eval_na_torsion_for_rotamers(
-    # common args
-    rot_coords,
-    rot_coord_offset,
-    _pose_ind_for_atom,
-    first_rot_for_block,
-    first_rot_block_type,
-    block_ind_for_rot,
-    pose_ind_for_rot,
-    block_type_ind_for_rot,
-    n_rots_for_pose,
-    _rot_offset_for_pose,
-    _n_rots_for_block,
-    _rot_offset_for_block,
-    _lockstep_group_for_block,
-    _max_n_rots_per_pose,
-    # term args
-    has_na,
-    _pose_base,
-    _pose_is_na,
-    _pose_torsion_indices,
-    _pose_torsion_ok,
-    _pose_ring_indices,
-    _pose_ring_ok,
-    _pose_prev,
-    bt_base,
-    bt_uaids,
-    bt_ring,
-    bt_down,
-    atom_downstream_of_conn,
-    _block_coord_offset,
-    inter_residue_connections,
-    backbone_means,
-    backbone_sdev,
-    sugar_means,
-    chi_means,
-    sdev_sugar,
-    sdev_chi,
-    well_pucker,
-    well_alpha_gamma,
-    well_bibii_pucker,
-    well_alphanext_bibii,
-    well_chi_syn,
-    is_north,
-    pucker_temperature,
-    bin_blend_sdev,
-    weight_bb,
-    weight_chi,
-    weight_sugar,
-    rotamer_base,
-    rotamer_is_na,
-    rotamer_torsion_indices,
-    rotamer_atom_ok,
-    rotamer_torsion_ok,
-    rotamer_ring_indices,
-    rotamer_ring_ok,
-    rotamer_prev,
-    output_block_pair_energies: bool,
-):
-    device = rot_coords.device
-    dtype = rot_coords.dtype
-    n_rots = block_type_ind_for_rot.shape[0]
-    n_poses = n_rots_for_pose.shape[0]
-
+def _eval_na_torsion_for_rotamers(*args):
+    rot_coords, pose_ind_for_rot, bt_for_rot, n_rots_for_pose = (
+        args[0],
+        args[6],
+        args[7],
+        args[8],
+    )
+    has_na = args[14]
+    energy_tables = args[29:41]
+    pucker_temp, bin_blend, w_bb, w_chi, w_sugar = args[41:46]
+    rot_base, rot_is_na, rot_tor, _, rot_tor_ok, rot_ring, rot_ring_ok, rot_prev = args[
+        46:54
+    ]
+    output_bp = args[54]
+    device, dtype = rot_coords.device, rot_coords.dtype
+    n_rots, n_poses = bt_for_rot.shape[0], n_rots_for_pose.shape[0]
     if not has_na:
         score = torch.zeros((2, n_rots), dtype=dtype, device=device)
     else:
         score = _na_rotamer_score(
             rot_coords,
-            rotamer_base.unsqueeze(1),
-            rotamer_is_na.unsqueeze(1),
-            rotamer_torsion_indices.unsqueeze(1),
-            rotamer_torsion_ok.unsqueeze(1),
-            rotamer_ring_indices.unsqueeze(1),
-            rotamer_ring_ok.unsqueeze(1),
-            rotamer_prev.unsqueeze(1),
-            backbone_means,
-            backbone_sdev,
-            sugar_means,
-            chi_means,
-            sdev_sugar,
-            sdev_chi,
-            well_pucker,
-            well_alpha_gamma,
-            well_bibii_pucker,
-            well_alphanext_bibii,
-            well_chi_syn,
-            is_north,
-            weight_bb,
-            weight_chi,
-            weight_sugar,
-            pucker_temperature,
-            bin_blend_sdev,
+            *(
+                t.unsqueeze(1)
+                for t in (
+                    rot_base,
+                    rot_is_na,
+                    rot_tor,
+                    rot_tor_ok,
+                    rot_ring,
+                    rot_ring_ok,
+                    rot_prev,
+                )
+            ),
+            *energy_tables,
+            w_bb,
+            w_chi,
+            w_sugar,
+            pucker_temp,
+            bin_blend,
         )
-
-    if output_block_pair_energies:
-        # a one-body term: each energy sits on the diagonal of the rotamer pair
+    if output_bp:
         rot_ind = torch.arange(n_rots, dtype=torch.int32, device=device)
-        indices = torch.stack([pose_ind_for_rot.to(torch.int32), rot_ind, rot_ind])
-        output_scores = score
-    else:
-        output_scores = torch.zeros((2, n_poses), dtype=dtype, device=device)
-        output_scores.index_add_(1, pose_ind_for_rot.to(torch.int64), score)
-        indices = torch.zeros((0,), dtype=torch.int32, device=device)
-
-    return output_scores, indices
+        return score, torch.stack([pose_ind_for_rot.to(torch.int32), rot_ind, rot_ind])
+    out = torch.zeros((2, n_poses), dtype=dtype, device=device)
+    out.index_add_(1, pose_ind_for_rot.to(torch.int64), score)
+    return out, torch.zeros((0,), dtype=torch.int32, device=device)
 
 
 def _finish(scores, output_block_pair_energies):

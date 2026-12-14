@@ -328,6 +328,25 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
     )
 
 
+def test_segment_scatter_layout():
+    from tmol_core.optimization.setup import prepare_segments_host
+
+    for ids, count, width, pad in (
+        ([0, 0, 1, 1], None, 2, None),
+        ([1, 0, 1, 0, 0], None, 3, [3, 0, 4, 1, 2]),
+        ([0, 2, 2], 4, 2, [0, 4, 5]),
+        ([], 3, 1, []),
+    ):
+        flat, n, size, index = prepare_segments_host(ids, count)
+        assert (n, size) == (count or 2, width)
+        np.testing.assert_array_equal(flat, ids)
+        np.testing.assert_array_equal(index, pad)
+    with pytest.raises(AssertionError, match="skip"):
+        prepare_segments_host([0, 2**32])
+    with pytest.raises(ValueError, match="smaller"):
+        prepare_segments_host([0, 2], 2)
+
+
 def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypatch):
     from tmol_core import data
     from tmol_core.scoring import tensor_store

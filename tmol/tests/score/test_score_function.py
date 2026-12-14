@@ -219,7 +219,10 @@ def test_cpu_compact_neighbors_preserve_pose_accumulation_order(
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_lk_ball_compact_specialization_preserves_subsets(ubq_pdb, torch_device, dtype):
+@pytest.mark.parametrize("term_name", ["LKBall", "HBond"])
+def test_compact_specialization_preserves_subsets(
+    ubq_pdb, torch_device, dtype, term_name
+):
     if torch_device.type != "cuda":
         pytest.skip("CUDA compact interaction specialization")
     single_pose = pose_stack_from_file(
@@ -235,15 +238,19 @@ def test_lk_ball_compact_specialization_preserves_subsets(ubq_pdb, torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
+    repeats = 8 if term_name == "LKBall" else 32
     pose = PoseStackBuilder.from_poses(
-        [single_pose, short_pose] * 8, device=torch_device
+        [single_pose, short_pose] * repeats, device=torch_device
     )
     scorer = _non_memoized_beta2016(torch_device).render_whole_pose_scoring_module(pose)
-    term = next(t for t in scorer.term_modules if t.classname == "LKBall")
+    term = next(t for t in scorer.term_modules if t.classname == term_name)
     coords = pose.coords.to(dtype).detach().requires_grad_(True)
     neighbors = scorer._build_shared_block_neighbors(coords)
     assert neighbors.numel() - 1 >= 32768
-    assert pose._lk_ball_allow_split_backward
+    if term_name == "LKBall":
+        assert pose._lk_ball_allow_split_backward
+    else:
+        assert pose._hbond_allow_split_pairs
 
     # Identical custom subsets with different spare capacity exercise both
     # dispatch paths, without permitting either path to rebuild the list.
@@ -252,9 +259,10 @@ def test_lk_ball_compact_specialization_preserves_subsets(ubq_pdb, torch_device,
     neighbors[1 : subset.numel() + 1] = subset
     compact = neighbors[: subset.numel() + 1].clone()
     assert compact.numel() - 1 < 32768
-    weights = torch.linspace(-1, 2, 64, device=torch_device, dtype=dtype).reshape(4, 16)
-
     expected = term(coords, compact)
+    weights = torch.linspace(
+        -1, 2, expected.numel(), device=torch_device, dtype=dtype
+    ).reshape_as(expected)
     (expected_grad,) = torch.autograd.grad(expected, coords, weights)
     actual = term(coords, neighbors)
     (actual_grad,) = torch.autograd.grad(actual, coords, weights)

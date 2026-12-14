@@ -6,10 +6,12 @@ import toolz.functoolz
 import torch
 import os
 
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 
-from typing import Optional, TYPE_CHECKING
+from typing import Optional
+from tmol_core.scoring.channels import TERM_CLASSES
 
 # Import in topological order: dependencies before dependents.
 from . import _score_types  # noqa: F401
@@ -20,9 +22,6 @@ from . import _atom_type_dependent_term  # noqa: F401
 from . import _bond_dependent_term  # noqa: F401
 from . import _fragment_interactions  # noqa: F401
 from ._score_function import ScoreFunction  # noqa: F401
-
-if TYPE_CHECKING:
-    pass
 
 
 def _non_memoized_beta2016(
@@ -112,23 +111,7 @@ __all__ = [
 # API names defined in modules this package does not otherwise import; they
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
-    **dict.fromkeys(
-        (
-            "BackboneTorsionEnergyTerm",
-            "CartBondedEnergyTerm",
-            "ConstraintEnergyTerm",
-            "DisulfideEnergyTerm",
-            "DunbrackEnergyTerm",
-            "ElecEnergyTerm",
-            "GenBondedEnergyTerm",
-            "HBondEnergyTerm",
-            "LJLKEnergyTerm",
-            "LKBallEnergyTerm",
-            "MetalCoordinationEnergyTerm",
-            "RefEnergyTerm",
-        ),
-        "tmol.score._standard_terms",
-    ),
+    **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
     **dict.fromkeys(
         ("BoundEnergyTensors", "EnergyTensorPlan", "ScoringTensorParameters"),
         "tmol.score._energy_tensor_plan",
@@ -141,17 +124,4 @@ _LAZY_ATTRS = {
     "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
 }
 
-
-def __getattr__(name):
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    value = getattr(import_module(module_name), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

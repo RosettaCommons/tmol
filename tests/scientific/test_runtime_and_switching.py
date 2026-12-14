@@ -50,6 +50,8 @@ def test_explicit_frontends_survive_switches():
 
     tmol = _require_tmol_frontend()
     pytest.importorskip("jax")
+    from tmol_core.pack.samplers import SidechainSampler
+
     torch = tmol.get_backend("torch")
     jax = tmol.get_backend("jax")
     torch_db = torch.ParameterDatabase
@@ -63,6 +65,13 @@ def test_explicit_frontends_survive_switches():
     assert tmol.ParameterDatabase is torch_db
     assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
     assert scoped.run(tmol.get_backend) is jax
+
+    for other, frontend in (("torch", jax), ("jax", torch)):
+        db = frontend.ParameterDatabase.get_default()
+        with tmol.use_backend(other):
+            for device in (None, "cpu"):
+                sampler = SidechainSampler.from_database(db, device=device)
+                assert isinstance(sampler.samplers[0], frontend.pack.DunbrackChiSampler)
 
 
 def test_runtime_backend_switching_and_parity():
@@ -148,9 +157,14 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             import sys, tmol_jax
             assert not ({'jax', 'torch', 'tmol_jax_native'} & set(sys.modules))
             assert set(tmol_jax.__all__) <= set(dir(tmol_jax))
-            from tmol_jax import ScoreType, PoseStack, io
+            from tmol_jax import io, view
+            assert set(io.__all__) <= set(dir(io))
+            assert view is io.view
+            assert not ({'jax', 'torch', 'tmol_jax_native'} & set(sys.modules))
+            from tmol_jax import ScoreType, PoseStack
             from tmol_jax.score import ScoreType as s_st
             from tmol_jax.pose import PoseStack as p_ps
+            assert set(tmol_jax.pose.__all__) <= set(dir(tmol_jax.pose))
             assert ScoreType is s_st and PoseStack is p_ps and io is sys.modules['tmol_jax.io']
             assert 'torch' not in sys.modules
             try: tmol_jax.no_such_public_api
@@ -297,7 +311,10 @@ def test_workspace_query_precision_and_invalid_extents(native_runtime, target, d
     for dv in (0, 1):
         for bits in (32, 64):
             sz = call(dims, bits, dv)
-            assert 0 < sz < invalid
+            if target == "rotamer_hbond":
+                assert sz == 0
+            else:
+                assert 0 < sz < invalid
             for ax in range(len(dims)):
                 for bad in (-1, 1 << 62):
                     assert (

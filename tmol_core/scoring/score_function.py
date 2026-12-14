@@ -55,18 +55,21 @@ def apply_score_function_record(score_fn, data, score_type_enum):
 
 def sorted_score_terms(term_list, n_score_types, score_types):
     """Order terms by their earliest global channel, retaining native lane order."""
-    result, channels = [], []
-    covered = [False] * n_score_types
     by_channel = [None] * n_score_types
     for term in term_list:
-        for channel in score_types(term):
-            by_channel[channel.value] = term
-    for term in by_channel:
-        if term is not None and not any(covered[st.value] for st in score_types(term)):
+        lanes = score_types(term)
+        for channel in lanes:
+            by_channel[channel.value] = term, lanes
+    covered = set()
+    result, channels = [], []
+    for entry in by_channel:
+        if entry is None:
+            continue
+        term, lanes = entry
+        if covered.isdisjoint(lanes):
             result.append(term)
-            for st in score_types(term):
-                covered[st.value] = True
-                channels.append(st)
+            channels.extend(lanes)
+            covered.update(lanes)
     return result, channels
 
 
@@ -137,8 +140,9 @@ class ScoreTermLifecycle:
 
     def retrieve_term_for_score_type(self, score_type: Any) -> None:
         term = self._create_term_for_score_type(score_type)
-        assert score_type in self._term_score_types(term)
-        for provided in self._term_score_types(term):
+        channels = self._term_score_types(term)
+        assert score_type in channels
+        for provided in channels:
             self._term_for_st[provided.value] = term
         self._change_membership(term, "append")
 

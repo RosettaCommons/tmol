@@ -404,9 +404,23 @@ struct detect_compact_block_neighbors {
                 Int(pose_base
                     + int64_t(lo) * (2 * int64_t(max_n_blocks) + 1 - lo) / 2
                     + (hi - lo));
+#ifdef __CUDA_ARCH__
+            unsigned const mask = __activemask();
+            unsigned const lane = threadIdx.x & 31u;
+            int const count = __popc(mask);
+            int const leader = __ffs(mask) - 1;
+            Int base = 0;
+            if (int(lane) == leader) {
+              base = accumulate<D, Int>::add(neighbor_indices[0], Int(count));
+            }
+            base = __shfl_sync(mask, base, leader);
+            int const offset = __popc(mask & ((1u << lane) - 1u));
+            neighbor_indices[base + offset + 1] = candidate;
+#else
             Int const output =
                 accumulate<D, Int>::add(neighbor_indices[0], Int(1));
             neighbor_indices[output + 1] = candidate;
+#endif
           }
         });
         DeviceDispatch<D>::template for_each_in_workgroup<nt>(scan_b2);

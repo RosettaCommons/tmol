@@ -91,6 +91,8 @@ def select_pose_rotamers(
     retained_offsets,
     retained_to_original,
     choices,
+    *,
+    collapse=None,
 ):
     """Map retained per-molten-block choices back to original conformer indices."""
     original_types = np.asarray(original_types, dtype=np.int64)
@@ -110,42 +112,29 @@ def select_pose_rotamers(
         raise ValueError("Pose imposition axes differ")
 
     flags = (original_types >= 0) & (fixed_rotamers == -1)
-    n_molten = flags.sum(axis=1, dtype=np.int64)
-    errors = np.broadcast_to(
-        (n_molten != molten_counts)[:, None], (n_poses, n_blocks)
-    ).copy()
+    if np.any(flags.sum(axis=1) != molten_counts) or np.any(
+        molten_counts > choices.shape[1]
+    ):
+        raise ValueError("Invalid pose imposition assignment or molten count")
     selected = fixed_rotamers.copy()
-
     if np.any(flags):
-        molten_idx = np.cumsum(flags, axis=1, dtype=np.int64) - 1
-        p_idx, b_idx = np.nonzero(flags)
-        m_idx = molten_idx[p_idx, b_idx]
-        n_choices = choices.shape[1]
-        n_ret = retained_to_original.shape[0]
-        oob_m = m_idx >= n_choices
-        safe_m = np.where(oob_m, 0, m_idx)
-        ch = (
-            choices[p_idx, safe_m].astype(np.int64)
-            if n_choices > 0
-            else np.full(len(p_idx), -1, dtype=np.int64)
-        )
-        off = (
-            retained_offsets[p_idx, safe_m]
-            if n_choices > 0
-            else np.full(len(p_idx), -1, dtype=np.int64)
-        )
-        bad_lookup = oob_m | (ch < 0) | (off < 0) | (off >= n_ret) | (ch >= n_ret - off)
-        safe_idx = np.where(bad_lookup, 0, off + ch)
-        rot = (
-            np.where(bad_lookup, -1, retained_to_original[safe_idx])
-            if n_ret > 0
-            else np.full(len(p_idx), -1, dtype=np.int64)
-        )
-        selected[p_idx, b_idx] = rot
-        errors[p_idx, b_idx] |= bad_lookup
+        pose, block = np.nonzero(flags)
+        molten = np.cumsum(flags, axis=1)[pose, block] - 1
+        choice = choices[pose, molten]
+        offset = retained_offsets[pose, molten]
+        limit = retained_to_original.size
+        if np.any(
+            (offset < 0) | (offset >= limit) | (choice < 0) | (choice >= limit - offset)
+        ):
+            raise ValueError("Invalid pose imposition assignment")
+        selected[pose, block] = retained_to_original[offset + choice]
+    if np.any((original_types < -1) | ((original_types >= 0) & (selected < 0))):
+        raise ValueError("Invalid pose imposition assignment")
+    if collapse is not None:
+        from .correlation import expand_group_assignments
 
-    errors |= (original_types < -1) | ((original_types >= 0) & (selected < 0))
-    return selected, errors
+        return expand_group_assignments(selected, collapse)
+    return selected
 
 
 def plan_pose_imposition(
@@ -157,7 +146,6 @@ def plan_pose_imposition(
     original_offsets,
     original_capacity,
     n_coordinates,
-    initial_errors=None,
 ):
     """Plan block types, atom offsets, and flat source/target coordinate indices."""
     original_types = np.asarray(original_types, dtype=np.int64)
@@ -176,47 +164,20 @@ def plan_pose_imposition(
     ):
         raise ValueError("Pose imposition topology axes differ")
 
-    errors = (
-        np.zeros((n_poses, n_blocks), dtype=bool)
-        if initial_errors is None
-        else np.asarray(initial_errors, dtype=bool).copy()
-    )
     types = np.full((n_poses, n_blocks), -1, dtype=np.int64)
     counts = np.zeros((n_poses, n_blocks), dtype=np.int64)
-
     real = original_types >= 0
-    if np.any(real):
-        p_idx, b_idx = np.nonzero(real)
-        rot = selected[p_idx, b_idx]
-        bad_rot = (rot < 0) | (rot >= rotamer_types.shape[0])
-        safe_rot = np.where(bad_rot, 0, rot)
-        rt = (
-            np.where(bad_rot, -1, rotamer_types[safe_rot])
-            if rotamer_types.shape[0] > 0
-            else np.full(len(rot), -1, dtype=np.int64)
-        )
-        bad_type = bad_rot | (rt < 0) | (rt >= type_natoms.shape[0])
-        safe_rt = np.where(bad_type, 0, rt)
-        cnt = (
-            np.where(bad_type, 0, type_natoms[safe_rt].astype(np.int64))
-            if type_natoms.shape[0] > 0
-            else np.zeros(len(rot), dtype=np.int64)
-        )
-        ro = (
-            np.where(bad_rot, -1, rotamer_offsets[safe_rot].astype(np.int64))
-            if rotamer_offsets.shape[0] > 0
-            else np.full(len(rot), -1, dtype=np.int64)
-        )
-        bad_coord = (
-            bad_type
-            | (cnt < 0)
-            | (ro < 0)
-            | (ro > n_coordinates)
-            | (cnt > n_coordinates - ro)
-        )
-        types[p_idx, b_idx] = np.where(bad_rot, -1, rt)
-        errors[p_idx, b_idx] |= bad_coord
-        counts[p_idx, b_idx] = np.where(errors[p_idx, b_idx], 0, cnt)
+    rot = selected[real]
+    if np.any((rot < 0) | (rot >= len(rotamer_types))):
+        raise ValueError("Invalid pose imposition assignment")
+    rt = rotamer_types[rot]
+    if np.any((rt < 0) | (rt >= len(type_natoms))):
+        raise ValueError("Invalid pose imposition topology")
+    cnt = type_natoms[rt].astype(np.int64)
+    ro = rotamer_offsets[rot].astype(np.int64)
+    if np.any((cnt < 0) | (ro < 0) | (ro + cnt > n_coordinates)):
+        raise ValueError("Invalid pose imposition coordinate offset")
+    types[real], counts[real] = rt, cnt
 
     compact = bool(np.any(types != original_types))
     flat_counts = counts.reshape(-1)
@@ -237,8 +198,7 @@ def plan_pose_imposition(
         bad_off |= (counts > 0) & (
             (offset64 > original_capacity) | (counts > original_capacity - offset64)
         )
-    errors |= bad_off
-    if np.any(errors):
+    if np.any(bad_off):
         raise ValueError(
             "Invalid pose imposition assignment, topology, or coordinate offset"
         )
@@ -259,3 +219,74 @@ def plan_pose_imposition(
     source = rotamer_offsets[selected[p_own, b_own]].astype(np.int64) + atom
     target = p_own * capacity + offsets[p_own, b_own].astype(np.int64) + atom
     return selected, types, offsets, source, target, capacity, compact
+
+
+def build_imposition_pose(
+    pose,
+    orig_types_np,
+    orig_offsets_np,
+    n_atoms_np,
+    types_np,
+    offsets_np,
+    capacity,
+    changed,
+    *,
+    coords=None,
+    check_connections=False,
+):
+    """Construct the topology-updated ``PoseStack`` for an imposition plan."""
+    from tmol_core.pose.bond_separation import InterBlockBondsep
+
+    b, pbt = pose._backend(), pose.packed_block_types
+    with b.device_scope(pose.device):
+        new_coords = (
+            b.zeros(
+                (pose.n_poses, capacity, 3), dtype=pose.coords.dtype, device=pose.device
+            )
+            if coords is None
+            else coords
+        )
+        if not changed:
+            return pose.replace(coords=new_coords)
+        types_i32 = types_np.astype(np.int32)
+        blocks = pbt.active_block_types
+        if pose.constraint_set is not None and pose.constraint_set.n_constraints:
+            validate_constraint_identities(
+                b.to_numpy(pose.constraint_set.constraint_atoms),
+                orig_types_np,
+                types_i32,
+                blocks,
+            )
+        connections_np = b.to_numpy(pose.inter_residue_connections)
+        if check_connections:
+            for q, block, port in zip(*np.nonzero(connections_np[..., 0] >= 0)):
+                old_name = blocks[orig_types_np[q, block]].connections[port].name
+                if (
+                    blocks[types_i32[q, block]].connection_to_cidx.get(old_name, -1)
+                    != port
+                ):
+                    raise NotImplementedError(
+                        "design must preserve bonded connection port identities"
+                    )
+        new_bt = b.from_numpy(types_i32, device=pose.device, dtype=b.dtype("int32"))
+        new_off = b.from_numpy(offsets_np, device=pose.device, dtype=b.dtype("int32"))
+        new_ibb = InterBlockBondsep.from_pbt(
+            pbt, types_i32, connections_np, device=pose.device
+        )
+        new_pdb_info = impose_pdb_info(
+            pose.pdb_info,
+            orig_types_np,
+            types_i32,
+            orig_offsets_np,
+            offsets_np,
+            n_atoms_np,
+            capacity,
+            blocks,
+        )
+        return pose.replace(
+            coords=new_coords,
+            block_type_ind=new_bt,
+            block_coord_offset=new_off,
+            inter_block_bondsep=new_ibb,
+            pdb_info=new_pdb_info,
+        )

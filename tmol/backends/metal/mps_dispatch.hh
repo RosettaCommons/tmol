@@ -33,7 +33,8 @@ struct MpsDispatch {
       const std::vector<Tensor>& a,
       double max_dis,
       bool output_block_pair,
-      bool compute_derivs);
+      bool compute_derivs,
+      bool /*allow_split_pairs*/);
   static Tensor nb_pose_bwd(
       int64_t op_id,
       const Tensor& rot_coords,
@@ -54,7 +55,8 @@ struct MpsDispatch {
       const Tensor& score_weights,
       const Tensor& output_gradients,
       const Tensor& shared_dispatch_indices);
-  static std::vector<Tensor> hbond_bases(const std::vector<Tensor>& a);
+  static std::vector<Tensor> hbond_bases(
+      bool compute_coords, const std::vector<Tensor>& a);
   static Tensor water_gen_fwd(
       const Tensor& rot_coords, const std::vector<Tensor>& a);
   static Tensor water_gen_bwd(
@@ -73,7 +75,9 @@ struct MpsDispatch {
       const std::vector<Tensor>& a,
       const Tensor& block_neighbors,
       const Tensor& dTdV,
-      bool block_pair_scoring);
+      bool block_pair_scoring,
+      bool /*allow_split_pairs*/,
+      const std::vector<Tensor>& /*water_meta*/);
   static std::vector<Tensor> lk_ball_rot_fwd(
       const Tensor& rot_coords,
       const Tensor& water_coords,

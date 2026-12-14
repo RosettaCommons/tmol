@@ -1,46 +1,46 @@
 """Molecular structure loading and writing."""
 
-from importlib import import_module as _import_module
+from tmol_core._exports import lazy_exports as _lazy_exports
 
-
-from .pose_stack_construction import pose_stack_from_canonical_form
-from .structure import (
-    CanonicalOrdering,
-    PoseBuildContext,
-    ResidueBlock,
-    atom_records_from_pose_stack,
-    canonical_form_from_pdb,
-    default_canonical_ordering,
-    default_packed_block_types,
-    parse_pdb,
-    pose_stack_from_biotite,
-    pose_stack_from_pdb,
-    pose_stack_from_residue_blocks,
-    write_pose_stack_pdb,
-)
-
-_LAZY = {}
-for _mod, _names in (
-    (
-        ".structure",
-        (
-            "atom_array_from_file",
-            "atom_array_from_pose_stack",
-            "build_context_from_atom_array",
-            "extended_pose_stack_from_sequences",
-            "file_from_atom_array",
-            "file_from_pose_stack",
-            "overlay_view",
-            "pose_stack_from_atom_array",
-            "pose_stack_from_file",
-            "redetect_metal_coordination",
-            "selection_gallery",
-            "switchable_view",
-            "view",
-        ),
+# File conversion and visualization work without initializing the JAX runtime.
+_SHARED = {
+    **dict.fromkeys(
+        ("atom_array_from_file", "file_from_atom_array", "file_from_pose_stack"),
+        "tmol_core.io.structure_io",
     ),
-    (
-        ".atom37",
+    **dict.fromkeys(
+        ("overlay_view", "selection_gallery", "switchable_view", "view"),
+        "tmol_core.io.visualize",
+    ),
+}
+
+_EXPORTS = {
+    **_SHARED,
+    "pose_stack_from_canonical_form": ".pose_stack_construction",
+    **dict.fromkeys(
+        (
+            "CanonicalOrdering",
+            "PoseBuildContext",
+            "ResidueBlock",
+            "atom_array_from_pose_stack",
+            "atom_records_from_pose_stack",
+            "build_context_from_atom_array",
+            "canonical_form_from_pdb",
+            "default_canonical_ordering",
+            "default_packed_block_types",
+            "extended_pose_stack_from_sequences",
+            "parse_pdb",
+            "pose_stack_from_atom_array",
+            "pose_stack_from_biotite",
+            "pose_stack_from_file",
+            "pose_stack_from_pdb",
+            "pose_stack_from_residue_blocks",
+            "redetect_metal_coordination",
+            "write_pose_stack_pdb",
+        ),
+        ".structure",
+    ),
+    **dict.fromkeys(
         (
             "PreparedAtom37PoseBuilder",
             "atom37_slot_map_for_ordering",
@@ -52,33 +52,8 @@ for _mod, _names in (
             "prepare_atom37_tensor_builder",
             "prepare_canonical_aa_atom37_builder",
         ),
+        ".atom37",
     ),
-):
-    _LAZY.update(dict.fromkeys(_names, _mod))
-del _mod, _names
-
-__all__ = [
-    "CanonicalOrdering",
-    "PoseBuildContext",
-    "ResidueBlock",
-    "atom_records_from_pose_stack",
-    "canonical_form_from_pdb",
-    "default_canonical_ordering",
-    "default_packed_block_types",
-    "parse_pdb",
-    "pose_stack_from_biotite",
-    "pose_stack_from_canonical_form",
-    "pose_stack_from_pdb",
-    "pose_stack_from_residue_blocks",
-    "write_pose_stack_pdb",
-    *sorted(_LAZY),
-]
-
-
-def __getattr__(name):
-    module = _LAZY.get(name)
-    if module is None:
-        raise AttributeError(name)
-    value = getattr(_import_module(module, __name__), name)
-    globals()[name] = value
-    return value
+}
+__all__ = sorted(_EXPORTS)
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

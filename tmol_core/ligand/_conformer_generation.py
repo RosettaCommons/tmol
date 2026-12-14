@@ -124,6 +124,10 @@ def _embed_ligand(
         (coords, frozen_atoms): an (n, 3) array and a tuple of atom indices.
     """
     if execution is None:
+        from tmol_core.ligand.execution import current_conformer_execution
+
+        execution = current_conformer_execution()
+    if execution is None:
         raise NotImplementedError(
             "distance-geometry conformer refinement requires an execution adapter"
         )

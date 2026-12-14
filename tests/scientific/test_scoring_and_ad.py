@@ -196,18 +196,26 @@ def test_cross_backend_torch_jax_scoring_and_grad_parity():
         "pdb/1bna.pdb",
     ):
         path = str(DATA / rel)
-        t_pose = t_mod.pose_stack_from_file(path, device=t_dev)
+        # Independent hydrogen optimization can choose different rotamers.
+        # Check the two input layouts, then score exactly the same coordinates.
+        t_pose = t_mod.pose_stack_from_file(
+            path, device=t_dev, optimize_hydrogens=False
+        )
         t_x = t_pose.coords.detach().clone().requires_grad_(True)
         t_val = t_mod.beta2016_score_function(
             device=t_dev
         ).render_whole_pose_scoring_module(t_pose)(t_x)
         t_grad = torch.autograd.grad(t_val.sum(), t_x)[0]
         with jax.default_device(j_dev):
-            j_pose = tj.pose_stack_from_file(path)
+            j_pose = tj.pose_stack_from_file(path, optimize_hydrogens=False)
+            coords = t_x.detach().cpu().numpy()
+            np.testing.assert_allclose(
+                np.asarray(j_pose.coords), coords, rtol=1e-5, atol=1e-4
+            )
             j_val, j_grad = (
                 tj.beta2016_score_function()
                 .render_whole_pose_scoring_module(j_pose)
-                .value_and_grad()(j_pose.coords)
+                .value_and_grad()(jax.device_put(coords, j_dev))
             )
         np.testing.assert_allclose(
             np.asarray(j_val), t_val.detach().cpu().numpy(), rtol=2e-4, atol=2e-2

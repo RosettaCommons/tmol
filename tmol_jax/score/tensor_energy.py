@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 import math
 from pathlib import Path
-import threading
 from typing import Any
 
 import jax
@@ -44,7 +42,6 @@ from tmol_core.scoring.tensor_store import (
     TENSOR_SCORE_SCHEMA,
     array_sha256_key,
     is_zstd_tensor_record,
-    pack_batch_static_ig_numpy,
     precompute_static_retained_ig,
     read_record_numpy,
     tensor_runtime_id,
@@ -107,9 +104,6 @@ from tmol_jax.score.terms import (
     NaTorsionTermState,
     pose_block_neighbors,
 )
-
-_BATCH_STATIC_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, ...]] = OrderedDict()
-_BATCH_CACHE_LOCK = threading.Lock()
 
 
 def _resolve_jax_score_dtype(dtype: Any = None) -> jnp.dtype:
@@ -197,15 +191,13 @@ class ScoringTensorParameters:
             raise ValueError("An explicit qualified runtime identity is required")
         self.runtime_id = rid
         self.device = resolve_device("cpu")
-        self._host_tables: dict[str, np.ndarray] = {}
+        self._tables: dict[str, np.ndarray] = {}
         self._dev_cache: dict[tuple[str, str], jax.Array] = {}
         self._sealed = False
 
     @property
     def nbytes(self) -> int:
-        src = (
-            self._dev_cache.values() if self._dev_cache else self._host_tables.values()
-        )
+        src = self._dev_cache.values() if self._dev_cache else self._tables.values()
         return sum(int(a.nbytes) for a in src)
 
     def _add(self, arr: np.ndarray | jax.Array) -> str:
@@ -213,18 +205,18 @@ class ScoringTensorParameters:
             raise ValueError("A loaded parameter bundle cannot be extended")
         np_arr = np.ascontiguousarray(np.asarray(arr))
         key = array_sha256_key(np_arr)
-        if key not in self._host_tables:
-            self._host_tables[key] = np_arr.copy()
+        if key not in self._tables:
+            self._tables[key] = np_arr.copy()
         return key
 
     def _host(self, key: str) -> np.ndarray:
-        return self._host_tables[key]
+        return self._tables[key]
 
     def _resolve(self, key: str, mode: str = "raw") -> jax.Array:
         ck = (mode, key)
         if (hit := self._dev_cache.get(ck)) is not None:
             return hit
-        arr = _convert_mode(self._host_tables[key], mode)
+        arr = _convert_mode(self._tables[key], mode)
         dev_arr = jax.device_put(np.ascontiguousarray(arr), self.device)
         self._dev_cache[ck] = dev_arr
         return dev_arr
@@ -235,7 +227,7 @@ class ScoringTensorParameters:
             raise ValueError("Tensor scoring currently supports CPU and CUDA")
         res = type(self)(self.runtime_id)
         res.device, res._sealed = target, self._sealed
-        res._host_tables = dict(self._host_tables)
+        res._tables = dict(self._tables)
         res._dev_cache = {
             ck: jax.device_put(arr, target) for ck, arr in self._dev_cache.items()
         }
@@ -248,7 +240,7 @@ class ScoringTensorParameters:
             "schema": TENSOR_SCORE_SCHEMA,
             "kind": "parameters",
             "runtime_id": self.runtime_id,
-            "tables": self._host_tables,
+            "tables": self._tables,
         }
         return write_tensor_record(target, payload, to_numpy=_jax_to_numpy)
 
@@ -271,7 +263,7 @@ class ScoringTensorParameters:
             arr = np.ascontiguousarray(np.asarray(raw))
             if verify_keys and array_sha256_key(arr) != k:
                 raise ValueError("Corrupt shared scoring tensor")
-            res._host_tables[k] = arr
+            res._tables[k] = arr
         res._sealed = True
         return res
 
@@ -1241,7 +1233,7 @@ class _JaxBoundOptH:
                     encode_i64(ret["fixed"]),
                     encode_i64(ret["old_to_new_rot"]),
                     encode_i64(ret["keep_rotamer"]),
-                    encode_i64(ret["orig_block_to_molten"]),
+                    encode_i64(ret["keep_block"]),
                 ),
                 dev,
             )
@@ -1252,9 +1244,6 @@ class _JaxBoundOptH:
                         "block_pose_counts",
                         "rotamer_pose_counts",
                         "rotamer_pose_offsets",
-                        "block_rotamer_counts",
-                        "block_rotamer_offsets",
-                        "block_for_rotamer",
                     )
                 ),
                 dev,
@@ -1315,6 +1304,7 @@ class _JaxBoundOptH:
         )
         anneal_args = (
             *self._anneal_prefix,
+            *self._ig_static_tail[:3],
             nb_row,
             nb_blk,
             nb_ch_off,
@@ -1344,18 +1334,7 @@ class _JaxBoundOptH:
         return self._scatter_chosen(rot_coords, np.asarray(assign[:, 0, :], np.int64))
 
 
-def _batch_static_pack_jax(
-    opths: Sequence[_JaxBoundOptH], device: jax.Device
-) -> tuple[Any, ...]:
-    cache_key = (str(device), *(id(o) for o in opths))
-    with _BATCH_CACHE_LOCK:
-        if (hit := _BATCH_STATIC_CACHE.get(cache_key)) is not None:
-            _BATCH_STATIC_CACHE.move_to_end(cache_key)
-            return hit
-
-    m = pack_batch_static_ig_numpy(
-        [o._rot_np for o in opths], [o._ret_np for o in opths]
-    )
+def _batch_static_pack_jax(m: dict[str, Any], device: jax.Device) -> tuple[Any, ...]:
     ig_prefix = jax.device_put(
         tuple(
             m[k].astype(np.int32)
@@ -1378,28 +1357,17 @@ def _batch_static_pack_jax(
             encode_i64(m["fixed"]),
             encode_i64(m["o2n"]),
             encode_i64(m["keep_rot"]),
-            encode_i64(m["o2m"]),
+            encode_i64(m["keep_blk"]),
         ),
         device,
     )
-    anneal_prefix = jax.device_put(
-        tuple(
-            m[k].astype(np.int32)
-            for k in (
-                "n_mb_pose",
-                "n_bc_pose",
-                "bc_off_pose",
-                "n_bc_mb",
-                "bc_off_mb",
-                "mb_for_rot",
-            )
-        ),
+    counts = jax.device_put(
+        tuple(m[k].astype(np.int32) for k in ("n_mb_pose", "n_bc_pose", "bc_off_pose")),
         device,
     )
-    shifts = tuple(
-        jax.device_put(m["ind_shifts"][i], device) for i in range(len(opths))
-    )
-    packed = (
+    anneal_prefix = (*counts, *ig_static_tail[:3])
+    shifts = jax.device_put(tuple(m["ind_shifts"]), device)
+    return (
         ig_prefix,
         ig_static_tail,
         anneal_prefix,
@@ -1407,11 +1375,6 @@ def _batch_static_pack_jax(
         int(m["max_rots_pose"]),
         m["mb_widths"],
     )
-    with _BATCH_CACHE_LOCK:
-        _BATCH_STATIC_CACHE[cache_key] = packed
-        while len(_BATCH_STATIC_CACHE) > 256:
-            _BATCH_STATIC_CACHE.popitem(last=False)
-    return packed
 
 
 def _run_batch_opth_jax(
@@ -1420,6 +1383,7 @@ def _run_batch_opth_jax(
     h_copies: Sequence[tuple[jax.Array, jax.Array, jax.Array, int] | None],
     seeds: Sequence[int],
     n_anneal_trajectories: int,
+    pack_batch: Callable,
 ) -> None:
     molten_idx = [
         i for i, o in enumerate(opths) if o is not None and o._has_molten_blocks
@@ -1454,8 +1418,8 @@ def _run_batch_opth_jax(
         inds_list.append(ii)
         vals_list.append(vv)
 
-    ig_prefix, ig_tail, anneal_prefix, shifts, max_rots_pose, mb_widths = (
-        _batch_static_pack_jax(active, first_o.device)  # type: ignore[arg-type]
+    ig_prefix, ig_tail, anneal_prefix, shifts, max_rots_pose, mb_widths = pack_batch(
+        _batch_static_pack_jax, active
     )
     all_inds = jnp.concatenate(
         [ii + shifts[m] if m > 0 else ii for m, ii in enumerate(inds_list)], axis=1
@@ -2418,37 +2382,9 @@ class BoundEnergyTensors:
     __call__ = score
 
 
-def _merge_parameter_shards_jax(
-    root: Path, expected_rid: str
-) -> ScoringTensorParameters:
-    sdir = root / "parameter_shards"
-    roots = [p for p in (root / "parameters.bin",) if p.is_file()]
-    shards = roots + (sorted(sdir.glob("parameters*.bin")) if sdir.is_dir() else [])
-    if not shards:
-        raise FileNotFoundError(f"No parameters.bin shards found under {root}")
-    merged = ScoringTensorParameters(expected_rid)
-    for sf in shards:
-        loaded = ScoringTensorParameters.load(sf, expected_rid, device="cpu")
-        merged._host_tables.update(loaded._host_tables)
-    return merged
-
-
 class _EnergyTensorStoreWriter(BaseEnergyTensorStoreWriter):
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
-
-    def _load_existing_shard_params(self) -> None:
-        if self._shard_param_path.is_file():
-            loaded = ScoringTensorParameters.load(
-                self._shard_param_path, self.runtime_id, device="cpu"
-            )
-            self.parameters._host_tables.update(loaded._host_tables)
-
-    def _param_table_count(self) -> int:
-        return len(self.parameters._host_tables)
-
-    def _resolve_device(self, device: Any) -> jax.Device:
-        return resolve_device(device)
 
     def _pose_from_file(self, path: str | Path, device: Any) -> Any:
         from tmol_jax.io import pose_stack_from_file
@@ -2465,50 +2401,10 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
-    def __init__(
-        self,
-        root: str | Path,
-        *,
-        max_cached_gpu_bytes: int = 512 * 2**20,
-        max_batch_bytes: int = 512 * 2**20,
-        max_parameter_bytes: int = 512 * 2**20,
-        prefetch_workers: int = 4,
-        cuda_streams: int = 4,
-        runtime_id: str | None = None,
-        dtype: Any = None,
-        device: jax.Device | str | None = None,
-    ) -> None:
-        if any(
-            type(b) is not int or b < 1
-            for b in (max_batch_bytes, max_parameter_bytes, cuda_streams)
-        ):
-            raise ValueError("Byte budgets and cuda_streams must be positive integers")
-        if any(
-            type(n) is not int or n < 0
-            for n in (max_cached_gpu_bytes, prefetch_workers)
-        ):
-            raise ValueError("max_cached_gpu_bytes and prefetch_workers must be >= 0")
-        score_dtype = _resolve_jax_score_dtype(dtype)
-        self._init_store_common(
-            root,
-            max_cached_gpu_bytes=max_cached_gpu_bytes,
-            max_batch_bytes=max_batch_bytes,
-            max_parameter_bytes=max_parameter_bytes,
-            prefetch_workers=prefetch_workers,
-            cuda_streams=cuda_streams,
-            runtime_id=runtime_id,
-            score_dtype=score_dtype,
-            target_dev=resolve_device(device),
-        )
+    _resolve_score_dtype = staticmethod(_resolve_jax_score_dtype)
 
     def _is_gpu_device(self) -> bool:
         return self.device.platform == "gpu"
-
-    @classmethod
-    def _merge_parameter_shards(
-        cls, root: Path, expected_rid: str
-    ) -> ScoringTensorParameters:
-        return _merge_parameter_shards_jax(root, expected_rid)
 
     @classmethod
     def _resolve_cls_device(cls, device: Any) -> jax.Device:
@@ -2517,34 +2413,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     @classmethod
     def _default_bound_dtype(cls, sample: Any) -> jnp.dtype:
         return getattr(sample, "_score_dtype", _resolve_jax_score_dtype(None))
-
-    def _load_parameters(
-        self,
-        ppath: Path,
-        expected_rid: str,
-        target_dev: jax.Device,
-        max_parameter_bytes: int,
-        score_dtype: jnp.dtype,
-    ) -> ScoringTensorParameters:
-        del score_dtype
-        return ScoringTensorParameters.load(
-            ppath,
-            expected_rid,
-            max_bytes=max_parameter_bytes,
-            device=target_dev,
-            _verify_keys=False,
-        )
-
-    def _load_plan_worker(self, key: str) -> tuple[EnergyTensorPlan, None]:
-        row = self.rows[key]
-        plan = EnergyTensorPlan._load_plan(
-            self._record_dir(key, row),
-            row["record"],
-            self.runtime_id,
-            max_bytes=self.max_batch_bytes,
-            device=self.device,
-        )
-        return plan, None
 
     def score_batch(  # noqa: C901
         self,
@@ -2555,19 +2423,13 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
-        key_list, coord_items, seeds, is_padded = self._unpack_batch_inputs(
+        _, bounds, coords, seeds = self._prepare_batch(
             keys,
             heavy_coords,
             seed,
             is_padded_array=isinstance(heavy_coords, (jax.Array, jax.core.Tracer)),
         )
-        unique = tuple(dict.fromkeys(key_list))
-        staged = self.acquire_batch(unique)
-        bounds = [staged[k] for k in key_list]
-        heavies = tuple(
-            b._normalize_heavy(c[: b.n_heavy] if is_padded else c)
-            for b, c in zip(bounds, coord_items, strict=True)
-        )
+        heavies = tuple(coords)
         if any(isinstance(jax.lax.stop_gradient(h), jax.core.Tracer) for h in heavies):
             raise TypeError(
                 "score_batch requires eager coordinates (jax.grad and "
@@ -2610,6 +2472,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                 [b._h_copy for b in bounds],
                 seeds,
                 DEFAULT_ANNEAL_TRAJECTORIES,
+                self._pack_batch,
             )
             energies: list[jax.Array] = []
             grads: list[jax.Array] = []

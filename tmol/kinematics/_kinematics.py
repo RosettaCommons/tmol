@@ -19,20 +19,40 @@ from tmol_core.kinematics import (  # noqa: F401
     BondDOFTypes,
     JumpDOFTypes,
     NodeType,
-    chemical as _core_chemical_kinematics,
     n_movable_bond_dof_types,
     n_movable_jump_dof_types,
     prepare_kinematic_forest,
     scan_ordering as _core_scan_ordering,
+)
+from tmol_core.kinematics.chemical import (  # noqa: F401
+    BTGenerationalSegScanPathSegs,
+    ResidueKinforestData,
+    _annotate_block_type_for_in_and_out_pair,
+    _annotate_block_type_with_gen_scan_path_segs,
+    _annotate_block_type_with_residue_kinforest_data,
+    _block_group_kinforest_data,
+    _bond_csgraph,
+    _gather_scan_path_data,
+    _handle_case_of_no_exit_scan_path_segment,
+    _handle_case_on_primary_exit_path,
+    _mark_kin_uaids_controlling_torsions,
+    _record_scan_path_segments,
+    _tree_bond_indices,
+    empty_packed_kinematic_stencils as _empty_packed_kinematic_stencils,
+    prepare_packed_kinematic_stencils as _prepare_packed_kinematic_stencils,
 )
 from tmol_core.kinematics.fold_forest import EdgeType, FoldForest  # noqa: F401
 from tmol_core.kinematics.move_map import (  # noqa: F401
     CartesianMoveMap,
     MoveMap as CoreMoveMap,
 )
+from tmol_core.kinematics.scan_ordering import (  # noqa: F401
+    _get_children,
+    _get_scans,
+)
 from tmol_core.kinematics.torsion_updates import (
+    collect_torsion_labels,
     controlling_node,
-    is_bonded_node,
     require_bonded_node,
     set_named_torsions_common,
 )
@@ -42,35 +62,6 @@ from tmol_core.pose.query import (
     _torsion_requests,
     residue_label,
 )
-
-# Re-exported chemical/scan helpers for legacy test & internal callers.
-BTGenerationalSegScanPathSegs = _core_chemical_kinematics.BTGenerationalSegScanPathSegs
-ResidueKinforestData = _core_chemical_kinematics.ResidueKinforestData
-_handle_case_on_primary_exit_path = (
-    _core_chemical_kinematics._handle_case_on_primary_exit_path
-)
-_handle_case_of_no_exit_scan_path_segment = (
-    _core_chemical_kinematics._handle_case_of_no_exit_scan_path_segment
-)
-_record_scan_path_segments = _core_chemical_kinematics._record_scan_path_segments
-_annotate_block_type_for_in_and_out_pair = (
-    _core_chemical_kinematics._annotate_block_type_for_in_and_out_pair
-)
-_mark_kin_uaids_controlling_torsions = (
-    _core_chemical_kinematics._mark_kin_uaids_controlling_torsions
-)
-_gather_scan_path_data = _core_chemical_kinematics._gather_scan_path_data
-_bond_csgraph = _core_chemical_kinematics._bond_csgraph
-_tree_bond_indices = _core_chemical_kinematics._tree_bond_indices
-_block_group_kinforest_data = _core_chemical_kinematics._block_group_kinforest_data
-_annotate_block_type_with_residue_kinforest_data = (
-    _core_chemical_kinematics._annotate_block_type_with_residue_kinforest_data
-)
-_annotate_block_type_with_gen_scan_path_segs = (
-    _core_chemical_kinematics._annotate_block_type_with_gen_scan_path_segs
-)
-_get_children = _core_scan_ordering._get_children
-_get_scans = _core_scan_ordering._get_scans
 
 _FOREST_INDEX_NAMES = ("parent", "frame_x", "frame_y", "frame_z", "doftype")
 CoordArray = Tensor[torch.double][:, 3]
@@ -249,7 +240,7 @@ class PBTGenerationalSegScanPathSegs:
         max_n_nodes_per_gen: int,
         max_n_torsions: int,
     ):
-        arrays = _core_chemical_kinematics.empty_packed_kinematic_stencils(
+        arrays = _empty_packed_kinematic_stencils(
             n_bt,
             max_n_input_types,
             max_n_output_types,
@@ -314,7 +305,7 @@ class KinForestScanOrdering(ValidateAttrs):
 def _annotate_packed_block_type_with_gen_scan_path_segs(pbt):
     if hasattr(pbt, "gen_seg_scan_path_segs"):
         return
-    arrays = _core_chemical_kinematics.prepare_packed_kinematic_stencils(
+    arrays = _prepare_packed_kinematic_stencils(
         pbt.active_block_types,
         max_n_atoms=pbt.max_n_atoms,
         max_n_conn=pbt.max_n_conn,
@@ -599,14 +590,14 @@ def torsion_labels(
     )
     kfo_for_atom[ids.cpu()] = torch.arange(1, ids.shape[0] + 1)
 
-    labels, nodes = [], []
-    for _, block, tor_ind, name in _torsion_requests(pose_stack, pose, None, None):
-        node = _controlling_kfo_node(
-            pose_stack, kmd, kfo_for_atom, pose, block, tor_ind
-        )
-        if is_bonded_node(node, kmd.forest.doftype):
-            labels.append(f"{residue_label(pose_stack, pose, block)} {name}")
-            nodes.append(node)
+    labels, nodes = collect_torsion_labels(
+        pose_stack,
+        pose,
+        lambda p, b, t: _controlling_kfo_node(pose_stack, kmd, kfo_for_atom, p, b, t),
+        kmd.forest.doftype,
+        _torsion_requests,
+        residue_label,
+    )
     return labels, torch.tensor(nodes, dtype=torch.int64)
 
 

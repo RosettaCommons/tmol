@@ -160,15 +160,19 @@ void forward_kinematics_cuda_native(
       return *((HTRawBuffer<Real>*)HTs[nodes[nodestart + index]].data());
     };
 
-    // mgpu does not play nicely with eigen types
-    // instead, we wrap the raw data buffer as QuatTransRawBuffer
-    //      and use eigen:map to reconstruct on device
-    tmol::kinematics::kernel_segscan<launch_t>(
+    auto k_direct_store = [=] MGPU_DEVICE(int index, HTRawBuffer<Real> val) {
+      if (nodestart + index >= nodes.size(0) || nodestart + index < 0) return;
+      int dst = nodes[nodestart + index];
+      if (dst >= HTs.size(0) || dst < 0) return;
+      HTs[dst] = Eigen::Map<HomogeneousTransform>(val.data);
+    };
+    bool fused = tmol::kinematics::kernel_segscan_fused<launch_t>(
         k_reindex,
         nnodes,
         &scans.data()[scanstart],
         nscans,
         (HTRawBuffer<Real>*)(HTscan.data()->data()),
+        k_direct_store,
         (HTRawBuffer<Real>*)(scanCarryout.data()->data()),
         &scanCodes.data()[0],
         &LBS.data()[0],
@@ -176,32 +180,27 @@ void forward_kinematics_cuda_native(
         init,
         context);
     nvtx_range_pop();
-    // gpuErrPeek;
-    // gpuErrSync;
 
-    // unindex for gen i
-    // this would be nice to incorporate into kernel_segscan (as the indexing
-    // is)
-    nvtx_range_push("dispatch::unindex");
-    auto k_unindex = [=] MGPU_DEVICE(int index) {
-      if (nodestart + index >= nodes.size(0) || nodestart + index < 0) {
-        return;  // *((HTRawBuffer<Real>*)HTs[0].data());
-      }
-      assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
-      if (nodes[nodestart + index] >= HTs.size(0)
-          || nodes[nodestart + index] < 0) {
-        return;  // *((HTRawBuffer<Real>*)HTs[0].data());
-      }
+    if (!fused) {
+      nvtx_range_push("dispatch::unindex");
+      auto k_unindex = [=] MGPU_DEVICE(int index) {
+        if (nodestart + index >= nodes.size(0) || nodestart + index < 0) {
+          return;
+        }
+        assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
+        if (nodes[nodestart + index] >= HTs.size(0)
+            || nodes[nodestart + index] < 0) {
+          return;
+        }
+        assert(
+            nodes[nodestart + index] < HTs.size(0)
+            && nodes[nodestart + index] >= 0);
+        HTs[nodes[nodestart + index]] = HTscan[index];
+      };
 
-      assert(
-          nodes[nodestart + index] < HTs.size(0)
-          && nodes[nodestart + index] >= 0);
-      HTs[nodes[nodestart + index]] = HTscan[index];
-    };
-
-    mgpu::transform(k_unindex, nnodes, context);
-    nvtx_range_pop();
-    nvtx_range_pop();
+      mgpu::transform(k_unindex, nnodes, context);
+      nvtx_range_pop();
+    }
   }
 
   // copy atom positions
@@ -272,37 +271,46 @@ void kin_derivatives_cuda_native(
           (f1f2VecsRawBuffer<SumReal>*)f1f2s[nodes[nodestart + index]].data());
     };
 
-    // mgpu does not play nicely with eigen types
-    // instead, we wrap the raw data buffer
-    //      and use eigen:map to reconstruct on device
-    tmol::kinematics::kernel_segscan<launch_t, mgpu::scan_type_exc>(
-        k_reindex,
-        nnodes,
-        &scans.data()[scanstart],
-        nscans,
-        (f1f2VecsRawBuffer<SumReal>*)(f1f2scan.data()->data()),
-        (f1f2VecsRawBuffer<SumReal>*)(scanCarryout.data()->data()),
-        &scanCodes.data()[0],
-        &LBS.data()[0],
-        f1f2compose_t<D, SumReal, Int>(),
-        init,
-        context);
-    nvtx_range_pop();
-
-    // unindex for gen i.  ENSURE ATOMIC
-    nvtx_range_push("dispatch::dunindex");
-    auto k_unindex = [=] MGPU_DEVICE(int index) {
-      assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
-      assert(
-          nodes[nodestart + index] < f1f2s.size(0)
-          && nodes[nodestart + index] >= 0);
+    auto k_direct_accum = [=] MGPU_DEVICE(
+                              int index, f1f2VecsRawBuffer<SumReal> val) {
+      int dst = nodes[nodestart + index];
       for (int kk = 0; kk < 6; ++kk) {
-        atomicAdd(&(f1f2s[nodes[nodestart + index]][kk]), f1f2scan[index][kk]);
+        atomicAdd(&(f1f2s[dst][kk]), val.data[kk]);
       }
     };
-
-    mgpu::transform(k_unindex, nnodes, context);
+    bool fused =
+        tmol::kinematics::kernel_segscan_fused<launch_t, mgpu::scan_type_exc>(
+            k_reindex,
+            nnodes,
+            &scans.data()[scanstart],
+            nscans,
+            (f1f2VecsRawBuffer<SumReal>*)(f1f2scan.data()->data()),
+            k_direct_accum,
+            (f1f2VecsRawBuffer<SumReal>*)(scanCarryout.data()->data()),
+            &scanCodes.data()[0],
+            &LBS.data()[0],
+            f1f2compose_t<D, SumReal, Int>(),
+            init,
+            context);
     nvtx_range_pop();
+
+    if (!fused) {
+      // unindex for gen i.  ENSURE ATOMIC
+      nvtx_range_push("dispatch::dunindex");
+      auto k_unindex = [=] MGPU_DEVICE(int index) {
+        assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
+        assert(
+            nodes[nodestart + index] < f1f2s.size(0)
+            && nodes[nodestart + index] >= 0);
+        for (int kk = 0; kk < 6; ++kk) {
+          atomicAdd(
+              &(f1f2s[nodes[nodestart + index]][kk]), f1f2scan[index][kk]);
+        }
+      };
+
+      mgpu::transform(k_unindex, nnodes, context);
+      nvtx_range_pop();
+    }
   }
 
   nvtx_range_push("dispatch::f1f2_to_deriv");

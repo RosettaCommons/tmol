@@ -21,9 +21,7 @@ from tmol.pack.rotamer._samplers import (
     _collapse_group_energies,
     _collapse_group_rotamers,
     _construct_single_residue_kinforest,
-    _write_group_members,
 )
-from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol.score._score_function import ScoreFunction
@@ -35,22 +33,22 @@ from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
 )
+from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_core.pack.pose_imposition import (
-    impose_pdb_atom_metadata,
+    build_imposition_pose,
     plan_pose_imposition,
     select_pose_rotamers,
-    validate_constraint_identities,
 )
-from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.pack.rotamer_set import RotamerSet
-from tmol_core.pack.streaming import (
+from tmol_core.pack.streaming import (  # noqa: F401
     PACKER_TASK_POSE_TENSORS as _PACKER_TASK_POSE_TENSORS,
     build_streaming_interaction_graph,
     complete_table_fits_window,
     interaction_graph_chunk_size,
     packing_pose_chunk_size,
     should_stream_interaction_graph,
+    slice_packer_task,
 )
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 
@@ -108,27 +106,6 @@ def _run_simulated_annealing(
     )
 
 
-def _chosen_rotamer_for_block(
-    orig_pose_stack,
-    rotamer_for_nonmolten_block,
-    n_molten_blocks_per_pose,
-    bc_rot_offset_for_molten_block,
-    bc_rot_to_orig_rot,
-    bc_assignment,
-):
-    selected, errors = select_pose_rotamers(
-        orig_pose_stack.block_type_ind64.cpu().numpy(),
-        rotamer_for_nonmolten_block.cpu().numpy(),
-        n_molten_blocks_per_pose.cpu().numpy(),
-        bc_rot_offset_for_molten_block.cpu().numpy(),
-        bc_rot_to_orig_rot.cpu().numpy(),
-        bc_assignment.cpu().numpy(),
-    )
-    if numpy.any(errors):
-        raise RuntimeError("Invalid pose imposition assignment or molten count")
-    return torch.from_numpy(selected).to(orig_pose_stack.device)
-
-
 def _impose_top_rotamer_assignments(
     orig_pose_stack: PoseStack,
     rotamer_set: RotamerSet,
@@ -137,19 +114,21 @@ def _impose_top_rotamer_assignments(
     bc_rot_offset_for_molten_block: Tensor[torch.int64][:, :],
     bc_rot_to_orig_rot: Tensor[torch.int64][:],
     bc_assignment: Tensor[torch.int32][:, :, :],
+    collapse=None,
 ):
     pbt, device = orig_pose_stack.packed_block_types, orig_pose_stack.device
     n_poses = orig_pose_stack.n_poses
     orig_types_np = orig_pose_stack.block_type_ind64.cpu().numpy()
     orig_offsets_np = orig_pose_stack.block_coord_offset.cpu().numpy()
     n_atoms_np = pbt.n_atoms.cpu().numpy()
-    selected, errors1 = select_pose_rotamers(
+    selected = select_pose_rotamers(
         orig_types_np,
         rotamer_for_nonmolten_block.cpu().numpy(),
         n_molten_blocks_per_pose.cpu().numpy(),
         bc_rot_offset_for_molten_block.cpu().numpy(),
         bc_rot_to_orig_rot.cpu().numpy(),
         bc_assignment[:, 0, :].cpu().numpy(),
+        collapse=collapse,
     )
     _, types_np, offsets_np, src_np, dst_np, capacity, changed = plan_pose_imposition(
         orig_types_np,
@@ -160,70 +139,23 @@ def _impose_top_rotamer_assignments(
         orig_offsets_np,
         orig_pose_stack.max_n_pose_atoms,
         rotamer_set.coords.shape[0],
-        initial_errors=errors1,
     )
-    new_bt64 = torch.from_numpy(types_np).to(device)
-    new_bt32 = new_bt64.to(torch.int32)
-    if changed:
-        if (
-            orig_pose_stack.constraint_set is not None
-            and orig_pose_stack.constraint_set.n_constraints
-        ):
-            validate_constraint_identities(
-                orig_pose_stack.constraint_set.constraint_atoms.cpu().numpy(),
-                orig_types_np,
-                types_np,
-                pbt.active_block_types,
-            )
-        new_off32 = torch.from_numpy(offsets_np).to(device)
-        new_off64 = new_off32.to(torch.int64)
-        new_ibb = InterBlockBondsep.from_pbt(
-            pbt,
-            new_bt32,
-            orig_pose_stack.inter_residue_connections,
-        )
-        occ, bfac = impose_pdb_atom_metadata(
-            orig_types_np,
-            types_np,
-            orig_offsets_np,
-            offsets_np,
-            n_atoms_np,
-            orig_pose_stack.pdb_info.atom_occupancy,
-            orig_pose_stack.pdb_info.atom_b_factor,
-            capacity,
-            DEFAULT_ATOM_OCCUPANCY,
-            DEFAULT_ATOM_B_FACTOR,
-        )
-        new_pdb_info = attr.evolve(
-            orig_pose_stack.pdb_info, atom_occupancy=occ, atom_b_factor=bfac
-        )
-    else:
-        new_off32 = orig_pose_stack.block_coord_offset
-        new_off64 = orig_pose_stack.block_coord_offset64
-        new_ibb = orig_pose_stack.inter_block_bondsep
-        new_pdb_info = orig_pose_stack.pdb_info
     new_coords = torch.zeros(
         (n_poses * capacity, 3), dtype=orig_pose_stack.coords.dtype, device=device
     )
     new_coords[torch.from_numpy(dst_np).to(device)] = rotamer_set.coords[
         torch.from_numpy(src_np).to(device)
     ].to(new_coords.dtype)
-    return PoseStack(
-        packed_block_types=pbt,
+    return build_imposition_pose(
+        orig_pose_stack,
+        orig_types_np,
+        orig_offsets_np,
+        n_atoms_np,
+        types_np,
+        offsets_np,
+        capacity,
+        changed,
         coords=new_coords.view(n_poses, capacity, 3),
-        block_coord_offset=new_off32,
-        block_coord_offset64=new_off64,
-        inter_residue_connections=orig_pose_stack.inter_residue_connections,
-        inter_residue_connections64=orig_pose_stack.inter_residue_connections64,
-        inter_block_bondsep=new_ibb,
-        block_type_ind=new_bt32,
-        block_type_ind64=new_bt64,
-        chain_id=orig_pose_stack.chain_id,
-        chain_id64=orig_pose_stack.chain_id64,
-        pdb_info=new_pdb_info,
-        constraint_set=orig_pose_stack.constraint_set,
-        device=device,
-        split_block_mapping=orig_pose_stack.split_block_mapping,
     )
 
 
@@ -402,17 +334,8 @@ def pack_rotamers(
             bc_off,
             bc_to_orig,
             assignments,
+            collapse=collapse,
         )
-    if collapse is not None:
-        chosen = _chosen_rotamer_for_block(
-            pose_stack,
-            rot_nonmolten,
-            n_molten,
-            bc_off,
-            bc_to_orig,
-            assignments[:, 0, :],
-        )
-        new_pose = _write_group_members(new_pose, rotamer_set, collapse, chosen)
     if verbose:
         _synchronize_device(pose_stack.device)
         t6 = time.perf_counter()
@@ -449,64 +372,11 @@ def _max_poses_per_packing_chunk(pose_stack: PoseStack) -> int:
 def _slice_pose_stack_for_packing(
     pose_stack: PoseStack, first_pose: int, last_pose: int
 ) -> PoseStack:
-    if pose_stack.split_block_mapping:
-        return PoseStackBuilder.from_poses(
-            [pose_stack.split(i) for i in range(first_pose, last_pose)],
-            device=pose_stack.device,
-        )
-    chunk_cs = None
-    if pose_stack.constraint_set is not None:
-        cs = pose_stack.constraint_set
-        cp = cs.constraint_atoms[:, :, 0]
-        sel = torch.where(((cp >= first_pose) & (cp < last_pose)).any(dim=1))[0]
-        c_atoms = cs.constraint_atoms[sel].clone()
-        c_p = c_atoms[:, :, 0]
-        c_p[c_p != -1] -= first_pose
-        c_atoms[:, :, 0] = c_p
-        c_ub = cs.constraint_unique_blocks[sel].clone()
-        c_ub[:, 0] -= first_pose
-        chunk_cs = attr.evolve(
-            cs,
-            n_poses=last_pose - first_pose,
-            constraint_function_inds=cs.constraint_function_inds[sel],
-            constraint_atoms=c_atoms,
-            constraint_params=cs.constraint_params[sel],
-            constraint_num_unique_blocks=cs.constraint_num_unique_blocks[sel],
-            constraint_unique_blocks=c_ub,
-        )
-
-    def view(t):
-        return t[first_pose:last_pose].detach()
-
-    return PoseStack(
-        packed_block_types=pose_stack.packed_block_types,
-        coords=view(pose_stack.coords),
-        block_coord_offset=view(pose_stack.block_coord_offset),
-        block_coord_offset64=view(pose_stack.block_coord_offset64),
-        inter_residue_connections=view(pose_stack.inter_residue_connections),
-        inter_residue_connections64=view(pose_stack.inter_residue_connections64),
-        inter_block_bondsep=pose_stack.inter_block_bondsep.select_poses(
-            first_pose, last_pose
-        ),
-        block_type_ind=view(pose_stack.block_type_ind),
-        block_type_ind64=view(pose_stack.block_type_ind64),
-        chain_id=view(pose_stack.chain_id),
-        chain_id64=view(pose_stack.chain_id64),
-        pdb_info=pose_stack.pdb_info.sliced(first_pose, last_pose),
-        constraint_set=chunk_cs,
-        device=pose_stack.device,
-        split_block_mapping=None,
-    )
+    return pose_stack._select_poses(slice(first_pose, last_pose), copy=False)
 
 
 def _slice_packer_task(task: PackerTask, first_pose: int, last_pose: int) -> PackerTask:
-    chunk = copy.copy(task)
-    for name in _PACKER_TASK_POSE_TENSORS:
-        setattr(chunk, name, getattr(task, name)[first_pose:last_pose])
-    chunk.real_block_pose, chunk.real_block_block = torch.nonzero(
-        chunk.is_real_block, as_tuple=True
-    )
-    return chunk
+    return slice_packer_task(task, first_pose, last_pose)
 
 
 def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
@@ -611,26 +481,12 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
             energies.values(),
             -1,
         )
-        graph_src = (
-            collapse.compact_n_rots_for_pose,
-            collapse.compact_rot_offset_for_pose,
-            collapse.compact_n_rots_for_block,
-            collapse.compact_rot_offset_for_block,
-            collapse.compact_pose_for_rot,
-            collapse.compact_block_type_ind_for_rot,
-            collapse.compact_block_ind_for_rot,
+        graph_src = tuple(
+            getattr(collapse, "compact_" + f) for f in _ROTAMER_LAYOUT_FIELDS
         )
     else:
         collapse = None
-        graph_src = (
-            rotamer_set.n_rots_for_pose,
-            rotamer_set.rot_offset_for_pose,
-            rotamer_set.n_rots_for_block,
-            rotamer_set.rot_offset_for_block,
-            rotamer_set.pose_for_rot,
-            rotamer_set.block_type_ind_for_rot,
-            rotamer_set.block_ind_for_rot,
-        )
+        graph_src = tuple(getattr(rotamer_set, f) for f in _ROTAMER_LAYOUT_FIELDS)
 
     if verbose:
         _synchronize_device(pose_stack.device)
@@ -686,13 +542,6 @@ def _calculate_packer_energies(pose_stack, sfxn, rotamer_set, task, verbose=Fals
         _synchronize_device(pose_stack.device)
     t3 = time.perf_counter()
 
-    if collapse is not None:
-        bc_to_orig = collapse.compact_to_orig[bc_to_orig]
-        rot_nonmolten = torch.where(
-            rot_nonmolten != -1,
-            collapse.compact_to_orig[rot_nonmolten.clamp(min=0)],
-            rot_nonmolten,
-        )
     return (
         PackerEnergyTables(
             max_n_rotamers_per_pose=max_n_bc_rots_t.item(),

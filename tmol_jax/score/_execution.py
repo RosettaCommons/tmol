@@ -90,29 +90,8 @@ class RenderedScore:
     def _traceable_compact_objective(
         self, reference, selected, active, coordinate_map=None
     ):
-        raw_val, raw_vg = self.executor[6], self.executor[7]
-        has_map = coordinate_map is not None
-        ops = (
-            (reference, selected, active, self.arrays, coordinate_map)
-            if has_map
-            else (reference, selected, active, self.arrays)
-        )
-        key = (
-            id(raw_val),
-            type(coordinate_map) if has_map else None,
-            self._cuda_graph,
-        )
-
-        def call(fn, values, packed):
-            return fn(values, *packed, *(() if has_map else (None,)))
-
-        return (
-            partial(call, raw_val),
-            partial(call, raw_vg),
-            ops,
-            key,
-            self._cuda_graph,
-        )
+        operands = (reference, selected, active, self.arrays, coordinate_map)
+        return self.executor[6], self.executor[7], operands, self._cuda_graph
 
 
 class WholePoseScorer(RenderedScore):

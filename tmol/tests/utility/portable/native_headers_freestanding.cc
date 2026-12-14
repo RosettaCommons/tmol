@@ -4,11 +4,17 @@
 #include <tmol/io/details/compiled/histidine_kernels.hh>
 #include <tmol/io/details/compiled/hydrogen_completion.hh>
 #include <tmol/io/details/compiled/leaf_atom_kernels.hh>
+#include <tmol/kernels/dlpack.hh>
+#include <tmol/kernels/lbfgs_armijo.hh>
+#include <tmol/kernels/ops.hh>
 #include <tmol/kernels/pack_dlpack.hh>
+#include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/plan_nonbonded.hh>
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
 #include <tmol/kernels/score_nonbonded.hh>
+#include <tmol/kernels/tensor_ref.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #include <tmol/kinematics/compiled/host_pose_kinematics.hh>
 #include <tmol/kinematics/compiled/native_kinematics_cpu.hh>
@@ -30,7 +36,6 @@
 #include <tmol/score/common/pose_energy_accumulation.hh>
 #include <tmol/score/common/rotamer_dispatch.hh>
 #include <tmol/score/common/segmented_scan_workspace.hh>
-#include <tmol/score/common/serial_cpu_operations.hh>
 #include <tmol/score/common/sphere_overlap_preparation.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/common/workgroup_lane.hh>

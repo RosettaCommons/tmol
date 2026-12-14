@@ -427,6 +427,9 @@ class PoseStack:
 
     def __getitem__(self, selection: Any) -> PoseStack:
         """Select a subset of poses by integer, slice, or 1-D index sequence."""
+        return self._select_poses(selection, copy=True)
+
+    def _select_poses(self, selection: Any, *, copy: bool = True) -> PoseStack:
         b = self._backend()
         indices = np.atleast_1d(np.arange(self.n_poses)[selection])
         if indices.ndim != 1:
@@ -443,12 +446,15 @@ class PoseStack:
         )
 
         def take(a):
-            return b.clone(b.detach(a[idx])) if b.is_mutable else a[idx]
+            if not b.is_mutable:
+                return a[idx]
+            sliced = b.detach(a[idx])
+            return b.clone(sliced) if copy else sliced
 
         ibb = self.inter_block_bondsep
         if isinstance(ibb, InterBlockBondsep):
             new_ibb: Any = ibb.take_poses(idx)
-            if b.is_mutable:
+            if b.is_mutable and copy:
                 new_ibb = new_ibb.clone()
         else:
             new_ibb = None if ibb is None else take(ibb)

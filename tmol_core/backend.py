@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import cache
 from importlib import import_module
 from importlib.util import find_spec
 import os
@@ -70,6 +71,11 @@ def active_backend() -> str:
 def get_backend(name: str | None = None) -> ModuleType | object:
     """Return the frontend namespace for ``name`` (or the active backend)."""
     target = active_backend() if name is None else _normalize(name)
+    return _frontend(target)
+
+
+@cache
+def _frontend(target: str):
     if target == "jax":
         return import_module("tmol_jax")
     return import_module("tmol")._torch_backend_view()
@@ -79,7 +85,7 @@ def set_backend(name: str) -> str:
     """Switch the active TMol backend and return the previous backend name."""
     global _ACTIVE
     target = _normalize(name)
-    get_backend(target)  # Leave the current backend intact if loading fails.
+    _frontend(target)  # Leave the current backend intact if loading fails.
     with _LOCK:
         previous = active_backend()
         _ACTIVE = target
@@ -94,6 +100,6 @@ def use_backend(name: str) -> Iterator[ModuleType | object]:
     target = _normalize(name)
     token = _CONTEXT_BACKEND.set(target)
     try:
-        yield get_backend(target)
+        yield _frontend(target)
     finally:
         _CONTEXT_BACKEND.reset(token)

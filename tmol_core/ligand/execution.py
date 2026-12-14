@@ -6,9 +6,33 @@ objectives, precision and optimization settings. Execution objects are hashable
 identities because seeded conformers are cached separately for each executor.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import ContextManager, Protocol
 
 import numpy as np
+
+_ACTIVE_CONFORMER_EXECUTION: ContextVar["ConformerExecution | None"] = ContextVar(
+    "tmol_conformer_execution", default=None
+)
+
+
+@contextmanager
+def use_conformer_execution(execution: "ConformerExecution | None"):
+    """Bind a default conformer executor for nested calls without changing call arity."""
+    if execution is None:
+        yield
+        return
+    token = _ACTIVE_CONFORMER_EXECUTION.set(execution)
+    try:
+        yield
+    finally:
+        _ACTIVE_CONFORMER_EXECUTION.reset(token)
+
+
+def current_conformer_execution() -> "ConformerExecution | None":
+    """Return the active conformer executor from enclosing frontend execution, if any."""
+    return _ACTIVE_CONFORMER_EXECUTION.get()
 
 
 class ConformerExecution(Protocol):
@@ -83,11 +107,14 @@ def make_frontend_execution_decorator(
             bound = sig.bind(*args, **kwargs)
             if "param_db" in sig.parameters and bound.arguments.get("param_db") is None:
                 bound.arguments["param_db"] = get_default_param_db()
+            exec_obj = bound.arguments.get("conformer_execution")
+            if exec_obj is None:
+                exec_obj = get_conformer_execution()
             if (
                 "conformer_execution" in sig.parameters
                 and bound.arguments.get("conformer_execution") is None
             ):
-                bound.arguments["conformer_execution"] = get_conformer_execution()
+                bound.arguments["conformer_execution"] = exec_obj
             if (
                 "atom_array_reader" in sig.parameters
                 and bound.arguments.get("atom_array_reader") is None
@@ -95,8 +122,12 @@ def make_frontend_execution_decorator(
                 from tmol_core.io import atom_array_from_file
 
                 bound.arguments["atom_array_reader"] = atom_array_from_file
-            return _convert_ordering(function(*bound.args, **bound.kwargs))
+            with use_conformer_execution(exec_obj):
+                return _convert_ordering(function(*bound.args, **bound.kwargs))
 
+        for cache_attr in ("cache_clear", "cache_info", "cache_parameters"):
+            if hasattr(function, cache_attr):
+                setattr(call, cache_attr, getattr(function, cache_attr))
         return call
 
     return decorate

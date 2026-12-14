@@ -660,25 +660,17 @@ def _export_opth_packing_numpy(
 
     pbt = pose_stack.packed_block_types
     opth_s = OptHSampler(flip_NHQ=False)
-    bti_np = np.asarray(pose_stack.block_type_ind, np.int64)
-    per_type = np.asarray(
-        [
-            bool(opth_s.defines_rotamers_for_residue_type(bt))
-            for bt in pbt.active_block_types
-        ],
-        dtype=bool,
+    types = pose_stack.block_type_ind
+    enabled = (types >= 0) & opth_s.defines_rotamers_for_block_types(
+        pbt, types.clip(min=0)
     )
-    enabled_np = (bti_np >= 0) & (
-        per_type[np.maximum(bti_np, 0)] if per_type.size else False
-    )
-    if not bool(enabled_np.any()):
+    if not bool(enabled.any()):
         return None
 
-    dev = pose_stack.coords.device
     task = PackerTask(pose_stack, PackerPalette())
     task.restrict_to_repacking()
-    task.add_conformer_sampler_by_block_mask(opth_s, jax.device_put(enabled_np, dev))
-    task.disable_packing_by_block_mask(jax.device_put((bti_np >= 0) & ~enabled_np, dev))
+    task.add_conformer_sampler_by_block_mask(opth_s, enabled)
+    task.disable_packing_by_block_mask((types >= 0) & ~enabled)
     set_task = SetPackerTask.from_packer_task(task)
     samplers, samples = run_conformer_samplers(
         set_task.conformer_samplers, pose_stack, set_task
@@ -958,5 +950,5 @@ def export_jax_pose_plan(
         "packing": packing,
         "leaf": leaf,
         "hydrogen": hydrogen_idx,
-        "inline_tables": dict(active._host_tables) if inline else None,
+        "inline_tables": dict(active._tables) if inline else None,
     }

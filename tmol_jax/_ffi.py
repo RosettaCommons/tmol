@@ -3,7 +3,6 @@
 from functools import partial
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from tmol_jax._compilation import jit_without_autotuning
@@ -34,11 +33,6 @@ def read_i64(value) -> np.ndarray:
     return arr.view(np.int64).reshape(arr.shape[:-1])
 
 
-def read_i64_scalar(value) -> int:
-    """Decode the first int64 element of a uint8[..., 8] native buffer."""
-    return int(np.asarray(value).copy().view(np.int64).reshape(-1)[0])
-
-
 def wide_shape(*dimensions) -> jax.ShapeDtypeStruct:
     return jax.ShapeDtypeStruct((*dimensions, 8), np.uint8)
 
@@ -60,25 +54,6 @@ def validate_positive_int32(value, message: str) -> int:
     if not isinstance(value, (int, np.integer)) or not 0 < value < (1 << 31):
         raise ValueError(message)
     return int(value)
-
-
-@jit_without_autotuning
-def sign_extend_i32_to_u8(values):
-    """Sign-extend int32 indices into uint8[..., 8] independent of JAX x64."""
-    high = jnp.where(values < 0, jnp.full_like(values, -1), jnp.zeros_like(values))
-    return jnp.stack((values, high), axis=-1).view(jnp.uint8)
-
-
-@jit_without_autotuning
-def wide_nonnegative(counts):
-    """Zero-extend nonnegative int32 counts into uint8[..., 8] without x64."""
-    return jnp.stack((counts, jnp.zeros_like(counts)), axis=-1).view(jnp.uint8)
-
-
-@jit_without_autotuning
-def narrow_prefix(offsets):
-    """Extract low int32 words from uint8[..., 8] offsets after range checking."""
-    return offsets[:, :4].view(jnp.int32).reshape(-1)
 
 
 def stage(arguments, target, outputs, operation, extent=0, width=0, **attributes):

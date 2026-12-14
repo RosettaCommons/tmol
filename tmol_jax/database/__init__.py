@@ -22,6 +22,7 @@ def default_directory():
 class ParameterDatabase(_ParameterDatabase):
     """Shared context operations with Torch-free table loading and storage."""
 
+    _backend = "jax"
     _default = None
     _dunbrack_attribute = "dunbrack"
     _load_scoring = staticmethod(ScoringDatabase.from_file)
