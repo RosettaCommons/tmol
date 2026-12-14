@@ -277,24 +277,36 @@ def test_eager_row_and_channel_operations(backend, native_runtime):
     np.testing.assert_array_equal(result, [0, 2])
 
 
-def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch):
+@pytest.mark.parametrize("failure", ["native", "before", "after"])
+def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failure):
     from tmol_jax import _dlpack as dl
 
     released = []
-    tensor = dl._DLManagedTensor()
-    tensor.deleter = dl._DELETER_FN(
-        lambda ptr: released.append(ctypes.addressof(ptr.contents))
-    )
+    tensors = [dl._DLManagedTensor(), dl._DLManagedTensor()]
+    for i, tensor in enumerate(tensors):
+        tensor.deleter = dl._DELETER_FN(lambda ptr, i=i: released.append(i))
 
-    def fail(outputs, error, capacity):
-        outputs[0] = ctypes.addressof(tensor)
-        error.value = b"partial output"
-        return 1
+    def produce(outputs, error, capacity):
+        outputs[0] = ctypes.addressof(tensors[0])
+        if failure == "native":
+            error.value = b"partial output"
+            return 1
+        outputs[1] = ctypes.addressof(tensors[1])
+        return 0
 
-    monkeypatch.setattr(dl, "_dlpack_fn", lambda platform, name: fail)
+    def consume(export):
+        if failure == "after":
+            # A DLPack consumer renames the capsule when it takes ownership.
+            ctypes.pythonapi.PyCapsule_SetName(
+                ctypes.py_object(export.__dlpack__()), b"used_dltensor"
+            )
+        raise ValueError("partial output")
+
+    monkeypatch.setattr(dl, "_dlpack_fn", lambda platform, name: produce)
+    monkeypatch.setattr(dl.jax.dlpack, "from_dlpack", consume)
     with pytest.raises(ValueError, match="partial output"):
         dl._invoke("test", (), 2, lambda inputs, n, outputs: (outputs,))
-    assert released == [ctypes.addressof(tensor)]
+    assert released == {"native": [0], "before": [0, 1], "after": [1]}[failure]
 
 
 def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):

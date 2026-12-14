@@ -28,6 +28,10 @@ _PyCapsule_GetPointer = _PYDLL.PyCapsule_GetPointer
 _PyCapsule_GetPointer.argtypes = [ctypes.py_object, _C_CHARP]
 _PyCapsule_GetPointer.restype = _C_VOID
 
+_PyCapsule_IsValid = _PYDLL.PyCapsule_IsValid
+_PyCapsule_IsValid.argtypes = [ctypes.py_object, _C_CHARP]
+_PyCapsule_IsValid.restype = _C_I32
+
 _PyCapsule_New = _PYDLL.PyCapsule_New
 _PyCapsule_New.argtypes = [_C_VOID, _C_CHARP, _C_VOID]
 _PyCapsule_New.restype = ctypes.py_object
@@ -174,7 +178,7 @@ def _invoke(
     err = ctypes.create_string_buffer(256)
     status = fn(*build_args(in_ptrs, len(inputs), out_ptrs), err, len(err))
     del capsules
-    results, i = [], 0
+    results, i, cap = [], 0, None
     try:
         # A native error may occur after earlier outputs transferred ownership.
         if status != 0:
@@ -183,18 +187,19 @@ def _invoke(
                 raise OverflowError(msg)
             raise ValueError(msg)
         for i in range(n_outputs):
+            cap = None
             ptr = out_ptrs[i]
             mt = ctypes.cast(ptr, ctypes.POINTER(_DLManagedTensor))
             dev = (
                 int(mt.contents.dl_tensor.device.device_type),
                 int(mt.contents.dl_tensor.device.device_id),
             )
-            results.append(
-                jax.dlpack.from_dlpack(
-                    _DLPackExport(_PyCapsule_New(ptr, _CAPSULE_NAME, None), dev)
-                )
-            )
+            cap = _PyCapsule_New(ptr, _CAPSULE_NAME, None)
+            results.append(jax.dlpack.from_dlpack(_DLPackExport(cap, dev)))
     except BaseException:
+        # The consumer may have taken ownership before conversion failed.
+        if cap is not None and not _PyCapsule_IsValid(cap, _CAPSULE_NAME):
+            i += 1
         for j in range(i, n_outputs):
             if out_ptrs[j]:
                 mt = ctypes.cast(out_ptrs[j], ctypes.POINTER(_DLManagedTensor))
