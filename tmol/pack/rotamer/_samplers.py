@@ -1,8 +1,9 @@
 """Consolidated PyTorch conformer samplers, kinforest, fingerprint, and group helpers."""
 
 from collections import OrderedDict
+from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import attr
 import numpy
@@ -1506,6 +1507,18 @@ def _add_conjugated_group_sampler(task, pose_stack, sampler=None, exclude=()):
         is_passthrough_sampler=lambda other: isinstance(
             other, (FallbackSampler, IncludeCurrentSampler)
         ),
+    )
+
+
+def add_conjugated_group_sampler(
+    task: PackerTask,
+    *,
+    sampler: Optional[SidechainSampler] = None,
+    exclude: Sequence[SidechainSampler] = (),
+) -> Optional[ConjugatedSCSampler]:
+    """Register conjugated-group rotamer sampling on ``task`` for its ``pose_stack``."""
+    return _add_conjugated_group_sampler(
+        task, task.pose_stack, sampler=sampler, exclude=exclude
     )
 
 

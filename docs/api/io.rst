@@ -60,6 +60,11 @@ Write with :func:`tmol.file_from_pose_stack` or
 :func:`tmol.file_from_atom_array`, which produce PDB or CIF and return the
 text when no path is given.
 
+For a fixed topology, keep the :class:`tmol.io.PoseBuildContext` returned by
+the reader. :func:`tmol.io.rebuild_missing_atoms` returns a new pose with
+the requested atoms rebuilt. It preserves unmasked physical coordinates and
+their gradients. Rebuilt atoms stay fixed during differentiation.
+
 .. automodule:: tmol.io
    :members:
    :imported-members:

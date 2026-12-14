@@ -19,11 +19,11 @@ class PoseBuildContext:
 
     parameter_database: Any
     packed_block_types: Any
-    canonical_ordering: Any = None
-    restype_set: Any = None
-    fragment_definitions: tuple[Any, ...] = ()
-    ligand_names: dict[str, str] = field(default_factory=dict)
-    cut_covalent_partners: frozenset[str] = frozenset()
+    canonical_ordering: Any = field(default=None, kw_only=True)
+    restype_set: Any = field(default=None, kw_only=True)
+    fragment_definitions: tuple[Any, ...] = field(default=(), kw_only=True)
+    ligand_names: dict[str, str] = field(default_factory=dict, kw_only=True)
+    cut_covalent_partners: frozenset[str] = field(default=frozenset(), kw_only=True)
 
     def _pbt_backend_and_device(self):
         pbt = self.packed_block_types

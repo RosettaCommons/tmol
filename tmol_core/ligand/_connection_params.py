@@ -16,6 +16,7 @@ from rdkit.Chem import AllChem
 
 from tmol_core.database.cartbonded import ConnectionCartRes, LengthGroup, AngleGroup
 from tmol_core.database.content_hash import _content_hash
+from tmol_core.ligand import AttachmentMappingError
 from tmol_core.ligand._conjugate_model import _iter_capped_conjugate_models
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
 from tmol_core.ligand._conformer_generation import _mmff_bonds_angles
@@ -122,7 +123,7 @@ def _connection_record(mol, props, first, second, maps, names, adjacency, ideals
                     "Attachment neighborhood differs from its patched residue type, or an angle spans three blocks"
                 )
     except KeyError as err:
-        raise ValueError(
+        raise AttachmentMappingError(
             "Attachment atom/hydrogen mapping differs from its patched residue type"
         ) from err
     bond_type = str(mol.GetBondBetweenAtoms(*indices).GetBondType())
