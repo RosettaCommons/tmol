@@ -4,10 +4,10 @@ import attr
 import numpy as np
 import pytest
 
-from tmol.database._patched_chemdb import _update_icoor
-from tmol.ligand._conjugation_patches import _retained_atom_frames
+from tmol_core.chemical.patching import _update_icoor
+from tmol_core.ligand._conjugation_patches import _retained_atom_frames
 from tmol.ligand._fragmentation import _full_ideal_coords
-from tmol.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
+from tmol_core.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
 
 
 @pytest.mark.parametrize("references", [("OG1", "CA"), ("CA", "OG1")])

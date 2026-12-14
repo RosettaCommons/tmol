@@ -4,7 +4,7 @@ import math
 
 from rdkit import Chem
 
-from tmol.ligand._atom_typing import (
+from tmol_core.ligand._atom_typing import (
     AtomTypeAssignment,
     HYB_AROMATIC,
     HYB_SP2,
@@ -22,7 +22,7 @@ from tmol.ligand._atom_typing import (
     _get_hyb,
     _sanitize_tolerant,
 )
-from tmol.ligand._residue_builder import _build_residue_type
+from tmol_core.ligand._residue_builder import _build_residue_type
 
 
 def test_get_hyb_distinguishes_ar_vs_aro_subtypes() -> None:

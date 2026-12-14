@@ -26,8 +26,8 @@ from tmol.score.common._scoring_module import (
     _coordinate_independent_score,
 )
 from tmol.score.ljlk.potentials._compiled import _build_compact_block_neighbors
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.io._canonical_ordering import (
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
@@ -2338,7 +2338,7 @@ def test_score_function_two_body_terms_getter():
     from tmol.score import BackboneTorsionEnergyTerm
     from tmol.score import CartBondedEnergyTerm
     from tmol.score import DisulfideEnergyTerm
-    from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
+    from tmol.score._standard_terms import MetalCoordinationEnergyTerm
     from tmol.score import NaTorsionEnergyTerm
     from tmol.score import ElecEnergyTerm
     from tmol.score import GenBondedEnergyTerm
@@ -2378,7 +2378,7 @@ def test_score_function_all_terms_getter():
     from tmol.score import BackboneTorsionEnergyTerm
     from tmol.score import CartBondedEnergyTerm
     from tmol.score import DisulfideEnergyTerm
-    from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
+    from tmol.score._standard_terms import MetalCoordinationEnergyTerm
     from tmol.score import NaTorsionEnergyTerm
     from tmol.score import DunbrackEnergyTerm
     from tmol.score import ElecEnergyTerm

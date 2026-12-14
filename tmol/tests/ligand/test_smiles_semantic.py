@@ -52,7 +52,7 @@ def test_mol2_roundtrip_preserves_delocalized_chemistry_and_scores(
     from tmol import pose_stack_from_atom_array
     from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
     from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
-    from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+    from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
     from tmol.ligand import prepare_single_ligand
     from tmol.ligand._registry import _inject_ligand_preparations
     from tmol import beta2016_score_function

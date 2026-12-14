@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
     _free_ion_frames_numpy,
     compute_free_ion_displacements_numpy,

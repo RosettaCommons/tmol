@@ -5,14 +5,14 @@ import pytest
 import torch
 
 from tmol import beta2016_score_function, pose_stack_from_atom_array
-from tmol.io.details._build_missing_leaf_atoms import _build_coords_from_icoors
-from tmol.io.details._optimize_hydrogens import (
+from tmol.io.details._missing_atoms import _build_coords_from_icoors
+from tmol.io.details._missing_atoms import (
     _block_atoms,
     _optimize_hydrogens,
     _resolve_uaids,
 )
 from tmol.numeric import coord_dihedrals
-from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+from tmol.pack._pack_rotamers import _build_missing_sidechains
 
 
 def _atoms_named(pose, res_name, atom_name):

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import os
 
-from .chemical import (  # noqa: F401
+from tmol_core.chemical import (  # noqa: F401
     AtomType,
     ChemicalDatabase,
     RawResidueType,
     _l_base_name,
 )
-from ._patched_chemdb import PatchedChemicalDatabase  # noqa: F401
+from tmol_core.chemical.patching import PatchedChemicalDatabase  # noqa: F401
 from .scoring import ScoringDatabase  # noqa: F401
-from .scoring._elec import PartialCharges  # noqa: F401
-from .scoring._cartbonded import CartRes, ConnectionCartRes  # noqa: F401
+from tmol_core.database.elec import PartialCharges  # noqa: F401
+from tmol_core.database.cartbonded import CartRes, ConnectionCartRes  # noqa: F401
 from .scoring._mirrored_dunbrack import _with_mirrored_libraries
 
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tmol.io.details._cyclic_search import _find_cyclic_closures
+from tmol.io.details._canonical_details import _find_cyclic_closures
 
 
 def inputs(device):

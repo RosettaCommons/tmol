@@ -6,10 +6,10 @@ import pytest
 import torch
 import yaml
 
-from tmol.database.scoring._cartbonded import AngleGroup, ConnectionCartRes, LengthGroup
+from tmol_core.database.cartbonded import AngleGroup, ConnectionCartRes, LengthGroup
 from tmol.database.scoring import CartBondedDatabase
 from tmol.score import CartBondedEnergyTerm
-from tmol.score.cartbonded._connection_parameters import _compile_connection_parameters
+from tmol_core.scoring.cartbonded_connections import _compile_connection_parameters
 from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
 
 

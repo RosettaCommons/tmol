@@ -8,8 +8,8 @@ import torch
 
 from tmol.database import _inject_residue_params
 from tmol import pose_stack_from_atom_array
-from tmol.ligand import _connection_params
-from tmol.ligand._local_conjugate_params import (
+from tmol_core.ligand import _connection_params
+from tmol_core.ligand._local_conjugate_params import (
     _generate_conjugate_parameters,
     _install_conjugate_parameters as install,
 )
@@ -380,11 +380,11 @@ def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):
     from tmol import atom_array_from_file
     from tmol.io import build_context_from_atom_array
     from tmol.ligand import load_params_file, prepare_ligands
-    from tmol.ligand._conjugate_model import (
+    from tmol_core.ligand._conjugate_model import (
         _attachment_connection_name,
         _capped_conjugate_models,
     )
-    from tmol.ligand._connection_params import _protonated_model
+    from tmol_core.ligand._connection_params import _protonated_model
     from tmol.ligand._registry import _inject_ligand_preparations
     from tmol import beta2016_score_function
     from tmol.score.elec._params import ElecParamResolver

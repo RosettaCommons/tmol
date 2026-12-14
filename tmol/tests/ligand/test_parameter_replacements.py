@@ -15,7 +15,7 @@ from tmol.ligand import (
     write_params_file,
     TMOL_FORMAT_VERSION,
 )
-from tmol.ligand._local_conjugate_params import (
+from tmol_core.ligand._local_conjugate_params import (
     _generate_conjugate_parameters,
     _install_conjugate_parameters,
 )

@@ -8,14 +8,14 @@ import torch
 import yaml
 
 from tmol import pose_stack_from_file, PoseStackBuilder
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_atom_records,
     _select_atom_records_res_subset,
 )
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io._pdb_parsing import _parse_pdb
+from tmol.io._canonical import _parse_pdb
 from tmol.score import RefEnergyTerm
 
 

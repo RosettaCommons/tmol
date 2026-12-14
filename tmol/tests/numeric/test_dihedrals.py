@@ -4,7 +4,7 @@ import torch
 
 from tmol.numeric import coord_dihedrals
 from tmol.numeric._dihedrals import _numpy_coord_dihedrals
-from tmol.utility._units import _parse_angle
+from tmol_core.units import _parse_angle
 
 
 def test_coord_dihedrals():

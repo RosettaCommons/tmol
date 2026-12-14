@@ -14,7 +14,7 @@ import torch
 
 from tmol.numeric import coord_dihedrals
 from tmol.pack._prepared_opth import PreparedOptHTask
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._energy_tensor_plan import (
     ScoringTensorParameters,
     _bind_scorer,

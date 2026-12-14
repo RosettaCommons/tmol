@@ -17,7 +17,7 @@ from tmol import (
     run_cart_min,
     beta2016_score_function,
 )
-from tmol.score.cartbonded._cartbonded_energy_term import CROSS_RES_PREFIX
+from tmol.score._standard_terms import CROSS_RES_PREFIX
 from tmol.score import CartBondedEnergyTerm
 from tmol.tests.data import data_path
 

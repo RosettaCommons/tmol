@@ -6,17 +6,17 @@ import numpy as np
 import torch
 import pytest
 
-from tmol.database.chemical import ChiSamples
-from tmol.pack.rotamer._chi_budget import (
+from tmol_core.chemical import ChiSamples
+from tmol.pack.rotamer._samplers import (
     _budgeted_chi_samples,
     _apply_chi_sample_budget,
 )
-from tmol.pack.rotamer._conjugated_chi_sampler import ConjugatedChiSampler
-from tmol.pack.rotamer._conjugated_groups import (
+from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+from tmol.pack.rotamer._samplers import (
     GroupSamplingTopology,
     _group_sampled_chi,
 )
-from tmol.pose._conjugated_groups import ConjugatedGroup
+from tmol_core.pose.builder import ConjugatedGroup
 
 
 def sample(name, values=(0.0, 120.0, 240.0), expansions=()):
@@ -88,7 +88,7 @@ def test_group_budget_keeps_correct_residue_and_linkage():
 def test_anchor_library_keeps_identical_block_numbers_in_different_poses(
     torch_device, monkeypatch
 ):
-    import tmol.pack.rotamer._conjugated_chi_sampler as conjugated
+    import tmol.pack.rotamer._samplers as conjugated
 
     monkeypatch.setattr(
         conjugated,
@@ -144,8 +144,8 @@ def test_anchor_library_keeps_identical_block_numbers_in_different_poses(
 
 
 def test_kinforest_cache_is_scoped_to_packed_block_types(monkeypatch):
-    import tmol.pack.rotamer._single_residue_kinforest as kin
-    import tmol.pack.rotamer._conjugated_chi_sampler as conjugated
+    import tmol.pack.rotamer._samplers as kin
+    import tmol.pack.rotamer._samplers as conjugated
 
     calls = []
 
@@ -187,7 +187,7 @@ def test_kinforest_cache_is_scoped_to_packed_block_types(monkeypatch):
 def test_lockstep_rejects_mismatched_counts_before_native_scoring(
     monkeypatch, torch_device
 ):
-    import tmol.pose._conjugated_groups as groups
+    import tmol_core.pose.builder as groups
     import pytest
 
     group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
@@ -207,7 +207,7 @@ def test_lockstep_rejects_mismatched_counts_before_native_scoring(
 
 
 def test_group_collapse_accepts_exclusive_end_offset(torch_device):
-    from tmol.pack.rotamer._conjugated_groups import _collapse_group_rotamers
+    from tmol.pack.rotamer._samplers import _collapse_group_rotamers
 
     def tensor(values):
         return torch.tensor(values, dtype=torch.int32, device=torch_device)
@@ -232,7 +232,7 @@ def test_group_collapse_accepts_exclusive_end_offset(torch_device):
 
 
 def test_constrained_library_projection_preserves_first_distinct_states(monkeypatch):
-    import tmol.pack.rotamer._conjugated_chi_sampler as conjugated
+    import tmol.pack.rotamer._samplers as conjugated
 
     anchor = SimpleNamespace(
         chi_samples=(),
@@ -272,7 +272,7 @@ def test_constrained_library_projection_preserves_first_distinct_states(monkeypa
 
 def test_topology_cache_separates_external_constraints_and_is_bounded(monkeypatch):
     import attr
-    import tmol.pack.rotamer._conjugated_groups as conjugated
+    import tmol.pack.rotamer._samplers as conjugated
 
     pose = SimpleNamespace(
         packed_block_types=SimpleNamespace(), block_type_ind=torch.tensor([[0, 1]])
@@ -300,7 +300,7 @@ def test_topology_cache_separates_external_constraints_and_is_bounded(monkeypatc
 def test_independent_samples_on_connected_blocks_are_not_correlated(
     monkeypatch, torch_device, counts
 ):
-    import tmol.pose._conjugated_groups as groups
+    import tmol_core.pose.builder as groups
 
     group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
     monkeypatch.setattr(groups, "_find_conjugated_groups", lambda pose: [group])
@@ -316,7 +316,7 @@ def test_independent_samples_on_connected_blocks_are_not_correlated(
     "pose,blocks", [(-1, (0, 1)), (1, (0, 1)), (0, (-1, 0)), (0, (0, 2)), (0, (0, 0))]
 )
 def test_explicit_correlation_rejects_invalid_members(torch_device, pose, blocks):
-    from tmol.pack.rotamer._rotamer_set import (
+    from tmol_core.pack.rotamer_set import (
         CorrelatedBlockGroup,
         _correlation_indices,
     )
@@ -327,7 +327,7 @@ def test_explicit_correlation_rejects_invalid_members(torch_device, pose, blocks
 
 
 def test_single_state_groups_cannot_overlap(torch_device):
-    from tmol.pack.rotamer._rotamer_set import (
+    from tmol_core.pack.rotamer_set import (
         CorrelatedBlockGroup,
         _correlation_indices,
     )

@@ -7,9 +7,9 @@ from typing import Any, TYPE_CHECKING
 import torch
 
 from tmol.chemical import RefinedResidueType
-from tmol.pose._conjugated_groups import _lockstep_group_for_block
+from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.common._scoring_module import (
     TermBlockPairScoringModule,
     TermRotamerScoringModule,

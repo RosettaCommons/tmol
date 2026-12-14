@@ -4,14 +4,7 @@ from __future__ import annotations
 
 import importlib
 
-from tmol_core._compat import register_lazy_aliases
 import tmol_jax._backend  # noqa: F401
-
-register_lazy_aliases(
-    "tmol_jax.pose",
-    "tmol_core.pose",
-    {"pose_stack_builder": "builder"},
-)
 
 _EXPORTS = {
     "select_blocks": "tmol_core.pose.block_selection",

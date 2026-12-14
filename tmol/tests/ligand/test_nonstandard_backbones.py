@@ -35,7 +35,7 @@ import biotite.structure.info as info
 from tmol import ParameterDatabase
 from tmol.ligand import LigandPreparationError
 from tmol.ligand._preparation import _prepare_polymer_residue, _ideal_coords_by_name
-from tmol.ligand._polymer_profile import _alpha_profile, _profile_for_atom_array
+from tmol_core.ligand._polymer_profile import _alpha_profile, _profile_for_atom_array
 from tmol.ligand._registry import _rebuild_canonical_ordering
 
 # code -> (what the backbone is, whether it is an unmodified alpha backbone,
@@ -558,14 +558,14 @@ def test_a_terminal_residue_finds_its_other_end(code: str) -> None:
 
 def test_an_ambiguous_terminal_residue_is_reported_once(caplog) -> None:
     # an N-terminal ASN could continue through N or ND2; every load meets it
-    from tmol.ligand._polymer_profile import (
+    from tmol_core.ligand._polymer_profile import (
         _warn_terminal_ambiguity,
         _completed_connection_atoms,
     )
 
     residue = _residue_bonded_only_at("ASN", "C")
     _warn_terminal_ambiguity.cache_clear()
-    with caplog.at_level(logging.WARNING, logger="tmol.ligand._polymer_profile"):
+    with caplog.at_level(logging.WARNING, logger="tmol_core.ligand._polymer_profile"):
         for _ in range(3):
             ends = _completed_connection_atoms(residue, frozenset({"C"}))
             assert ends == frozenset({"C", "N"})
@@ -661,7 +661,7 @@ def test_a_free_sidechain_acid_does_not_outrank_the_backbone(code: str) -> None:
 
 def test_a_terminal_residue_is_completed_under_an_unknown_name() -> None:
     """The other end comes from chemistry, so the residue code cannot matter."""
-    from tmol.ligand._polymer_profile import _completed_connection_atoms
+    from tmol_core.ligand._polymer_profile import _completed_connection_atoms
 
     residue = _residue_bonded_only_at("SAR", "C")
     # a name no dictionary defines, so nothing is declared about it
@@ -768,8 +768,8 @@ def test_b3k_endpoint_inference_uses_complete_template_before_restoration(
     monkeypatch,
 ) -> None:
     """A missing sidechain amine remains an ambiguity after heavy restoration."""
-    from tmol.io import _cif
-    from tmol.ligand import _polymer_profile
+    from tmol_core.io import cif as _cif
+    from tmol_core.ligand import _polymer_profile
 
     template = info.residue("B3K")
     template.res_name[:] = "B3K"
@@ -827,7 +827,7 @@ def test_declared_chemistry_completes_an_unresolved_sidechain() -> None:
     """The file declares the whole component, whatever the density resolved."""
     import numpy as np
 
-    from tmol.io._cif import _component_chemistry_from_cif
+    from tmol_core.io.cif import _component_chemistry_from_cif
     from tmol.tests.data import data_path
 
     code, n_atoms, n_chi = _TRUNCATED
@@ -902,12 +902,12 @@ def test_a_dictionary_entry_for_a_different_molecule_is_not_used(caplog) -> None
     say whether what was resolved is the whole residue, so the residue is taken
     as it stands and the doubt is reported.
     """
-    from tmol.io._cif import _with_unresolved_atoms
+    from tmol_core.io.cif import _with_unresolved_atoms
 
     structure = _structure("beta_peptide_3c3g")
     structure.res_name[structure.res_name == _TRUNCATED[0]] = "X3K"
 
-    with caplog.at_level(logging.WARNING, logger="tmol.io._cif"):
+    with caplog.at_level(logging.WARNING, logger="tmol_core.io.cif"):
         taken_as_is = _with_unresolved_atoms(structure, {})
 
     assert taken_as_is.array_length() == structure.array_length()
@@ -916,7 +916,7 @@ def test_a_dictionary_entry_for_a_different_molecule_is_not_used(caplog) -> None
 
 def test_a_residue_nothing_describes_is_assumed_complete() -> None:
     """Preserve supplied chemistry for preparation when CCD has no definition."""
-    from tmol.io._cif import _with_unresolved_atoms
+    from tmol_core.io.cif import _with_unresolved_atoms
     from tmol.ligand import prepare_ligands
 
     structure = _structure("nmethyl_peptide_6mvz")
@@ -1215,7 +1215,7 @@ def test_a_terminus_that_cannot_be_built_falls_back_to_the_residue() -> None:
     the database patch's, since nothing else can supply it. Asking for patches
     without a structure to build the terminal form from takes the same path.
     """
-    from tmol.ligand._terminus_patches import _terminus_patches
+    from tmol_core.ligand._terminus_patches import _terminus_patches
 
     param_db = ParameterDatabase.get_default()
     prep = _prepare("MLE")

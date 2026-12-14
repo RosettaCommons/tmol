@@ -1,7 +1,7 @@
 import pytest
 
 from math import pi
-import tmol.utility._units as units
+import tmol_core.units as units
 import pint
 
 

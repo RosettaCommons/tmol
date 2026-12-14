@@ -2,6 +2,7 @@ import attr
 import cattr
 from tmol_core._yaml import _load_yaml
 
+from os import PathLike
 from typing import Any, Tuple
 
 
@@ -82,8 +83,12 @@ class HBondDatabaseRaw:
 
     pair_parameters: Tuple[PairParameters, ...]
     polynomial_parameters: Tuple[PolynomialParameters, ...]
-    donor_type_mapper: Any = attr.ib(default=None, repr=False, eq=False, hash=False)
-    acceptor_type_mapper: Any = attr.ib(default=None, repr=False, eq=False, hash=False)
+    donor_type_mapper: Any = attr.ib(
+        default=None, repr=False, eq=False, hash=False, kw_only=True
+    )
+    acceptor_type_mapper: Any = attr.ib(
+        default=None, repr=False, eq=False, hash=False, kw_only=True
+    )
 
     def __getattribute__(self, name: str):
         val = super().__getattribute__(name)
@@ -113,7 +118,7 @@ class HBondDatabaseRaw:
         return hbr
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | PathLike[str]) -> "HBondDatabaseRaw":
         return cattr.structure(_load_yaml(path), cls)
 
 

@@ -2,13 +2,13 @@ import torch
 import pytest
 
 from tmol import MoveMap, PoseStack
-from tmol.kinematics._move_map import MinimizerMap
-from tmol.kinematics._datatypes import (
+from tmol.kinematics._kinematics import MinimizerMap
+from tmol.kinematics._kinematics import (
     KinematicModuleData,
     n_movable_jump_dof_types,
     n_movable_bond_dof_types,
 )
-from tmol.kinematics._scan_ordering import _construct_kin_module_data_for_pose
+from tmol.kinematics._kinematics import _construct_kin_module_data_for_pose
 
 
 def kinatom_to_atom_name(

@@ -8,7 +8,7 @@ import pytest
 
 from tmol import atom_array_from_file
 from tmol.io import canonical_form_from_biotite
-from tmol.io._atomworks_reader import (
+from tmol_core.io.atomworks_reader import (
     INFERRED_POLYMER_BOND,
     _declared_cif_pairs,
     _mark_inferred_polymer_bonds,

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
@@ -10,7 +10,7 @@ from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 
 from tmol import EdgeType
 from tmol.kinematics import NodeType
-from tmol.kinematics._scan_ordering import (
+from tmol.kinematics._kinematics import (
     _construct_kin_module_data_for_pose,
     _annotate_block_type_with_gen_scan_path_segs,
     _annotate_packed_block_type_with_gen_scan_path_segs,
@@ -1000,8 +1000,8 @@ def test_roundtrip_without_jump_stub(parent_list, jump_list, torch_device):
     """Jump stubs with fewer than three atoms still preserve all coordinates."""
     from types import SimpleNamespace
 
-    from tmol.kinematics._datatypes import KinForest
-    from tmol.kinematics._scan_ordering import KinForestScanOrdering
+    from tmol.kinematics._kinematics import KinForest
+    from tmol.kinematics._kinematics import KinForestScanOrdering
     from tmol.kinematics.compiled._compiled_ops import _get_id_and_frame_xyz
 
     def ints(values):

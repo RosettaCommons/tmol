@@ -8,7 +8,7 @@ import numpy
 import torch
 
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol_core.io import missing_atoms as _common
@@ -659,8 +659,8 @@ def _optimize_hydrogens(
 
 
 def _minimize_proton_chis(pose_stack: PoseStack, sfxn) -> PoseStack:
-    from tmol.kinematics._fold_forest import FoldForest
-    from tmol.kinematics._move_map import MoveMap
+    from tmol_core.kinematics.fold_forest import FoldForest
+    from tmol.kinematics._kinematics import MoveMap
     from tmol.optimization._minimizers import run_kin_min
 
     types = pose_stack.block_type_ind64

@@ -1,12 +1,12 @@
 from tmol import pose_stack_from_file
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
 )
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io._write_pose_stack_pdb import _atom_records_from_pose_stack
-from tmol.io._pdb_parsing import _to_pdb
+from tmol.io._canonical import _atom_records_from_pose_stack
+from tmol.io._canonical import _to_pdb
 
 # from tmol.chemical import find_simple_polymeric_connections
 from tmol import PoseStackBuilder

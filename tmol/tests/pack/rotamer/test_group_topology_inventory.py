@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tmol.pose._conjugated_groups import _find_conjugated_groups
+from tmol_core.pose.builder import _find_conjugated_groups
 
 
 def _pose_graph(n_blocks, conjugations, other_bonds, polymers, device):

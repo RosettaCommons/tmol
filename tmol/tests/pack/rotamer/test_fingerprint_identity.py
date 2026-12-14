@@ -88,7 +88,7 @@ def test_same_sampler_class_can_have_different_ownership_in_one_task(
 def test_copy_source_is_union_of_nonnested_regions(torch_device):
     from types import SimpleNamespace
     import numpy
-    from tmol.pack.rotamer._mainchain_fingerprint import (
+    from tmol.pack.rotamer._samplers import (
         AtomFingerprint,
         MCFingerprint,
         _find_unique_fingerprints,
@@ -165,10 +165,10 @@ def test_fingerprint_chemical_identity_and_source_expiry(
     import gc
     import weakref
     import numpy
-    from tmol.pack.rotamer._single_residue_kinforest import (
+    from tmol.pack.rotamer._samplers import (
         _construct_single_residue_kinforest,
     )
-    from tmol.pack.rotamer._mainchain_fingerprint import (
+    from tmol.pack.rotamer._samplers import (
         _annotate_residue_type_with_sampler_fingerprints,
         _create_mainchain_fingerprint,
     )

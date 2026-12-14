@@ -161,10 +161,10 @@ def test_masked_network_reuse_checks_frozen_coordinates(
     pose, default_database, kinematic
 ):
     import attr
-    from tmol.kinematics._fold_forest import FoldForest
-    from tmol.kinematics._move_map import MoveMap
+    from tmol_core.kinematics.fold_forest import FoldForest
+    from tmol.kinematics._kinematics import MoveMap
     from tmol.optimization._minimizers import _build_kinforest_network
-    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
     from tmol.score._score_types import ScoreType
 
     sfxn = beta2016_score_function(device=pose.device, param_db=default_database)
@@ -262,7 +262,7 @@ def test_frozen_scores_restore_term_lanes_after_reweighting(
 
 def test_frozen_cartesian_reset_rejects_changed_context(pose, torch_device):
     import attrs
-    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
 
     sfxn = beta2016_score_function(device=torch_device)
     mask = _atom_mask_for_blocks(pose, [5])
@@ -319,8 +319,8 @@ def test_kinematic_reset_checks_declared_mask_and_frozen_coordinates(
     pose, torch_device
 ):
     import attrs
-    from tmol.kinematics._fold_forest import FoldForest
-    from tmol.kinematics._move_map import MoveMap
+    from tmol_core.kinematics.fold_forest import FoldForest
+    from tmol.kinematics._kinematics import MoveMap
     from tmol.optimization._minimizers import _build_kinforest_network
 
     sfxn = beta2016_score_function(device=torch_device)

@@ -32,20 +32,20 @@ from tmol.dock.ligand_dofs import (
     repeat_docking_dofs,
     LigandVariantDOFs,
 )
-from tmol.kinematics._datatypes import KinForest, NodeType
+from tmol.kinematics._kinematics import KinForest, NodeType
 from tmol.kinematics.compiled._compiled_ops import (
     _forward_only_op,
     _forward_with_ht_op,
     _inverse_kin,
     _kin_deriv_op,
 )
-from tmol.kinematics._move_map import MinimizerMap
+from tmol.kinematics._kinematics import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import _build_kinforest_network, _run_min
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose import repeat_pose_stack
-from tmol.pose._inter_block_bondsep import InterBlockBondsep
+from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import beta2016_score_function
 from tmol.score.gridscore import GridScorer, GridSet, build_grid
 from tmol.score.gridscore.grid import _setup_scoring_parameters
@@ -208,7 +208,7 @@ def _docking_site(
         # Every bound form the search can reach, built before anything is
         # rendered: detection then only picks among these block types, so
         # no scoring module is rebuilt and no captured graph is invalidated.
-        from tmol.io.details._metal_detection import _with_donor_patches
+        from tmol.io.details._canonical_details import _with_donor_patches
 
         pbt = reference_pose_stack.packed_block_types
         complete = _with_donor_patches(

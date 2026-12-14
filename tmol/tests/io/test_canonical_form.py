@@ -1,7 +1,7 @@
 import numpy
 import pandas
 import torch
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
@@ -9,7 +9,7 @@ from tmol.io._canonical_ordering import (
     _select_atom_records_res_subset,
 )
 from tmol import CanonicalOrdering
-from tmol.io._pdb_parsing import _parse_pdb
+from tmol.io._canonical import _parse_pdb
 
 
 def test_create_canonical_ordering_smoke(default_database):

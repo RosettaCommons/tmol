@@ -7,7 +7,7 @@ import yaml
 
 from tmol.chemical import ResidueTypeSet
 from tmol.score import GenBondedEnergyTerm
-from tmol.score.genbonded._genbonded_energy_term import MAX_HIER_DEPTH
+from tmol.score._standard_terms import MAX_HIER_DEPTH
 from tmol.ligand import TMOL_FORMAT_VERSION
 
 GLOBAL_HIERARCHY_HOPS = {
@@ -99,7 +99,7 @@ def test_intra_improper_uses_physical_center_ownership(
     default_database, physical_center
 ):
     from types import SimpleNamespace
-    from tmol.database.chemical import Atom
+    from tmol_core.chemical import Atom
 
     bt = SimpleNamespace(
         atoms=(
@@ -366,7 +366,7 @@ def test_a_connection_through_a_ring_reaches_the_ring_bond_parameters():
     never match a rule written for a ring bond -- it falls through to the
     any-bond rule, which for a CS-CS single bond is a hundredfold stiffer.
     """
-    from tmol.database.scoring._genbonded import _BOND_CHAR_COVERED_BINS, _bond_btidx
+    from tmol_core.database.genbonded import _BOND_CHAR_COVERED_BINS, _bond_btidx
 
     ring_bins = _BOND_CHAR_COVERED_BINS["@"]
     for bond_type in (1, 2, 3, 4):

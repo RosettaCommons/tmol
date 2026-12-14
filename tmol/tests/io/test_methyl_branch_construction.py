@@ -215,7 +215,7 @@ def test_modified_native_atom_types_are_not_equivalent(
     fresh_default_packed_block_types,
 ):
     import attr
-    from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+    from tmol.io.details._canonical_details import _methyl_type_tables
 
     pbt = fresh_default_packed_block_types
     original = _methyl_type_tables(pbt)[1].clone()

@@ -1,4 +1,4 @@
-from tmol.io._canonical_ordering import _default_packed_block_types
+from tmol.io._canonical import _default_packed_block_types
 
 
 def test_default_packed_block_types(torch_device):

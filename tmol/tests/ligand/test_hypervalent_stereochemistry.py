@@ -69,7 +69,7 @@ def test_phosphorane_pose_preserves_heavy_atoms_and_p_h_direction(
 @pytest.mark.parametrize("reverse", [False, True])
 def test_missing_phosphorane_h_uses_observed_shell(missing, reverse):
     import biotite.structure as struc
-    from tmol.io._protonation import _phosphorane_hydrogen_positions
+    from tmol_core.io.protonation_input import _phosphorane_hydrogen_positions
 
     shell = np.array(
         [
@@ -112,7 +112,7 @@ def test_missing_phosphorane_h_uses_observed_shell(missing, reverse):
 def test_public_atomworks_missing_phosphorane_h_builds_and_scores(
     torch_device, distorted
 ):
-    from tmol.io._protonation import _with_atomworks_hydrogens
+    from tmol_core.io.protonation_input import _with_atomworks_hydrogens
 
     reference = atom_array_from_file(
         data_path("phosphorus/phosphorane-0594f821.cif.zst")

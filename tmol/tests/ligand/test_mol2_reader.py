@@ -11,7 +11,7 @@ from tmol.ligand._detect import (
     _nonstandard_residue_info_from_mol2_block,
     nonstandard_residue_info_from_smiles_via_mol2,
 )
-from tmol.ligand._mol2_reader import _kekulize_with_charges, _mol2_skeleton
+from tmol_core.ligand._mol2_reader import _kekulize_with_charges, _mol2_skeleton
 from tmol.ligand._rdkit_backend import _smiles_to_mol, _write_mol2
 
 
@@ -83,7 +83,7 @@ def test_a_net_charge_two_charge_changes_away_is_reached():
 
 
 def test_an_unreachable_net_charge_warns_and_places_the_fewest_charges(caplog):
-    with caplog.at_level(logging.WARNING, logger="tmol.ligand._mol2_reader"):
+    with caplog.at_level(logging.WARNING, logger="tmol_core.ligand._mol2_reader"):
         mol = _read(_mol2("c1ccccc1"), 2)
     assert "declared net charge" in caplog.text
     assert Chem.GetFormalCharge(mol) == 0

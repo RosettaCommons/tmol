@@ -2,19 +2,9 @@
 
 from importlib import import_module as _import_module
 
-from tmol_core._compat import register_lazy_aliases as _register_lazy_aliases
 
-_register_lazy_aliases(
-    "tmol_jax.io",
-    "tmol_jax.io",
-    {
-        "canonical_ordering": "structure",
-        "pose_stack_from_biotite": "structure",
-    },
-)
-
-from .pose_stack_construction import pose_stack_from_canonical_form  # noqa: E402
-from .structure import (  # noqa: E402
+from .pose_stack_construction import pose_stack_from_canonical_form
+from .structure import (
     CanonicalOrdering,
     PoseBuildContext,
     ResidueBlock,

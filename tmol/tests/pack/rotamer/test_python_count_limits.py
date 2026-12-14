@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tmol.pack.rotamer._chi_budget import _checked_sample_count
+from tmol.pack.rotamer._samplers import _checked_sample_count
 
 INT_MAX = torch.iinfo(torch.int32).max
 

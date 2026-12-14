@@ -2,15 +2,15 @@ import torch
 import numpy
 
 from functools import partial
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _canonical_form_from_pdb,
     _default_packed_block_types,
     _default_canonical_ordering,
 )
-from tmol.io.details._left_justify_canonical_form import _left_justify_canonical_form
+from tmol.io.details._canonical_details import _left_justify_canonical_form
 
 from tmol import PoseStackBuilder
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR
 
 
 def get_add_two_fill_shape(x):

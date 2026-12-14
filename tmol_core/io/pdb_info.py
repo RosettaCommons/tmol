@@ -3,6 +3,7 @@ from typing import Optional
 import copy
 import attr
 import numpy
+from numpy.typing import ArrayLike
 
 DEFAULT_ATOM_OCCUPANCY = 1.0
 # fpd: B factors of 0 are badly behaved in crystal refinement/MR/etc., 30 is a very reasonable "average"
@@ -58,7 +59,7 @@ class PDBInfo:
             }
         )
 
-    def take(self, indices) -> "PDBInfo":
+    def take(self, indices: ArrayLike) -> "PDBInfo":
         """Copy selected poses, including optional structured annotations."""
         indices = numpy.asarray(indices, dtype=numpy.int64)
         if indices.ndim != 1:
@@ -79,7 +80,11 @@ class PDBInfo:
         )
 
     def select_poses_from(
-        self, candidate: "PDBInfo | None", better_mask, *, atom_width: int | None = None
+        self,
+        candidate: "PDBInfo | None",
+        better_mask: ArrayLike,
+        *,
+        atom_width: int | None = None,
     ) -> "PDBInfo":
         """Merge poses where ``better_mask`` is true, zero-padding ragged 2D fields."""
         if candidate is None:

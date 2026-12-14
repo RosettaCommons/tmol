@@ -6,7 +6,7 @@ import attr
 import numpy
 import torch
 
-from tmol.database.chemical import (
+from tmol_core.chemical import (
     GEOMETRY_NAMES,
     _metal_table,
     _site_connections,
@@ -33,8 +33,8 @@ from tmol.io.details._canonical_details import (
 )
 from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY, PDBInfo
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY, PDBInfo
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor

@@ -5,7 +5,7 @@ from itertools import combinations
 import numpy
 import torch
 
-from tmol.database.chemical import _ideal_distances, _metal_table
+from tmol_core.chemical import _ideal_distances, _metal_table
 
 
 def restraints(param_db, pose_stack):

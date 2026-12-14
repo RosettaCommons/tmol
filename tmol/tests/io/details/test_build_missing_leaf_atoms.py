@@ -1,17 +1,17 @@
 import numpy
 import torch
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
 )
-from tmol.io.details._disulfide_search import _find_disulfides
-from tmol.io.details._his_taut_resolution import _resolve_his_tautomerization
-from tmol.io.details._select_from_canonical import (
+from tmol.io.details._canonical_details import _find_disulfides
+from tmol.io.details._canonical_details import _resolve_his_tautomerization
+from tmol.io.details._canonical_details import (
     _assign_block_types,
     _take_block_type_atoms_from_canonical,
 )
-from tmol.io.details._build_missing_leaf_atoms import (
+from tmol.io.details._missing_atoms import (
     _annotate_packed_block_types_atom_is_leaf_atom,
     _build_missing_leaf_atoms,
 )
@@ -24,7 +24,7 @@ from tmol.tests.kinematics.test_script_modules import coord_weights_for_device
 def test_leaf_icoor_can_reference_any_declared_connection():
     from types import SimpleNamespace
     import pytest
-    from tmol.io.details._build_missing_leaf_atoms import _uaid_for_at
+    from tmol.io.details._missing_atoms import _uaid_for_at
 
     block = SimpleNamespace(
         atom_to_idx={"NZ": 7},

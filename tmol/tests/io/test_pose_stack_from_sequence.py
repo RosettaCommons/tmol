@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tmol.chemical import ResidueTypeSet
-from tmol.io._pose_stack_from_sequence import (
+from tmol.io._pose_stack_from_biotite import (
     EXTENDED_BACKBONE_TORSIONS,
     _create_pose_stack_from_sequences,
 )

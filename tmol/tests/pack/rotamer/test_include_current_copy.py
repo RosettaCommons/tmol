@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tmol.pack import IncludeCurrentSampler, FallbackSampler
-from tmol.pack.rotamer._include_current_sampler import (
+from tmol.pack.rotamer._samplers import (
     _create_full_dof_inds_to_copy_from_orig_to_rotamers_for_include_current_sampler as plan,
 )
 

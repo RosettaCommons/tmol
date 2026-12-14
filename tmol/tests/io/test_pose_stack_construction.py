@@ -2,8 +2,8 @@ import copy
 import torch
 import numpy
 
-from tmol.io._canonical_form import CanonicalForm
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import CanonicalForm
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
@@ -324,7 +324,7 @@ def test_restore_canonical_input_coords_skips_rebuilt_sidechains(torch_device, u
     from tmol.io._pose_stack_from_biotite import _restore_canonical_input_coords
     from tmol.pack import FixedAAChiSampler, create_dunbrack_sampler_from_database
     from tmol.database import ParameterDatabase
-    from tmol.pack._build_missing_sidechains import _atoms_placed_by_samplers
+    from tmol.pack._pack_rotamers import _atoms_placed_by_samplers
 
     pose_stack, canonical_coords, can_map, ps_map = _ubq_pose_with_atom_mapping(
         torch_device, ubq_pdb

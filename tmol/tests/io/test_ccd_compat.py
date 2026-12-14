@@ -8,8 +8,8 @@ from atomworks.io.utils.ccd import (
     build_ccd_entries_from_cif_block,
 )
 from atomworks.io.utils.io_utils import read_any
-from tmol.io._atomworks_reader import _read_structure
-from tmol.io._ccd_compat import (
+from tmol_core.io.atomworks_reader import _read_structure
+from tmol_core.io.ccd_compat import (
     _aligned_reference_coords,
     _supplement_mixed_name_templates,
     _unique_component_mapping,

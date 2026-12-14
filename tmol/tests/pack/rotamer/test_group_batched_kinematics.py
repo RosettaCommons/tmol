@@ -5,13 +5,13 @@ import pytest
 import torch
 
 from tmol.kinematics.compiled._compiled_ops import _forward_only_op, _inverse_kin
-from tmol.pack.rotamer._conjugated_chi_sampler import (
+from tmol.pack.rotamer._samplers import (
     ConjugatedChiSampler,
     _fold_group_conformers,
     _measure_member_dofs,
     _KINEMATICS_BATCH_ATOMS,
 )
-from tmol.pack.rotamer._single_residue_kinforest import (
+from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
 )
 from tmol.tests.pack.test_conjugated_group_packing import FIXTURES, _pose
@@ -108,10 +108,10 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
     from tmol import PackerPalette, PackerTask
     from tmol.pack import SetPackerTask
     from tmol.pack import FixedAAChiSampler, build_rotamers
-    from tmol.pack.rotamer._conjugated_groups import _add_conjugated_group_sampler
+    from tmol.pack.rotamer._samplers import _add_conjugated_group_sampler
     from tmol.pack import create_dunbrack_sampler_from_database
     from tmol import PoseStackBuilder
-    from tmol.pose._conjugated_groups import (
+    from tmol_core.pose.builder import (
         _find_conjugated_groups,
         _lockstep_group_for_block,
     )

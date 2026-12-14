@@ -12,7 +12,7 @@ from tmol import (
     MoveMap,
 )
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+from tmol.optimization._minimizers import CartesianSfxnNetwork
 from tmol.optimization import KinForestSfxnNetwork
 from tmol.optimization._minimizers import _build_kinforest_network
 from tmol.kinematics import PoseStackKinematicsModule

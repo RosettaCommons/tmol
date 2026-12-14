@@ -11,7 +11,7 @@ from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import LJLKDatabase
-from tmol.database._patched_chemdb import PatchedChemicalDatabase
+from tmol_core.chemical.patching import PatchedChemicalDatabase
 
 from .._chemical_database import AtomTypeParamResolver
 from tmol_core.scoring.ljlk import (

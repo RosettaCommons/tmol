@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from tmol import ParameterDatabase
-from tmol.ligand._polymer_profile import (
+from tmol_core.ligand._polymer_profile import (
     _cap_residue,
     _complete_backbone_from_reference,
     _na_profile,

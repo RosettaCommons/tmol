@@ -4,7 +4,7 @@ import biotite.structure as struc
 import numpy as np
 import pytest
 
-from tmol.ligand._input_repair import _get_absent_substitution_leaving_groups
+from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
 
 
 @pytest.mark.parametrize(

@@ -43,7 +43,7 @@ def test_annealer_determinism_and_empty_pose(backend, counts):
         pytest.skip("JAX native annealer contract")
     import jax
     from tmol_jax._ffi import encode_i64
-    from tmol_jax.pack.annealing import anneal_cpu, anneal_cuda, cuda_phase_seeds
+    from tmol_jax.pack.packing import anneal_cpu, anneal_cuda, cuda_phase_seeds
 
     tables = _independent_annealer_tables(counts)
     with backend.device_ctx():
@@ -121,8 +121,8 @@ def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
     import jax
     import jax.numpy as jnp
     from tmol_jax.pack import IncludeCurrentSampler, PackerPalette, PackerTask
-    from tmol_jax.pack.imposition import prepare_pose_imposition
-    from tmol_jax.pack.interaction_graph import build_interaction_graph
+    from tmol_jax.pack.packing import prepare_pose_imposition
+    from tmol_jax.pack.graph import build_interaction_graph
     from tmol_jax.pack.rotamers import build_rotamers
 
     backend.molecule(DOMAIN_CASES["mixed_batch"], terms=())

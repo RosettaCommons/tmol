@@ -50,12 +50,12 @@ from tmol.dock.scoring_backend import (
     ScoringBackend,
     variant_docking_dofs,
 )
-from tmol.io._metal_coordination import redetect_metal_coordination
-from tmol.kinematics._move_map import MinimizerMap
+from tmol.io._pose_stack_construction import redetect_metal_coordination
+from tmol.kinematics._kinematics import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
-from tmol.pose._pose_stack import PoseStack
-from tmol.pose._pose_stack_builder import PoseStackBuilder
-from tmol.database.chemical import _is_metal_cluster
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.pose.builder import PoseStackBuilder
+from tmol_core.chemical import _is_metal_cluster
 from tmol.dock._metal_context import _max_metal_donor_distance, released_ligand
 from tmol.pose import metal_blocks, repeat_pose_stack, replace_poses, select_poses
 from tmol.score.gridscore._movable import (

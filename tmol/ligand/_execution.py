@@ -5,7 +5,7 @@ import types
 from typing import Any
 
 from tmol.database import ParameterDatabase
-from tmol.io._canonical_ordering import CanonicalOrdering
+from tmol.io._canonical import CanonicalOrdering
 from tmol_core.ligand.execution import make_frontend_execution_decorator
 
 

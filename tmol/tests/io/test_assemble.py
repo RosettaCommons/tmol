@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tmol.io._assemble import _assemble_input
+from tmol_core.io.assemble import _assemble_input
 from tmol import atom_array_from_file, file_from_atom_array
 from tmol.tests.data import data_path
 

@@ -6,7 +6,7 @@ Architecture
 
 ``tmol.io`` builds batched :class:`~tmol.PoseStack` objects from structures
 or model tensors. ``tmol.score`` evaluates their coordinates using chemical
-definitions from ``tmol.database.chemical`` and parameters from
+definitions from ``tmol_core.chemical`` and parameters from
 ``tmol.database.scoring``.
 
 .. code-block:: text

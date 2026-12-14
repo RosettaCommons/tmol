@@ -115,7 +115,7 @@ def test_disjoint_shared_charges_on_duplicate_preps_are_preserved(prep, tmp_path
 
 @pytest.mark.parametrize("metadata", ["charges", "bonded"])
 def test_installed_replacement_cannot_hide_conflicting_batch_metadata(prep, metadata):
-    from tmol.ligand._parameter_replacements import _local_identity
+    from tmol_core.ligand._parameter_replacements import _local_identity
 
     base = _inject_ligand_preparations(ParameterDatabase.get_default(), [prep])
     name = prep.residue_type.name
@@ -229,7 +229,7 @@ def test_merging_shared_charges_does_not_mutate_reusable_preparations(prep):
 
 
 def test_each_path_is_read_once_per_batch(prep, tmp_path, monkeypatch):
-    from tmol.ligand import _params_file
+    from tmol_core.ligand import _params_file
 
     path = tmp_path / "one.tmol"
     write_params_file(prep, path)

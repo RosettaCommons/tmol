@@ -7,8 +7,8 @@ import torch
 from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
 from tmol import ParameterDatabase, atom_array_from_file
-from tmol.database.chemical import DEPROTONATED_VAR_IND
-from tmol.io import _protonation as protonation
+from tmol_core.chemical import DEPROTONATED_VAR_IND
+from tmol_core.io import protonation_input as protonation
 from tmol.tests.data import data_path
 
 

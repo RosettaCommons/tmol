@@ -1,8 +1,8 @@
 import torch
 import numpy
 
-from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import _canonical_form_from_pose_stack
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,

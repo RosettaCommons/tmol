@@ -6,14 +6,14 @@ import pytest
 from yaml import safe_load
 
 import tmol.database
-from tmol.database.chemical import (
+from tmol_core.chemical import (
     GEOMETRY_SITE_COUNT,
     Connection,
     MetalSite,
     _is_metal_cluster,
     _metal_table,
 )
-from tmol.database._patched_chemdb import _validate_raw_residue_metal_sites
+from tmol_core.chemical.patching import _validate_raw_residue_metal_sites
 
 # The supported set, chosen against PDB entry counts. Asserted exactly so that
 # adding or dropping an ion is a deliberate edit and not a drift.
@@ -186,7 +186,7 @@ def test_untemplated_geometry_has_no_free_site_count():
 def test_unknown_geometry_is_rejected():
     import cattr
 
-    from tmol.database.chemical import CoordinationGeometry
+    from tmol_core.chemical import CoordinationGeometry
 
     with pytest.raises(ValueError):
         cattr.structure("octahedral-ish", CoordinationGeometry)

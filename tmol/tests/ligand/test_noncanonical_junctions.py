@@ -6,7 +6,7 @@ import biotite.structure as struc
 import numpy
 import pytest
 
-from tmol.ligand._polymer_profile import (
+from tmol_core.ligand._polymer_profile import (
     _noncanonical_junction_substitutions,
 )
 
@@ -93,7 +93,7 @@ def test_canonical_frame_requires_no_copied_rows():
 @pytest.mark.parametrize("code", ["5CM", "8OG", "PSU"])
 def test_nucleotide_profiles_do_not_acquire_peptide_junction_rows(code):
     import biotite.structure.info as info
-    from tmol.ligand._polymer_profile import _profile_for_atom_array
+    from tmol_core.ligand._polymer_profile import _profile_for_atom_array
 
     array = info.residue(code)
     connections = {"P", "O3'"}

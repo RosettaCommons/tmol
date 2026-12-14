@@ -8,19 +8,19 @@ import numpy
 import toolz.functoolz
 import torch
 
-from tmol.database.chemical import NEUTRAL_TERMINUS_VAR_BASE
-from tmol.io._canonical_ordering import CanonicalOrdering, HisSpecialCaseIndices
-from tmol.pose._connections import (  # noqa: F401
+from tmol_core.chemical import NEUTRAL_TERMINUS_VAR_BASE
+from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
+from tmol_core.pose.builder import (  # noqa: F401
     _assert_connections_are_well_formed,
     _wire_canonical_connections,
 )
-from tmol.pose._inter_block_bondsep import InterBlockBondsep
+from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.pose._packed_block_types import (
     PackedBlockTypes,
     _annotate_packed_block_types_w_dslf_conn_inds,
 )
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.pose._pose_stack_builder import PoseStackBuilder
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
+from tmol_core.pose.builder import PoseStackBuilder
 from tmol.score.common._stack_condense import _condense_torch_inds
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args

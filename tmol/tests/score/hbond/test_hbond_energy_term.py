@@ -38,7 +38,7 @@ def test_hbond_in_sfxn(default_database, torch_device):
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    from tmol.score.hbond import _hbond_energy_term
+    from tmol.score import _standard_terms as _hbond_energy_term
 
     pose = pose_stack_from_file(
         ubq_pdb,

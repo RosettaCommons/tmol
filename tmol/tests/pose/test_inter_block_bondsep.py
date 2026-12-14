@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from tmol.chemical._constants import MAX_SIG_BOND_SEPARATION as CAP
+from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION as CAP
 from tmol import (
     atom_array_from_file,
     pose_stack_from_atom_array,

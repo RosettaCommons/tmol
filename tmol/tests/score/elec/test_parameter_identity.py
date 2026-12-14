@@ -11,7 +11,7 @@ from tmol.database import _inject_residue_params
 from tmol import extended_pose_stack_from_sequences
 from tmol.score import ElecEnergyTerm
 from tmol.score.elec._params import ElecParamResolver
-from tmol.database.scoring._elec import PartialCharges, CountPairReps
+from tmol_core.database.elec import PartialCharges, CountPairReps
 
 
 def isolated_charge_database(database, first_charge, residue="ALA", atom="CB"):

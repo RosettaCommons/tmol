@@ -4,17 +4,17 @@ import torch
 from tmol.chemical import ResidueTypeSet
 
 from tmol import PackedBlockTypes
-from tmol.pack.rotamer._single_residue_kinforest import (
+from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
 )
-from tmol.pack.rotamer._mainchain_fingerprint import (
+from tmol.pack.rotamer._samplers import (
     _create_non_sidechain_fingerprint,
     _create_mainchain_fingerprint,
     AtomFingerprint,
     _annotate_residue_type_with_sampler_fingerprints,
     _find_unique_fingerprints,
 )
-from tmol.pack.rotamer._bfs_sidechain import _bfs_sidechain_atoms
+from tmol.pack.rotamer._samplers import _bfs_sidechain_atoms
 from tmol.pack import FixedAAChiSampler, create_dunbrack_sampler_from_database
 
 

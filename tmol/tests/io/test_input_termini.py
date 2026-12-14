@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from tmol import ParameterDatabase, atom_array_from_file, pose_stack_from_atom_array
-from tmol.io._input_termini import (
+from tmol_core.io.input_termini import (
     EXPLICIT_TERMINI,
     _validate_connection_hydrogens,
     _with_stated_termini,
@@ -373,7 +373,7 @@ def test_terminal_selection_never_trades_a_supplied_atom(trade_heavy):
     """More hydrogen-name matches cannot compensate for losing a supplied oxygen."""
     from types import SimpleNamespace
     import torch
-    from tmol.io.details._select_from_canonical import _termini_the_atoms_state
+    from tmol.io.details._canonical_details import _termini_the_atoms_state
 
     # Supplied atoms: backbone O, generic H, H2, H3, terminal OXT.
     # Original amino terminus cannot hold H, H2, H3 or OXT. A compatible

@@ -1,6 +1,6 @@
 import numpy
 
-from tmol.kinematics._check_fold_forest import (
+from tmol_core.kinematics.check_fold_forest import (
     _mark_polymeric_bonds_in_foldforest_edges,
     _bfs_proper_forest,
     _validate_fold_forest,

@@ -8,7 +8,7 @@ import numpy
 from numpy.typing import ArrayLike
 import torch
 
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._attrs import ConvertAttrs, ValidateAttrs
 from tmol.types._functional import _convert_args, _validate_args

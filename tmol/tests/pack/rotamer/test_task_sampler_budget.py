@@ -145,7 +145,7 @@ def test_combined_task_limit_is_checked_before_merging(
 def test_combined_limit_is_per_residue_and_pose(torch_device):
     from types import SimpleNamespace
     import torch
-    from tmol.pack.rotamer._chi_budget import _check_task_sample_budget
+    from tmol.pack.rotamer._samplers import _check_task_sample_budget
     from tmol.tests.pack.rotamer.test_merge_sample_plan import samples_from_counts
 
     task = SimpleNamespace(

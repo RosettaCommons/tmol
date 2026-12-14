@@ -13,7 +13,7 @@ import torch
 from tmol.chemical import RefinedResidueType
 from tmol import ParameterDatabase
 from tmol.score import BackboneTorsionEnergyTerm
-from tmol.score.backbone_torsion._bb_torsion_energy_term import _invert_flag
+from tmol.score._standard_terms import _invert_flag
 from tmol.score.backbone_torsion._params import (
     BackboneTorsionParamResolver,
     _mirror_grid,

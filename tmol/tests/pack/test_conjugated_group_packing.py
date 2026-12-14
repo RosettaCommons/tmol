@@ -20,7 +20,7 @@ from tmol import (
     pack_rotamers,
     beta2016_score_function,
 )
-from tmol.pack._impose_rotamers import (
+from tmol.pack._pack_rotamers import (
     _chosen_rotamer_for_block,
     _impose_top_rotamer_assignments,
 )
@@ -31,12 +31,12 @@ from tmol.pack import (
     build_rotamers,
     create_dunbrack_sampler_from_database,
 )
-from tmol.pack._simulated_annealing import _run_simulated_annealing
-from tmol.pack.rotamer._conjugated_groups import (
+from tmol.pack._pack_rotamers import _run_simulated_annealing
+from tmol.pack.rotamer._samplers import (
     _add_conjugated_group_sampler,
     _write_group_members,
 )
-from tmol.pose._conjugated_groups import _find_conjugated_groups
+from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.tests.data import data_path
 
 FIXTURES = {

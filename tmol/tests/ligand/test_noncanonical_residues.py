@@ -28,7 +28,7 @@ from tmol.ligand._detect import (
     _chem_comp_types_from_cif,
     _is_polymer_linking_component_type,
 )
-from tmol.ligand._polymer_profile import _alpha_profile
+from tmol_core.ligand._polymer_profile import _alpha_profile
 from tmol.ligand._registry import _rebuild_canonical_ordering
 from tmol.tests.data import data_path
 
@@ -491,7 +491,7 @@ def test_an_unlinked_cap_is_not_routed_to_the_polymer_path() -> None:
 
 def test_a_linked_fragment_is_not_mistaken_for_a_cap() -> None:
     """Cap profiles match their whole atom set, not a subset of it."""
-    from tmol.ligand._polymer_profile import _profile_for_atom_array
+    from tmol_core.ligand._polymer_profile import _profile_for_atom_array
 
     residue = _residue(_load("phosphopeptide_5ema"), "SEP")
     # SEP carries both of NME's atoms, and more besides

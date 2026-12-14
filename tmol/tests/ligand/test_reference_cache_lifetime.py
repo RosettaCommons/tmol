@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import gc
 import weakref
 
-from tmol.ligand import _rotamer_reference as reference
+from tmol_core.ligand import _rotamer_reference as reference
 
 
 @dataclass
@@ -51,7 +51,7 @@ def test_cache_is_bounded_and_evicts_least_recently_used(monkeypatch):
 def test_polymer_profiles_release_real_database_and_remain_bounded(monkeypatch):
     import attr
     from tmol import ParameterDatabase
-    from tmol.ligand import _polymer_profile as polymer
+    from tmol_core.ligand import _polymer_profile as polymer
 
     cache = reference.WeakIdentityLRU(3)
     monkeypatch.setattr(polymer, "_POLYMER_PROFILE_CACHE", cache)

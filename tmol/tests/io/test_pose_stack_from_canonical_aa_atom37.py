@@ -8,7 +8,7 @@ from tmol.io import (
     atomworks_from_pose_stack,
     pose_stack_from_canonical_aa_atom37,
 )
-from tmol.io._pose_stack_from_atomworks import (
+from tmol.io._pose_stack_from_biotite import (
     _canonical_form_from_atomworks,
     _canonical_ordering_for_atomworks,
     _packed_block_types_for_atomworks,
@@ -186,7 +186,7 @@ def test_padded_batch_round_trip(ubq_atomworks, torch_device):
 def test_all_20_amino_acids(torch_device):
     """Test that all 20 standard amino acids can be round-tripped."""
     from tmol.io._methyl_branches import _normalized_methyl_volume
-    from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+    from tmol.io.details._canonical_details import _methyl_type_tables
 
     torch.manual_seed(42)
 

@@ -20,7 +20,7 @@ from tmol import (
 )
 from tmol.io import build_context_from_atom_array
 from tmol.ligand import LigandPreparationError
-from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+from tmol.pack._pack_rotamers import _build_missing_sidechains
 from tmol.tests.data import data_path, load_cif_structure
 
 PLI_DATA_DIR = Path(__file__).parent.parent / "data" / "protein_ligand_test"

@@ -1,8 +1,8 @@
 import numpy
 
 from tmol.chemical import ResidueTypeSet
-from tmol.pack.rotamer._bfs_sidechain import _bfs_sidechain_atoms
-from tmol.pack.rotamer._single_residue_kinforest import (
+from tmol.pack.rotamer._samplers import _bfs_sidechain_atoms
+from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
 )
 

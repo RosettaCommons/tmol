@@ -7,7 +7,7 @@ import yaml
 from attrs import evolve
 from functools import partial
 from toolz.curried import groupby
-from tmol.database.chemical import ChemicalDatabase, VariantType, _normalize_bond_tuples
+from tmol_core.chemical import ChemicalDatabase, VariantType, _normalize_bond_tuples
 from tmol.chemical import RefinedResidueType, ResidueTypeSet
 from tmol import (
     PatchedChemicalDatabase,
@@ -15,15 +15,15 @@ from tmol import (
     PoseStackBuilder,
     PackedBlockTypes,
 )
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _canonical_form_from_pdb,
     _default_canonical_ordering,
     _default_packed_block_types,
 )
-from tmol.io.details._left_justify_canonical_form import _left_justify_canonical_form
-from tmol.io.details._disulfide_search import _find_disulfides
-from tmol.io.details._his_taut_resolution import _resolve_his_tautomerization
-from tmol.io.details._select_from_canonical import (
+from tmol.io.details._canonical_details import _left_justify_canonical_form
+from tmol.io.details._canonical_details import _find_disulfides
+from tmol.io.details._canonical_details import _resolve_his_tautomerization
+from tmol.io.details._canonical_details import (
     _assign_block_types,
     _take_block_type_atoms_from_canonical,
     _annotate_packed_block_types_w_canonical_res_order,

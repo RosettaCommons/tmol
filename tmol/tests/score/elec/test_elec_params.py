@@ -1,5 +1,5 @@
 import numpy
-from tmol.database.scoring._elec import CountPairReps
+from tmol_core.database.elec import CountPairReps
 from tmol.database.scoring import ElecDatabase
 from tmol.score.elec._params import ElecParamResolver
 

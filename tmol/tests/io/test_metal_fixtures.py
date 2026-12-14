@@ -9,8 +9,8 @@ import pytest
 import torch
 from yaml import safe_load
 
-import tmol.io.details._metal_detection as metal_detection
-from tmol.io._metal_coordination import (
+import tmol.io.details._canonical_details as metal_detection
+from tmol.io._pose_stack_construction import (
     _add_metal_coordination,
     _remove_metal_coordination,
 )
@@ -22,10 +22,10 @@ from tmol import (
     FoldForest,
     PoseStackBuilder,
 )
-from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
+from tmol.io._canonical import _canonical_form_from_pose_stack
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io._write_pose_stack_pdb import _write_pose_stack_pdb
-from tmol.database.chemical import _site_connections
+from tmol.io._canonical import _write_pose_stack_pdb
+from tmol_core.chemical import _site_connections
 from tmol.tests.data import data_path
 
 FIXTURE_DIR = data_path("metal_fixtures")

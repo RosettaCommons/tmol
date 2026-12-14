@@ -314,15 +314,15 @@ def test_single_atom_plp_backbone_preserves_chirality(monkeypatch):
     from tmol.chemical import ResidueTypeSet
     from tmol import ParameterDatabase
     from tmol.ligand._preparation import _prepare_polymer_residue
-    from tmol.ligand._polymer_profile import _cap_polymer_profile
+    from tmol_core.ligand._polymer_profile import _cap_polymer_profile
     from tmol.ligand._registry import (
         _inject_ligand_preparations,
         _rebuild_canonical_ordering,
     )
-    from tmol.pack.rotamer._single_residue_kinforest import (
+    from tmol.pack.rotamer._samplers import (
         _construct_single_residue_kinforest,
     )
-    from tmol.pack.rotamer._mainchain_fingerprint import _create_mainchain_fingerprint
+    from tmol.pack.rotamer._samplers import _create_mainchain_fingerprint
 
     array = atom_array_from_file(DATA / "plp_cap_5t4j.cif.zst")
     source = array[array.res_name == "PLP"]

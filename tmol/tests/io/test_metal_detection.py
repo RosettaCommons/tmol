@@ -5,7 +5,7 @@ import pytest
 import torch
 
 import tmol.database
-from tmol.database.chemical import (
+from tmol_core.chemical import (
     _is_metal_cluster,
     _metal_geometry_variant_index,
     _metal_table,
@@ -13,7 +13,7 @@ from tmol.database.chemical import (
     _ideal_distances,
 )
 from tmol import CanonicalOrdering
-from tmol.io.details._metal_detection import (
+from tmol.io.details._canonical_details import (
     MetalSiteAssignment,
     _assign_one,
     _build_canonical_metal_tables,
@@ -21,7 +21,7 @@ from tmol.io.details._metal_detection import (
     _gather_candidates,
     _place_site_virtuals,
 )
-from tmol.io.details._protonation_variants import _select_protonation_variants
+from tmol.io.details._canonical_details import _select_protonation_variants
 
 
 def ion_named(element, ox):

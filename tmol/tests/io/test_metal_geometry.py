@@ -3,8 +3,8 @@ import math
 import numpy
 import pytest
 
-from tmol.database.chemical import _metal_table
-from tmol.io.details._metal_geometry import (
+from tmol_core.chemical import _metal_table
+from tmol_core.io.metal_geometry import (
     _choose_geometry,
     _fit_geometry,
     _unit,

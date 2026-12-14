@@ -3,9 +3,9 @@
 import torch
 import pytest
 
-import tmol.pack.rotamer._na_chi_sampler as na_chi_sampler_module
+import tmol.pack.rotamer._samplers as na_chi_sampler_module
 
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
@@ -256,7 +256,7 @@ def test_na_sampler_ignores_sampling_work_for_non_nucleotides(
     default_database, torch_device, monkeypatch
 ):
     import copy
-    import tmol.pack.rotamer._na_chi_sampler as implementation
+    import tmol.pack.rotamer._samplers as implementation
 
     sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
     pbt = _default_packed_block_types(torch_device)

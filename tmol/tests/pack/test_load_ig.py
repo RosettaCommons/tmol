@@ -4,8 +4,8 @@ import pickle
 import pytest
 
 from tmol import PoseStackBuilder, pose_stack_from_file
-from tmol.pack._datatypes import PackerEnergyTables
-from tmol.pack._simulated_annealing import _run_simulated_annealing
+from tmol.pack._pack_rotamers import PackerEnergyTables
+from tmol.pack._pack_rotamers import _run_simulated_annealing
 from tmol.pack.compiled._compiled import _build_interaction_graph
 from tmol.pack import RotamerSet
 from tmol.utility._cumsum import _exclusive_cumsum1d

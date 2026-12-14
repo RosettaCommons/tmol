@@ -12,7 +12,7 @@ from tmol import (
     PackerTask,
     PackerPalette,
 )
-from tmol.pack.rotamer._opth_sampler import OptHSampler
+from tmol.pack.rotamer._samplers import OptHSampler
 from tmol.pack import PreparedOptHTask
 
 

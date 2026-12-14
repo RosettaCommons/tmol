@@ -206,10 +206,10 @@ def test_packing_a_cpu_pose_under_other_default_device(ubq_pdb):
 def test_leaf_atom_annotations_follow_pbt_under_other_default_device(
     fresh_default_packed_block_types,
 ):
-    from tmol.io.details._build_missing_leaf_atoms import (
+    from tmol.io.details._missing_atoms import (
         _annotate_packed_block_types_atom_is_leaf_atom,
     )
-    from tmol.io.details._methyl_branch_construction import _methyl_type_tables
+    from tmol.io.details._canonical_details import _methyl_type_tables
 
     pbt = fresh_default_packed_block_types
     with torch.device("meta"):

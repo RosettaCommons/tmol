@@ -33,7 +33,7 @@ from tmol.io.details._missing_atoms import (
     _optimize_hydrogens,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._functional import _validate_args
 from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device

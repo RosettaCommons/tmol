@@ -35,9 +35,9 @@ def assert_metal_bonds_are_coordination(array, metal):
 
 def test_partial_sugar_rings_construct_score_and_minimize(torch_device, monkeypatch):
     from tmol.io import build_context_from_atom_array
-    from tmol.io.details import _build_missing_leaf_atoms as leaf
+    from tmol.io.details import _missing_atoms as leaf
     from rdkit import Chem
-    from tmol.ligand._conjugate_model import _capped_conjugate_models
+    from tmol_core.ligand._conjugate_model import _capped_conjugate_models
 
     array = atom_array_from_file(DATA / "partial_sugar_rings_2msb.cif.zst")
     sugars = [
@@ -501,7 +501,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
 
 
 def _score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
-    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
     from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 
     assert torch.isfinite(pose.coords[pose.real_atoms]).all()
@@ -608,7 +608,9 @@ def test_repeated_glycans_share_transferable_attachment_targets(
     torch_device, fixture, shared_type
 ):
     from tmol.io import build_context_from_atom_array
-    from tmol.ligand._connection_params import _generate_conjugate_connection_params
+    from tmol_core.ligand._connection_params import (
+        _generate_conjugate_connection_params,
+    )
 
     array = atom_array_from_file(DATA / f"{fixture}.cif.zst")
     array = array[array.res_name != "HOH"]
@@ -785,7 +787,7 @@ def test_generated_amine_attachment_uses_bonded_hydrogen_count(
     torch_device, kind, n_hydrogens, bond_type
 ):
     from tmol.io import build_context_from_atom_array
-    from tmol.ligand._conjugation_patches import _hydrogens_on
+    from tmol_core.ligand._conjugation_patches import _hydrogens_on
     from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     array = atom_array_from_file(DATA / f"generated_{kind}_attachment.cif")
@@ -1320,7 +1322,7 @@ def test_sidechain_substitutions_retain_chemistry(
 ):
     from tmol.io import build_context_from_atom_array
     from tmol.ligand import prepare_ligands
-    from tmol.ligand._conjugation_patches import _hydrogens_on
+    from tmol_core.ligand._conjugation_patches import _hydrogens_on
     from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     array = atom_array_from_file(DATA / f"isopeptide_{code}.cif.zst")

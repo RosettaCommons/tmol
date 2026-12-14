@@ -7,11 +7,11 @@ from collections.abc import Callable, Sequence
 import numpy
 import torch
 
-from tmol.kinematics._move_map import CartesianMoveMap, MoveMap
+from tmol.kinematics._kinematics import CartesianMoveMap, MoveMap
 from tmol.pack import FixedAAChiSampler, IncludeCurrentSampler, NaChiRotamerSampler
 from tmol.pack._pack_rotamers import pack_rotamers
-from tmol.pack._packer_task import PackerPalette, PackerTask
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pack.task import PackerPalette, PackerTask
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
 from tmol.score._score_types import ScoreType
 from tmol.utility._device import _check_same_device, _synchronize_device

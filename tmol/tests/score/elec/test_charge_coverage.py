@@ -4,7 +4,7 @@ import attr
 import numpy
 import pytest
 
-from tmol.database.scoring._elec import PartialCharges
+from tmol_core.database.elec import PartialCharges
 from tmol import PackedBlockTypes
 from tmol.score import ElecEnergyTerm
 from tmol.score.elec._params import ElecParamResolver

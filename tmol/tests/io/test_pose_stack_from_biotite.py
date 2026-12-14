@@ -253,7 +253,7 @@ def test_pose_stack_from_and_to_biotite_1ubq_no_opth_smoke(biotite_1ubq, torch_d
 def test_pose_stack_from_and_to_biotite_1ubq_defaults_absent_metadata(
     biotite_1ubq, torch_device
 ):
-    from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
+    from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 
     biotite_1ubq.del_annotation("occupancy")
     biotite_1ubq.del_annotation("b_factor")
@@ -463,7 +463,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
     )
     torch.testing.assert_close(rebuilt.coords, pose_stack.coords, rtol=0, atol=0)
 
-    from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
+    from tmol.io._canonical import _canonical_form_from_pose_stack
     from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 
     canonical = _canonical_form_from_pose_stack(context.canonical_ordering, pose_stack)

@@ -28,9 +28,9 @@ from tmol.pack import (
     OptHSampler,
     create_dunbrack_sampler_from_database,
 )
-from tmol.pack._datatypes import PackerEnergyTables
-from tmol.pack._simulated_annealing import _run_simulated_annealing
-from tmol.pack._impose_rotamers import _impose_top_rotamer_assignments
+from tmol.pack._pack_rotamers import PackerEnergyTables
+from tmol.pack._pack_rotamers import _run_simulated_annealing
+from tmol.pack._pack_rotamers import _impose_top_rotamer_assignments
 from tmol.tests.data import data_path
 
 from tmol.score import ConstraintEnergyTerm

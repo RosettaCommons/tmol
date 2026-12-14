@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+from tmol.pack._pack_rotamers import _build_missing_sidechains
 from tmol import PoseStackBuilder, beta2016_score_function
 from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
 

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from tmol import PoseStack
-from tmol.pose._split_block_mapping import SplitBlockMapping
+from tmol_core.io.split_block_mapping import SplitBlockMapping
 from tmol.score._fragment_interactions import (
     _LegacyFragmentMapping,
     _fragment_mapping_data,

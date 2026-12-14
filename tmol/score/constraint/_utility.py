@@ -1,7 +1,7 @@
 import attrs
 import torch
 
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.constraints import (
     closest_interchain_ca_pairs,
     mainchain_atom_indices,

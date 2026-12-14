@@ -1,7 +1,7 @@
 import torch
-import tmol.pack._build_missing_sidechains as build_missing_sidechains_module
+import tmol.pack._pack_rotamers as build_missing_sidechains_module
 
-from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+from tmol.pack._pack_rotamers import _build_missing_sidechains
 from tmol import beta2016_score_function, PoseStackBuilder
 from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
 

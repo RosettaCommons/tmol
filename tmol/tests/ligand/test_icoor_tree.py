@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from atomworks.experimental.protonation.geometry import build_coordinates
 
-from tmol.ligand._icoor_tree import (
+from tmol_core.ligand._icoor_tree import (
     _build_atom_tree,
     _find_root_atom,
     _icoor_geometry_from_coords,

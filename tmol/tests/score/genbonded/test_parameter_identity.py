@@ -75,7 +75,7 @@ def test_database_tables_are_shared_bounded_and_do_not_retain_owner(
 ):
     import gc
     import weakref
-    import tmol.score.genbonded._genbonded_energy_term as implementation
+    import tmol.score._standard_terms as implementation
 
     cache = implementation.WeakIdentityLRU(2)
     monkeypatch.setattr(implementation, "_INTER_TABLE_CACHE", cache)

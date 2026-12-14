@@ -12,8 +12,8 @@ from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs, ConvertAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import HBondDatabase
-from tmol.database.chemical import ChemicalDatabase
-from tmol.database._patched_chemdb import PatchedChemicalDatabase
+from tmol_core.chemical import ChemicalDatabase
+from tmol_core.chemical.patching import PatchedChemicalDatabase
 
 from .._chemical_database import AcceptorHybridization  # noqa: F401
 from tmol_core.scoring.hbond import hbond_pair_parameters, native_hbond_parameters

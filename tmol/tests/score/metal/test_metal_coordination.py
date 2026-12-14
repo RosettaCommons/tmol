@@ -6,9 +6,9 @@ import pytest
 import torch
 from yaml import safe_load
 
-from tmol.database.chemical import _is_metal_cluster, _site_connections
-from tmol.database.scoring._metal_coordination import MetalWellDepth
-from tmol.io._metal_coordination import (
+from tmol_core.chemical import _is_metal_cluster, _site_connections
+from tmol_core.database.metal_coordination import MetalWellDepth
+from tmol.io._pose_stack_construction import (
     _add_metal_coordination,
     _remove_metal_coordination,
 )
@@ -21,7 +21,7 @@ from tmol import (
     ScoreType,
 )
 from tmol.pack import SetPackerTask, build_rotamers
-from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
+from tmol.score._standard_terms import MetalCoordinationEnergyTerm
 from tmol.tests.data import data_path
 from tmol.tests.score.metal import metal_oracle
 

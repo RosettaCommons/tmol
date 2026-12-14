@@ -7,7 +7,7 @@ from rdkit import Chem
 from tmol import pose_stack_from_atom_array
 from tmol.ligand import prepare_ligand_from_mol2
 from tmol.ligand._detect import _nonstandard_residue_info_from_mol2_block
-from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 from tmol.tests.data import data_path
 from tmol.tests.ligand.test_ligand_entry_paths import _score_and_minimize_ligand
 

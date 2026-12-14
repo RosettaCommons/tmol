@@ -80,7 +80,7 @@ def _rosetta_ddg(target: str) -> float:
 def _load_complex_cif(target: str):
     import biotite.structure as struc
     from biotite.structure.io.pdbx import CIFFile, get_structure
-    from tmol.io._atomworks_reader import _mark_inferred_polymer_bonds
+    from tmol_core.io.atomworks_reader import _mark_inferred_polymer_bonds
 
     cif_path = PLI_DATA_DIR / f"{target}.tmol.nomin.cif.zst"
     file = CIFFile.read(io.StringIO(read_text(cif_path)))

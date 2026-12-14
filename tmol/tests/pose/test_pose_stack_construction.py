@@ -1,11 +1,11 @@
 import pytest
 import torch
 
-from tmol.chemical._constants import MAX_SIG_BOND_SEPARATION
+from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION
 from tmol import pose_stack_from_file
 
 from tmol import ConstraintSet, PoseStackBuilder
-from tmol.pose._inter_block_bondsep import InterBlockBondsep
+from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.score import ConstraintEnergyTerm
 
 

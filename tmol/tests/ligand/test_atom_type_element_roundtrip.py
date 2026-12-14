@@ -118,7 +118,7 @@ def test_legacy_missing_mapping_keeps_strict_mode_error():
 
 
 def test_patch_introduced_atom_types_use_declared_elements(prep, tmp_path):
-    from tmol.database.chemical import VariantScope
+    from tmol_core.chemical import VariantScope
 
     base = ParameterDatabase.get_default()
     template = next(v for v in base.chemical.variants if v.name == "CarboxyTerminus")

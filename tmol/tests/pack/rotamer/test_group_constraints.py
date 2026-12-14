@@ -15,9 +15,9 @@ from rdkit.Chem import AllChem
 
 from tmol import pose_stack_from_atom_array
 from tmol.pack import SetPackerTask, build_rotamers
-from tmol.pose._conjugated_groups import _find_conjugated_groups
+from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.numeric import coord_dihedrals
-from tmol.pose._util import _resolve_uaid
+from tmol_core.pose.query import _resolve_uaid
 from tmol.tests.pack.test_conjugated_group_packing import _task, _pack_and_check_score
 
 

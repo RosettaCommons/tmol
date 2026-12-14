@@ -22,7 +22,7 @@ from tmol.ligand._fragmentation import (
     _unsplit_per_pose_blocks,
 )
 from tmol import PoseStackBuilder
-from tmol.pose._split_block_mapping import SplitBlockEntry, SplitBlockMapping
+from tmol_core.io.split_block_mapping import SplitBlockEntry, SplitBlockMapping
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "protein_ligand_test"
 TARGET = "ace"
@@ -212,7 +212,7 @@ def test_fragmented_ligand_export_restores_original_residue(torch_device):
     import attr
 
     from tmol import atom_array_from_pose_stack
-    from tmol.io._write_pose_stack_pdb import _atom_records_from_pose_stack
+    from tmol.io._canonical import _atom_records_from_pose_stack
     from tmol import recombine_fragmented_ligands
 
     structure, params_path, preparation = _load_fixture()

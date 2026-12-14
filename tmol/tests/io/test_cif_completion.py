@@ -3,7 +3,7 @@
 import biotite.structure as struc
 import numpy as np
 
-from tmol.io import _cif
+from tmol_core.io import cif as _cif
 
 
 def component():

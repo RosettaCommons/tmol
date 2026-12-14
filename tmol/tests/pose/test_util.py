@@ -7,7 +7,7 @@ import numpy
 import pytest
 import torch
 
-from tmol.io._pose_stack_from_sequence import EXTENDED_BACKBONE_TORSIONS
+from tmol.io._pose_stack_from_biotite import EXTENDED_BACKBONE_TORSIONS
 from tmol import (
     atom_for_residue_label,
     block_for_residue_label,

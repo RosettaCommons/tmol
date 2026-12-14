@@ -2,8 +2,8 @@ import numpy
 import torch
 
 from tmol import pose_stack_from_file, PoseStackBuilder, FoldForest, EdgeType
-from tmol.kinematics._check_fold_forest import _validate_fold_forest
-from tmol.kinematics._fold_forest import _build_pose_fold_forest
+from tmol_core.kinematics.check_fold_forest import _validate_fold_forest
+from tmol_core.kinematics.fold_forest import _build_pose_fold_forest
 
 
 def _real_edges(fold_forest, pose_idx):

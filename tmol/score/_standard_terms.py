@@ -15,7 +15,7 @@ from tmol.chemical import RefinedResidueType
 from tmol.database import ParameterDatabase
 from tmol.pose._constraint_set import ConstraintSet
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._annotation_cache import (
     AnnotationKey,
     _cached_annotation,

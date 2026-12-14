@@ -8,7 +8,7 @@ from rdkit.Chem import AllChem
 
 from tmol import atom_array_from_file
 from tmol.ligand import prepare_ligands, ligand_smiles_from_atom_array
-from tmol.ligand._conjugate_model import (
+from tmol_core.ligand._conjugate_model import (
     _capped_conjugate_models,
     _without_cross_bonds_to,
 )
@@ -193,13 +193,13 @@ def test_group_topology_is_independent_of_coordinates(conjugate_input):
 
 
 def test_capped_generation_preserves_observed_stereochemistry(conjugate_input):
-    from tmol.ligand._connection_params import (
+    from tmol_core.ligand._connection_params import (
         _parameterized_model,
         _model_identity,
         _generate_conjugate_connection_params,
     )
     from tmol.ligand import nonstandard_residue_info_from_smiles_via_mol2
-    from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+    from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
     _, array, database = conjugate_input
     identities = []
@@ -259,7 +259,9 @@ def test_capped_generation_preserves_observed_stereochemistry(conjugate_input):
     "fixture", ["6dmz_mod_d", "gamma_peptide_1gac", "na_rna_psu_1bzt"]
 )
 def test_declared_input_classes_resolve_prepared_polymer_types(fixture):
-    from tmol.ligand._connection_params import _generate_conjugate_connection_params
+    from tmol_core.ligand._connection_params import (
+        _generate_conjugate_connection_params,
+    )
 
     array = atom_array_from_file(data_path("ncaa_fixtures", fixture + ".cif"))
     database, ordering = prepare_ligands(array, seed=20250828)

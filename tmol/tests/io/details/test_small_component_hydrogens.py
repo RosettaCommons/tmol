@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
+from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 
 
 def inputs(smiles, device):
@@ -15,7 +15,7 @@ def inputs(smiles, device):
 
     from tmol import ParameterDatabase
     from tmol.chemical import ResidueTypeSet
-    from tmol.database.chemical import Atom
+    from tmol_core.chemical import Atom
     from tmol.pose._packed_block_types import PackedBlockTypes
 
     db = ParameterDatabase.get_default()

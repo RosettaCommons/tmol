@@ -16,10 +16,10 @@ from tmol import (
     pose_stack_from_atom_array,
     beta2016_score_function,
 )
-from tmol.io._canonical_ordering import _default_canonical_ordering
+from tmol.io._canonical import _default_canonical_ordering
 from tmol.io import canonical_form_from_biotite
 from tmol.ligand import prepare_ligands
-from tmol.ligand._conjugation_patches import _hydrogens_on
+from tmol_core.ligand._conjugation_patches import _hydrogens_on
 from tmol.chemical import ResidueTypeSet
 from tmol.ligand._detect import _detect_nonstandard_residues
 from tmol.score.elec._params import ElecParamResolver

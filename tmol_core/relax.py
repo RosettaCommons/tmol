@@ -637,7 +637,7 @@ class KinematicRelaxMinimizer:
                 cuda_graph=self.cuda_graph,
                 **options,
             )
-        from tmol.kinematics._move_map import MoveMap as TorchMoveMap
+        from tmol.kinematics._kinematics import MoveMap as TorchMoveMap
 
         move_map, fold_forest = default_kinematic_relax_args(
             pose_stack, self.move_map, self.fold_forest, TorchMoveMap, FoldForest

@@ -22,8 +22,6 @@ from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorStore,
     BaseEnergyTensorStoreWriter,
 )
-from tmol_core.scoring.tensor_store import SqliteRowMap as _SqliteRowMap  # noqa: F401
-from tmol_core.scoring.tensor_store import atomic_json as _atomic_json  # noqa: F401
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
 _prefetch_streams: dict[int, tuple[torch.cuda.Stream, threading.Lock]] = {}

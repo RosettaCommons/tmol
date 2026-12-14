@@ -1,7 +1,7 @@
 import numpy
 import pytest
 
-from tmol.chemical._all_bonds import _bonds_and_bond_ranges
+from tmol_core.chemical.all_bonds import _bonds_and_bond_ranges
 
 
 @pytest.mark.parametrize("n_atoms", [0, 1, 4])

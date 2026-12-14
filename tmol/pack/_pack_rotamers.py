@@ -23,9 +23,9 @@ from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
     _write_group_members,
 )
-from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol.pose._pose_stack import PoseStack
-from tmol.pose._pose_stack_builder import PoseStackBuilder
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.pose.builder import PoseStackBuilder
 from tmol.score._score_function import ScoreFunction
 from tmol.types._attrs import ConvertAttrs
 from tmol.types._tensor import TensorGroup

@@ -167,7 +167,7 @@ class DihedralDat:
 
 @pytest.fixture
 def dihedral_test_data():
-    from tmol.utility._units import _parse_angle
+    from tmol_core.units import _parse_angle
 
     coords = array(
         [

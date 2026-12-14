@@ -7,8 +7,8 @@ import torch
 
 from tmol.numeric import coord_dihedrals
 from tmol.pack import SetPackerTask, build_rotamers
-from tmol.pose._conjugated_groups import _find_conjugated_groups
-from tmol.pose._util import _resolve_uaid
+from tmol_core.pose.builder import _find_conjugated_groups
+from tmol_core.pose.query import _resolve_uaid
 from tmol.tests.pack.test_conjugated_group_packing import FIXTURES, _pose, _task
 
 

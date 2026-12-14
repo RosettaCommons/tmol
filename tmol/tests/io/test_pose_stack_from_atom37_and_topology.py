@@ -446,7 +446,7 @@ def test_atom37_opth_does_not_flip(biotite_1ubq, torch_device):
 
 def test_atom37_opth_keeps_input_hydrogens(biotite_1ubq, torch_device):
     from tmol import beta2016_score_function
-    from tmol.pack._build_missing_sidechains import _build_missing_sidechains
+    from tmol.pack._pack_rotamers import _build_missing_sidechains
 
     # drop every other SER/THR hydroxyl hydrogen; every other hydrogen is given.
     # (A TYR without HH would be read as deprotonated.)
@@ -639,7 +639,7 @@ def test_atom37_pose_uses_ligand_context(torch_device, prebuilt):
     if prebuilt:
         return
 
-    from tmol.io.details._build_missing_leaf_atoms import _apply_h_geometric_completion
+    from tmol.io.details._missing_atoms import _apply_h_geometric_completion
 
     pbt = pose.packed_block_types
     missing = pbt.h_completion_ann.eligible[pose.block_type_ind.clamp_min(0).long()]

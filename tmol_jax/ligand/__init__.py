@@ -6,10 +6,7 @@ Preparation is host orchestration; its numerical refinement executes through JAX
 
 import inspect
 
-from tmol_core._compat import register_lazy_aliases
 from tmol_core import ligand as _core
-
-register_lazy_aliases("tmol_jax.ligand", "tmol_core.ligand", ("fragment_imposition",))
 
 __all__ = [*_core.__all__, "recombine_fragmented_ligands"]
 

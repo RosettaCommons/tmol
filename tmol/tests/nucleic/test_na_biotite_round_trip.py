@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from tmol import pose_stack_from_atom_array, atom_array_from_pose_stack
-from tmol.io._canonical_ordering import _default_canonical_ordering
+from tmol.io._canonical import _default_canonical_ordering
 
 DNA_NAME3S = ("DA", "DC", "DG", "DT")
 

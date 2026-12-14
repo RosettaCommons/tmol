@@ -17,8 +17,8 @@ import numpy as np
 import torch
 import tmol
 from tmol import pose_stack_from_file, beta2016_score_function
-from tmol.io._pdb_parsing import _to_pdb
-from tmol.io._write_pose_stack_pdb import _atom_records_from_pose_stack
+from tmol.io._canonical import _to_pdb
+from tmol.io._canonical import _atom_records_from_pose_stack
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -199,7 +199,7 @@ class TestDetectHelpers:
     def test_infer_oxyacid_bonds_is_generic(
         self, center_atomic_number, n_substituents
     ) -> None:
-        from tmol.ligand._input_repair import _infer_oxyacid_bonds
+        from tmol_core.ligand._input_repair import _infer_oxyacid_bonds
 
         mol = Chem.RWMol()
         center = mol.AddAtom(Chem.Atom(center_atomic_number))
@@ -266,7 +266,7 @@ class TestDetectHelpers:
         Kekule form -- and refusing it there left the center a bond short: a
         carbanion whose nitrogens come back with an extra hydrogen each.
         """
-        from tmol.ligand._input_repair import _infer_oxyacid_bonds
+        from tmol_core.ligand._input_repair import _infer_oxyacid_bonds
 
         molecule, delocalized_bonds = delocalized_center(
             neighbors, center, substituents
@@ -298,7 +298,7 @@ class TestDetectHelpers:
         second cation -- a net the caller could not catch, since it compares
         against the declared charges plus the ones localization invented.
         """
-        from tmol.ligand._input_repair import _infer_oxyacid_bonds
+        from tmol_core.ligand._input_repair import _infer_oxyacid_bonds
 
         molecule, delocalized_bonds = delocalized_center(
             neighbors, center, substituents
@@ -323,7 +323,7 @@ class TestDetectHelpers:
         recorded, moving the expected net with it so nothing downstream noticed.
         Leaving it unsanitizable routes the molecule to the fallback reader.
         """
-        from tmol.ligand._input_repair import _infer_oxyacid_bonds
+        from tmol_core.ligand._input_repair import _infer_oxyacid_bonds
 
         molecule, delocalized_bonds = delocalized_center(((8, 0, 0), (8, 0, 0)), 6, 1)
         declared = {1: -1, 2: -1}
@@ -536,7 +536,7 @@ class TestStructureToSmiles:
         return atom_array_from_file(fixture)
 
     def test_mol_to_smiles_returns_none_on_failure(self, monkeypatch) -> None:
-        import tmol.ligand._structure_to_smiles as mod
+        import tmol_core.ligand._structure_to_smiles as mod
 
         def _boom(*a, **k):
             raise RuntimeError("boom")
@@ -545,7 +545,7 @@ class TestStructureToSmiles:
         assert mod._mol_to_smiles(Chem.MolFromSmiles("CCO")) is None
 
     def test_smiles_from_atom_array_raises_when_no_smiles(self, monkeypatch) -> None:
-        import tmol.ligand._structure_to_smiles as mod
+        import tmol_core.ligand._structure_to_smiles as mod
 
         # Bonds are present, but SMILES generation yields nothing.
         monkeypatch.setattr(mod, "_mol_to_smiles", lambda *a, **k: None)
@@ -558,7 +558,7 @@ class TestStructureToSmiles:
 # --------------------------------------------------------------------------- #
 class TestAuthoritativeCharges:
     def test_maps_by_index(self) -> None:
-        from tmol.ligand._mol3d import _authoritative_charges_by_index
+        from tmol_core.ligand._mol3d import _authoritative_charges_by_index
 
         mol = Chem.MolFromSmiles("CCO")
         names = ["C1", "C2", "O1"]
@@ -567,21 +567,21 @@ class TestAuthoritativeCharges:
         assert by_index == {0: 0.1, 1: -0.1, 2: -0.3}
 
     def test_raises_without_charges(self) -> None:
-        from tmol.ligand._mol3d import _authoritative_charges_by_index
+        from tmol_core.ligand._mol3d import _authoritative_charges_by_index
 
         mol = Chem.MolFromSmiles("CCO")
         with pytest.raises(ValueError, match="no authoritative partial charges"):
             _authoritative_charges_by_index(["C1", "C2", "O1"], None, mol)
 
     def test_raises_on_count_mismatch(self) -> None:
-        from tmol.ligand._mol3d import _authoritative_charges_by_index
+        from tmol_core.ligand._mol3d import _authoritative_charges_by_index
 
         mol = Chem.MolFromSmiles("CCO")
         with pytest.raises(ValueError, match="atom-count mismatch"):
             _authoritative_charges_by_index(["C1", "C2"], {"C1": 0.0}, mol)
 
     def test_raises_on_missing_atom(self) -> None:
-        from tmol.ligand._mol3d import _authoritative_charges_by_index
+        from tmol_core.ligand._mol3d import _authoritative_charges_by_index
 
         mol = Chem.MolFromSmiles("CCO")
         with pytest.raises(ValueError, match="missing for atoms"):
@@ -629,7 +629,7 @@ class TestLigandAtomArrayToRdkitMol:
         return arr
 
     def test_empty_array_raises(self) -> None:
-        from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+        from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
         arr = struc.AtomArray(0)
         arr.coord = np.zeros((0, 3), dtype=np.float32)
@@ -639,14 +639,14 @@ class TestLigandAtomArrayToRdkitMol:
             _ligand_atom_array_to_rdkit_mol(self._info(arr))
 
     def test_no_bonds_raises(self) -> None:
-        from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+        from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
         arr = self._carbon_array(2)
         with pytest.raises(ValueError, match="bond inference is unsupported"):
             _ligand_atom_array_to_rdkit_mol(self._info(arr))
 
     def test_topology_only_any_bonds_raises(self) -> None:
-        from tmol.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
+        from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
         arr = self._carbon_array(2)
         # BondType.ANY marks bonds whose order was perceived from geometry

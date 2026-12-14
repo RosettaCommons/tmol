@@ -13,7 +13,7 @@ from tmol import (
     pose_stack_from_atom_array,
     pose_stack_from_file,
 )
-from tmol.io._structure_io import _infer_format
+from tmol.io._pose_stack_from_biotite import _infer_format
 from tmol.tests.data import data_path
 
 MOL2 = data_path("protein_ligand_test") / "ace.lig.mol2"

@@ -5,7 +5,7 @@ import torch
 
 from tmol import pose_stack_from_atom_array
 from tmol.pack import SetPackerTask, build_rotamers
-from tmol.pose._conjugated_groups import _find_conjugated_groups
+from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.tests.pack.rotamer.test_group_constraints import (
     assert_geometry,
     crosslinked_lysines,
@@ -105,7 +105,7 @@ def test_masked_group_packing_preserves_geometry_and_energy(group_pose, fixed_ow
 
 def test_reused_sampler_and_batched_masks_are_pose_local(group_pose):
     from tmol import PackerPalette, PackerTask
-    from tmol.pack.rotamer._conjugated_groups import _add_conjugated_group_sampler
+    from tmol.pack.rotamer._samplers import _add_conjugated_group_sampler
     from tmol import PoseStackBuilder
 
     pose, context = group_pose
@@ -180,8 +180,8 @@ def test_member_without_its_own_chi_does_not_add_independent_fallback(group_pose
 
 def test_library_free_group_preserves_entire_anchor(group_pose):
     from tmol import PackerPalette, PackerTask
-    from tmol.pack.rotamer._conjugated_chi_sampler import ConjugatedChiSampler
-    from tmol.pack.rotamer._conjugated_groups import _add_conjugated_group_sampler
+    from tmol.pack.rotamer._samplers import ConjugatedChiSampler
+    from tmol.pack.rotamer._samplers import _add_conjugated_group_sampler
 
     pose, context = group_pose
     group = _find_conjugated_groups(pose)[0]

@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from tmol import beta2016_score_function, ScoreType
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,

@@ -36,7 +36,7 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     TermWholePoseScoringModule,
 )
-from tmol.score.hbond._hbond_energy_term import HBondEnergyTerm
+from tmol.score._standard_terms import HBondEnergyTerm
 from tmol.score._mps_offload import (
     ROTAMER_SCORE_TYPES as _MPS_ROTAMER_SCORE_TYPES,
     WHOLE_POSE_SCORE_TYPES as _MPS_WHOLE_POSE_SCORE_TYPES,
@@ -50,7 +50,7 @@ from tmol.utility import resolve_device
 from tmol.utility._device import _check_same_device
 
 from tmol.score.terms import ScoreTermFactory
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 
 logger = logging.getLogger(__name__)
 

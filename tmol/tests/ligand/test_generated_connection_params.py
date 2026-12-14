@@ -14,16 +14,12 @@ from rdkit.Chem import AllChem
 
 from tmol.database.scoring import CartBondedDatabase
 from tmol import ParameterDatabase, pose_stack_from_atom_array
-from tmol.ligand._connection_params import (
+from tmol_core.ligand._connection_params import (
     MMFF_HARMONIC_CONVERSION,
     _generate_conjugate_connection_params,
 )
-from tmol.ligand import (
-    _connection_params,
-    prepare_ligands,
-    load_params_file,
-    write_params_file,
-)
+from tmol_core.ligand import _connection_params
+from tmol.ligand import load_params_file, prepare_ligands, write_params_file
 from tmol.ligand._registry import _inject_ligand_preparations
 from tmol.tests.ligand import test_conjugate_model
 from tmol.tests.score.cartbonded.test_explicit_connection_parameters import scoring_term

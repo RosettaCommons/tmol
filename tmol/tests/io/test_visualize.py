@@ -13,7 +13,7 @@ import biotite.structure as struc
 import numpy
 import pytest
 
-from tmol.io import _visualize as visualize
+from tmol_core.io import visualize
 
 
 def _atom_array() -> struc.AtomArray:

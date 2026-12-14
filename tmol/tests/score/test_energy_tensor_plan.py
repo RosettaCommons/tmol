@@ -15,9 +15,9 @@ from tmol import (
     pose_stack_from_atom_array,
     pose_stack_from_file,
 )
-from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
+from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 from tmol.pack import PreparedOptHTask
-from tmol.pack._simulated_annealing import DEFAULT_ANNEAL_TRAJECTORIES
+from tmol.pack._pack_rotamers import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol.pack._tensor_opth import _OptHConformerPlan, _TensorOptHPlan
 from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import (

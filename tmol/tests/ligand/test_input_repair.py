@@ -6,7 +6,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Geometry import Point3D
 
-from tmol.ligand._input_repair import (
+from tmol_core.ligand._input_repair import (
     _correct_carboxylate_bond_orders,
     _remove_misplaced_hydrogens,
 )
@@ -58,7 +58,7 @@ def test_a_nitro_group_written_with_two_double_bonds_is_localized():
     delocalized group it takes one double bond, an O- and an N+."""
     from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
-    from tmol.ligand._rdkit_mol import _rdkit_mol_from_ligand_atom_array
+    from tmol_core.ligand._rdkit_mol import _rdkit_mol_from_ligand_atom_array
 
     component = atom_array_from_ccd_code("VYZ")
     mol = _rdkit_mol_from_ligand_atom_array(component[component.element != "H"])

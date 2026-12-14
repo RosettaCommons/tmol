@@ -4,7 +4,7 @@ import attr
 import numpy as np
 import pytest
 
-from tmol.ligand._polymer_profile import _cap_residue, _profile_for_atom_array
+from tmol_core.ligand._polymer_profile import _cap_residue, _profile_for_atom_array
 from tmol.tests.ligand.test_nonstandard_backbones import _residue, _connection_atoms
 
 
@@ -65,7 +65,7 @@ def test_caps_preserve_retained_annotations_and_topology(code):
 
 
 def test_topology_only_caps_do_not_construct_frames(monkeypatch):
-    import tmol.ligand._polymer_profile as module
+    import tmol_core.ligand._polymer_profile as module
 
     source = _residue("HYP").copy()
     profile = _profile_for_atom_array(source, _connection_atoms("HYP"))

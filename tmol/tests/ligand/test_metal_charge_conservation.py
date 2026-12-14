@@ -13,7 +13,7 @@ from tmol.ligand import (
     nonstandard_residue_info_from_smiles_via_mol2,
     prepare_single_ligand,
 )
-from tmol.ligand._metal_deprotonation import (
+from tmol_core.ligand._metal_deprotonation import (
     _deprotonating_donors,
     _deprotonated_charges,
     _metal_deprotonation_charges,
@@ -137,7 +137,7 @@ def test_explicit_joint_charges_win(thiol_preparation, monkeypatch):
     resolver = ElecParamResolver.from_database(
         db.scoring.elec, device=torch.device("cpu"), chem_db=db.chemical
     )
-    import tmol.ligand._metal_deprotonation as metal
+    import tmol_core.ligand._metal_deprotonation as metal
 
     monkeypatch.setattr(
         metal,
@@ -164,7 +164,7 @@ def test_custom_single_donor_charges_require_explicit_joint_state(thiol_preparat
 
 
 def test_invalid_models_do_not_emit_bound_charges(thiol_preparation, monkeypatch):
-    import tmol.ligand._metal_deprotonation as metal
+    import tmol_core.ligand._metal_deprotonation as metal
 
     types = ParameterDatabase.get_default().chemical.atom_types
     donors = _deprotonating_donors(thiol_preparation.residue_type, types)
@@ -182,7 +182,7 @@ def test_invalid_models_do_not_emit_bound_charges(thiol_preparation, monkeypatch
 
 
 def test_failed_single_donor_models_cannot_reuse_neutral_charges(monkeypatch):
-    import tmol.ligand._metal_deprotonation as metal
+    import tmol_core.ligand._metal_deprotonation as metal
 
     prep = prepare_single_ligand(
         nonstandard_residue_info_from_smiles_via_mol2(
@@ -209,7 +209,7 @@ def test_failed_single_donor_models_cannot_reuse_neutral_charges(monkeypatch):
 def test_neutral_coordination_does_not_require_dynamic_reference_chemistry():
     import attr
     from tmol.chemical import ResidueTypeSet
-    from tmol.io.details._metal_detection import _metal_donor_patch
+    from tmol.io.details._canonical_details import _metal_donor_patch
 
     db = ParameterDatabase.get_default()
     neutral = next(v for v in db.chemical.variants if v.display_name == "nterm_neutral")
@@ -253,9 +253,9 @@ def test_compound_resolver_requires_chemical_context(thiol_preparation):
 def test_scoring_annotations_track_reference_chemistry():
     import attr
     from tmol.chemical import ResidueTypeSet
-    from tmol.io.details._metal_detection import _metal_donor_patch
-    from tmol.ligand._metal_deprotonation import _metal_bound_type
-    from tmol.score.elec._elec_energy_term import ElecEnergyTerm
+    from tmol.io.details._canonical_details import _metal_donor_patch
+    from tmol_core.ligand._metal_deprotonation import _metal_bound_type
+    from tmol.score._standard_terms import ElecEnergyTerm
 
     prep = prepare_single_ligand(
         nonstandard_residue_info_from_smiles_via_mol2(

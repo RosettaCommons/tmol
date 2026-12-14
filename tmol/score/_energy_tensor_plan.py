@@ -14,7 +14,7 @@ import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan
 from tmol.pack._prepared_opth import PreparedOptHTask
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,

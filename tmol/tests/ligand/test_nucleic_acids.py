@@ -24,7 +24,7 @@ import pytest
 
 from tmol import ParameterDatabase
 from tmol.ligand import prepare_ligands
-from tmol.ligand._polymer_profile import (
+from tmol_core.ligand._polymer_profile import (
     _glycosidic_torsion_atoms,
     _na_backbone_kind,
     _na_profile,
@@ -249,7 +249,7 @@ def test_a_fused_dinucleotide_is_prepared_as_a_ligand() -> None:
 
 def test_every_canonical_base_identifies_as_itself() -> None:
     """The base reference is inferred from chemistry, so it must be a fixpoint."""
-    from tmol.ligand._polymer_profile import _na_base_reference, _na_profile
+    from tmol_core.ligand._polymer_profile import _na_base_reference, _na_profile
 
     chemdb = ParameterDatabase.get_default().chemical
     canonicals = [

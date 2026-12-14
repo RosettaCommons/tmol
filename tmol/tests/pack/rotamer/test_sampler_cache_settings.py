@@ -4,7 +4,7 @@ import attr
 import pytest
 import torch
 
-from tmol.io._canonical_ordering import _default_packed_block_types
+from tmol.io._canonical import _default_packed_block_types
 from tmol.pack import NaChiRotamerSampler, OptHSampler
 
 

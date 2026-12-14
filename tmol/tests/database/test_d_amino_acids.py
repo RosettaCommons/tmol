@@ -9,7 +9,7 @@ import cattr
 import numpy
 import pytest
 
-from tmol.database.chemical import _l_base_name
+from tmol_core.chemical import _l_base_name
 from tmol.chemical import RefinedResidueType
 from tmol import ParameterDatabase
 
@@ -162,7 +162,7 @@ def test_l_base_name_resolves_d_forms_without_touching_dna() -> None:
 
 def test_every_polymer_class_has_default_termini() -> None:
     """The mapping is derived, so a new residue type is covered without an edit."""
-    from tmol.io._canonical_ordering import _default_canonical_ordering
+    from tmol.io._canonical import _default_canonical_ordering
 
     co = _default_canonical_ordering()
     mapping = co.restypes_default_termini_mapping

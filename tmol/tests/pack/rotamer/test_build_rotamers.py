@@ -19,7 +19,7 @@ from tmol.pack.rotamer._build_rotamers import (
     _load_rotamer_parents,
 )
 from tmol.pack import build_rotamers, FixedAAChiSampler
-from tmol.pack.rotamer._chi_sampler import (
+from tmol.pack.rotamer._samplers import (
     _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler,
 )
 

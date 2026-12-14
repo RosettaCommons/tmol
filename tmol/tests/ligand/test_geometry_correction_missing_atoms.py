@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from rdkit import Chem
 
-from tmol.ligand._input_repair import _infer_carboxylate_bonds
+from tmol_core.ligand._input_repair import _infer_carboxylate_bonds
 
 
 def motif():

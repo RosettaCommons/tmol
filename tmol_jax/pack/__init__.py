@@ -1,31 +1,15 @@
 """Shared chemistry and native conformer assembly, scoring and packing."""
 
-from tmol_core._compat import register_lazy_aliases as _register_lazy_aliases
-
-_register_lazy_aliases(
-    "tmol_jax.pack",
-    "tmol_jax.pack",
-    {
-        "annealing": "packing",
-        "batching": "packing",
-        "conjugated": "samplers",
-        "imposition": "packing",
-        "interaction_graph": "graph",
-        "rotamer_set": "tmol_core.pack.rotamer_set",
-        "score_function": "scoring",
-    },
-)
-
-from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence  # noqa: E402
-from tmol_core.pack.rotamer_set import RotamerSet  # noqa: E402
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask  # noqa: E402
-from .packing import (  # noqa: E402
+from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence
+from tmol_core.pack.rotamer_set import RotamerSet
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from .packing import (
     impose_top_rotamer_assignments,
     pack_rotamers,
     prepare_pose_imposition,
 )
-from .rotamers import build_rotamers  # noqa: E402
-from .samplers import (  # noqa: E402
+from .rotamers import build_rotamers
+from .samplers import (
     ConjugatedChiSampler,
     ConjugatedSCSampler,
     DunbrackChiSampler,

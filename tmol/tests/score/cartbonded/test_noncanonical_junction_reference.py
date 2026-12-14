@@ -15,8 +15,8 @@ def test_gamma_junction_length_angle_energy_and_gradient(
 ):
     from tmol import ParameterDatabase
     from tmol.database import _inject_residue_params
-    from tmol.database.scoring._cartbonded import LengthGroup
-    from tmol.io._pose_stack_from_sequence import _create_pose_stack_from_sequences
+    from tmol_core.database.cartbonded import LengthGroup
+    from tmol.io._pose_stack_from_biotite import _create_pose_stack_from_sequences
     from tmol.ligand._preparation import _prepare_polymer_residue
     from tmol.ligand import write_params_file, load_params_file
     from tmol.ligand._registry import (
@@ -210,12 +210,12 @@ def test_gamma_junction_length_angle_energy_and_gradient(
 def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
     """Common caps and caps in 3EPC/1A1E/6Q9T retain peptide restoring forces."""
     from tmol import ParameterDatabase
-    from tmol.database.scoring._cartbonded import (
+    from tmol_core.database.cartbonded import (
         AngleGroup,
         ConnectionCartRes,
         LengthGroup,
     )
-    from tmol.io._pose_stack_from_sequence import _create_pose_stack_from_sequences
+    from tmol.io._pose_stack_from_biotite import _create_pose_stack_from_sequences
     from tmol.ligand._preparation import _prepare_polymer_residue
     from tmol.ligand import write_params_file, load_params_file
     from tmol.ligand._registry import (
@@ -223,7 +223,7 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
         _rebuild_canonical_ordering,
     )
     from tmol.tests.ligand.test_nonstandard_backbones import _residue_bonded_only_at
-    from tmol.ligand._polymer_profile import _cap_polymer_profile
+    from tmol_core.ligand._polymer_profile import _cap_polymer_profile
     from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (
         harmonic_reference,
     )

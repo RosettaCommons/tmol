@@ -180,7 +180,7 @@ def test_repeated_exports_do_not_retain_per_record_classes(tmp_path):
 def test_shared_metadata_without_residue_is_not_silently_dropped(tmp_path, section):
     import cattr
     import yaml
-    from tmol.database.scoring._cartbonded import ConnectionCartRes
+    from tmol_core.database.cartbonded import ConnectionCartRes
 
     payload = {"version": "1.0", "chemical": {"residues": []}}
     if section == "patches":
@@ -200,7 +200,7 @@ def test_shared_metadata_without_residue_is_not_silently_dropped(tmp_path, secti
             ]
         }
     else:
-        from tmol.ligand._params_file import _empty_cartres
+        from tmol_core.ligand._params_file import _empty_cartres
 
         payload["cartbonded"] = {
             "residue_params": {"LYS:conj_NZ": cattr.unstructure(_empty_cartres())}

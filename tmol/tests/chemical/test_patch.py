@@ -4,10 +4,10 @@ import yaml
 from attrs import evolve
 
 from tmol import pose_stack_from_file, PatchedChemicalDatabase
-from tmol.chemical._ideal_coords import _normalize
+from tmol_core.chemical.ideal_coords import _normalize
 from tmol.chemical import RefinedResidueType
 
-from tmol.database.chemical import VariantType, RawResidueType, _normalize_bond_tuples
+from tmol_core.chemical import VariantType, RawResidueType, _normalize_bond_tuples
 
 
 def test_patched_residue_construction_smoke(default_database):
@@ -34,7 +34,7 @@ def test_patched_residue_construction_smoke(default_database):
 
 
 def test_neutral_terminal_retyping_composes_with_metal_connections(default_database):
-    from tmol.io.details._metal_detection import _metal_donor_patch
+    from tmol.io.details._canonical_details import _metal_donor_patch
 
     database = default_database.chemical
     neutral = next(v for v in database.variants if v.display_name == "nterm_neutral")
@@ -799,10 +799,10 @@ def test_validate_restype_bad_icoor(default_unpatched_chemical_database):
 def test_terminal_and_conjugation_patches_preserve_torsion_support_in_either_order():
     from pathlib import Path
     from tmol import ParameterDatabase
-    from tmol.database.chemical import ChemicalDatabase
-    from tmol.database._patched_chemdb import _validate_raw_residue
-    from tmol.ligand._conjugation_patches import _conjugation_patch
-    from tmol.ligand._params_file import _load_params_files
+    from tmol_core.chemical import ChemicalDatabase
+    from tmol_core.chemical.patching import _validate_raw_residue
+    from tmol_core.ligand._conjugation_patches import _conjugation_patch
+    from tmol_core.ligand._params_file import _load_params_files
     from tmol.ligand._registry import _inject_ligand_preparations
 
     path = Path(__file__).parents[1] / "data/ligand_params/5cm_patch_composition.tmol"

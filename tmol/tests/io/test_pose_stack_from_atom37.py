@@ -244,7 +244,7 @@ def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(torch_devi
     import torch
 
     from tmol.io import build_context_from_atom_array
-    from tmol.io._pose_stack_from_atom37 import _canonical_form_from_atom37
+    from tmol.io._pose_stack_from_biotite import _canonical_form_from_atom37
     from tmol.tests.data import data_path
 
     structure = _load(data_path("pdb", "1ubq.pdb"))

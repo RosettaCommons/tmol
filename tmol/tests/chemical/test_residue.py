@@ -4,9 +4,9 @@ from cattrs.errors import ClassValidationError
 import numpy
 import pytest
 
-from tmol.chemical._ideal_coords import _normalize, _build_ideal_coords
+from tmol_core.chemical.ideal_coords import _normalize, _build_ideal_coords
 from tmol.chemical import RefinedResidueType, ResidueTypeSet
-from tmol.database.chemical import RawResidueType
+from tmol_core.chemical import RawResidueType
 
 
 def test_refined_residue_construction_smoke(default_database):

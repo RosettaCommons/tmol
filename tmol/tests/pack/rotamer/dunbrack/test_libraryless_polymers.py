@@ -8,7 +8,7 @@ import numpy
 import pytest
 import torch
 
-from tmol.database.chemical import ChiSamples
+from tmol_core.chemical import ChiSamples
 from tmol import (
     pose_stack_from_file,
     PackerPalette,

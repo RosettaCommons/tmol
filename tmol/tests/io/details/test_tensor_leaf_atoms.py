@@ -12,10 +12,13 @@ from tmol import (
     pose_stack_from_atom_array,
     pose_stack_from_file,
 )
-from tmol.database.chemical import _metal_table
+from tmol_core.chemical import _metal_table
 from tmol.io import build_context_from_atom_array
-from tmol.io.details._build_missing_leaf_atoms import _build_missing_leaf_atoms
-from tmol.io.details._metal_detection import _declared_assignment, _place_site_virtuals
+from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
+from tmol.io.details._canonical_details import (
+    _declared_assignment,
+    _place_site_virtuals,
+)
 from tmol.io.details._tensor_leaf_atoms import (
     _TensorLeafPlan,
     _free_ion_frames,

@@ -2,12 +2,12 @@ import numpy
 import torch
 import attr
 
-from tmol.io._canonical_ordering import (
+from tmol.io._canonical import (
     _default_canonical_ordering,
     _canonical_form_from_pdb,
 )
 from tmol import CanonicalOrdering, PatchedChemicalDatabase
-from tmol.io.details._his_taut_resolution import (
+from tmol.io.details._canonical_details import (
     HisTautomerResolution,
     _resolve_his_tautomerization,
     his_taut_variant_NE2_protonated,

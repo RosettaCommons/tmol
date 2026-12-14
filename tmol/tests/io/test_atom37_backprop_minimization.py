@@ -19,7 +19,7 @@ import torch
 
 from tmol import beta2016_score_function
 from tmol.io import ATOMWORKS_ATOM37_NAMES, pose_stack_from_canonical_aa_atom37
-from tmol.io._pose_stack_from_atomworks import ATOMWORKS_NAME3S
+from tmol.io._pose_stack_from_biotite import ATOMWORKS_NAME3S
 
 _FIXTURE_PATH = os.path.join(
     os.path.dirname(__file__), "..", "data", "atomworks", "ubq_atomworks.pt"

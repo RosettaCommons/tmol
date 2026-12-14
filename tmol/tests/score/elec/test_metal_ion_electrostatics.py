@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from tmol import atom_array_from_file, pose_stack_from_atom_array, pose_stack_from_file
-from tmol.io._canonical_ordering import _default_canonical_ordering
-from tmol.io._metal_coordination import _remove_metal_coordination
+from tmol.io._canonical import _default_canonical_ordering
+from tmol.io._pose_stack_construction import _remove_metal_coordination
 from tmol.tests.data import data_path
 from tmol.tests.score.elec.test_parameter_identity import coulomb_reference, setup_term
 

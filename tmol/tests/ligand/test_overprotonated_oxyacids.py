@@ -3,7 +3,7 @@
 import pytest
 
 from tmol.ligand import prepare_ligand_from_mol2, nonstandard_residue_info_from_mol2
-from tmol.ligand._input_repair import _deprotonate_overprotonated_oxyacids
+from tmol_core.ligand._input_repair import _deprotonate_overprotonated_oxyacids
 from tmol.ligand._rdkit_backend import smiles_to_charged_mol2
 from tmol.tests.data import data_path
 
