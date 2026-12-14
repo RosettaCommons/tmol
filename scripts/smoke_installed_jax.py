@@ -33,7 +33,10 @@ def main():
     expected_platform = "cpu" if args.device == "cpu" else "gpu"
     assert jax.default_backend() == expected_platform
 
-    from tmol_jax import beta2016_score_function, pose_stack_from_pdb
+    import tmol_jax
+
+    if args.expect_no_torch:
+        assert tmol_jax.get_backend() is tmol_jax
 
     if args.require_native_cuda:
         from tmol_jax.score._native import libraries
@@ -41,8 +44,8 @@ def main():
         native = libraries()
         assert "cuda" in native, "Installed native package has no CUDA library"
 
-    pose = pose_stack_from_pdb(args.pdb)
-    score_function = beta2016_score_function()
+    pose = tmol_jax.pose_stack_from_pdb(args.pdb)
+    score_function = tmol_jax.beta2016_score_function()
     energy, gradient = score_function.jitted_value_and_grad(pose)(pose.coords)
     energy.block_until_ready()
     gradient.block_until_ready()
