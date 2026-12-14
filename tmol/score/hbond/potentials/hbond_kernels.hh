@@ -126,6 +126,7 @@ TMOL_HOST_DEVICE_FUNC Out hbond_score_weight(TMOL_THREAD Ctx const& ctx) {
           acc_dat,                                             \
           respair_dat,                                         \
           cp_separation,                                       \
+          ctx.rot_coords,                                      \
           ctx.derived_coords,                                  \
           ctx.derived_atom_inds,                               \
           ctx.pair_params,                                     \
@@ -145,6 +146,7 @@ TMOL_HOST_DEVICE_FUNC Out hbond_score_weight(TMOL_THREAD Ctx const& ctx) {
           acc_dat,                                             \
           respair_dat,                                         \
           cp_separation,                                       \
+          ctx.rot_coords,                                      \
           ctx.derived_coords,                                  \
           ctx.derived_atom_inds,                               \
           ctx.pair_params,                                     \
@@ -530,21 +532,21 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_energies(
 
   int const max_important_bond_separation = 4;
 
-  int const pose_ind = cta / ctx.max_n_upper_triangle_inds;
-  int const block_ind_pair = cta % ctx.max_n_upper_triangle_inds;
-
-  // We do not have to kill half of our thread blocks simply because they
-  // represent the lower triangle now that we're using upper-triangle indices
-  auto upper_triangle_ind = common::upper_triangle_inds_from_linear_index(
-      block_ind_pair, ctx.max_n_blocks + 1);
-
-  int const block_ind1 = common::get<0>(upper_triangle_ind);
-  int const block_ind2 = common::get<1>(upper_triangle_ind) - 1;
-
-  if constexpr (PairMode == tmol::score::common::TilePairMode::Inter) {
-    if (block_ind1 == block_ind2) return;
-  } else if constexpr (PairMode == tmol::score::common::TilePairMode::Intra) {
-    if (block_ind1 != block_ind2) return;
+  int pose_ind, block_ind1, block_ind2;
+  if constexpr (PairMode == tmol::score::common::TilePairMode::Intra) {
+    pose_ind = cta / ctx.max_n_blocks;
+    block_ind1 = cta % ctx.max_n_blocks;
+    block_ind2 = block_ind1;
+  } else {
+    pose_ind = cta / ctx.max_n_upper_triangle_inds;
+    int const block_ind_pair = cta % ctx.max_n_upper_triangle_inds;
+    auto upper_triangle_ind = common::upper_triangle_inds_from_linear_index(
+        block_ind_pair, ctx.max_n_blocks + 1);
+    block_ind1 = common::get<0>(upper_triangle_ind);
+    block_ind2 = common::get<1>(upper_triangle_ind) - 1;
+    if constexpr (PairMode == tmol::score::common::TilePairMode::Inter) {
+      if (block_ind1 == block_ind2) return;
+    }
   }
 
   int const rot_ind1 = ctx.rot_offset_for_block[pose_ind][block_ind1];
@@ -708,6 +710,7 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_derivs(
             respair_dat,
             cp_separation,
             ctx.dTdV[0][respair_dat.pose_ind][b1][b2],
+            ctx.rot_coords,
             ctx.derived_coords,
             ctx.derived_atom_inds,
             ctx.pair_params,
@@ -983,6 +986,7 @@ TMOL_HOST_DEVICE_FUNC void hbond_rotamer_eval_derivs(
             respair_dat,
             cp_separation,
             ctx.dTdV[0][cta],
+            ctx.rot_coords,
             ctx.derived_coords,
             ctx.derived_atom_inds,
             ctx.pair_params,

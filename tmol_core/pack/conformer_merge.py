@@ -13,12 +13,21 @@ class ConformerMerge:
     destinations: tuple[np.ndarray, ...]
 
 
-@dataclass(frozen=True)
-class ConformerMergeCounts:
-    counts: np.ndarray
-    source_ends: np.ndarray
-    offsets: np.ndarray
-    total: int
+def validate_conformer_samples(samples, integer_types):
+    """Validate device metadata before dispatching a host or device merge."""
+    if not samples:
+        raise ValueError("At least one conformer sampler is required")
+    device = samples[0][0].device
+    for counts, indices, *_ in samples:
+        if counts.device != device or indices.device != device:
+            raise ValueError("Conformer samples must share a device")
+        if counts.dtype not in integer_types or indices.dtype not in integer_types:
+            raise ValueError("Conformer sample counts and indices must be integers")
+        if counts.ndim != 1 or indices.ndim != 1:
+            raise ValueError(
+                "Conformer sample counts and indices must be integer vectors"
+            )
+    return device
 
 
 def conformer_merge_prefixes(counts):
@@ -51,26 +60,6 @@ def conformer_rows_are_ordered(indices, counts, ends, choices):
     return ((counts == 0) | boundaries).all() & (indices[1:] >= indices[:-1]).all()
 
 
-def prepare_conformer_merge_counts(counts, sizes):
-    """Prepare host prefixes for executors that already have host counts."""
-    counts = np.asarray(counts)
-    if counts.dtype not in (np.dtype("int32"), np.dtype("int64")):
-        raise ValueError("Conformer sample counts and indices must be integers")
-    if counts.ndim != 2 or counts.shape[0] != len(sizes):
-        raise ValueError("Conformer sample counts must be equal-length vectors")
-    wide = counts.astype(np.int64, copy=False)
-    totals = wide.sum(1)
-    minima = wide.min(1) if wide.shape[1] else totals
-    maxima = wide.max(1) if wide.shape[1] else totals
-    total = validate_conformer_counts(
-        np.stack((totals, minima, maxima, np.ones_like(totals)), axis=1),
-        sizes,
-        wide.shape[1],
-    )
-    merged, ends, offsets = conformer_merge_prefixes(wide)
-    return ConformerMergeCounts(merged.astype(counts.dtype), ends, offsets, total)
-
-
 def conformer_destinations(offsets, choices, source_rows):
     """Map each source row into the common considered-type/sampler ordering."""
     return offsets[choices] + source_rows
@@ -80,31 +69,39 @@ def prepare_conformer_merge(samples):
     """Assemble a complete host plan for host-resident conformer metadata."""
     if not samples:
         raise ValueError("At least one conformer sampler is required")
-    samples = [(np.asarray(c), np.asarray(i)) for c, i in samples]
     if any(
-        i.dtype not in (np.dtype("int32"), np.dtype("int64")) or i.ndim != 1
-        for _, i in samples
+        a.ndim != 1 or a.dtype not in (np.int32, np.int64)
+        for sample in samples
+        for a in sample
     ):
         raise ValueError("Conformer sample counts and indices must be integer vectors")
     counts = np.stack([c for c, _ in samples])
-    plan = prepare_conformer_merge_counts(counts, [i.size for _, i in samples])
+    sizes = [i.size for _, i in samples]
+    wide = counts.astype(np.int64, copy=False)
+    totals = wide.sum(1)
+    minima = wide.min(1) if wide.shape[1] else totals
+    maxima = wide.max(1) if wide.shape[1] else totals
+    total = validate_conformer_counts(
+        zip(totals, minima, maxima, np.ones_like(totals)), sizes, counts.shape[1]
+    )
+    merged, ends, offsets = conformer_merge_prefixes(wide)
     choices = np.arange(counts.shape[1])
     for i, (_, indices) in enumerate(samples):
-        if not conformer_rows_are_ordered(
-            indices, counts[i], plan.source_ends[i], choices
-        ):
+        if not conformer_rows_are_ordered(indices, wide[i], ends[i], choices):
             raise ValueError("Conformer source rows do not match ordered sample counts")
-    sampler = np.empty(plan.total, dtype=np.int64)
-    considered = np.empty(plan.total, dtype=np.result_type(*[s[1] for s in samples]))
+    sampler = np.empty(total, dtype=np.int64)
+    considered = np.empty(total, dtype=np.result_type(*[s[1] for s in samples]))
     destinations = []
     for i, (_, indices) in enumerate(samples):
         destination = conformer_destinations(
-            plan.offsets[i], indices, np.arange(indices.size, dtype=np.int64)
+            offsets[i], indices, np.arange(indices.size, dtype=np.int64)
         )
         sampler[destination] = i
         considered[destination] = indices
         destinations.append(destination)
-    return ConformerMerge(plan.counts, sampler, considered, tuple(destinations))
+    return ConformerMerge(
+        merged.astype(counts.dtype), sampler, considered, tuple(destinations)
+    )
 
 
 def check_task_sample_budget(shape, pose_of, block_of, counts, budget):

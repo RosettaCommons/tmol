@@ -32,8 +32,16 @@ struct TensorRef {
   DType dtype = DType::F32;
 
   size_t numel() const {
+    constexpr size_t maximum = std::numeric_limits<size_t>::max();
     size_t n = 1;
-    for (uint8_t i = 0; i < ndim; ++i) n *= size_t(shape[i]);
+    for (uint8_t i = 0; i < ndim; ++i) {
+      if (shape[i] < 0)
+        throw std::invalid_argument("TensorRef has negative dimension");
+      size_t const d = size_t(shape[i]);
+      if (d != 0 && n > maximum / d)
+        throw std::overflow_error("TensorRef element count overflow");
+      n *= d;
+    }
     return n;
   }
   size_t itemsize() const {
@@ -84,10 +92,10 @@ struct PackedWorkspace {
   T* take(size_t count) {
     constexpr size_t maximum = std::numeric_limits<size_t>::max();
     if (offset > maximum - (alignof(T) - 1))
-      throw std::length_error("native workspace alignment overflow");
+      throw std::overflow_error("native workspace alignment overflow");
     offset = (offset + alignof(T) - 1) & ~(alignof(T) - 1);
     if (count > (maximum - offset) / sizeof(T))
-      throw std::length_error("native workspace extent overflow");
+      throw std::overflow_error("native workspace extent overflow");
     T* out = base ? reinterpret_cast<T*>(base + offset) : nullptr;
     offset += count * sizeof(T);
     return out;
@@ -193,22 +201,22 @@ struct ElemSpec<tmol::UnresolvedAtomID<int32_t>> {
   static constexpr size_t align = alignof(int32_t);
 };
 
-#define TMOL_KERNEL_ELEM(TYPE, SCALAR, LANES)                             \
-  template <>                                                             \
-  struct ElemSpec<TYPE> {                                                 \
-    static_assert(sizeof(TYPE) == (LANES) * sizeof(SCALAR));              \
-    static constexpr DType dtype = ElemSpec<SCALAR>::dtype;               \
-    static constexpr int lanes = (LANES);                                 \
-    static constexpr size_t align = ElemSpec<SCALAR>::align;              \
+#define TMOL_KERNEL_ELEM(TYPE, SCALAR, LANES)                \
+  template <>                                                \
+  struct ElemSpec<TYPE> {                                    \
+    static_assert(sizeof(TYPE) == (LANES) * sizeof(SCALAR)); \
+    static constexpr DType dtype = ElemSpec<SCALAR>::dtype;  \
+    static constexpr int lanes = (LANES);                    \
+    static constexpr size_t align = ElemSpec<SCALAR>::align; \
   }
 
-#define TMOL_KERNEL_ELEM_T(TYPE, LANES)                                   \
-  template <typename Real>                                                \
-  struct ElemSpec<TYPE<Real>> {                                           \
-    static_assert(sizeof(TYPE<Real>) == (LANES) * sizeof(Real));          \
-    static constexpr DType dtype = ElemSpec<Real>::dtype;                 \
-    static constexpr int lanes = (LANES);                                 \
-    static constexpr size_t align = alignof(Real);                        \
+#define TMOL_KERNEL_ELEM_T(TYPE, LANES)                          \
+  template <typename Real>                                       \
+  struct ElemSpec<TYPE<Real>> {                                  \
+    static_assert(sizeof(TYPE<Real>) == (LANES) * sizeof(Real)); \
+    static constexpr DType dtype = ElemSpec<Real>::dtype;        \
+    static constexpr int lanes = (LANES);                        \
+    static constexpr size_t align = alignof(Real);               \
   }
 
 inline void require_shape(
@@ -335,11 +343,17 @@ struct CheckedRef {
       }
       for (size_t i = 0; i < R; ++i)
         check(
-            (!check_dims || dims[i] < 0 || ref.shape[i] == dims[i])
+            ref.shape[i] >= 0
+                && (!check_dims || dims[i] < 0 || ref.shape[i] == dims[i])
                 && ref.shape[i] <= INT32_MAX,
             "poly buffer shape mismatch");
+      check(
+          ref.data != nullptr || ref.numel() == 0,
+          "non-empty poly buffer has null data");
       if (ref.data != nullptr)
-        check(reinterpret_cast<uintptr_t>(ref.data) % alignof(double) == 0);
+        check(
+            reinterpret_cast<uintptr_t>(ref.data) % alignof(double) == 0,
+            "poly buffer misaligned");
       return ref_view<T, R, D, P>(ref);
     } else if constexpr (ElemSpec<T>::dtype == DType::I64) {
       using S = ElemSpec<T>;
@@ -354,13 +368,19 @@ struct CheckedRef {
       }
       for (size_t i = 0; i < R; ++i)
         check(
-            (!check_dims || dims[i] < 0 || ref.shape[i] == dims[i])
+            ref.shape[i] >= 0
+                && (!check_dims || dims[i] < 0 || ref.shape[i] == dims[i])
                 && ref.shape[i] <= INT32_MAX,
             "i64 buffer shape mismatch");
       if constexpr (S::lanes > 1)
         check(ref.shape[R] == S::lanes, "native kernel vector width mismatch");
+      check(
+          ref.data != nullptr || ref.numel() == 0,
+          "non-empty i64 buffer has null data");
       if (ref.data != nullptr)
-        check(reinterpret_cast<uintptr_t>(ref.data) % S::align == 0);
+        check(
+            reinterpret_cast<uintptr_t>(ref.data) % S::align == 0,
+            "i64 buffer misaligned");
       return ref_view<T, R, D, P>(ref);
     } else {
       using S = ElemSpec<T>;
@@ -434,11 +454,19 @@ struct Views {
     int64_t shape[Rank];
     auto it = dims.begin();
     for (size_t i = 0; i < Rank; ++i, ++it) {
-      check((*it < 0 || b.shape[i] == *it) && b.shape[i] <= INT32_MAX);
+      check(
+          b.shape[i] >= 0 && (*it < 0 || b.shape[i] == *it)
+              && b.shape[i] <= INT32_MAX,
+          "poly buffer shape mismatch");
       shape[i] = b.shape[i];
     }
+    check(
+        b.data != nullptr || b.numel() == 0,
+        "non-empty poly buffer has null data");
     if (b.data != nullptr)
-      check(reinterpret_cast<uintptr_t>(b.data) % alignof(double) == 0);
+      check(
+          reinterpret_cast<uintptr_t>(b.data) % alignof(double) == 0,
+          "poly buffer misaligned");
     return contiguous_view<T, Rank, D>(b.data, shape);
   }
 
@@ -459,11 +487,19 @@ struct Views {
     int64_t shape[Rank];
     auto it = dims.begin();
     for (size_t i = 0; i < Rank; ++i, ++it) {
-      check((*it < 0 || b.shape[i] == *it) && b.shape[i] <= INT32_MAX);
+      check(
+          b.shape[i] >= 0 && (*it < 0 || b.shape[i] == *it)
+              && b.shape[i] <= INT32_MAX,
+          "i64 buffer shape mismatch");
       shape[i] = b.shape[i];
     }
+    check(
+        b.data != nullptr || b.numel() == 0,
+        "non-empty i64 buffer has null data");
     if (b.data != nullptr)
-      check(reinterpret_cast<uintptr_t>(b.data) % alignof(int64_t) == 0);
+      check(
+          reinterpret_cast<uintptr_t>(b.data) % alignof(int64_t) == 0,
+          "i64 buffer misaligned");
     return contiguous_view<int64_t, Rank, D>(b.data, shape);
   }
 };

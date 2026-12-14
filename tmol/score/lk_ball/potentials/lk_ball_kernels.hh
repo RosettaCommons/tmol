@@ -634,7 +634,8 @@ template <
     // way, so it takes the same two modes.
     common::TilePairMode PairMode = common::TilePairMode::InterAndIntra,
     common::TilePairMode IndexMode = PairMode,
-    bool Rotamer = false>
+    bool Rotamer = false,
+    bool AccumulateEnergy = false>
 TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
     TMOL_THREAD Ctx const& ctx,
     TMOL_SHARED_REF(Shared) shared,
@@ -710,8 +711,8 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
            TMOL_THREAD LKBallSingleResData<Real> const& pol_dat,
            TMOL_THREAD LKBallSingleResData<Real> const& occ_dat,
            TMOL_THREAD LKBallResPairData<Real> const& respair_dat,
-           int cp_separation) {
-        lk_ball_atom_derivs_full<
+           int cp_separation) -> Real {
+        return lk_ball_atom_derivs_full<
             lk_tile_size,
             lk_max_n_water,
             Real,
@@ -733,64 +734,69 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
             dV_d_water_coords);
       });
 
-  auto score_inter_lk_ball_atom_pair =
-      ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-           int pol_start,
-           int occ_start,
-           int pol_ind,
-           int occ_ind,
-           TMOL_THREAD LKBallScoringData<Real> const& inter_dat,
-           bool polar_first) {
-        int pol_tile_ind = (polar_first ? inter_dat.r1 : inter_dat.r2)
-                               .pol_occ_tile_inds[pol_ind];
-        int occ_tile_ind = (polar_first ? inter_dat.r2 : inter_dat.r1)
-                               .pol_occ_tile_inds[occ_ind];
-        int separation = interres_count_pair_separation<lk_tile_size>(
-            inter_dat,
-            (polar_first ? pol_tile_ind : occ_tile_ind),
-            (polar_first ? occ_tile_ind : pol_tile_ind));
-        lk_ball_atom_derivs(
-            pol_ind,
-            occ_ind,
-            pol_tile_ind,
-            occ_tile_ind,
-            pol_start,
-            occ_start,
-            polar_first ? inter_dat.r1 : inter_dat.r2,
-            polar_first ? inter_dat.r2 : inter_dat.r1,
-            inter_dat.pair_data,
-            separation);
-      });
+  auto score_inter_lk_ball_atom_pair = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+                                            int pol_start,
+                                            int occ_start,
+                                            int pol_ind,
+                                            int occ_ind,
+                                            TMOL_THREAD LKBallScoringData<Real>&
+                                                inter_dat,
+                                            bool polar_first) {
+    int pol_tile_ind =
+        (polar_first ? inter_dat.r1 : inter_dat.r2).pol_occ_tile_inds[pol_ind];
+    int occ_tile_ind =
+        (polar_first ? inter_dat.r2 : inter_dat.r1).pol_occ_tile_inds[occ_ind];
+    int separation = interres_count_pair_separation<lk_tile_size>(
+        inter_dat,
+        (polar_first ? pol_tile_ind : occ_tile_ind),
+        (polar_first ? occ_tile_ind : pol_tile_ind));
+    Real e = lk_ball_atom_derivs(
+        pol_ind,
+        occ_ind,
+        pol_tile_ind,
+        occ_tile_ind,
+        pol_start,
+        occ_start,
+        polar_first ? inter_dat.r1 : inter_dat.r2,
+        polar_first ? inter_dat.r2 : inter_dat.r1,
+        inter_dat.pair_data,
+        separation);
+    if constexpr (AccumulateEnergy) {
+      inter_dat.pair_data.total_lk_ball += e;
+    }
+  });
 
-  auto score_intra_lk_ball_atom_pair =
-      ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-           int pol_start,
-           int occ_start,
-           int pol_ind,
-           int occ_ind,
-           TMOL_THREAD LKBallScoringData<Real> const& intra_dat,
-           bool polar_first) {
-        int pol_tile_ind = (polar_first ? intra_dat.r1 : intra_dat.r2)
-                               .pol_occ_tile_inds[pol_ind];
-        int occ_tile_ind = (polar_first ? intra_dat.r2 : intra_dat.r1)
-                               .pol_occ_tile_inds[occ_ind];
-        int const pol_atom_ind = pol_start + pol_tile_ind;
-        int const occ_atom_ind = occ_start + occ_tile_ind;
-        int const separation =
-            block_type_path_distance[intra_dat.r1.block_type][pol_atom_ind]
-                                    [occ_atom_ind];
-        lk_ball_atom_derivs(
-            pol_ind,
-            occ_ind,
-            pol_tile_ind,
-            occ_tile_ind,
-            pol_start,
-            occ_start,
-            polar_first ? intra_dat.r1 : intra_dat.r2,
-            polar_first ? intra_dat.r2 : intra_dat.r1,
-            intra_dat.pair_data,
-            separation);
-      });
+  auto score_intra_lk_ball_atom_pair = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+                                            int pol_start,
+                                            int occ_start,
+                                            int pol_ind,
+                                            int occ_ind,
+                                            TMOL_THREAD LKBallScoringData<Real>&
+                                                intra_dat,
+                                            bool polar_first) {
+    int pol_tile_ind =
+        (polar_first ? intra_dat.r1 : intra_dat.r2).pol_occ_tile_inds[pol_ind];
+    int occ_tile_ind =
+        (polar_first ? intra_dat.r2 : intra_dat.r1).pol_occ_tile_inds[occ_ind];
+    int const pol_atom_ind = pol_start + pol_tile_ind;
+    int const occ_atom_ind = occ_start + occ_tile_ind;
+    int const separation = block_type_path_distance[intra_dat.r1.block_type]
+                                                   [pol_atom_ind][occ_atom_ind];
+    Real e = lk_ball_atom_derivs(
+        pol_ind,
+        occ_ind,
+        pol_tile_ind,
+        occ_tile_ind,
+        pol_start,
+        occ_start,
+        polar_first ? intra_dat.r1 : intra_dat.r2,
+        polar_first ? intra_dat.r2 : intra_dat.r1,
+        intra_dat.pair_data,
+        separation);
+    if constexpr (AccumulateEnergy) {
+      intra_dat.pair_data.total_lk_ball += e;
+    }
+  });
 
   // These loaders execute synchronously; a thread-local pointer avoids copying
   // every input view and is also valid in CUDA's extended device lambdas.
@@ -814,10 +820,32 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
   auto eval_interres_atom_pair_scores =
       ([TMOL_CAPTURE_CTX] EVAL_INTERRES_ATOM_PAIR_SCORES);
 
-  // Derivatives only; nothing to reduce or store.
   auto store_calculated_energies =
-      ([TMOL_CAPTURE_CTX](
-           TMOL_THREAD LKBallScoringData<Real>&, TMOL_SHARED_REF(Shared)) {});
+      ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+           TMOL_THREAD LKBallScoringData<Real>& pair_dat,
+           TMOL_SHARED_REF(Shared) sh) {
+        // First-capture outside `if constexpr` for NVCC extended-lambda rules.
+        (void)lane;
+        (void)tile_ctx;
+        (void)pose_ind;
+        if constexpr (AccumulateEnergy) {
+          auto reduce_energy = ([&] TMOL_DEVICE_FUNC(int tid) {
+            Real cta_total =
+                DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(
+                    pair_dat.pair_data.total_lk_ball,
+                    sh,
+                    tmol::portable::plus_t<Real>(),
+                    lane);
+            if (tid == 0 && cta_total != Real(0)) {
+              accumulate<Dev, typename Ctx::Energy>::add(
+                  tile_ctx->output[0][pose_ind][0][0],
+                  typename Ctx::Energy(cta_total));
+            }
+          });
+          DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+              reduce_energy, lane);
+        }
+      });
 
   auto load_tile_invariant_intrares_data =
       ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTRARES_DATA(*tile_ctx));

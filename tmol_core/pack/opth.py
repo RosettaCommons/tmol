@@ -477,37 +477,3 @@ def opth_sampling_fill(
         values[idx, c_idx] = val
         sources[idx, c_idx] = proton_size + p_idx * flip_values.shape[1] + b_idx
     return owners, atoms, values, sources
-
-
-def opth_reset_indices(
-    types,
-    offsets,
-    selected,
-    chi_atoms,
-    downstream,
-    downstream_count,
-    ideal_width,
-    flip,
-):
-    """Compute source/target flat DOF indices to reset downstream atoms for NHQ flips."""
-    selected = numpy.asarray(selected, dtype=numpy.int64)
-    downstream = numpy.asarray(downstream, dtype=numpy.int32)
-    n_sel = selected.shape[0]
-    n_slots = downstream.shape[1]
-    if not flip or n_sel == 0 or n_slots == 0:
-        return numpy.full((2, n_sel * n_slots), -1, dtype=numpy.int64)
-
-    types = numpy.asarray(types, dtype=numpy.int64)
-    offsets = numpy.asarray(offsets, dtype=numpy.int64)
-    chi_atoms = numpy.asarray(chi_atoms, dtype=numpy.int32)
-    downstream_count = numpy.asarray(downstream_count, dtype=numpy.int32)
-
-    sel_types = types[selected]
-    active = (chi_atoms >= 0).any(axis=1)
-    slot_grid = numpy.arange(n_slots, dtype=numpy.int32)[None, :]
-    reset = active[:, None] & (slot_grid < downstream_count[sel_types][:, None])
-    atom = numpy.where(reset, downstream[sel_types], -1).astype(numpy.int64)
-    valid = atom >= 0
-    src = numpy.where(valid, sel_types[:, None] * int(ideal_width) + atom, -1)
-    dst = numpy.where(valid, offsets[selected][:, None] + atom + 1, -1)
-    return numpy.stack((src.reshape(-1), dst.reshape(-1)), axis=0)

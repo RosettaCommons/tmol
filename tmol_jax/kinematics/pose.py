@@ -21,8 +21,8 @@ from tmol_core.kinematics.move_map import (  # noqa: F401
 )
 from tmol_core.kinematics.scan_ordering import ScanOrdering, ScanPlan
 from tmol_core.kinematics.torsion_updates import (
+    collect_torsion_labels,
     controlling_node,
-    is_bonded_node,
     require_bonded_node,
     set_named_torsions_common,
 )
@@ -509,14 +509,14 @@ def _node_resolver(pose_stack, kin):
 
 def torsion_labels(pose_stack, kin_module, pose):
     """Author residue labels and forest nodes for bonded named torsions."""
-    resolve = _node_resolver(pose_stack, kin_module)
-    kinds = kin_module.forest._indices.doftype
-    labels, nodes = [], []
-    for _, block, torsion, name in _torsion_requests(pose_stack, pose, None, None):
-        node = resolve(pose, block, torsion)
-        if is_bonded_node(node, kinds):
-            labels.append(f"{residue_label(pose_stack, pose, block)} {name}")
-            nodes.append(node)
+    labels, nodes = collect_torsion_labels(
+        pose_stack,
+        pose,
+        _node_resolver(pose_stack, kin_module),
+        kin_module.forest._indices.doftype,
+        _torsion_requests,
+        residue_label,
+    )
     return labels, jax.device_put(np.asarray(nodes, np.int32), jax.devices("cpu")[0])
 
 

@@ -81,6 +81,27 @@ def correlated_groups_for_samples(pose_of, block_of, counts, declarations):
     return tuple(groups)
 
 
+def correlated_groups_from_sample_dicts(task, samples):
+    """Extract correlated group declarations from sampler payloads and validate them."""
+    decls = [
+        (i, gbts)
+        for i, s in enumerate(samples)
+        for gbts in s[2].get("correlated_gbts", ())
+        if gbts
+    ]
+    if not decls:
+        return ()
+    # The common uncorrelated case needs no device-to-host copies.
+    from tmol_core.runtime import to_numpy
+
+    return correlated_groups_for_samples(
+        to_numpy(task.cons_bt_pose),
+        to_numpy(task.cons_bt_block),
+        numpy.stack([to_numpy(s[0]) for s in samples]),
+        decls,
+    )
+
+
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class GroupCollapse:
     """How a group's members were folded into one choice for the packer.
@@ -156,12 +177,8 @@ def collapse_group_rotamers(layout, groups):
             if b == rep:
                 continue
             rot_map[idx] = numpy.arange(rep_off, rep_off + n_conf, dtype=numpy.int64)
-            # One rotamer, not none: a real block with no rotamers is neither
-            #    molten nor background, and the packer's bookkeeping needs it to
-            #    be one or the other. The one it keeps carries no energy -- every
-            #    reference to this member was remapped onto the representative --
-            #    and its coordinates are overwritten once the group's conformer
-            #    is chosen, so it is a placeholder and nothing more.
+            # A real block needs one placeholder. Expand the representative's
+            # choice to all members before planning atom copies.
             keep[idx[1:]] = False
             n_rots_for_block[group.pose, b] = 1
         members.append((group.pose, rep, tuple(entry)))
@@ -188,13 +205,10 @@ def collapse_group_rotamers(layout, groups):
     compact_rot_offset_for_pose = orig_to_compact[
         layout.rot_offset_for_pose.astype(numpy.int64)
     ]
-    n_rots_for_pose = numpy.zeros_like(layout.n_rots_for_pose)
-    n_poses = n_rots_for_pose.shape[0]
-    for pose in range(n_poses):
-        start = int(layout.rot_offset_for_pose[pose])
-        stop = start + int(layout.n_rots_for_pose[pose])
-        n_rots_for_pose[pose] = int(keep[start:stop].sum())
-
+    stops = layout.rot_offset_for_pose.astype(numpy.int64) + layout.n_rots_for_pose
+    n_rots_for_pose = (orig_to_compact[stops] - compact_rot_offset_for_pose).astype(
+        layout.n_rots_for_pose.dtype
+    )
     return (
         GroupCollapse(
             rot_map=orig_to_compact[rot_map],
@@ -222,16 +236,14 @@ def collapse_group_rotamers(layout, groups):
 
 
 def expand_group_assignments(assignment, collapse):
-    """Expand ORIGINAL source indices to all joint-conformer members.
-
-    Map retained compact assignments through compact_to_orig before calling.
-    The result selects original type, atom layout and coordinates together;
-    pass it to pose imposition rather than patching coordinates afterward.
-    Negative assignments outside groups (padding) are preserved.
-    """
+    """Map compact choices to original rotamers and propagate joint choices."""
     result = numpy.array(assignment, copy=True)
     if result.shape != collapse.rot_offset_for_block.shape:
         raise ValueError("Assignment and original block layout shapes differ")
+    real = result >= 0
+    if numpy.any(result[real] >= collapse.compact_to_orig.size):
+        raise ValueError("Invalid compact rotamer assignment")
+    result[real] = collapse.compact_to_orig[result[real]]
     for pose, rep, entry in collapse.members:
         chosen = int(result[pose, rep]) - int(collapse.rot_offset_for_block[pose, rep])
         if not 0 <= chosen < int(collapse.n_rots_for_block[pose, rep]):
@@ -241,3 +253,27 @@ def expand_group_assignments(assignment, collapse):
         for block, offset in entry:
             result[pose, block] = offset + chosen
     return result
+
+
+_ROTAMER_LAYOUT_FIELDS = (
+    "n_rots_for_pose",
+    "rot_offset_for_pose",
+    "n_rots_for_block",
+    "rot_offset_for_block",
+    "pose_for_rot",
+    "block_type_ind_for_rot",
+    "block_ind_for_rot",
+)
+
+
+def collapse_rotamer_layout(rotamers, groups):
+    """Extract host rotamer layout via ``to_numpy`` and collapse correlated groups."""
+    if not groups:
+        return None
+    from types import SimpleNamespace
+    from tmol_core.runtime import to_numpy
+
+    host = SimpleNamespace(
+        **{n: to_numpy(getattr(rotamers, n)) for n in _ROTAMER_LAYOUT_FIELDS}
+    )
+    return collapse_group_rotamers(host, groups)

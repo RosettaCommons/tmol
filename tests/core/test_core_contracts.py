@@ -98,7 +98,12 @@ def test_backend_registry_and_caches(monkeypatch):
     monkeypatch.setenv(backend_registry.ENV_VAR, "jax")
     assert backend_registry._initial_backend() == "jax"
     monkeypatch.delenv(backend_registry.ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        backend_registry, "available_backends", lambda: ("torch", "jax")
+    )
     assert backend_registry._initial_backend() == "torch"
+    monkeypatch.setattr(backend_registry, "available_backends", lambda: ("jax",))
+    assert backend_registry._initial_backend() == "jax"
 
     o1, o2 = type("O", (), {})(), type("O", (), {})()
     it = iter(range(1, 9))
@@ -310,3 +315,22 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
         ].residue_type.name
         == "LG1"
     )
+
+
+def test_segment_scatter_layout():
+    from tmol_core.optimization.setup import prepare_segments_host
+
+    for ids, count, width, pad in (
+        ([0, 0, 1, 1], None, 2, None),
+        ([1, 0, 1, 0, 0], None, 3, [3, 0, 4, 1, 2]),
+        ([0, 2, 2], 4, 2, [0, 4, 5]),
+        ([], 3, 1, []),
+    ):
+        flat, n, size, index = prepare_segments_host(ids, count)
+        assert (n, size) == (count or 2, width)
+        np.testing.assert_array_equal(flat, ids)
+        np.testing.assert_array_equal(index, pad)
+    with pytest.raises(AssertionError, match="skip"):
+        prepare_segments_host([0, 2**32])
+    with pytest.raises(ValueError, match="smaller"):
+        prepare_segments_host([0, 2], 2)

@@ -6,28 +6,17 @@ import attr
 import numpy
 import torch
 
-from tmol.database.chemical import (
-    GEOMETRY_NAMES,
-    _metal_table,
-    _site_connections,
-    _site_metal,
-)
+from tmol.database.chemical import GEOMETRY_NAMES, _site_connections, _site_metal
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
 from tmol.io.details import _canonical_details as _cd
 from tmol.io.details._canonical_details import (
     _assign_block_types,
-    _donor_patches,
     _find_cyclic_closures,
-    _find_disulfides,
-    _hydrogens_facing_metals,
     _left_justify_canonical_form,
     _left_justify_residue_indices,
-    _metal_connection_rows,
-    _neutral_terminus_patches,
     _normalize_methyl_block_coords,
     _place_site_virtuals,
     _resolve_his_tautomerization,
-    _select_protonation_variants,
     _take_block_type_atoms_from_canonical,
     _with_donor_patches,
 )
@@ -38,7 +27,8 @@ from tmol.pose._pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
-from tmol_core.io.metal_detection import declared_metal_sites
+from tmol_core.io.canonical_selection import resolve_canonical_variants_host
+from tmol_core.io.metal_detection import declared_metal_sites, plan_metal_redetection
 from tmol_core.io.metal_geometry import _unit
 
 
@@ -157,50 +147,75 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             "than the internal PDB parser (ATOM records only)."
         )
 
-    if res_types.shape[1] == 1 and disulfides is None:
-        found_disulfides = torch.zeros(
-            (0, 3), dtype=torch.int64, device=res_types.device
-        )
-        res_type_variants = torch.zeros_like(res_types)
-    else:
-        found_disulfides, res_type_variants = _find_disulfides(
-            canonical_ordering,
+    device = res_types.device
+
+    def _find_metals(co, chem_db, _t, _c, **kw):
+        excl = kw.pop("excluded_donor_residues", None)
+        v_t, assigns = _cd._find_metal_geometries(
+            co,
+            chem_db,
             res_types,
             coords,
-            disulfides,
-            find_additional_disulfides,
-        )
-
-    if protonation_variants is not None:
-        pbt = _with_donor_patches(
-            pbt,
-            _neutral_terminus_patches(
-                canonical_ordering, pbt.chem_db, res_types, protonation_variants
+            excluded_donor_residues=(
+                None if excl is None else torch.from_numpy(excl).to(device)
             ),
+            **kw,
         )
+        return v_t.cpu().numpy(), assigns
 
-    metal_variants, metal_assignments = _cd._find_metal_geometries(
-        canonical_ordering,
-        pbt.chem_db,
-        res_types,
-        coords,
-        excluded_donor_residues=res_type_variants != 0,
-        declared_sites=declared_metal_sites_map,
-        find_additional=find_additional_metal_coordination,
-        required_donors=required_metal_donors,
-        require_all_donors=require_all_metal_donors,
-    )
-    res_type_variants = torch.where(
-        metal_variants != 0, metal_variants, res_type_variants
-    )
-    coords, atom_is_present = _hydrogens_facing_metals(
-        canonical_ordering,
-        pbt.chem_db,
-        res_types,
-        coords,
-        atom_is_present,
+    def _apply_swaps(swaps):
+        nonlocal coords, atom_is_present
+        coords, atom_is_present = coords.clone(), atom_is_present.clone()
+        for pose, res, a, b in swaps:
+            coords[pose, res, [a, b]] = coords[pose, res, [b, a]]
+            atom_is_present[pose, res, [a, b]] = atom_is_present[pose, res, [b, a]]
+
+    def _resolve_his(obs, _t, v, _pres, _his_rows):
+        _, v_t, _, pres_t = _resolve_his_tautomerization(
+            canonical_ordering,
+            res_types,
+            torch.from_numpy(v).to(device=device, dtype=res_types.dtype),
+            coords,
+            atom_is_present,
+        )
+        return v_t.cpu().numpy(), obs, pres_t.cpu().numpy()
+
+    (
+        pbt,
+        found_dslf_np,
+        variants_np,
+        _,
+        resolved_present_np,
         metal_assignments,
+        metal_rows,
+        _,
+    ) = resolve_canonical_variants_host(
+        canonical_ordering,
+        pbt,
+        res_types.cpu().numpy(),
+        coords.detach().cpu().numpy(),
+        atom_is_present.cpu().numpy(),
+        disulfides=None if disulfides is None else disulfides.cpu().numpy(),
+        find_additional_disulfides=find_additional_disulfides,
+        explicit_protonation=(
+            None if protonation_variants is None else protonation_variants.cpu().numpy()
+        ),
+        declared_metal_sites=declared_metal_sites_map,
+        required_metal_donors=required_metal_donors,
+        find_additional_metal_coordination=find_additional_metal_coordination,
+        require_all_metal_donors=require_all_metal_donors,
+        extra_bonds=None if covalent_bonds is None else covalent_bonds.cpu().numpy(),
+        grow_palette=lambda cur, patches, _mcls: _with_donor_patches(cur, patches),
+        resolve_histidine=_resolve_his,
+        find_metal_geometries_fn=_find_metals,
+        on_metal_swaps=_apply_swaps,
+        skip_single_res_disulfide=True,
     )
+    found_disulfides = torch.from_numpy(found_dslf_np.astype(numpy.int64)).to(device)
+    res_type_variants = torch.from_numpy(variants_np).to(
+        device=device, dtype=res_types.dtype
+    )
+    resolved_atom_is_present = torch.from_numpy(resolved_present_np).to(device)
     cyclic_closures = _find_cyclic_closures(
         canonical_ordering,
         chain_id,
@@ -208,33 +223,6 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         coords,
         cyclic_bonds,
         find_additional_cyclic_closures,
-    )
-    _, res_type_variants, _, resolved_atom_is_present = _resolve_his_tautomerization(
-        canonical_ordering, res_types, res_type_variants, coords, atom_is_present
-    )
-    res_type_variants = _select_protonation_variants(
-        canonical_ordering,
-        pbt.chem_db,
-        res_types,
-        res_type_variants,
-        resolved_atom_is_present,
-        metal_assignments,
-        covalent_bonds,
-    )
-    if protonation_variants is not None:
-        state = protonation_variants.clone()
-        state[found_disulfides[:, 0], found_disulfides[:, 1]] = -1
-        state[found_disulfides[:, 0], found_disulfides[:, 2]] = -1
-        res_type_variants = torch.where(state >= 0, state, res_type_variants).to(
-            res_type_variants.dtype
-        )
-
-    pbt = _with_donor_patches(
-        pbt,
-        _donor_patches(canonical_ordering, pbt.chem_db, res_types, metal_assignments)
-        + _neutral_terminus_patches(
-            canonical_ordering, pbt.chem_db, res_types, res_type_variants
-        ),
     )
 
     block_types64, inter_residue_connections64, inter_block_bondsep = (
@@ -249,7 +237,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             res_not_connected,
             cyclic_closures,
             covalent_bonds,
-            _metal_connection_rows(metal_assignments),
+            metal_rows.tolist(),
         )
     )
     (
@@ -492,33 +480,6 @@ def _remove_metal_coordination(
     return _rebuild(canonical_ordering, pose_stack, cf, kept)
 
 
-def _site_virtual_indices(pose_stack, canonical_ordering, pose, metal):
-    metal_bt = _block_type(pose_stack, pose, metal)
-    index = canonical_ordering.restypes_atom_index_mapping[metal_bt.io_equiv_class]
-    return [
-        index[name]
-        for site in metal_bt.metal_sites
-        for name in site.site_virts
-        if name in index
-    ]
-
-
-def _declared_geometries(pose_stack: PoseStack) -> dict:
-    pbt = pose_stack.packed_block_types
-    geometry_of = {
-        i: bt.metal_sites[0].geometry
-        for i, bt in enumerate(pbt.active_block_types)
-        if bt.metal_sites
-    }
-    if not geometry_of:
-        return {}
-    present = pose_stack.block_type_ind64.cpu().numpy()
-    return {
-        (int(p), int(b)): geometry_of[int(present[p, b])]
-        for p, b in zip(*numpy.nonzero(numpy.isin(present, list(geometry_of))))
-    }
-
-
 def _holds_a_metal(pose_stack: PoseStack) -> bool:
     pbt = pose_stack.packed_block_types
     with_sites = torch.tensor(
@@ -542,79 +503,39 @@ def redetect_metal_coordination(
     """Redeclare metal coordination sites on ``pose_stack`` from its coordinates."""
     if not _holds_a_metal(pose_stack):
         return pose_stack
-    if canonical_ordering is None:
-        canonical_ordering = CanonicalOrdering.from_chemdb(
-            pose_stack.packed_block_types.chem_db
-        )
+    co = canonical_ordering or CanonicalOrdering.from_chemdb(
+        pose_stack.packed_block_types.chem_db
+    )
+    plan = plan_metal_redetection(
+        pose_stack,
+        co,
+        protonated_donors=protonated_donors,
+        tolerance=tolerance,
+        only_donor_blocks=only_donor_blocks,
+        drop_existing=drop_existing,
+    )
+    if plan is None:
+        return pose_stack
+    geometries, rows, cf_coords = plan
     dtype = pose_stack.coords.dtype
     if dtype != torch.float32:
         pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
-    cf = _canonical_form_from_pose_stack(
-        canonical_ordering, pose_stack, chain_id=pose_stack.chain_id
-    )
-    held = _rows(cf.metal_coordination)
-    droppable = (
-        None
-        if drop_existing is True
-        else (set() if drop_existing is False else {int(b) for b in drop_existing})
-    )
-    required = {}
-    for pose, metal, _, donor, atom in held:
-        if droppable is None or donor in droppable:
-            continue
-        required.setdefault((pose, metal), set()).add((donor, atom))
-    geometries = _declared_geometries(pose_stack)
-    if geometries:
-        cf = attr.evolve(
-            cf,
-            metal_sites=torch.tensor(
-                [
-                    [pose, metal, GEOMETRY_NAMES.index(name)]
-                    for (pose, metal), name in sorted(geometries.items())
-                ],
-                dtype=torch.int64,
-                device=cf.coords.device,
-            ),
-        )
-    excluded = None
-    if only_donor_blocks is not None:
-        excluded = torch.ones(
-            cf.res_types.shape, dtype=torch.bool, device=cf.res_types.device
-        )
-        for block in only_donor_blocks:
-            excluded[:, int(block)] = False
-    _, assignments = _cd._find_metal_geometries(
-        canonical_ordering,
-        pose_stack.packed_block_types.chem_db,
-        cf.res_types,
-        cf.coords,
-        geometries=geometries,
-        tolerance=tolerance,
-        excluded_donor_residues=excluded,
-        required_donors=required,
-        protonated_donors=(
-            None if protonated_donors is None else protonated_donors.cpu().numpy()
+    cf = _canonical_form_from_pose_stack(co, pose_stack, chain_id=pose_stack.chain_id)
+    cf = attr.evolve(
+        cf,
+        coords=torch.from_numpy(cf_coords).to(
+            device=cf.coords.device, dtype=cf.coords.dtype
+        ),
+        metal_sites=torch.tensor(
+            [
+                [pose, metal, GEOMETRY_NAMES.index(name)]
+                for (pose, metal), name in sorted(geometries.items())
+            ],
+            dtype=torch.int64,
+            device=cf.coords.device,
         ),
     )
-    sites_in = {g["name"]: len(g["vertices"]) for g in _metal_table()["geometries"]}
-    rows = [
-        row
-        for row in _metal_connection_rows(assignments)
-        if row[2] < sites_in.get(geometries.get((row[0], row[1]), ""), 0)
-    ]
-    if sorted(rows) == sorted(held):
-        return (
-            pose_stack
-            if dtype == torch.float32
-            else attr.evolve(pose_stack, coords=pose_stack.coords.to(dtype))
-        )
-    coords = cf.coords.clone()
-    for pose, metal in {(p, m) for p, m, _, _, _ in rows}:
-        for virtual in _site_virtual_indices(
-            pose_stack, canonical_ordering, pose, metal
-        ):
-            coords[pose, metal, virtual] = float("nan")
-    out = _rebuild(canonical_ordering, pose_stack, attr.evolve(cf, coords=coords), rows)
+    out = _rebuild(co, pose_stack, cf, rows)
     return (
         out if dtype == torch.float32 else attr.evolve(out, coords=out.coords.to(dtype))
     )

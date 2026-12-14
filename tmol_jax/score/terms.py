@@ -99,6 +99,17 @@ jax.tree_util.register_pytree_node(
 )
 
 
+def _pbt_bond_arrays(pbt, bonds):
+    return (
+        pbt.n_atoms,
+        pbt.n_conn,
+        pbt.conn_atoms,
+        bonds["n_all_bonds"],
+        bonds["all_bonds"],
+        bonds["atom_all_bond_ranges"],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Nonbonded (LJLK + Elec) & shared block neighbors
 # ---------------------------------------------------------------------------
@@ -356,8 +367,7 @@ def independent_nonbonded_energy(coords, state, *, neighbors=None):
 
 
 class _IndependentNonbondedTerm(EnergyTerm):
-    _is_stock = True
-    _is_spatial = True
+    _is_stock = _is_spatial = True
     _reach = staticmethod(lambda state: state.reach)
 
 
@@ -442,6 +452,28 @@ def _hbond_base_indices(operands, *, op, n_coords):
     ]
 
 
+_HB_TILE_FIELDS = (
+    "tile_n_donH",
+    "tile_n_acc",
+    "tile_donH_inds",
+    "tile_acc_inds",
+    "tile_donorH_type",
+    "tile_acceptor_type",
+    "tile_acceptor_hybridization",
+)
+_LKB_HB_FIELDS = (
+    "is_hydrogen",
+    "tile_n_donH",
+    "tile_n_acc",
+    "tile_donH_inds",
+    "tile_donH_hvy_inds",
+    "tile_which_donH_of_donH_hvy",
+    "tile_acc_inds",
+    "tile_acceptor_hybridization",
+    "tile_acceptor_n_attached_H",
+)
+
+
 def prepare_hbond(pose, database, *, rotamers=None):
     pbt, device = pose.packed_block_types, pose.coords.device
     topo = _nonbonded_topology(pose)
@@ -453,30 +485,16 @@ def prepare_hbond(pose, database, *, rotamers=None):
         "hbond_parameters",
         lambda: native_hbond_parameters(database.chemical, database.scoring.hbond),
     )
-    hb_fields = (
-        "tile_n_donH",
-        "tile_n_acc",
-        "tile_donH_inds",
-        "tile_acc_inds",
-        "tile_donorH_type",
-        "tile_acceptor_type",
-        "tile_acceptor_hybridization",
-    )
     chem = prepared_palette(
         pbt,
         database,
         "hbond",
         lambda: jax.device_put(
             (
-                pbt.n_atoms,
-                pbt.n_conn,
-                pbt.conn_atoms,
-                bonds["n_all_bonds"],
-                bonds["all_bonds"],
-                bonds["atom_all_bond_ranges"],
+                *_pbt_bond_arrays(pbt, bonds),
                 hb["is_hydrogen"],
                 bonds["bond_separation"],
-                *(hb[n] for n in hb_fields),
+                *(hb[n] for n in _HB_TILE_FIELDS),
                 params["pair_param_table"],
                 np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
                 params["global_param_table"],
@@ -508,9 +526,8 @@ def prepare_hbond(pose, database, *, rotamers=None):
             topo[5],
             topo[6],
         )
-        extra, n_coords = (
-            jax.device_put(rotamers.block_type_ind_for_rot, device=device),
-        ), rotamers.coords.shape[0]
+        extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
+        n_coords = rotamers.coords.shape[0]
     inds = _hbond_base_indices(
         (*t[:6], *(chem[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14)), *extra),
         op=0 if rotamers is None else 1,
@@ -535,8 +552,7 @@ def hbond_energy(coords, params, *, precise=False, neighbors=None):
 
 class HBondEnergyTerm(EnergyTerm):
     _term_key = "hbond"
-    _is_stock = True
-    _is_spatial = True
+    _is_stock = _is_spatial = True
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
@@ -576,25 +592,9 @@ def prepare_lk_ball(pose, database):
 
         hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
         bonds = prepare_bond_metadata(pbt)
-        hb_fields = (
-            "is_hydrogen",
-            "tile_n_donH",
-            "tile_n_acc",
-            "tile_donH_inds",
-            "tile_donH_hvy_inds",
-            "tile_which_donH_of_donH_hvy",
-            "tile_acc_inds",
-            "tile_acceptor_hybridization",
-            "tile_acceptor_n_attached_H",
-        )
         prefix = (
-            pbt.n_atoms,
-            pbt.n_conn,
-            pbt.conn_atoms,
-            bonds["n_all_bonds"],
-            bonds["all_bonds"],
-            bonds["atom_all_bond_ranges"],
-            *(hb[n] for n in hb_fields),
+            *_pbt_bond_arrays(pbt, bonds),
+            *(hb[n] for n in _LKB_HB_FIELDS),
             native_water_gen_global_parameters(gp),
             np.asarray(gp.lkb_water_tors_sp2, np.float32),
             np.asarray(gp.lkb_water_tors_sp3, np.float32),
@@ -654,8 +654,7 @@ def lk_ball_energy(coords, state, weights=None, *, neighbors=None):
 
 class LKBallEnergyTerm(EnergyTerm):
     _term_key = "lk_ball"
-    _is_stock = True
-    _is_spatial = True
+    _is_stock = _is_spatial = True
     _reach = staticmethod(lambda state: state[1])
 
     @classmethod
@@ -757,9 +756,7 @@ def device_dunbrack_tables(tables, dtype, device):
 
 
 class DunbrackEnergyTerm(_NativeEnergyTerm):
-    _term_key = "dunbrack"
-    _target = "tmol_dunbrack"
-    _channels = 3
+    _term_key, _target = "dunbrack", "tmol_dunbrack"
     _workspace_target = "tmol_dunbrack_energy"
     _supports_movable_blocks = True
     _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
@@ -857,9 +854,7 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
 
 
 class CartBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key = "cartbonded"
-    _target = "tmol_cartbonded"
-    _channels = 5
+    _term_key, _target = "cartbonded", "tmol_cartbonded"
     _supports_movable_blocks = True
     _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
 
@@ -908,8 +903,7 @@ class CartBondedEnergyTerm(_NativeEnergyTerm):
 
 
 class GenBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key = "genbonded"
-    _target = "tmol_genbonded"
+    _term_key, _target = "genbonded", "tmol_genbonded"
     _supports_movable_blocks = True
     _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
 
@@ -964,9 +958,7 @@ class GenBondedEnergyTerm(_NativeEnergyTerm):
 
 
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
-    _term_key = "backbone_torsion"
-    _target = "tmol_backbone_torsion"
-    _channels = 2
+    _term_key, _target = "backbone_torsion", "tmol_backbone_torsion"
     _supports_movable_blocks = True
     _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
     _precise_dimensions = classmethod(
@@ -1030,8 +1022,7 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
 
 
 class DisulfideEnergyTerm(_NativeEnergyTerm):
-    _term_key = "disulfide"
-    _target = "tmol_disulfide"
+    _term_key, _target = "disulfide", "tmol_disulfide"
     _always_gradient = True
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
@@ -1063,9 +1054,10 @@ class DisulfideEnergyTerm(_NativeEnergyTerm):
                 real = bti >= 0
                 if not host_conns.size or not real.any():
                     return ()
-                dslf = host_conns[np.maximum(bti, 0)]
                 conn = np.asarray(pose_stack.inter_residue_connections)[..., 0] >= 0
-                if not bool((dslf & conn & real[..., None]).any()):
+                if not bool(
+                    (host_conns[np.maximum(bti, 0)] & conn & real[..., None]).any()
+                ):
                     return ()
             register(self._target)
             return pose_arguments(pose_stack) + chem
@@ -1076,8 +1068,7 @@ class DisulfideEnergyTerm(_NativeEnergyTerm):
 
 
 class MetalCoordinationEnergyTerm(_NativeEnergyTerm):
-    _term_key = "metal"
-    _target = "tmol_metal_coordination"
+    _term_key, _target = "metal", "tmol_metal_coordination"
     _supports_movable_blocks = True
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):

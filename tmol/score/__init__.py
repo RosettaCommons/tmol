@@ -9,7 +9,8 @@ import os
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 
-from typing import Optional, TYPE_CHECKING
+from typing import Optional
+from tmol_core.scoring.channels import TERM_CLASSES
 
 # Import in topological order: dependencies before dependents.
 from . import _score_types  # noqa: F401
@@ -20,9 +21,6 @@ from . import _atom_type_dependent_term  # noqa: F401
 from . import _bond_dependent_term  # noqa: F401
 from . import _fragment_interactions  # noqa: F401
 from ._score_function import ScoreFunction  # noqa: F401
-
-if TYPE_CHECKING:
-    pass
 
 
 def _non_memoized_beta2016(
@@ -106,23 +104,7 @@ __all__ = [
 # API names defined in modules this package does not otherwise import; they
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
-    **dict.fromkeys(
-        (
-            "BackboneTorsionEnergyTerm",
-            "CartBondedEnergyTerm",
-            "ConstraintEnergyTerm",
-            "DisulfideEnergyTerm",
-            "DunbrackEnergyTerm",
-            "ElecEnergyTerm",
-            "GenBondedEnergyTerm",
-            "HBondEnergyTerm",
-            "LJLKEnergyTerm",
-            "LKBallEnergyTerm",
-            "MetalCoordinationEnergyTerm",
-            "RefEnergyTerm",
-        ),
-        "tmol.score._standard_terms",
-    ),
+    **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
     "NaTorsionEnergyTerm": "tmol.score.na_torsion._na_torsion_energy_term",
     "ScoreTermFactory": "tmol.score.terms",
     "constrain_all_ca": "tmol.score.constraint._utility",

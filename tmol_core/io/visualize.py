@@ -65,14 +65,6 @@ def _default_pose_to_atom_array(model):
     return atom_array_from_pose_stack(model)
 
 
-def _pose_to_atom_array(model):
-    return _default_pose_to_atom_array(model)
-
-
-def _pose_stack_to_pdb_string(pose_stack) -> str:
-    return _biotite_to_pdb_string(_default_pose_to_atom_array(pose_stack))
-
-
 def _pdb_text(model: StructureInput, *, _pose_to_atom_array=None) -> str:
     if isinstance(model, PathLike):
         return Path(model).read_text()
@@ -662,26 +654,3 @@ def selection_gallery(
 </script>
 """
     return _display_html(html)
-
-
-def bind_frontend_visualizer(pose_to_atom_array):
-    """Return frontend-bound ``(view, switchable_view, overlay_view)`` callables."""
-    from functools import wraps
-
-    @wraps(view)
-    def bound_view(model, **kwargs):
-        return view(model, _pose_to_atom_array=pose_to_atom_array, **kwargs)
-
-    @wraps(switchable_view)
-    def bound_switchable_view(structures, **kwargs):
-        return switchable_view(
-            structures, _pose_to_atom_array=pose_to_atom_array, **kwargs
-        )
-
-    @wraps(overlay_view)
-    def bound_overlay_view(structures, **kwargs):
-        return overlay_view(
-            structures, _pose_to_atom_array=pose_to_atom_array, **kwargs
-        )
-
-    return bound_view, bound_switchable_view, bound_overlay_view

@@ -49,8 +49,11 @@ from tmol_core.pack.conformer_merge import (
     prepare_conformer_origins,
     run_conformer_samplers,
     validate_conformer_counts,
+    validate_conformer_samples,
 )
-from tmol_core.pack.correlation import correlated_groups_for_samples
+from tmol_core.pack.correlation import (
+    correlated_groups_from_sample_dicts as _correlated_groups_for_samples,
+)
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import SetPackerTask
 
@@ -104,39 +107,20 @@ def copy_conformer_rows(
 
 class _CopyConformerRows(torch.autograd.Function):
     @staticmethod
-    def forward(
-        ctx,
-        source_offsets,
-        target_offsets,
-        packed_offsets,
-        source,
-        target,
-        n_rows,
-        shift,
-    ):
+    def forward(ctx, src_off, dst_off, packed_off, source, target, n_rows, shift):
         from ._conformer_compiled import conformer_row_indices, copy_conformer_rows
 
-        indices = conformer_row_indices(
-            source_offsets, target_offsets, packed_offsets, n_rows, shift
+        ctx.save_for_backward(
+            conformer_row_indices(src_off, dst_off, packed_off, n_rows, shift)
         )
-        ctx.save_for_backward(indices)
         ctx.source_shape = source.shape
         ctx.mark_dirty(target)
-        copy_conformer_rows(
-            source_offsets,
-            target_offsets,
-            packed_offsets,
-            source,
-            target,
-            n_rows,
-            shift,
-        )
+        copy_conformer_rows(src_off, dst_off, packed_off, source, target, n_rows, shift)
         return target
 
     @staticmethod
     def backward(ctx, gradient):
-        (indices,) = ctx.saved_tensors
-        source, target = indices
+        source, target = ctx.saved_tensors[0]
         grad_source = gradient.new_zeros(ctx.source_shape).index_add(
             0, source, gradient[target]
         )
@@ -184,21 +168,21 @@ def assign_chi_dofs(
 
 class _AssignChiDofs(torch.autograd.Function):
     @staticmethod
-    def forward(
-        ctx, types, offsets, conformers, atoms, chi, kinematic_index, corrections, dofs
-    ):
+    def forward(ctx, *args):
         from ._conformer_compiled import assign_chi_dofs, chi_dof_indices
 
-        indices = chi_dof_indices(
-            types, offsets, conformers, atoms, kinematic_index, corrections.shape[1]
+        types, offsets, conformers, atoms, chi, kinematic_index, corrections, dofs = (
+            args
         )
-        ctx.save_for_backward(indices)
+        ctx.save_for_backward(
+            chi_dof_indices(
+                types, offsets, conformers, atoms, kinematic_index, corrections.shape[1]
+            )
+        )
         ctx.chi_shape, ctx.correction_shape = chi.shape, corrections.shape
         ctx.chi_size, ctx.correction_size = chi.numel(), corrections.numel()
         ctx.mark_dirty(dofs)
-        assign_chi_dofs(
-            types, offsets, conformers, atoms, chi, kinematic_index, corrections, dofs
-        )
+        assign_chi_dofs(*args)
         return dofs
 
     @staticmethod
@@ -303,36 +287,12 @@ def mainchain_row_indices(metadata, sampler, device):
     return indices[:, indices[0] >= 0]
 
 
-def copy_mainchain_dofs(
-    source_types,
-    source_offsets,
-    target_types,
-    target_offsets,
-    fingerprints,
-    source_atoms,
-    target_atoms,
-    kinematic_index,
-    source,
-    target,
-    sampler,
-):
+def copy_mainchain_dofs(*args):
     from ._conformer_compiled import copy_mainchain_dofs as native_copy
 
+    source, target, sampler = args[8], args[9], args[10]
     if target.device.type not in ("cpu", "cuda"):
-        src, dst = mainchain_row_indices(
-            [
-                source_types,
-                source_offsets,
-                target_types,
-                target_offsets,
-                fingerprints,
-                source_atoms,
-                target_atoms,
-                kinematic_index,
-            ],
-            sampler,
-            target.device,
-        )
+        src, dst = mainchain_row_indices(list(args[:8]), sampler, target.device)
         measured = source[src]
         target[dst] = torch.where(torch.isfinite(measured), measured, target[dst])
         return
@@ -341,19 +301,7 @@ def copy_mainchain_dofs(
         if torch.is_grad_enabled() and (source.requires_grad or target.requires_grad)
         else native_copy
     )
-    op(
-        source_types,
-        source_offsets,
-        target_types,
-        target_offsets,
-        fingerprints,
-        source_atoms,
-        target_atoms,
-        kinematic_index,
-        source,
-        target,
-        sampler,
-    )
+    op(*args)
 
 
 class _CopyMainchainDofs(torch.autograd.Function):
@@ -361,8 +309,7 @@ class _CopyMainchainDofs(torch.autograd.Function):
     def forward(ctx, *args):
         from ._conformer_compiled import copy_mainchain_dofs, mainchain_dof_indices
 
-        indices = mainchain_dof_indices(list(args[:10]), args[10])
-        ctx.save_for_backward(indices)
+        ctx.save_for_backward(mainchain_dof_indices(list(args[:10]), args[10]))
         ctx.source_shape, ctx.source_size = args[8].shape, args[8].numel()
         ctx.mark_dirty(args[9])
         copy_mainchain_dofs(*args)
@@ -370,8 +317,7 @@ class _CopyMainchainDofs(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gradient):
-        (indices,) = ctx.saved_tensors
-        source, target = indices[:, indices[0] >= 0]
+        source, target = ctx.saved_tensors[0][:, ctx.saved_tensors[0][0] >= 0]
         result = [None] * 11
         if ctx.needs_input_grad[8]:
             result[8] = (
@@ -395,19 +341,24 @@ def correct_chi_dofs(
     if dofs.device.type not in ("cpu", "cuda"):
         from tmol.numeric import coord_dihedrals
 
-        indices = chi_correction_indices(
+        indices_cpu = chi_correction_indices(
             [
                 v.cpu()
                 for v in (types, offsets, conformers, atoms, chi_atoms, kinematic_index)
             ]
-        ).to(dofs.device)
-        active = indices[0] >= 0
-        xyz = coords[indices[1:, active]].double()
-        measured = coord_dihedrals(*xyz, output_dtype=chi.dtype)
-        delta = (chi.flatten()[active].double() - measured.double() + torch.pi) % (
-            2 * torch.pi
-        ) - torch.pi
-        dofs.view(-1).index_add_(0, indices[0, active], delta.to(dofs.dtype))
+        )
+        active = indices_cpu[0] >= 0
+        if active.any():
+            # Compute dihedral wrapping in float64 on CPU so MPS (no float64) never fails.
+            xyz = coords.detach().cpu()[indices_cpu[1:, active]].double()
+            measured = coord_dihedrals(*xyz, output_dtype=torch.float64)
+            chi_cpu = chi.detach().cpu().flatten()[active].double()
+            delta = (chi_cpu - measured + torch.pi) % (2 * torch.pi) - torch.pi
+            dofs.view(-1).index_add_(
+                0,
+                indices_cpu[0, active].to(dofs.device),
+                delta.to(device=dofs.device, dtype=dofs.dtype),
+            )
         return
     op = (
         _CorrectChiDofs.apply
@@ -419,37 +370,17 @@ def correct_chi_dofs(
 
 class _CorrectChiDofs(torch.autograd.Function):
     @staticmethod
-    def forward(
-        ctx,
-        types,
-        offsets,
-        conformers,
-        atoms,
-        chi,
-        coords,
-        chi_atoms,
-        kinematic_index,
-        dofs,
-    ):
+    def forward(ctx, *args):
         from ._conformer_compiled import chi_correction_indices, correct_chi_dofs
 
+        types, offsets, conformers, atoms, chi, coords, chi_atoms, kin_idx, dofs = args
         indices = chi_correction_indices(
-            [types, offsets, conformers, atoms, chi_atoms, kinematic_index]
+            [types, offsets, conformers, atoms, chi_atoms, kin_idx]
         )
         ctx.save_for_backward(coords, indices)
         ctx.chi_shape, ctx.chi_size = chi.shape, chi.numel()
         ctx.mark_dirty(dofs)
-        correct_chi_dofs(
-            types,
-            offsets,
-            conformers,
-            atoms,
-            chi,
-            coords,
-            chi_atoms,
-            kinematic_index,
-            dofs,
-        )
+        correct_chi_dofs(*args)
         return dofs
 
     @staticmethod
@@ -497,51 +428,52 @@ class _ChiCorrectionCoordinateGradient(torch.autograd.Function):
 # ---------------------------------------------------------------------------
 
 
+def _pbt_cached(pbt, attr_name, build):
+    if not hasattr(pbt, attr_name):
+        object.__setattr__(pbt, attr_name, build())
+    return getattr(pbt, attr_name)
+
+
 def _build_chi4_by_defining_atom(pbt):
-    if not hasattr(pbt, "_chi4_by_defining_atom"):
-        object.__setattr__(
-            pbt,
-            "_chi4_by_defining_atom",
-            chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
-        )
-    return pbt._chi4_by_defining_atom
+    return _pbt_cached(
+        pbt,
+        "_chi4_by_defining_atom",
+        lambda: chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
+    )
 
 
 def _build_ring_chi_phi_c_corrections(pbt):
-    if not hasattr(pbt, "_ring_chi_phi_c_corrections"):
-        values = torch.as_tensor(
+    return _pbt_cached(
+        pbt,
+        "_ring_chi_phi_c_corrections",
+        lambda: torch.as_tensor(
             ring_chi_phi_c_corrections(pbt.active_block_types, pbt.max_n_atoms),
             device=pbt.device,
-        )
-        object.__setattr__(pbt, "_ring_chi_phi_c_corrections", values)
-    return pbt._ring_chi_phi_c_corrections
+        ),
+    )
 
 
 def _kinforest_device_indices(pbt, device):
-    if not hasattr(pbt, "_kinforest_device_indices"):
-        object.__setattr__(
-            pbt,
-            "_kinforest_device_indices",
-            torch.as_tensor(
-                pbt.rotamer_kinforest.kinforest_idx, dtype=torch.int64, device=device
-            ),
-        )
-    return pbt._kinforest_device_indices
+    return _pbt_cached(
+        pbt,
+        "_kinforest_device_indices",
+        lambda: torch.as_tensor(
+            pbt.rotamer_kinforest.kinforest_idx, dtype=torch.int64, device=device
+        ),
+    )
 
 
 def _chi4_and_kfo_device_tables(pbt, device):
-    if not hasattr(pbt, "_chi4_kfo_device_tables"):
-        object.__setattr__(
-            pbt,
-            "_chi4_kfo_device_tables",
-            (
-                torch.as_tensor(_build_chi4_by_defining_atom(pbt), device=device).to(
-                    torch.int64
-                ),
-                _kinforest_device_indices(pbt, device),
+    return _pbt_cached(
+        pbt,
+        "_chi4_kfo_device_tables",
+        lambda: (
+            torch.as_tensor(_build_chi4_by_defining_atom(pbt), device=device).to(
+                torch.int64
             ),
-        )
-    return pbt._chi4_kfo_device_tables
+            _kinforest_device_indices(pbt, device),
+        ),
+    )
 
 
 def _correct_phi_c_from_measured_chi(
@@ -704,17 +636,7 @@ def _merge_conformer_samples(
     list[Tensor[torch.bool][:]],
     list[Tensor[torch.int64][:]],
 ]:
-    if not conformer_samples:
-        raise ValueError("At least one conformer sampler is required")
-    device = conformer_samples[0][0].device
-    if any(v.device != device for s in conformer_samples for v in s[:2]):
-        raise ValueError("Conformer samples must share a device")
-    if any(
-        v.dtype not in (torch.int32, torch.int64)
-        for s in conformer_samples
-        for v in s[:2]
-    ):
-        raise ValueError("Conformer sample counts and indices must be integers")
+    device = validate_conformer_samples(conformer_samples, (torch.int32, torch.int64))
     if device.type == "cpu":
         plan = prepare_conformer_merge(
             [(c.numpy(), i.numpy()) for c, i, *_ in conformer_samples]
@@ -841,23 +763,6 @@ def _get_rotamer_origin_data(task: SetPackerTask, gbt_for_rot: Tensor[torch.int3
     blocks = task.cons_bt_block[gbt_for_rot.long()].int()
     counts = torch.bincount(poses * shape[1] + blocks, minlength=shape[0] * shape[1])
     return (*conformer_origin_prefixes(counts, shape), poses, blocks)
-
-
-def _correlated_groups_for_samples(task, samples):
-    decls = [
-        (i, gbts)
-        for i, s in enumerate(samples)
-        for gbts in s[2].get("correlated_gbts", ())
-        if gbts
-    ]
-    if not decls:
-        return ()
-    return correlated_groups_for_samples(
-        task.cons_bt_pose.cpu().numpy(),
-        task.cons_bt_block.cpu().numpy(),
-        numpy.stack([s[0].cpu().numpy() for s in samples]),
-        decls,
-    )
 
 
 def build_rotamers(

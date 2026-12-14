@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -23,15 +22,12 @@ from tmol_core.io.missing_atoms import (
     validate_ligand_hydrogens,
 )
 from tmol_core.io.optimize_hydrogens import (
-    PROTON_CHI_MIN_OPTIONS,
-    plan_optimized_leaf_dihedrals,
-    proton_chi_torsion_mask,
-    run_optimize_hydrogens,
+    input_packer_atoms_for_context,
+    measure_opth_dihedrals_pose,
+    minimize_proton_chis_pose,
+    optimize_hydrogens_pose,
 )
-from tmol_core.pack.input_completion import (
-    packer_atom_mask,
-    prepare_input_completion_task,
-)
+from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_jax.io._completion import (
     _rows,
     apply_input_policy,
@@ -416,64 +412,22 @@ def complete_input(
 
 
 def input_packer_atoms(context):
-    from tmol_core.pack.kinematics import annotate_residue_rotamer_kinematics
-    from tmol_jax.kinematics.pose import NativePosePlanner
-    from tmol_jax.pack import FixedAAChiSampler
-
-    prepare = partial(
-        annotate_residue_rotamer_kinematics,
-        inverse_kinematics=NativePosePlanner().inverse_kinematics,
-    )
-    return partial(
-        packer_atom_mask,
-        samplers=(context._dunbrack_sampler, FixedAAChiSampler()),
-        prepare_kinematics=prepare,
-    )
+    return input_packer_atoms_for_context(context)
 
 
 def minimize_proton_chis(pose_stack, sfxn):
-    from tmol_jax.kinematics import FoldForest, MoveMap
+    from tmol_jax.kinematics import MoveMap
     from tmol_jax.optimization import run_kin_min
 
-    pbt = pose_stack.packed_block_types
-    max_n_torsions = max((len(bt.torsions) for bt in pbt.active_block_types), default=0)
-    if not max_n_torsions:
-        return pose_stack
-    types = np.asarray(pose_stack.block_type_ind)
-    selected = (types >= 0)[..., None] & proton_chi_torsion_mask(
-        pbt.active_block_types, max_n_torsions
-    )[np.maximum(types, 0)]
-    if not np.any(selected):
-        return pose_stack
-    mm = MoveMap.from_pose_stack(pose_stack)
-    mm.set_move_named_torsion_for_blocks(*np.nonzero(selected))
-    return run_kin_min(
-        pose_stack,
-        sfxn,
-        FoldForest.reasonable_fold_forest(pose_stack),
-        mm,
-        optimizer_kwargs=PROTON_CHI_MIN_OPTIONS,
+    return minimize_proton_chis_pose(
+        pose_stack, sfxn, move_map_cls=MoveMap, run_kin_min=run_kin_min
     )
 
 
 def measure_opth_dihedrals(pose_stack, packed, *, flip_NHQ=False):
-    pbt = packed.packed_block_types
-    info, downstream = leaf_icoor_and_downstream(pbt)
-    return plan_optimized_leaf_dihedrals(
-        pbt.active_block_types,
-        np.asarray(pbt.n_atoms),
-        np.asarray(pbt.atom_is_hydrogen),
-        pbt.max_n_atoms,
-        info.anc_uaids,
-        downstream,
-        np.asarray(pose_stack.block_type_ind),
-        np.asarray(pose_stack.block_coord_offset),
-        np.asarray(pose_stack.coords),
-        np.asarray(packed.block_type_ind),
-        np.asarray(packed.block_coord_offset),
-        np.asarray(packed.inter_residue_connections),
-        np.asarray(packed.coords),
-        flip_NHQ=flip_NHQ,
+    info, downstream = leaf_icoor_and_downstream(packed.packed_block_types)
+    return measure_opth_dihedrals_pose(
+        pose_stack, packed, info.anc_uaids, downstream, flip_NHQ=flip_NHQ
     )
 
 
@@ -490,14 +444,6 @@ def optimize_hydrogens(
     zeros = np.zeros(pose_stack.block_type_ind.shape, dtype=bool)
     device, dihedrals_dev = pose_stack.device, [None]
 
-    def scatter_retyped(orig, packed, plan):
-        src = plan["has_source"]
-        return (
-            jnp.full_like(packed.coords, jnp.nan)
-            .at[plan["pose"][src], plan["ind"][src]]
-            .set(orig.coords[plan["pose"][src], plan["source"][src]])
-        )
-
     def rebuild_wave(packed, coords, targets, missing_atoms, dihedrals):
         if dihedrals_dev[0] is None:
             dihedrals_dev[0] = jax.device_put(dihedrals, device)
@@ -506,7 +452,7 @@ def optimize_hydrogens(
         )
         return generate_leaf_atoms(coords, meta, dihedrals=dihedrals_dev[0])
 
-    return run_optimize_hydrogens(
+    return optimize_hydrogens_pose(
         pose_stack,
         pack=lambda pose: complete_input(
             pose,
@@ -520,13 +466,7 @@ def optimize_hydrogens(
         measure_plan=lambda orig, packed: measure_opth_dihedrals(
             orig, packed, flip_NHQ=flip_NHQ
         ),
-        scatter_retyped=scatter_retyped,
         rebuild_wave=rebuild_wave,
-        to_numpy=np.asarray,
-        replace_pose=lambda base, orig, coords: base.replace(
-            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
-        ),
-        to_device_int64=lambda arr: jax.device_put(arr, device),
         flip_NHQ=flip_NHQ,
     )
 

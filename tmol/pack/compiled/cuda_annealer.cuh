@@ -299,8 +299,8 @@ MGPU_DEVICE float warp_wide_sim_annealing(
   // Each warp owns one trajectory; cache its frequently read assignments.
   // The host enables this only when all residues fit and the CTA has 4 warps.
   if constexpr (CacheAssignments) {
-    __shared__ Int current_cache[4][128];
-    __shared__ Int best_cache[4][128];
+    __shared__ Int current_cache[4][256];
+    __shared__ Int best_cache[4][256];
     int const warp = threadIdx.x / 32;
     for (int k = g.thread_rank(); k < n_res; k += 32) {
       current_cache[warp][k] = current_rotamer_assignment[k];
@@ -911,7 +911,7 @@ void run_cuda_annealer(
     }
   };
   bool const cache_assignments =
-      max_n_res <= 128 && context.ptx_version() >= 89;
+      max_n_res <= 256 && context.ptx_version() >= 75;
   if (cache_assignments) {
     launch_hitemp(std::true_type{});
   } else {

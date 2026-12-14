@@ -92,6 +92,15 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
         )
         e1 = float(scorer(full_pose.coords).sum())
         assert np.isfinite(e1) and e1 <= e0 + 1e-3 and np.isfinite(float(res["fun"]))
+        if optimizer == "armijo":
+            bare = mod.run_cart_min(pose, sfxn, **kw)
+            # CUDA atomic reductions also vary across identical full runs.
+            np.testing.assert_allclose(
+                np.asarray(bare.coords),
+                np.asarray(full_pose.coords),
+                rtol=0,
+                atol=3e-5 if backend.device.platform == "gpu" else 0,
+            )
         mask = np.zeros(pose.coords.shape, dtype=bool)
         mask[0, :30, :] = True
         part = mod.run_cart_min(pose, sfxn, coord_mask=mask, optimizer=optimizer, **kw)
@@ -131,3 +140,32 @@ def test_kinematic_minimization_and_fast_relax(backend, relpath):
             assert np.isfinite(
                 float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
             )
+
+
+@pytest.mark.parametrize("split", (0, 2))
+def test_short_armijo_checkpoint_resumes(backend, split):
+    if backend.framework != "jax":
+        pytest.skip("JAX Armijo checkpoint")
+    import jax.numpy as jnp
+    from tmol_jax.optimization import armijo_minimize
+
+    with backend.device_ctx():
+
+        def objective(x):
+            return (x**2 * jnp.array([0.25, 1.5, 3.0], dtype=x.dtype)).sum(axis=1)
+
+        x = jnp.array([[3.0, -2.0, 1.0], [1.0, 4.0, -3.0]], dtype=jnp.float32)
+        settings = dict(
+            history_size=8,
+            fixed_iterations=True,
+            atol=None,
+            segment_ids=np.repeat([[0], [1]], 3, axis=1),
+        )
+        expected = armijo_minimize(objective, x, max_iter=6, **settings)
+        first = armijo_minimize(objective, x, max_iter=split, **settings)
+        resumed = armijo_minimize(
+            objective, first["x"], max_iter=6 - split, checkpoint=first["checkpoint"]
+        )
+        assert resumed["n_iter"] == expected["n_iter"] == 6
+        np.testing.assert_allclose(resumed["x"], expected["x"], atol=1e-5)
+        np.testing.assert_allclose(resumed["fun"], expected["fun"], atol=1e-5)

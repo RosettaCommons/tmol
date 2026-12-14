@@ -8,8 +8,10 @@ kernels are shared with PyTorch through [`tmol-core`](shared_core.md) and
 
 ## Install
 
-Requires Python 3.12+ and JAX 0.11.2+. From a TMol source checkout with `build`
-installed:
+Requires Python 3.12+ and JAX 0.11.2+. Build from an editable TMol development
+environment with `build` installed. The exporter uses PyTorch to read legacy
+tables and builds both the core and JAX wheels. The installed JAX packages run
+without PyTorch.
 
 ```sh
 python scripts/build_jax.py --outdir dist/jax
@@ -33,8 +35,9 @@ export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 
 ## Switching between PyTorch and JAX
 
-When both `tmol` and `tmol-jax` are installed, user code can switch frontends
-with one line:
+A JAX-only install selects JAX automatically. When both frontends are
+installed, TMol defaults to PyTorch. You can switch frontends in a scope
+or change the process default.
 
 ```python
 import tmol
@@ -48,7 +51,7 @@ with tmol.use_backend("jax"):
 # 2. Process-wide switch
 tmol.set_backend("jax")  # or set TMOL_BACKEND=jax before importing tmol
 
-# 3. Explicit frontend handle without mutating global state
+# 3. These handles stay bound to their frontend across later switches.
 jax_tmol = tmol.get_backend("jax")
 torch_tmol = tmol.get_backend("torch")
 ```

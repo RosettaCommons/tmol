@@ -27,6 +27,20 @@ class DunbrackSamplingRequest:
     frozen_atom_indices: np.ndarray
     validate_frozen_chi: bool
 
+    @property
+    def kernel_args(self) -> tuple[np.ndarray, ...]:
+        return (
+            self.n_dihe_for_block,
+            self.dihedral_offset_for_block,
+            self.dihedral_atom_inds,
+            self.bubl_and_rottable_set_for_bbt,
+            self.chi_expansion_for_bbt,
+            self.non_dunbrack_expansion_for_bbt,
+            self.non_dunbrack_expansion_counts_for_bbt,
+            self.prob_cumsum_limit_for_bbt,
+            self.n_chi_for_bbt,
+        )
+
 
 def backbone_dihedral_indices(
     metadata,

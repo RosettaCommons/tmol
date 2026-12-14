@@ -55,8 +55,7 @@ TMOL_DEVICE_FUNC auto resolve_local_atom_ind_from_uaid(
     int other_block_type_index =
         pose_stack_block_type[pose_index][other_block_index];
     if (other_block_type_index < 0 || other_connection_index < 0
-        || other_connection_index
-               >= block_type_atom_downstream_of_conn.size(1)
+        || other_connection_index >= block_type_atom_downstream_of_conn.size(1)
         || sep < 0 || sep >= block_type_atom_downstream_of_conn.size(2)) {
       return {-1, -1};
     }
@@ -118,8 +117,7 @@ TMOL_DEVICE_FUNC auto resolve_local_rotamer_atom_ind_from_uaid(
 
     if (other_rotamer_index < 0 || other_block_type_index < 0
         || other_connection_index < 0
-        || other_connection_index
-               >= block_type_atom_downstream_of_conn.size(1)
+        || other_connection_index >= block_type_atom_downstream_of_conn.size(1)
         || sep < 0 || sep >= block_type_atom_downstream_of_conn.size(2)) {
       return {-1, -1};
     }
@@ -223,8 +221,7 @@ TMOL_DEVICE_FUNC auto resolve_local_rotamer_pair_atom_ind_from_uaid(
     }
 
     if (other_block_type_index < 0 || other_connection_index < 0
-        || other_connection_index
-               >= block_type_atom_downstream_of_conn.size(1)
+        || other_connection_index >= block_type_atom_downstream_of_conn.size(1)
         || sep < 0 || sep >= block_type_atom_downstream_of_conn.size(2)) {
       return {-1, -1};
     }

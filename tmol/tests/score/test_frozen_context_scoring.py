@@ -46,6 +46,26 @@ def pose(ubq_pdb, default_database, torch_device):
     )
 
 
+@pytest.mark.parametrize("offload", ["0", "1"])
+def test_inference_weights_can_change(pose, default_database, monkeypatch, offload):
+    from tmol.score._mps_offload import mps_offload_enabled
+
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", offload)
+    if offload == "1" and (pose.device.type != "cpu" or not mps_offload_enabled()):
+        pytest.skip("requires Metal offload")
+    with torch.inference_mode():
+        sfxn = beta2016_score_function(param_db=default_database, device=pose.device)
+        scorer = sfxn.render_whole_pose_scoring_module(
+            pose, movable_blocks=_movable_block_mask(pose, [5])
+        )
+        original = sfxn.weights_tensor().clone()
+        before = scorer(pose.coords)
+        assert before.isfinite().all() and before.abs().sum() > 0
+        scorer.weights.zero_()
+        torch.testing.assert_close(scorer(pose.coords), torch.zeros_like(before))
+        torch.testing.assert_close(sfxn.weights_tensor(), original)
+
+
 def test_masked_score_matches_whole_pose(pose, torch_device):
     """One movable block: masked score plus offset equals the unmasked score."""
     sfxn = beta2016_score_function(device=torch_device)

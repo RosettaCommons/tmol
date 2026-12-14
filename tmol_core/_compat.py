@@ -4,8 +4,48 @@ from importlib import import_module
 from importlib.abc import Loader, MetaPathFinder
 from importlib.machinery import ModuleSpec
 import sys
+import types
 
 _LAZY_ALIASES: dict[str, str] = {}
+
+
+def install_frontend_proxy(module_name: str, core, *, decorator=None, wrapped=()):
+    """Keep frontend overrides local and forward other reads and writes to core."""
+    module = sys.modules[module_name]
+    local = vars(module)
+    wrappers = {}
+    for name in wrapped:
+        original = getattr(core, name)
+        wrappers[name] = (original, decorator(original))
+
+    class FrontendModule(types.ModuleType):
+        @property
+        def __dict__(self):
+            # Introspection and patch restoration must see the forwarded names.
+            return vars(core) | local
+
+        def __getattr__(self, name):
+            value = getattr(core, name)
+            pair = wrappers.get(name)
+            return pair[1] if pair and value is pair[0] else value
+
+        def __setattr__(self, name, value):
+            if name in local or name.startswith("__"):
+                return super().__setattr__(name, value)
+            # Restoring a patched wrapper must restore the undecorated core function.
+            pair = wrappers.get(name)
+            setattr(core, name, pair[0] if pair and value is pair[1] else value)
+
+        def __delattr__(self, name):
+            if name in local:
+                return super().__delattr__(name)
+            delattr(core, name)
+
+        def __dir__(self):
+            return sorted(local.keys() | set(dir(core)))
+
+    module.__name__ = core.__name__  # Match the logger emitting the messages.
+    module.__class__ = FrontendModule
 
 
 class _AliasLoader(Loader):

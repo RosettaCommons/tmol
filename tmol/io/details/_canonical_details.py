@@ -8,7 +8,6 @@ import numpy
 import toolz.functoolz
 import torch
 
-from tmol.database.chemical import NEUTRAL_TERMINUS_VAR_BASE
 from tmol.io._canonical_ordering import CanonicalOrdering, HisSpecialCaseIndices
 from tmol.pose._connections import (  # noqa: F401
     _assert_connections_are_well_formed,
@@ -54,11 +53,7 @@ from tmol_core.io.missing_atoms import (  # noqa: F401
     LIGAND_HYDROGEN_MODES,
     validate_ligand_hydrogens as _validate_ligand_hydrogens,
 )
-from tmol_core.io.protonation import (
-    neutral_terminus_patches,
-    select_protonation_variants_host,
-    variant_atoms,
-)
+from tmol_core.io.protonation import select_protonation_variants_host
 
 logger = logging.getLogger(__name__)
 
@@ -310,12 +305,6 @@ def _his_atom_inds_tensor(his_inds: HisSpecialCaseIndices, device: torch.device)
     )
 
 
-def _neutral_terminus_patches(canonical_ordering, chemical_db, res_types, variants):
-    return neutral_terminus_patches(
-        canonical_ordering, chemical_db, _to_host(res_types), _to_host(variants)
-    )
-
-
 def _select_protonation_variants(
     canonical_ordering,
     chemical_db,
@@ -335,10 +324,6 @@ def _select_protonation_variants(
         extra_bonds=None if extra_bonds is None else extra_bonds.detach().cpu().numpy(),
     )
     return torch.from_numpy(out).to(device=variants.device, dtype=variants.dtype)
-
-
-def _variant_atoms(canonical_ordering, chemical_db, res_types):
-    return variant_atoms(canonical_ordering, chemical_db, res_types.cpu().numpy())
 
 
 # ---- Metal detection & virtual placement ----
@@ -393,35 +378,6 @@ def _find_metal_geometries(
     return torch.from_numpy(variants).to(res_types.device), assignments
 
 
-def _hydrogens_facing_metals(
-    canonical_ordering, chemical_db, res_types, coords, atom_is_present, assignments
-):
-    if not assignments:
-        return coords, atom_is_present
-    swaps = _metal_common.hydrogens_facing_metals_swaps(
-        canonical_ordering,
-        chemical_db,
-        res_types.detach().cpu().numpy(),
-        coords.detach().cpu().numpy(),
-        assignments,
-    )
-    if not swaps:
-        return coords, atom_is_present
-    coords, atom_is_present = coords.clone(), atom_is_present.clone()
-    for pose, res, a, b in swaps:
-        coords[pose, res, [a, b]] = coords[pose, res, [b, a]]
-        atom_is_present[pose, res, [a, b]] = atom_is_present[pose, res, [b, a]]
-    return coords, atom_is_present
-
-
-def _donor_patches(canonical_ordering, chemical_db, res_types, assignments):
-    if not assignments:
-        return ()
-    return _metal_common._donor_patches(
-        canonical_ordering, chemical_db, res_types.cpu().numpy(), assignments
-    )
-
-
 def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:
     if not patches:
         return pbt
@@ -448,14 +404,6 @@ def _translated(metal, offset, wide):
             + torch.as_tensor(offset, dtype=torch.float64, device=source.device)
         ).to(device=metal.device, dtype=metal.dtype)
     return metal + metal.new_tensor(offset)
-
-
-def _place_cluster_virtuals(bt, coords, missing, rotations):
-    for atom, metal, offset, wide in _metal_common.cluster_virtual_placements(
-        bt, missing.cpu().numpy(), rotations
-    ):
-        coords[atom] = _translated(coords[metal], offset, wide)
-        missing[atom] = False
 
 
 def _place_site_virtuals(pbt, block_types64, block_coords, missing_atoms, assignments):
@@ -551,6 +499,7 @@ def _annotate_packed_block_types_w_canonical_res_order(
     host = _canonical.prepare_canonical_selection(
         canonical_ordering, pbt.active_block_types, pbt.max_n_atoms
     )
+    pbt._canonical_selection_host = host
     pbt.canonical_ordering_annotation = CanonicalOrderingAnnotation(
         **{
             f.name: (
@@ -603,64 +552,6 @@ def _apply_conjugated_variants(
     )
 
 
-def _apply_metal_connections(
-    canonical_ordering, pbt, block_type_ind64, metal_connections
-):
-    if not metal_connections:
-        return []
-    _annotate_packed_block_types_w_conjugations(pbt)
-    return _apply_connection_plan(
-        pbt,
-        block_type_ind64,
-        _connections.prepare_metal_connections(
-            canonical_ordering,
-            pbt.active_block_types,
-            pbt._conjugation_metadata,
-            block_type_ind64.cpu().tolist(),
-            metal_connections,
-        ),
-    )
-
-
-@_validate_args
-def _determine_chain_ending_status(
-    pbt: PackedBlockTypes,
-    chain_id: Tensor[torch.int32][:, :],
-    res_types64: Tensor[torch.int64][:, :],
-    res_not_connected: Optional[Tensor[torch.bool][:, :, 2]],
-    is_real_res: Tensor[torch.bool][:, :],
-    cyclic_closures64: Optional[Tensor[torch.int64][:, 3]] = None,
-    explicit_polymer_connections: Optional[Tensor[torch.bool][:, :, 2]] = None,
-):
-    ann = pbt.canonical_ordering_annotation
-    cycles = (
-        numpy.empty((0, 3), dtype=numpy.int64)
-        if cyclic_closures64 is None
-        else cyclic_closures64.cpu().numpy()
-    )
-    disconnected = (
-        numpy.zeros((*chain_id.shape, 2), dtype=bool)
-        if res_not_connected is None
-        else res_not_connected.cpu().numpy()
-    )
-    explicit = (
-        numpy.zeros_like(disconnected)
-        if explicit_polymer_connections is None
-        else explicit_polymer_connections.cpu().numpy()
-    )
-    out = _sel.canonical_chain_endings(
-        chain_id.cpu().numpy(),
-        res_types64.cpu().numpy(),
-        disconnected,
-        is_real_res.cpu().numpy(),
-        ann.co_equiv_class_is_polymeric.cpu().numpy(),
-        ann.co_polymer_connection_atoms.cpu().numpy(),
-        cycles,
-        explicit,
-    )
-    return tuple(torch.from_numpy(x).to(pbt.device) for x in out)
-
-
 def _termini_the_atoms_state(pbt, present, restypes, variants, termini, broken, real):
     ann = pbt.canonical_ordering_annotation
     out = _sel.canonical_atom_termini(
@@ -675,94 +566,6 @@ def _termini_the_atoms_state(pbt, present, restypes, variants, termini, broken, 
         ann.bt_canonical_atom_is_absent.cpu().numpy(),
     )
     return torch.from_numpy(out).to(present.device)
-
-
-@_validate_args
-def _select_best_block_type_candidate(  # noqa: C901
-    canonical_ordering: CanonicalOrdering,
-    pbt: PackedBlockTypes,
-    atom_is_present: Tensor[torch.bool][:, :, :],
-    is_real_res: Tensor[torch.bool][:, :],
-    nz_is_real_res: Tensor[torch.int64][:, :],
-    res_types64: Tensor[torch.int64][:, :],
-    termini_variants: Tensor[torch.int64][:, :],
-    res_type_variants64: Tensor[torch.int64][:, :],
-):
-    device = pbt.device
-    ann = pbt.canonical_ordering_annotation
-    sel_np, score_np, _ = _sel.select_canonical_candidates(
-        atom_is_present.cpu().numpy(),
-        is_real_res.cpu().numpy(),
-        res_types64.cpu().numpy(),
-        termini_variants.cpu().numpy(),
-        res_type_variants64.cpu().numpy(),
-        ann.var_combo_candidate_bt_index.cpu().numpy(),
-        ann.var_combo_is_real_candidate.cpu().numpy(),
-        ann.bt_canonical_atom_is_absent.cpu().numpy(),
-        ann.bt_non_term_patch_added_canonical_atom_is_present.cpu().numpy(),
-        ann.bt_is_non_default_terminus.cpu().numpy(),
-    )
-    selected = torch.from_numpy(sel_np).to(device)
-    best_score = torch.from_numpy(score_np).to(device)
-    warn_th, fail_th = _canonical.candidate_score_thresholds(
-        canonical_ordering.max_n_canonical_atoms
-    )
-    if not torch.any(best_score >= warn_th):
-        return selected
-
-    bad_rows = torch.nonzero(is_real_res & (best_score >= warn_th))
-    rt_np, term_np, var_np = (
-        res_types64.cpu().numpy(),
-        termini_variants.cpu().numpy(),
-        res_type_variants64.cpu().numpy(),
-    )
-    pres_np = atom_is_present.cpu().numpy()
-    cand_bt_np = ann.var_combo_candidate_bt_index.cpu().numpy()
-    cand_ok_np = ann.var_combo_is_real_candidate.cpu().numpy()
-    bt_abs_np = ann.bt_canonical_atom_is_absent.cpu().numpy()
-    bt_patch_np = ann.bt_non_term_patch_added_canonical_atom_is_present.cpu().numpy()
-    err_msg = []
-    for i, j in bad_rows.tolist():
-        rt, tv, vv = int(rt_np[i, j]), int(term_np[i, j]), int(var_np[i, j])
-        eq = canonical_ordering.restype_io_equiv_classes[rt]
-        cands, ok = cand_bt_np[rt, tv, vv], cand_ok_np[rt, tv, vv]
-        if not ok.any():
-            err_msg.append(
-                f"No block type candidates for pose={i} residue={j} {eq}: "
-                f"termini={('down', 'neither', 'up', 'both')[tv]}, variant={vv}. "
-                "Check prepared polymer connections and input chain topology.\n"
-            )
-            continue
-        for k in numpy.flatnonzero(ok).tolist():
-            which_bt = int(cands[k])
-            cand_bt = pbt.active_block_types[which_bt]
-            err_msg.append(
-                f"Failed to resolve block type for {i} {j} {eq}\n"
-                f" {i} {j} {k} {which_bt} {cand_bt.name} restype {rt} equiv class {eq}\n"
-            )
-            atom_names = canonical_ordering.restypes_ordered_atom_names[
-                cand_bt.io_equiv_class
-            ]
-            for mask, msg in (
-                (
-                    pres_np[i, j] & bt_abs_np[which_bt],
-                    "provided but absent from candidate",
-                ),
-                (
-                    (~pres_np[i, j]) & bt_patch_np[which_bt],
-                    "missing but present in candidate",
-                ),
-            ):
-                for a in numpy.flatnonzero(mask).tolist():
-                    err_msg.append(f" atom {atom_names[a]} {msg} {cand_bt.name}\n")
-    full_msg = (
-        "failed to resolve a block type from the candidates available\n "
-        + " ".join(err_msg)
-    )
-    if torch.any(best_score >= fail_th):
-        raise RuntimeError(full_msg + "Best candidate exceeds failure threshold")
-    logger.warning(full_msg)
-    return selected
 
 
 @_validate_args
@@ -785,87 +588,32 @@ def _assign_block_types(
     _annotate_packed_block_types_w_canonical_res_order(canonical_ordering, pbt)
     _annotate_packed_block_types_w_dslf_conn_inds(pbt)
 
-    device = pbt.device
-    n_poses, max_n_res = chain_id.shape
-    res_types64 = res_types.to(torch.int64)
-    res_type_variants64 = res_type_variants.to(torch.int64)
-    is_real_res = res_types64 != -1
-    nz_is_real_res = torch.nonzero(is_real_res)
-
-    if res_not_connected is None:
-        res_not_connected = torch.zeros(
-            (n_poses, max_n_res, 2), dtype=torch.bool, device=device
-        )
-    explicit_polymer_connections = torch.zeros(
-        (n_poses, max_n_res, 2), dtype=torch.bool, device=device
-    )
-    if covalent_bonds64 is not None and covalent_bonds64.numel():
-        poses = covalent_bonds64[:, 0].repeat_interleave(2)
-        residues = covalent_bonds64[:, (1, 3)].reshape(-1)
-        atoms = covalent_bonds64[:, (2, 4)].reshape(-1)
-        ports = pbt.canonical_ordering_annotation.co_polymer_connection_atoms[
-            res_types64[poses, residues]
-        ]
-        endpoints, sides = torch.nonzero(atoms[:, None] == ports, as_tuple=True)
-        explicit_polymer_connections[poses[endpoints], residues[endpoints], sides] = (
-            True
-        )
-
-    termini_variants, is_first, is_last, is_polymeric = _determine_chain_ending_status(
-        pbt,
-        chain_id,
-        res_types64,
-        res_not_connected,
-        is_real_res,
-        cyclic_closures64,
-        explicit_polymer_connections,
-    )
-    termini_variants = _termini_the_atoms_state(
-        pbt,
-        atom_is_present,
-        res_types64,
-        res_type_variants64,
-        termini_variants,
-        res_not_connected & is_polymeric[..., None],
-        is_real_res,
-    )
-    res_type_variants64 = torch.from_numpy(
-        _sel.canonical_variants(
-            res_types64.cpu().numpy(),
-            res_type_variants64.cpu().numpy(),
-            termini_variants.cpu().numpy(),
-            pbt.canonical_ordering_annotation.var_combo_is_real_candidate.cpu().numpy(),
-            NEUTRAL_TERMINUS_VAR_BASE,
-        )
-    ).to(device)
-    block_type_ind64 = _select_best_block_type_candidate(
+    selected, connections = _sel.select_and_wire_canonical_host(
         canonical_ordering,
-        pbt,
-        atom_is_present,
-        is_real_res,
-        nz_is_real_res,
-        res_types64,
-        termini_variants,
-        res_type_variants64,
+        pbt.active_block_types,
+        pbt._canonical_selection_host,
+        pbt._conjugation_metadata,
+        present=atom_is_present.cpu().numpy(),
+        chains=chain_id.cpu().numpy(),
+        types=res_types.cpu().numpy(),
+        variants=res_type_variants.cpu().numpy(),
+        disulfides=found_disulfides64.cpu().numpy(),
+        gaps=None if res_not_connected is None else res_not_connected.cpu().numpy(),
+        cycles=None if cyclic_closures64 is None else cyclic_closures64.cpu().numpy(),
+        covalent_bonds=(
+            None if covalent_bonds64 is None else covalent_bonds64.cpu().numpy()
+        ),
+        metal_rows=metal_connections,
+        max_n_conn=pbt.max_n_conn,
+        logger=logger,
+        strict_error_cls=RuntimeError,
     )
-    conjugation_conns = _apply_conjugated_variants(
-        canonical_ordering, pbt, block_type_ind64, covalent_bonds64
-    ) + _apply_metal_connections(
-        canonical_ordering, pbt, block_type_ind64, metal_connections
-    )
-    inter_residue_connections64 = _wire_canonical_connections(
-        pbt,
-        block_type_ind64,
-        is_polymeric,
-        is_first,
-        is_last,
-        res_not_connected,
-        found_disulfides64,
-        cyclic_closures64,
-        conjugation_conns,
+    block_type_ind64 = torch.from_numpy(selected.astype(numpy.int64)).to(pbt.device)
+    inter_residue_connections64 = torch.from_numpy(connections.astype(numpy.int64)).to(
+        pbt.device
     )
     inter_block_bondsep = PoseStackBuilder._inter_block_bondsep_from_connections(
-        pbt, block_type_ind64, is_real_res, inter_residue_connections64
+        pbt, block_type_ind64, res_types != -1, inter_residue_connections64
     )
     return (block_type_ind64, inter_residue_connections64, inter_block_bondsep)
 

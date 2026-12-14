@@ -14,16 +14,17 @@ from tmol_core.kinematics.scan_ordering import scan_ordering_from_forward
 from tmol_core.pack.chi import chi4_by_defining_atom, ring_chi_phi_c_corrections
 from tmol_core.pack.conformer_layout import prepare_conformer_layout
 from tmol_core.pack.conformer_merge import (
-    check_task_sample_budget,
     prepare_conformer_merge,
     prepare_conformer_origins,
     run_conformer_samplers,
+    validate_conformer_samples,
 )
 from tmol_core.pack.correlation import (
-    correlated_groups_for_samples,
+    correlated_groups_from_sample_dicts,
     correlation_indices,
 )
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
+from tmol_core.pack.samplers import _check_task_sample_budget
 from tmol_core.pack.task import PackerTask, SetPackerTask
 from tmol_jax._dlpack import (
     dlpack_call_ffi,
@@ -280,36 +281,13 @@ def _validate_payloads(samples, coords):
 
 def _sample_conformers(poses, task):
     samplers, samples = run_conformer_samplers(task.conformer_samplers, poses, task)
-    if not samples:
-        raise ValueError("At least one conformer sampler is required")
-    device = samples[0][0].device
-    if any(a.device != device for s in samples for a in s[:2]):
-        raise ValueError("Conformer samples must share a device")
-    if any(a.dtype not in (jnp.int32, jnp.int64) for s in samples for a in s[:2]):
-        raise ValueError("Conformer sample counts and indices must be integers")
+    validate_conformer_samples(samples, (jnp.int32, jnp.int64))
     _validate_payloads(samples, poses.coords)
-    host = [(np.asarray(s[0]), np.asarray(s[1])) for s in samples]
-    host_counts = np.stack([h[0] for h in host])
-    pose_of, block_of = np.asarray(task.cons_bt_pose), np.asarray(task.cons_bt_block)
-    check_task_sample_budget(
-        poses.block_type_ind.shape,
-        pose_of,
-        block_of,
-        host_counts,
-        task.chi_sample_budget,
+    _check_task_sample_budget(task, samples)
+    groups = correlated_groups_from_sample_dicts(task, samples)
+    plan = prepare_conformer_merge(
+        [(np.asarray(s[0]), np.asarray(s[1])) for s in samples]
     )
-    decls = [
-        (i, rows)
-        for i, s in enumerate(samples)
-        for rows in s[2].get("correlated_gbts", ())
-        if rows
-    ]
-    groups = (
-        correlated_groups_for_samples(pose_of, block_of, host_counts, decls)
-        if decls
-        else ()
-    )
-    plan = prepare_conformer_merge(host)
     active = [i for i, s in enumerate(samples) if s[1].size]
     return (
         tuple(samplers[i] for i in active),
@@ -510,9 +488,11 @@ def _assembly_plan(
             )
         )
         copy_plans.append(row_plan(sel, source_offsets) if opt is not None else None)
-        opth_meta.append(
-            sampler._metadata(pbt, device, opt[1])[0] if opt is not None else None
-        )
+        if opt is not None:
+            meta = sampler._annotate_packed_block_types(pbt, budget=opt[1])
+            opth_meta.append((meta.nhq_downstream_kfo, meta.nhq_downstream_count))
+        else:
+            opth_meta.append(None)
         if copy_flag:
             if not np.array_equal(source_types[src], types[sel]):
                 raise ValueError(
@@ -658,8 +638,8 @@ def _execute_assembly(
                 plan.target_offsets,
                 sel,
                 payloads[i][1],
-                plan.opth_metadata[i]["nhq_downstream_kfo"],
-                plan.opth_metadata[i]["nhq_downstream_count"],
+                plan.opth_metadata[i][0],
+                plan.opth_metadata[i][1],
                 flip=opth_options[i],
             )
         elif len(sel) and plan.fingerprints[2].shape[1]:

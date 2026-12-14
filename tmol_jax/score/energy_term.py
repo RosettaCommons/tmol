@@ -78,7 +78,6 @@ class _NativeEnergyTerm(EnergyTerm):
 
     _is_stock = True
     _target = None
-    _channels = 1
     _always_gradient = False
     _workspace_target = None
 
@@ -99,12 +98,10 @@ class _NativeEnergyTerm(EnergyTerm):
             if isinstance(term_state, PreciseTermState)
             else (term_state, False)
         )
+        provided = cls.score_types_provided()
+        channels = len(provided)
         if not params:
-            shape = (
-                (coords.shape[0],)
-                if cls._channels == 1
-                else (cls._channels, coords.shape[0])
-            )
+            shape = (coords.shape[0],) if channels == 1 else (channels, coords.shape[0])
             values = jnp.zeros(shape, coords.dtype)
         else:
             call_params = (
@@ -115,16 +112,13 @@ class _NativeEnergyTerm(EnergyTerm):
                 coords,
                 call_params,
                 precise=precise,
-                channels=cls._channels,
+                channels=channels,
                 workspace_target=cls._workspace_target,
                 dimensions=cls._dimensions(params, coords),
                 precise_dimensions=cls._precise_dimensions(params, coords),
                 always_gradient=cls._always_gradient,
             )
-        provided = cls.score_types_provided()
-        return (
-            {provided[0]: values} if cls._channels == 1 else dict(zip(provided, values))
-        )
+        return {provided[0]: values} if channels == 1 else dict(zip(provided, values))
 
 
 def prepared_palette(

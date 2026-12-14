@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import ctypes
 from dataclasses import dataclass
 from functools import partial
@@ -18,20 +17,18 @@ from tmol_core.pack.annealing import (
     validate_anneal_trajectories,
 )
 from tmol_core.pack.pose_imposition import (
-    impose_pdb_info,
+    build_imposition_pose,
     plan_pose_imposition,
     select_pose_rotamers,
-    validate_constraint_identities,
 )
 from tmol_core.pack.streaming import (
-    PACKER_TASK_POSE_TENSORS,
     interaction_graph_chunk_size,
     packing_pose_chunk_size,
     packing_windows,
     should_stream_interaction_graph,
+    slice_packer_task,
 )
-from tmol_core.pack.task import SetPackerTask
-from tmol_core.pose.builder import PoseStackBuilder, _bond_separation
+from tmol_core.pose.builder import PoseStackBuilder
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
     dlpack_anneal,
@@ -42,7 +39,6 @@ from tmol_jax._ffi import encode_i64, read_i64, validate_positive_int32
 from tmol_jax.score._native import cfunc
 from .graph import (
     build_interaction_graph,
-    expand_selected,
     streaming_interaction_graph,
     use_complete_table,
 )
@@ -88,23 +84,7 @@ def max_poses_per_chunk(pose):
 
 
 def slice_task(task, pose, first, last):
-    result = copy.copy(task)
-    for cached in (
-        "_source_conformer_geometry",
-        "_target_conformer_geometry",
-        "_assembly_execution",
-    ):
-        result.__dict__.pop(cached, None)
-    for name in PACKER_TASK_POSE_TENSORS:
-        setattr(result, name, getattr(task, name)[first:last])
-    result.pose_stack = pose
-    result._coordinate_shape = pose.coords.shape
-    result._topology = (
-        pose.block_type_ind,
-        pose.block_coord_offset,
-        pose.inter_residue_connections,
-    )
-    return SetPackerTask.from_packer_task(result)
+    return slice_packer_task(task, first, last, pose_stack=pose, materialize=True)
 
 
 # ---------------------------------------------------------------------------
@@ -301,24 +281,15 @@ def prepare_pose_imposition(pose, rotamers, retained, assignments):
     real_m = np.arange(m)[None, :] < pose_counts_np[:, None]
     if np.any(real_m & ((choices_np < 0) | (choices_np >= counts_np))):
         raise ValueError("assignment exceeds a block's retained conformer count")
-    selected_np, errors1 = select_pose_rotamers(
+    selected_np = select_pose_rotamers(
         orig_types_np,
         read_i64(fixed_h).reshape(p, b),
         pose_counts_np,
         np.asarray(ret_offsets_h, dtype=np.int64),
         read_i64(inv_rot_h).reshape(-1),
         choices_np,
+        collapse=retained.get("group_collapse"),
     )
-    if np.any(errors1):
-        raise ValueError("invalid pose imposition assignment, topology or atom offsets")
-    collapse = retained.get("group_collapse")
-    if collapse is not None:
-        selected_dev = expand_selected(
-            jax.device_put(encode_i64(selected_np), pose.device), collapse, pose.device
-        )
-        selected_np = read_i64(jax.device_get(selected_dev)).reshape(p, b)
-    else:
-        selected_dev = jax.device_put(encode_i64(selected_np), pose.device)
     _, types_np, offsets_np, src_np, dst_np, capacity, compact = plan_pose_imposition(
         orig_types_np,
         selected_np,
@@ -329,57 +300,21 @@ def prepare_pose_imposition(pose, rotamers, retained, assignments):
         pose.coords.shape[1],
         rotamers.coords.shape[0],
     )
-    source, target = jax.device_put(
-        (src_np.astype(np.int32), dst_np.astype(np.int32)), pose.device
+    source, target, selected_dev = jax.device_put(
+        (src_np.astype(np.int32), dst_np.astype(np.int32), encode_i64(selected_np)),
+        pose.device,
     )
-    with jax.default_device(pose.device):
-        if compact:
-            types_i32 = types_np.astype(np.int32)
-            types_dev, offsets_dev = jax.device_put(
-                (types_i32, offsets_np), pose.device
-            )
-            result = pose.replace(
-                coords=jnp.zeros((p, capacity, 3), pose.coords.dtype),
-                block_type_ind=types_dev,
-                block_coord_offset=offsets_dev,
-            )
-            old = np.asarray(orig_types_h)
-            connections = np.asarray(pose.inter_residue_connections)
-            blocks = pose.packed_block_types.active_block_types
-            if pose.constraint_set is not None and pose.constraint_set.n_constraints:
-                validate_constraint_identities(
-                    pose.constraint_set.constraint_atoms, old, types_i32, blocks
-                )
-            for q, block, port in zip(*np.nonzero(connections[..., 0] >= 0)):
-                old_name = blocks[old[q, block]].connections[port].name
-                if (
-                    blocks[types_i32[q, block]].connection_to_cidx.get(old_name, -1)
-                    != port
-                ):
-                    raise NotImplementedError(
-                        "design must preserve bonded connection port identities"
-                    )
-            distances = _bond_separation(
-                pose.packed_block_types, types_i32, connections
-            )
-            info = impose_pdb_info(
-                pose.pdb_info,
-                old,
-                types_i32,
-                np.asarray(orig_offsets_h),
-                offsets_np,
-                np.asarray(n_atoms_h),
-                capacity,
-                blocks,
-            )
-            result = result.replace(
-                inter_block_bondsep=None,
-                near_blocks=jnp.asarray(distances.near_blocks),
-                bondsep=jnp.asarray(distances.bondsep),
-                pdb_info=info,
-            )
-        else:
-            result = pose.replace(coords=jnp.zeros((p, capacity, 3), pose.coords.dtype))
+    result = build_imposition_pose(
+        pose,
+        np.asarray(orig_types_h),
+        np.asarray(orig_offsets_h),
+        np.asarray(n_atoms_h),
+        types_np,
+        offsets_np,
+        capacity,
+        compact,
+        check_connections=True,
+    )
     return PoseImpositionPlan(
         result, source, target, selected_dev, rotamers.coords.shape
     )

@@ -379,6 +379,17 @@ class PackedBlockTypesData:
         return pack_bond_topology(self.active_block_types, self.max_n_atoms)
 
 
+def _on_device(host_method):
+    """Expose a packed host calculation with the frontend's device conversion."""
+
+    def calculate(cls, active_block_types: Any, *, device: Any | None = None) -> Any:
+        return cls._to_device(host_method(active_block_types), device)
+
+    calculate.__name__ = host_method.__name__
+    calculate.__doc__ = host_method.__doc__
+    return classmethod(calculate)
+
+
 class PackedBlockTypesDeviceMixin:
     """Shared device-forwarding classmethods over ``PackedBlockTypesData``."""
 
@@ -393,14 +404,6 @@ class PackedBlockTypesDeviceMixin:
     @staticmethod
     def count_max_n_atoms(active_block_types: Any) -> int:
         return PackedBlockTypesData.count_max_n_atoms(active_block_types)
-
-    @classmethod
-    def count_n_atoms(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.count_n_atoms(active_block_types), device
-        )
 
     @classmethod
     def determine_real_atoms(
@@ -431,23 +434,6 @@ class PackedBlockTypesDeviceMixin:
         )
 
     @classmethod
-    def join_atom_downstream_of_conn(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_atom_downstream_of_conn(active_block_types),
-            device,
-        )
-
-    @classmethod
-    def join_atom_paths_from_conn(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_atom_paths_from_conn(active_block_types), device
-        )
-
-    @classmethod
     def _join_block_type_attribute(
         cls, active_block_types, attribute_name, device, dtype=None, sentinel=-1
     ):
@@ -458,77 +444,23 @@ class PackedBlockTypesDeviceMixin:
             device,
         )
 
-    @classmethod
-    def join_torsion_uaids(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_torsion_uaids(active_block_types), device
-        )
-
-    @classmethod
-    def join_is_torsion_mcs(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_is_torsion_mcs(active_block_types), device
-        )
-
-    @classmethod
-    def join_mc_torsion_inds(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_mc_torsion_inds(active_block_types), device
-        )
-
-    @classmethod
-    def join_sc_torsion_inds(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_sc_torsion_inds(active_block_types), device
-        )
-
-    @classmethod
-    def join_mcsc_torsion_inds(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_mcsc_torsion_inds(active_block_types), device
-        )
-
-    @classmethod
-    def join_bond_indices(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_bond_indices(active_block_types), device
-        )
-
-    @classmethod
-    def join_conn_indices(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_conn_indices(active_block_types), device
-        )
-
-    @classmethod
-    def join_polymeric_connections(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_polymeric_connections(active_block_types), device
-        )
-
-    @classmethod
-    def join_default_jump_connection_atom_inds(
-        cls, active_block_types: Any, *, device: Any | None = None
-    ) -> Any:
-        return cls._to_device(
-            PackedBlockTypesData.join_default_jump_connection_atom_inds(
-                active_block_types
-            ),
-            device,
-        )
+    count_n_atoms = _on_device(PackedBlockTypesData.count_n_atoms)
+    join_atom_downstream_of_conn = _on_device(
+        PackedBlockTypesData.join_atom_downstream_of_conn
+    )
+    join_atom_paths_from_conn = _on_device(
+        PackedBlockTypesData.join_atom_paths_from_conn
+    )
+    join_torsion_uaids = _on_device(PackedBlockTypesData.join_torsion_uaids)
+    join_is_torsion_mcs = _on_device(PackedBlockTypesData.join_is_torsion_mcs)
+    join_mc_torsion_inds = _on_device(PackedBlockTypesData.join_mc_torsion_inds)
+    join_sc_torsion_inds = _on_device(PackedBlockTypesData.join_sc_torsion_inds)
+    join_mcsc_torsion_inds = _on_device(PackedBlockTypesData.join_mcsc_torsion_inds)
+    join_bond_indices = _on_device(PackedBlockTypesData.join_bond_indices)
+    join_conn_indices = _on_device(PackedBlockTypesData.join_conn_indices)
+    join_polymeric_connections = _on_device(
+        PackedBlockTypesData.join_polymeric_connections
+    )
+    join_default_jump_connection_atom_inds = _on_device(
+        PackedBlockTypesData.join_default_jump_connection_atom_inds
+    )

@@ -1,6 +1,6 @@
 """JAX execution of the common mature segmented L-BFGS/Armijo policy."""
 
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any, NamedTuple
 
 import jax
@@ -14,10 +14,15 @@ from tmol_core.optimization.armijo import (
 )
 from tmol_core.optimization.lbfgs import compact_lbfgs_direction
 from tmol_core.optimization.segmented import SegmentedLBFGSPolicy
-from tmol_core.optimization.setup import LBFGS_DEFAULTS, validate_settings
+from tmol_core.optimization.setup import (
+    LBFGS_DEFAULTS,
+    prepare_segments_host,
+    validate_settings,
+    warn_small_tolerances,
+)
 from tmol_jax._compilation import jit_without_autotuning, with_cuda_graph
+from tmol_jax.score._execution import _sum_value_and_grad
 
-_COMPILED_LOOPS = {}
 _HIST_BUCKETS = (8, 16, 32, 50, 64, 100)
 
 
@@ -183,30 +188,6 @@ def compact_direction_core(
     return flat if index is None else flat[index]
 
 
-def _prepare_segments_host(ids_np):
-    flat = np.asarray(ids_np, dtype=np.int32).reshape(-1)
-    if np.any(flat < 0):
-        raise AssertionError("segment_ids must be non-negative")
-    n_seg = int(flat.max()) + 1
-    if n_seg == 1 and flat.size:
-        return flat, 1, int(flat.size), True, None
-    counts = np.bincount(flat, minlength=n_seg)
-    if np.any(counts <= 0):
-        raise AssertionError("segment_ids must not skip a segment")
-    seg_size = max(1, int(counts.max()))
-    if np.all(counts == seg_size) and np.array_equal(
-        flat, np.repeat(np.arange(n_seg, dtype=np.int32), seg_size)
-    ):
-        return flat, n_seg, seg_size, True, None
-    order = np.argsort(flat, kind="stable")
-    ranks = np.arange(flat.size, dtype=np.int32) - np.repeat(
-        np.cumsum(counts) - counts, counts
-    )
-    inv = np.empty_like(order, dtype=np.int32)
-    inv[order] = ranks
-    return flat, n_seg, seg_size, False, (flat * seg_size + inv).astype(np.int32)
-
-
 def _per_element(values, ids):
     return values[0] if values.size == 1 else values[ids]
 
@@ -233,7 +214,14 @@ def _restore_checkpoint(checkpoint, x, ids, mask, settings):
         raise ValueError("Armijo checkpoint coordinate dtype does not match")
     state = checkpoint["state"]
     cap = settings["history_size"]
-    if state["old_dirs_mat"].shape[0] != cap:
+    rows = state["old_dirs_mat"].shape[0]
+    count = state["history_count"]
+    if (
+        cap != checkpoint["settings"]["history_size"]
+        or state["old_stps_mat"].shape[0] != rows
+        or not 0 <= count <= rows <= cap
+        or (count < cap and state["history_start"] != 0)
+    ):
         raise ValueError("Armijo checkpoint history capacity does not match settings")
     restored = jax.tree.map(
         lambda v: (
@@ -241,13 +229,13 @@ def _restore_checkpoint(checkpoint, x, ids, mask, settings):
         ),
         state,
     )
-    count = restored.get("history_count", 0)
-    for key in ("old_dirs_mat", "old_stps_mat"):
-        restored[key] = (
-            restored[key].at[count:].set(0)
-            if restored.get("history_start", 0) == 0 and count < cap
-            else jnp.array(restored[key], copy=True)
-        )
+    # Only a full circular history can wrap. Grow short eager checkpoints on
+    # resume, zeroing unused rows consumed by the fixed-shape two-loop solve.
+    if count < cap:
+        for key in ("old_dirs_mat", "old_stps_mat"):
+            restored[key] = jnp.pad(
+                restored[key][:count], ((0, cap - count), (0, 0), (0, 0))
+            )
     return restored
 
 
@@ -338,14 +326,13 @@ class _LoopCarry(NamedTuple):
     fail_gtd: Any
 
 
+@lru_cache(maxsize=16)
 def _get_compiled_loop(
     val_fn,
     vg_fn,
-    cache_key,
     *,
     shape,
     dense,
-    hist_cap,
     can_wrap,
     minstep,
     has_gradtol,
@@ -355,21 +342,6 @@ def _get_compiled_loop(
     value_only_line_search,
     cuda_graph,
 ):
-    key = (
-        cache_key,
-        shape,
-        dense,
-        hist_cap,
-        can_wrap,
-        float(minstep),
-        has_gradtol,
-        has_atol,
-        has_rtol,
-        fixed_iterations,
-        value_only_line_search,
-    )
-    if key in _COMPILED_LOOPS:
-        return _COMPILED_LOOPS[key]
     n_seg = shape[0]
 
     def run_loop(
@@ -394,14 +366,14 @@ def _get_compiled_loop(
             return values[ids]
 
         def eval_vg(x_flat):
-            vals, grad = vg_fn(x_flat, operands)
+            vals, grad = vg_fn(x_flat, *operands)
             grad = grad.reshape(-1)
             return vals.astype(x_flat.dtype).reshape((n_seg,)), (
                 grad if flat_mask is None else grad * flat_mask
             )
 
         def eval_val(x_flat):
-            return val_fn(x_flat, operands).astype(x_flat.dtype).reshape((n_seg,))
+            return val_fn(x_flat, *operands).astype(x_flat.dtype).reshape((n_seg,))
 
         init_loss, init_grad = eval_vg(x0)
         (
@@ -710,23 +682,19 @@ def _get_compiled_loop(
     compiled = jit_without_autotuning(run_loop)
     if cuda_graph is not None:
         compiled = with_cuda_graph(compiled, cuda_graph)
-    if len(_COMPILED_LOOPS) >= 16:
-        del _COMPILED_LOOPS[next(iter(_COMPILED_LOOPS))]
-    _COMPILED_LOOPS[key] = compiled
     return compiled
 
 
 class _Optimizer(SegmentedLBFGSPolicy):
     """Eager fallback for opaque Python callables and verbose trajectories."""
 
-    def __init__(self, x, segment_ids, layout, settings):
+    def __init__(self, x, layout, settings):
         self.x, self.settings, self.state, self._last_loss_vec = (
             x.reshape(-1),
             settings,
             {},
             None,
         )
-        validate_settings(settings, settings["value_only_line_search"])
         self._minstep, self.verbose, self.value_only_line_search = (
             settings["minstep"],
             settings["verbose"],
@@ -799,19 +767,11 @@ class _Optimizer(SegmentedLBFGSPolicy):
 
         return wrapped
 
-    @property
-    def _storage_index(self):
-        return None if self._segments_are_dense else self._pad_index
-
     def _seg_sum(self, v):
-        return _pad(v, self._storage_index, (self._n_segments, self._segment_size)).sum(
-            -1
-        )
+        return _pad(v, self._pad_index, (self._n_segments, self._segment_size)).sum(-1)
 
     def _seg_amax(self, v):
-        return _pad(v, self._storage_index, (self._n_segments, self._segment_size)).max(
-            -1
-        )
+        return _pad(v, self._pad_index, (self._n_segments, self._segment_size)).max(-1)
 
     def _per_element(self, v):
         return _per_element(v, self._segment_ids)
@@ -828,10 +788,10 @@ class _Optimizer(SegmentedLBFGSPolicy):
     def _write_history(self, ctx, index, y, s, keep):
         ke, shp = self._per_element(keep), ctx.old_dirs_mat.shape[1:]
         ctx.old_dirs_mat = ctx.old_dirs_mat.at[index].set(
-            _pad(jnp.where(ke, y, 0), self._storage_index, shp)
+            _pad(jnp.where(ke, y, 0), self._pad_index, shp)
         )
         ctx.old_stps_mat = ctx.old_stps_mat.at[index].set(
-            _pad(jnp.where(ke, s, 0), self._storage_index, shp)
+            _pad(jnp.where(ke, s, 0), self._pad_index, shp)
         )
         ctx.x_ref = jnp.where(ke, ctx.x, ctx.x_ref)
 
@@ -841,7 +801,7 @@ class _Optimizer(SegmentedLBFGSPolicy):
             ctx.old_dirs_mat,
             ctx.old_stps_mat,
             jnp.asarray(ctx.history_start, jnp.int32),
-            self._storage_index,
+            self._pad_index,
             shape=(self._n_segments, self._segment_size),
         )
 
@@ -851,6 +811,66 @@ class _Optimizer(SegmentedLBFGSPolicy):
         ctx.old_dirs_mat, ctx.old_stps_mat = jnp.where(
             keep, ctx.old_dirs_mat, 0
         ), jnp.where(keep, ctx.old_stps_mat, 0)
+
+
+def _compiled_state(out, full_cap, return_state):
+    """Report line-search failures even when the caller discards the trajectory."""
+    if return_state:
+        meta = np.asarray(
+            jnp.stack(
+                (
+                    out.hist_start,
+                    out.hist_count,
+                    out.n_iter,
+                    out.func_evals,
+                    jnp.any(out.needs_reset),
+                    jnp.any(out.was_reset),
+                    jnp.any(out.converged | out.stalled),
+                    out.any_fail,
+                )
+            )
+        )
+        failed = meta[7]
+    else:
+        failed = bool(out.any_fail)
+    if failed:
+        report_inaccurate_gradient(
+            out.fail_mask,
+            out.fail_step,
+            out.fail_phi,
+            out.fail_phi0,
+            out.fail_gtd,
+            _ArmijoExec,
+        )
+    if not return_state:
+        return None
+    state = dict(
+        d=jnp.zeros_like(out.x),
+        x_backup=out.x,
+        converged=out.converged,
+        stalled=out.stalled,
+        t=out.t,
+        history_start=int(meta[0]),
+        history_count=int(meta[1]),
+        old_dirs_mat=out.old_dirs.swapaxes(0, 1).astype(out.x.dtype),
+        old_stps_mat=out.old_stps.swapaxes(0, 1).astype(out.x.dtype),
+        prev_flat_grad=out.prev_grad,
+        prev_loss_vec=out.prev_loss,
+        x_ref=out.x_ref,
+        needs_reset=out.needs_reset,
+        was_reset=out.was_reset,
+        small_steps=out.small_steps,
+        n_iter=int(meta[2]),
+        func_evals=int(meta[3]),
+        any_needs_reset=bool(meta[4]),
+        any_was_reset=bool(meta[5]),
+        any_inactive=bool(meta[6]),
+    )
+    hist_cap = out.old_dirs.shape[1]
+    if hist_cap < full_cap:
+        for key in ("old_dirs_mat", "old_stps_mat"):
+            state[key] = jnp.pad(state[key], ((0, full_cap - hist_cap), (0, 0), (0, 0)))
+    return state
 
 
 def armijo_minimize(
@@ -863,6 +883,7 @@ def armijo_minimize(
     value_only=None,
     checkpoint=None,
     _compiled_objective=None,
+    _return_state=True,
     **settings,
 ):
     """Minimize independent segments using mature TMol settings and native search."""
@@ -893,27 +914,21 @@ def armijo_minimize(
     )
     if ids_np.shape != x.shape or not np.issubdtype(ids_np.dtype, np.integer):
         raise ValueError("segment_ids must be integers with the parameter shape")
-    mask = None if grad_mask is None else jnp.asarray(grad_mask, bool)
+    mask = None if grad_mask is None else jnp.asarray(grad_mask, bool, device=x.device)
     if mask is not None and mask.shape != x.shape:
         raise ValueError("grad_mask must have the parameter shape")
-    ids_flat_np, n_seg, seg_size, dense, pad_np = _prepare_segments_host(ids_np)
+    ids_flat_np, n_seg, seg_size, pad_np = prepare_segments_host(ids_np)
+    dense = pad_np is None
     device = x.device
     with jax.default_device(device):
         ids_dev = jax.device_put(ids_flat_np.reshape(x.shape), device)
         pad_dev = None if pad_np is None else jax.device_put(pad_np, device)
-        flat_mask = None if mask is None else jax.device_put(mask, device).reshape(-1)
-        mask = None if mask is None else jax.device_put(mask, device)
+        flat_mask = None if mask is None else mask.reshape(-1)
         restored = _restore_checkpoint(checkpoint, x, ids_dev, mask, settings)
-        ck_mask = jnp.ones(x.shape, bool) if mask is None else mask
 
         if _compiled_objective is not None and not settings["verbose"]:
-            val_fn, vg_fn, operands, obj_key, cuda_graph = _compiled_objective
-            dtol = float(np.finfo(x.dtype).eps ** 0.5)
-            for name in ("rtol", "atol"):
-                if settings[name] is not None and 0 < settings[name] < dtol:
-                    print(
-                        f"  WARNING: {name} ({settings[name]}) is too low for dtype! ({dtol})"
-                    )
+            val_fn, vg_fn, operands, cuda_graph = _compiled_objective
+            warn_small_tolerances(settings, float(np.finfo(x.dtype).eps ** 0.5))
             full_cap = settings["history_size"]
             hist_cap = _bucket_history_capacity(
                 full_cap, settings["max_iter"], checkpoint is not None
@@ -957,10 +972,8 @@ def armijo_minimize(
             loop = _get_compiled_loop(
                 val_fn,
                 vg_fn,
-                obj_key,
                 shape=(n_seg, seg_size),
                 dense=dense,
-                hist_cap=hist_cap,
                 can_wrap=can_wrap,
                 minstep=settings["minstep"],
                 has_gradtol=settings["gradtol"] is not None,
@@ -988,95 +1001,24 @@ def armijo_minimize(
                     ),
                     jnp.int32(settings["patience"]),
                 )
-            od_out = out.old_dirs.swapaxes(0, 1).astype(x.dtype)
-            os_out = out.old_stps.swapaxes(0, 1).astype(x.dtype)
-            if hist_cap < full_cap:
-                pad = ((0, full_cap - hist_cap), (0, 0), (0, 0))
-                od_out = jnp.pad(od_out, pad)
-                os_out = jnp.pad(os_out, pad)
-            meta = np.asarray(
-                jnp.stack(
-                    (
-                        out.hist_start,
-                        out.hist_count,
-                        out.n_iter,
-                        out.func_evals,
-                        out.any_fail.astype(jnp.int32),
-                        jnp.any(out.needs_reset).astype(jnp.int32),
-                        jnp.any(out.was_reset).astype(jnp.int32),
-                        jnp.any(out.converged | out.stalled).astype(jnp.int32),
-                    )
-                )
-            )
-            if meta[4]:
-                report_inaccurate_gradient(
-                    out.fail_mask,
-                    out.fail_step,
-                    out.fail_phi,
-                    out.fail_phi0,
-                    out.fail_gtd,
-                    _ArmijoExec,
-                )
-            state = dict(
-                d=jnp.zeros_like(out.x),
-                x_backup=out.x,
-                converged=out.converged,
-                stalled=out.stalled,
-                t=out.t,
-                history_start=int(meta[0]),
-                history_count=int(meta[1]),
-                old_dirs_mat=od_out,
-                old_stps_mat=os_out,
-                prev_flat_grad=out.prev_grad,
-                prev_loss_vec=out.prev_loss,
-                x_ref=out.x_ref,
-                needs_reset=out.needs_reset,
-                was_reset=out.was_reset,
-                small_steps=out.small_steps,
-                n_iter=int(meta[2]),
-                func_evals=int(meta[3]),
-                any_needs_reset=bool(meta[5]),
-                any_was_reset=bool(meta[6]),
-                any_inactive=bool(meta[7]),
-            )
-            x_out, grad_out, loss_out = (
-                out.x.reshape(x.shape),
-                out.grad.reshape(x.shape),
-                out.loss,
-            )
+            x_out, loss_out = out.x.reshape(x.shape), out.loss
+            state = _compiled_state(out, full_cap, _return_state)
+            if state is None:
+                return dict(x=x_out, initial_fun=init_loss.sum(), fun=loss_out.sum())
+            grad_out = out.grad.reshape(x.shape)
         else:
             opt = _Optimizer(
-                x,
-                ids_dev,
-                (ids_dev.reshape(-1), n_seg, seg_size, dense, pad_dev),
-                settings,
+                x, (ids_dev.reshape(-1), n_seg, seg_size, dense, pad_dev), settings
             )
             opt.state = restored
-            evaluate = (
-                None
-                if value_and_grad is not None
-                else jit_without_autotuning(
-                    jax.value_and_grad(
-                        lambda f: (
-                            fn(f.reshape(x.shape)).sum(),
-                            fn(f.reshape(x.shape)),
-                        ),
-                        has_aux=True,
-                    )
-                )
-            )
-            value_only = (
-                jit_without_autotuning(lambda f: fn(f.reshape(x.shape)))
-                if value_only is None
-                else value_only
-            )
+            if value_and_grad is None:
+                value_and_grad = jit_without_autotuning(_sum_value_and_grad(fn))
+            if value_only is None:
+                value_only = jit_without_autotuning(fn)
 
             def closure():
-                if value_and_grad is None:
-                    (_, values), grad = evaluate(opt.x)
-                else:
-                    values, grad = value_and_grad(opt.x.reshape(x.shape))
-                    grad = grad.reshape(-1)
+                values, grad = value_and_grad(opt.x.reshape(x.shape))
+                grad = grad.reshape(-1)
                 opt.gradient = grad if flat_mask is None else grad * flat_mask
                 return values
 
@@ -1103,7 +1045,7 @@ def armijo_minimize(
                 version=1,
                 x=x_out,
                 segment_ids=ids_dev,
-                grad_mask=ck_mask,
+                grad_mask=jnp.ones(x.shape, bool) if mask is None else mask,
                 settings=dict(settings),
                 state=dict(state),
             ),

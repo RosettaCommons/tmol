@@ -358,11 +358,7 @@ set(_C_SOURCES
   tmol/backends/cpu/dock/lbfgs_compiled.cpu.cpp
   # score/gridscore
   tmol/score/gridscore/potentials/compiled.ops.cpp
-  tmol/backends/cpu/score/gridscore/potentials/grid_interp_pose_score.cpu.cpp
-  tmol/backends/cpu/score/gridscore/potentials/live_hbond.cpu.cpp
-  tmol/backends/cpu/score/gridscore/potentials/live_lk_ball.cpu.cpp
-  tmol/backends/cpu/score/gridscore/potentials/grid_score.cpu.cpp
-  tmol/backends/cpu/score/gridscore/potentials/grid_build.cpu.cpp
+  tmol/backends/cpu/score/gridscore/potentials/gridscore.cpu.cpp
 )
 
 if(TMOL_HAS_CUDA)
@@ -371,11 +367,7 @@ if(TMOL_HAS_CUDA)
     tmol/backends/torch/torch_bridge_nonbonded.cuda.cu
     tmol/backends/cuda/score/common/whole_pose_scoring.cuda.cu
     tmol/backends/cuda/dock/lbfgs_compiled.cuda.cu
-    tmol/backends/cuda/score/gridscore/potentials/grid_interp_pose_score.cuda.cu
-    tmol/backends/cuda/score/gridscore/potentials/live_hbond.cuda.cu
-    tmol/backends/cuda/score/gridscore/potentials/live_lk_ball.cuda.cu
-    tmol/backends/cuda/score/gridscore/potentials/grid_score.cuda.cu
-    tmol/backends/cuda/score/gridscore/potentials/grid_build.cuda.cu
+    tmol/backends/cuda/score/gridscore/potentials/gridscore.cuda.cu
   )
   # Approximate CUDA math is accurate for the pairwise nonbonded terms and
   # materially improves their throughput. Keep every other term exact:

@@ -36,7 +36,8 @@ TMOL_KERNEL_ELEM(
 template <Device D, typename Real>
 TView<Real, 2, D> bind_aliased_dofs(
     const KernelCtx& k, size_t count, int64_t width = 9) {
-  check(k.a.size() == count && !k.gradient, "incorrect conformer DOF arguments");
+  check(
+      k.a.size() == count && !k.gradient, "incorrect conformer DOF arguments");
   auto in0 = Views<D>{k.a}.template v<Real, 2>(0, {-1, width});
   require_shape(k.energy, ElemSpec<Real>::dtype, {in0.size(0), in0.size(1)});
   check(
@@ -277,8 +278,13 @@ struct HydrogenStage : StageBase {
       auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
       auto a3 = in.template w<2>(3, {-1, n});
       HydrogenInputContext<Real, I, D> c{
-          in(1, {p, r}), a0, in(2, {p, r, n}), a3, in(4, {a3.size(0), n}),
-          Real(tol),     out(0, {p, r, n})};
+          in(1, {p, r}),
+          a0,
+          in(2, {p, r, n}),
+          a3,
+          in(4, {a3.size(0), n}),
+          Real(tol),
+          out(0, {p, r, n})};
       s.clear();
       launch_hydrogen_input<Ops, D>(mgr, c);
     } else {
@@ -409,8 +415,22 @@ struct ArmijoStage : StageBase {
         auto o3 = bv(s.out[3]), o4 = bv(s.out[4]);
         s.clear();
         launch_armijo_update<Ops, D, Real>(
-            ctx, a0, a1, a2, a3, a4, a5, a6, a7, Real(first), Real(second), o0,
-            o1, o2, o3, o4);
+            ctx,
+            a0,
+            a1,
+            a2,
+            a3,
+            a4,
+            a5,
+            a6,
+            a7,
+            Real(first),
+            Real(second),
+            o0,
+            o1,
+            o2,
+            o3,
+            o4);
         break;
       }
       case 4: {
@@ -481,7 +501,8 @@ struct KinematicWorkspace {
   int32_t scan_count = 0, carry_count = 0, lbs_count = 0;
   KinematicWorkspace(int64_t nodes, HostGenerations gens, void* data = nullptr)
       : storage(data) {
-    check(nodes >= 0 && nodes <= INT32_MAX, "kinematic node count exceeds int32");
+    check(
+        nodes >= 0 && nodes <= INT32_MAX, "kinematic node count exceeds int32");
     if constexpr (Derivative) forces = storage.take<Sum>(nodes);
 #ifdef __CUDACC__
     if constexpr (D == Device::CUDA) {
@@ -571,13 +592,35 @@ void execute_kinematic_scan(
       auto dx = ref_view<Coord, 1, D>(args[0]);
       auto ddofs = ref_view<Dofs, 1, D>(result);
       kinematics::kin_derivatives_cuda_native<Real, I, typename Work::SumReal>(
-          stream, dx, hts, dofs, nodes, scans, gens, tree, forces, ddofs,
-          carryout, codes, lbs, scan);
+          stream,
+          dx,
+          hts,
+          dofs,
+          nodes,
+          scans,
+          gens,
+          tree,
+          forces,
+          ddofs,
+          carryout,
+          codes,
+          lbs,
+          scan);
     } else {
       auto xyz = ref_view<Coord, 1, D>(result);
       kinematics::forward_kinematics_cuda_native<Real, I>(
-          stream, dofs, nodes, scans, gens, tree, hts, xyz, carryout, codes,
-          lbs, scan);
+          stream,
+          dofs,
+          nodes,
+          scans,
+          gens,
+          tree,
+          hts,
+          xyz,
+          carryout,
+          codes,
+          lbs,
+          scan);
     }
     if (auto status = cudaGetLastError(); status != cudaSuccess)
       throw std::runtime_error(cudaGetErrorString(status));
@@ -635,7 +678,8 @@ struct InverseKinematicsKernel : KernelBase {
 
   template <typename Real>
   static size_t workspace_bytes(int64_t count) {
-    check(count >= 0 && count <= INT32_MAX, "kinematic node count exceeds int32");
+    check(
+        count >= 0 && count <= INT32_MAX, "kinematic node count exceeds int32");
     PackedWorkspace storage;
     storage.take<kinematics::KinTransform<Real>>(count);
     return storage.size_bytes();
@@ -688,10 +732,10 @@ template <typename Real>
 auto bind_sampling_inputs(TensorSpan a) {
   Views<Device::CUDA> in{a};
   pack::rotamer::dunbrack::DunbrackSamplingInputs<Real, int32_t, Device::CUDA>
-      res{in(0),  in(1),  in(2),  in(3),  in(4),  in(5),  in(6),  in(7),  in(8),
-          in(9),  in(10), in(11), in(12), in(13), in(14), in(15), in(16), in(17),
-          in(18), in(19), in(20), in(21), in(22), in(23), in(24), in(25),
-          in(26)};
+      res{in(0),  in(1),  in(2),  in(3),  in(4),  in(5),  in(6),
+          in(7),  in(8),  in(9),  in(10), in(11), in(12), in(13),
+          in(14), in(15), in(16), in(17), in(18), in(19), in(20),
+          in(21), in(22), in(23), in(24), in(25), in(26)};
   auto count = res.nchi_for_buildable_restype.size(0);
   check(
       res.bubl_and_rottable_set_for_buildable_restype.size(0) == count
@@ -786,7 +830,14 @@ struct SamplingKernelOps : KernelOps<D> {
       SamplingContext& ctx, int32_t* src, int32_t* dst, int count, Op op) {
     static_assert(Scan == portable::scan_type::inclusive);
     segmented_scan_into<Scan>(
-        ctx, src, ctx.starts, dst, count, 1, op, int32_t(0),
+        ctx,
+        src,
+        ctx.starts,
+        dst,
+        count,
+        1,
+        op,
+        int32_t(0),
         ctx.scan_workspace);
   }
 };
@@ -868,9 +919,9 @@ struct HostArray {
 
 template <typename T>
 struct HostElement;
-#define TMOL_HOST_ELEM(T, Code, Lanes)                       \
-  template <>                                                \
-  struct HostElement<T> {                                    \
+#define TMOL_HOST_ELEM(T, Code, Lanes)                          \
+  template <>                                                   \
+  struct HostElement<T> {                                       \
     static constexpr int32_t scalar_type = Code, lanes = Lanes; \
   }
 TMOL_HOST_ELEM(int32_t, 1, 1);
@@ -1030,8 +1081,8 @@ inline auto annealing_phase_seeds(ContextManager&, int64_t seed, int64_t call) {
   check(call >= 0, "annealing seed call must be nonnegative");
   auto res = OwnedHostTensor<int64_t, 1, Device::CPU>::empty({3});
   for (uint64_t phase = 0; phase < 3; ++phase) {
-    auto w = portable::Philox4x32_10(uint64_t(seed), phase, uint64_t(call))
-                 .next4();
+    auto w =
+        portable::Philox4x32_10(uint64_t(seed), phase, uint64_t(call)).next4();
     uint64_t bits = (uint64_t(w.x) << 32) | w.y;
     std::memcpy(&res.view[phase], &bits, sizeof(bits));
   }

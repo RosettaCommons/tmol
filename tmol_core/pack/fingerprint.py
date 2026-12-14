@@ -382,7 +382,44 @@ def pack_fingerprint_rows(rows, sampler_mapping):
     )
 
 
-def prepare_packed_fingerprints(block_types):
-    """Prepare the complete NumPy atom-copy plan for annotated residue types."""
-    rows, sampler_mapping, _ = fingerprint_mapping_layout(block_types)
-    return pack_fingerprint_rows(rows, sampler_mapping)
+def prepare_pbt_atom_copy_plan(
+    pbt, samplers=None, *, inverse_kinematics=None, idx_dtype_name=None
+):
+    """Prepare and cache device-resident mainchain atom-copy tables on ``pbt``."""
+    from dataclasses import replace as dc_replace
+    from tmol_core.cache import PreparationCache
+    from tmol_core.pack.kinematics import prepare_pbt_rotamer_kinematics
+    from tmol_core.runtime import backend_for_device
+
+    b = backend_for_device(pbt.device)
+    if samplers is not None:
+        prepare_pbt_rotamer_kinematics(pbt, inverse_kinematics=inverse_kinematics)
+        samplers = tuple(samplers)
+        for bt in pbt.active_block_types:
+            annotate_residue_type_with_sampler_fingerprints(bt, samplers, pbt.chem_db)
+    rows, sampler_mapping, key = fingerprint_mapping_layout(pbt.active_block_types)
+    dtype = b.idx_dtype if idx_dtype_name is None else b.dtype(idx_dtype_name)
+    key = dc_replace(key, settings=(*key.settings, pbt.device, dtype))
+    if not hasattr(pbt, "_atom_copy_cache"):
+        pbt._atom_copy_cache = PreparationCache()
+
+    def build():
+        host = pack_fingerprint_rows(rows, sampler_mapping)
+        return attr.evolve(
+            host,
+            **{
+                name: b.from_numpy(getattr(host, name), device=pbt.device, dtype=dtype)
+                for name in (
+                    "atom_mapping",
+                    "source_atom_mapping",
+                    "source_fingerprint",
+                )
+            },
+        )
+
+    cached = pbt._atom_copy_cache.get_or_create("mapping", key, build)
+    if cached.sampler_mapping != sampler_mapping:
+        cached = attr.evolve(cached, sampler_mapping=sampler_mapping)
+        pbt._atom_copy_cache._entries["mapping"] = (key, cached)
+    pbt.mc_fingerprints = cached
+    return cached

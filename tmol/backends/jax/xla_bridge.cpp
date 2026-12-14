@@ -53,13 +53,12 @@ uint64_t tmol_workspace_bytes(
   auto eq = [&](const char* k, int n) {
     return ndims == n && std::strcmp(name, k) == 0;
   };
-  int64_t a = dims[0], b = ndims > 1 ? dims[1] : 0,
-          c = ndims > 2 ? dims[2] : 0, d = ndims > 3 ? dims[3] : 0;
+  int64_t a = dims[0], b = ndims > 1 ? dims[1] : 0, c = ndims > 2 ? dims[2] : 0,
+          d = ndims > 3 ? dims[3] : 0;
   try {
     using namespace tmol::kernels;
     return dispatch_real(
-        bits == 32 ? DType::F32 : DType::F64,
-        [&](auto rtag) -> uint64_t {
+        bits == 32 ? DType::F32 : DType::F64, [&](auto rtag) -> uint64_t {
           using Real = decltype(rtag);
           constexpr bool f32 = std::is_same_v<Real, float>;
           auto dun = [&](int64_t poses, int64_t atoms, bool prec) -> uint64_t {
@@ -134,12 +133,10 @@ uint64_t tmol_workspace_bytes(
             return LKBallWorkspace<Real, false, true, false>(a, b, c, deriv)
                 .storage.size_bytes();
           if (eq("tmol_hbond", 3))
-            return HBondWorkspace<Real, false, false>(
-                       a, b, c, nullptr, deriv)
+            return HBondWorkspace<Real, false, false>(a, b, c, nullptr, deriv)
                 .storage.size_bytes();
           if (eq("tmol_hbond_precise", 3))
-            return HBondWorkspace<Real, false, true>(
-                       a, b, c, nullptr, deriv)
+            return HBondWorkspace<Real, false, true>(a, b, c, nullptr, deriv)
                 .storage.size_bytes();
           if (eq("tmol_rotamer_hbond", 3))
             return HBondWorkspace<Real, true, false>(a, b, c, nullptr, 0)
@@ -175,19 +172,19 @@ int tmol_kinematic_host_prepare(
     tmol::ContextManager ctx;
     tmol::kernels::HostArguments in(arrays, array_count, scalars, scalar_count);
     auto out = std::make_unique<tmol::kernels::HostResult>();
-#define HOST_OP(ID, FN)                             \
-  case ID:                                          \
-    tmol::kernels::invoke_host(FN, ctx, in, *out);  \
+#define HOST_OP(ID, FN)                            \
+  case ID:                                         \
+    tmol::kernels::invoke_host(FN, ctx, in, *out); \
     break
-#define HOST_REAL_OP(ID, F32, F64)                                              \
-  case ID:                                                                      \
-    tmol::kernels::check(array_count >= 1, "missing host coordinate array");    \
-    if (arrays[0].scalar_type == 3)                                             \
-      tmol::kernels::invoke_host(F32, ctx, in, *out);                           \
-    else if (arrays[0].scalar_type == 4)                                        \
-      tmol::kernels::invoke_host(F64, ctx, in, *out);                           \
-    else                                                                        \
-      throw std::invalid_argument("host coordinates must be float32/64");       \
+#define HOST_REAL_OP(ID, F32, F64)                                           \
+  case ID:                                                                   \
+    tmol::kernels::check(array_count >= 1, "missing host coordinate array"); \
+    if (arrays[0].scalar_type == 3)                                          \
+      tmol::kernels::invoke_host(F32, ctx, in, *out);                        \
+    else if (arrays[0].scalar_type == 4)                                     \
+      tmol::kernels::invoke_host(F64, ctx, in, *out);                        \
+    else                                                                     \
+      throw std::invalid_argument("host coordinates must be float32/64");    \
     break
     switch (operation) {
       HOST_OP(2, &Planner::get_children);
@@ -221,10 +218,9 @@ int tmol_kinematic_host_prepare(
 }
 
 int64_t tmol_kinematic_host_result_count(const void* result) {
-  return result
-             ? static_cast<const tmol::kernels::HostResult*>(result)
-                   ->arrays.size()
-             : -1;
+  return result ? static_cast<const tmol::kernels::HostResult*>(result)
+                      ->arrays.size()
+                : -1;
 }
 
 int tmol_kinematic_host_result_array(

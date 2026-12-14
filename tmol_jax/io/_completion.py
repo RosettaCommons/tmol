@@ -10,35 +10,18 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.cache import AnnotationKey
-from tmol_core.chemical import NEUTRAL_TERMINUS_VAR_BASE
 from tmol_core.io.canonical import (
     _create_bt_to_canonical_atom_mapping,
-    candidate_score_thresholds,
     prepare_conjugations,
 )
 from tmol_core.io.canonical_ordering import histidine_atom_indices
 from tmol_core.io.canonical_selection import (
-    canonical_atom_termini,
-    canonical_chain_endings,
     canonical_cycles,
-    canonical_variants,
-    canonical_wiring,
-    select_canonical_candidates,
-)
-from tmol_core.io.connections import (
-    prepare_covalent_connections,
-    prepare_metal_connections,
+    resolve_canonical_variants_host,
+    select_and_wire_canonical_host,
 )
 from tmol_core.io.context import build_missing_by_context
-from tmol_core.io.disulfides import prepare_disulfide_search, resolve_disulfides
-from tmol_core.io.metal_detection import (
-    _donor_patches,
-    _metal_connection_rows,
-    declared_metal_sites,
-    find_metal_geometries,
-    hydrogens_facing_metals_swaps,
-    metal_virtual_placements,
-)
+from tmol_core.io.metal_detection import declared_metal_sites, metal_virtual_placements
 from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE,
     prepare_h_completion_metadata,
@@ -46,10 +29,6 @@ from tmol_core.io.missing_atoms import (
     prepare_leaf_atom_flags,
     prepare_leaf_icoor_metadata,
     validate_ligand_hydrogens,
-)
-from tmol_core.io.protonation import (
-    neutral_terminus_patches,
-    select_protonation_variants_host,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._ffi import encode_i64 as _wide, stage
@@ -323,234 +302,101 @@ def _rows(cf, name, width, shape, endpoints):
 def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):
     device = pbt.n_atoms.device
     disulfides = _rows(cf, "disulfides", 3, types.shape, (1, 2))
-    plan = prepare_disulfide_search(
-        co.cys_inds.cys_co_aa_inds,
-        types,
-        disulfides if "disulfides" in cf else None,
-        cf.get("find_additional_disulfides", True),
-        sg_atoms=co.cys_inds.sg_atoms_for_co_cys,
-    )
-    observed = np.where(present[..., None], coords, np.nan)
-    disulfides, variants = resolve_disulfides(
-        plan, observed, co.cys_inds.sg_atom_for_co_cys
-    )
-    disulfides = disulfides.astype(np.int32)
-    explicit = cf.get("protonation_variants")
-    if explicit is not None:
-        pbt = grow_palette(
-            pbt,
-            co,
-            neutral_terminus_patches(co, pbt.chem_db, types, np.asarray(explicit)),
-            set(),
-        )
     declared, required = declared_metal_sites(
         cf.get("metal_sites"), cf.get("metal_coordination")
     )
-    metal_variants, assignments = find_metal_geometries(
-        co,
-        pbt.chem_db,
-        types,
-        observed,
-        excluded_donor_residues=variants != 0,
-        declared_sites=declared,
-        required_donors=required,
-        find_additional=cf.get("find_additional_metal_coordination", True),
-        require_all_donors=cf.get("require_all_metal_donors", False),
-    )
-    variants = np.where(metal_variants != 0, metal_variants, variants)
-    swaps = hydrogens_facing_metals_swaps(co, pbt.chem_db, types, observed, assignments)
-    if swaps:
-        observed, present = observed.copy(), present.copy()
-        for pose, res, a, b in swaps:
-            observed[pose, res, [a, b]] = observed[pose, res, [b, a]]
-            present[pose, res, [a, b]] = present[pose, res, [b, a]]
-    his_rows = np.nonzero(np.isin(types, co.his_inds.his_co_aa_inds))
-    if len(his_rows[0]):
-        variants, observed, present = _native.histidine_coordinates(
+
+    def _resolve_his(observed, t, v, pres, his_rows):
+        v_out, c_out, p_out = _native.histidine_coordinates(
             *jax.device_put(
                 (
                     observed,
-                    types,
-                    variants,
+                    t,
+                    v,
                     _wide(his_rows[0]),
                     _wide(his_rows[1]),
-                    present,
+                    pres,
                     histidine_atom_indices(co.his_inds),
                 ),
                 device,
             )
         )
-    variants = select_protonation_variants_host(
-        co,
-        pbt.chem_db,
-        types,
-        np.asarray(variants),
-        np.asarray(present),
-        metal_assignments=assignments,
-        extra_bonds=bonds,
+        return np.asarray(v_out), np.asarray(c_out), np.asarray(p_out, dtype=bool)
+
+    pbt, disulfides, variants, observed, present, assignments, metal_rows, _ = (
+        resolve_canonical_variants_host(
+            co,
+            pbt,
+            types,
+            coords,
+            present,
+            disulfides=disulfides if "disulfides" in cf else None,
+            find_additional_disulfides=cf.get("find_additional_disulfides", True),
+            explicit_protonation=cf.get("protonation_variants"),
+            declared_metal_sites=declared,
+            required_metal_donors=required,
+            find_additional_metal_coordination=cf.get(
+                "find_additional_metal_coordination", True
+            ),
+            require_all_metal_donors=cf.get("require_all_metal_donors", False),
+            extra_bonds=bonds,
+            grow_palette=lambda cur, patches, mcls: grow_palette(
+                cur, co, patches, mcls
+            ),
+            resolve_histidine=_resolve_his,
+        )
     )
-    if explicit is not None:
-        explicit = np.asarray(explicit, np.int32).copy()
-        explicit[disulfides[:, 0], disulfides[:, 1]] = -1
-        explicit[disulfides[:, 0], disulfides[:, 2]] = -1
-        variants = np.where(explicit >= 0, explicit, variants)
-    patches = _donor_patches(
-        co, pbt.chem_db, types, assignments
-    ) + neutral_terminus_patches(co, pbt.chem_db, types, np.asarray(variants))
-    metal_classes = {
-        co.restype_io_equiv_classes[types[p, r]] for (p, r), _ in assignments
-    }
-    pbt = grow_palette(pbt, co, patches, metal_classes)
-    return (
-        pbt,
-        disulfides,
-        variants,
-        observed,
-        present,
-        assignments,
-        np.asarray(_metal_connection_rows(assignments), np.int32).reshape(-1, 5),
-    )
+    return pbt, disulfides, variants, observed, present, assignments, metal_rows
 
 
-def _execution_metadata(pbt, prepared):
-    cached = getattr(pbt, "_canonical_execution_metadata", None)
-    if cached is not None and cached[0] is prepared:
-        return cached[1:]
-    types = pbt.active_block_types
-    arrays = (
-        (
-            prepared.var_combo_candidate_bt_index.astype(np.int32),
-            prepared.var_combo_is_real_candidate,
-            prepared.bt_canonical_atom_is_absent,
-            prepared.bt_non_term_patch_added_canonical_atom_is_present,
-            prepared.bt_is_non_default_terminus,
-        ),
-        prepared.co_equiv_class_is_polymeric,
-        prepared.co_polymer_connection_atoms.astype(np.int32),
-        prepared.co_polymer_connection_atoms[:, 1].astype(np.int32),
-        prepared.co_polymer_connection_atoms[:, 0].astype(np.int32),
-        np.array([bt.up_connection_ind for bt in types], np.int32),
-        np.array([bt.down_connection_ind for bt in types], np.int32),
-        np.array([bt.connection_to_cidx.get("dslf", -1) for bt in types], np.int32),
-    )
-    conjugations = prepare_conjugations(types)
-    object.__setattr__(
-        pbt, "_canonical_execution_metadata", (prepared, arrays, conjugations)
-    )
-    return arrays, conjugations
+def _conjugations(pbt, prepared):
+    cached = getattr(pbt, "_canonical_conjugations", None)
+    if cached is None or cached[0] is not prepared:
+        cached = (prepared, prepare_conjugations(pbt.active_block_types))
+        object.__setattr__(pbt, "_canonical_conjugations", cached)
+    return cached[1]
 
 
 def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     from .pose_stack_construction import _canonical_metadata
 
     bonds = _rows(cf, "covalent_bonds", 5, types.shape, (1, 3))
-    pbt, disulfides, variants, coords, present, assignments, metal_rows = (
+    pbt, disulfides, variants, coords_np, present_np, assignments, metal_rows = (
         resolve_input_variants(co, pbt, cf, types, coords, present, bonds)
     )
-    coords_np = np.asarray(coords)
-    present_np = np.asarray(present, dtype=bool)
-    variants_np = np.asarray(variants, dtype=np.int32)
-    disulfides_np = np.asarray(disulfides, dtype=np.int32)
     prepared, _ = _canonical_metadata(pbt, co)
-    (
-        metadata,
-        class_polymeric,
-        class_ports,
-        class_up,
-        class_down,
-        up,
-        down,
-        dslf,
-    ), conjugations = _execution_metadata(pbt, prepared)
-    real = types >= 0
+    conjugations = _conjugations(pbt, prepared)
     cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
-    explicit_ports = np.zeros((*types.shape, 2), bool)
-    if len(bonds):
-        for col in (1, 3):
-            p, r, a = bonds[:, 0], bonds[:, col], bonds[:, col + 1]
-            if np.any(~real[p, r]) or np.any((a < 0) | (a >= present_np.shape[2])):
-                raise ValueError("covalent_bonds must refer to real canonical atoms")
-            ports = prepared.co_polymer_connection_atoms[types[p, r]]
-            rows, sides = np.nonzero(a[:, None] == ports)
-            explicit_ports[p[rows], r[rows], sides] = True
     if cf.get("find_additional_cyclic_closures", True):
+        ports = prepared.co_polymer_connection_atoms.astype(np.int32)
         partners = canonical_cycles(
-            types, chains, class_up, class_down, coords_np, cycles
+            types, chains, ports[:, 1], ports[:, 0], coords_np, cycles
         )
         p, r = np.nonzero(partners >= 0)
         if len(p):
             cycles = np.concatenate(
                 (cycles, np.stack((p, r, partners[p, r]), axis=1).astype(np.int32))
             )
-    termini, first, last, polymeric = canonical_chain_endings(
-        chains, types, gaps, real, class_polymeric, class_ports, cycles, explicit_ports
-    )
-    termini = canonical_atom_termini(
-        present_np,
-        types,
-        variants_np,
-        termini,
-        gaps & polymeric[..., None],
-        real,
-        *metadata[:3],
-    )
-    variants_np = canonical_variants(
-        types, variants_np, termini, metadata[1], NEUTRAL_TERMINUS_VAR_BASE
-    )
-    selected, scores, _ = select_canonical_candidates(
-        present_np, real, types, termini, variants_np, *metadata
-    )
-    warning, failure = candidate_score_thresholds(co.max_n_canonical_atoms)
-    failed = real & ((selected < 0) | (scores >= failure))
-    if failed.any():
-        rows = [
-            (int(p), int(r), co.restype_io_equiv_classes[types[p, r]])
-            for p, r in zip(*np.nonzero(failed))
-        ]
-        raise ValueError(
-            f"no acceptable chemical variant for canonical residues {rows}"
-        )
-    if np.any(real & (scores >= warning)):
-        logger.warning(
-            "canonical input contains atoms absent from the best available chemical variant at %s",
-            np.argwhere(real & (scores >= warning)).tolist(),
-        )
-    covalent = prepare_covalent_connections(
-        co, pbt.active_block_types, conjugations, selected, bonds
-    )
-    metal = prepare_metal_connections(
+    selected, connections = select_and_wire_canonical_host(
         co,
         pbt.active_block_types,
+        prepared,
         conjugations,
-        covalent.block_types,
-        np.concatenate(
+        present=present_np,
+        chains=chains,
+        types=types,
+        variants=variants,
+        disulfides=disulfides,
+        gaps=gaps,
+        cycles=cycles,
+        covalent_bonds=bonds,
+        metal_rows=np.concatenate(
             (metal_rows, _rows(cf, "metal_connections", 5, types.shape, (1, 3)))
         ),
+        max_n_conn=pbt.max_n_conn,
+        logger=logger,
+        strict_error_cls=ValueError,
     )
-    for message in (*covalent.warnings, *metal.warnings):
-        logger.warning(message)
-    selected = metal.block_types.astype(np.int32)
-    edges = np.asarray(covalent.connections + metal.connections, np.int32).reshape(
-        -1, 5
-    )
-    connections, status = canonical_wiring(
-        selected,
-        polymeric,
-        first,
-        last,
-        gaps,
-        up,
-        down,
-        dslf,
-        disulfides_np,
-        cycles,
-        edges,
-        pbt.max_n_conn,
-    )
-    if np.any(status):
-        raise ValueError(
-            f"invalid canonical connection topology (per-pose status {status.tolist()})"
-        )
     return selected, connections, coords_np, present_np, pbt, assignments
 
 

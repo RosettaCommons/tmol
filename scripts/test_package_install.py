@@ -74,7 +74,10 @@ def main():
         core_wheel = args.core_wheel
         if core_wheel is None and (ROOT / "scripts/build_core.py").is_file():
             core_dist = work / "core-dist"
-            if importlib.util.find_spec("build") is not None:
+            if all(
+                importlib.util.find_spec(mod) is not None
+                for mod in ("build", "setuptools", "wheel")
+            ):
                 builder = sys.executable
             else:
                 venv.EnvBuilder(with_pip=True).create(work / "core-build-env")

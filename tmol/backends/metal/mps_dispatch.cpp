@@ -58,10 +58,20 @@ TPack<Int, 1, D> mps_resolve_pose_nb(
   TPack<Int, 1, D> nb(shared_nb);
   if (nb.view.size(0) == 0) {
     nb = score::common::sphere_overlap::build_block_neighbor_indices<
-        score::common::DeviceOperations, D, Real, Int>::
-        f(mgr, TCAST(rot_coords), TCAST(a[0]), TCAST(a[3]), TCAST(a[4]),
-          TCAST(a[5]), TCAST(a[6]), TCAST(n_atoms_t),
-          TPack<Int, 2, D>::empty({0, 0}).view, reach);
+        score::common::DeviceOperations,
+        D,
+        Real,
+        Int>::
+        f(mgr,
+          TCAST(rot_coords),
+          TCAST(a[0]),
+          TCAST(a[3]),
+          TCAST(a[4]),
+          TCAST(a[5]),
+          TCAST(a[6]),
+          TCAST(n_atoms_t),
+          TPack<Int, 2, D>::empty({0, 0}).view,
+          reach);
   }
   return nb;
 }
@@ -81,27 +91,45 @@ TPack<Int, 2, D> mps_resolve_rot_dispatch(
   int64_t n_poses = a[3].size(0), max_blocks = a[3].size(1);
   auto rs = TPack<Real, 2, D>::empty({n_rots, 4});
   auto bs = TPack<Real, 3, D>::empty({n_poses, max_blocks, 4});
-  score::common::sphere_overlap::compute_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, TCAST(rot_coords), TCAST(a[0]), TCAST(a[6]), TCAST(n_atoms_t),
-        rs.view);
+  score::common::sphere_overlap::
+      compute_rot_spheres<score::common::DeviceOperations, D, Real, Int>::f(
+          mgr,
+          TCAST(rot_coords),
+          TCAST(a[0]),
+          TCAST(a[6]),
+          TCAST(n_atoms_t),
+          rs.view);
   score::common::sphere_overlap::compute_block_spheres_from_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, rs.view, TCAST(a[9]), TCAST(a[10]), bs.view);
+      score::common::DeviceOperations,
+      D,
+      Real,
+      Int>::f(mgr, rs.view, TCAST(a[9]), TCAST(a[10]), bs.view);
   return score::common::sphere_overlap::
       rot_neighbor_indices_from_block_neighbors<
-          score::common::DeviceOperations, D, Real, Int>::
-          f(mgr, TCAST(a[3]), bs.view, TCAST(a[9]), TCAST(a[10]), rs.view,
-            TCAST(a[11]), reach, cand_begin, cand_count);
+          score::common::DeviceOperations,
+          D,
+          Real,
+          Int>::
+          f(mgr,
+            TCAST(a[3]),
+            bs.view,
+            TCAST(a[9]),
+            TCAST(a[10]),
+            rs.view,
+            TCAST(a[11]),
+            reach,
+            cand_begin,
+            cand_count);
 }
 
 template <int OutRank>
-score::elec::potentials::ElecCtxT<
-    score::common::TViewBinder<D>::template View, Real, Int, OutRank>
-mps_elec_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
-  score::elec::potentials::ElecCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int, OutRank>
-      c{};
+score::elec::potentials::
+    ElecCtxT<score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+    mps_elec_ctx(
+        const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
+  score::elec::potentials::
+      ElecCtxT<score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+          c{};
   c.rot_coords = TCAST(rot_coords);
   c.rot_coord_offset = TCAST(a[0]);
   c.block_ind_for_rot = TCAST(a[4]);
@@ -122,12 +150,13 @@ mps_elec_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
 }
 
 template <int OutRank>
-score::ljlk::potentials::LJLKCtxT<
-    score::common::TViewBinder<D>::template View, Real, Int, OutRank>
-mps_ljlk_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
-  score::ljlk::potentials::LJLKCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int, OutRank>
-      c{};
+score::ljlk::potentials::
+    LJLKCtxT<score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+    mps_ljlk_ctx(
+        const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
+  score::ljlk::potentials::
+      LJLKCtxT<score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+          c{};
   c.rot_coords = TCAST(rot_coords);
   c.rot_coord_offset = TCAST(a[0]);
   c.first_rot_block_type = TCAST(a[3]);
@@ -151,7 +180,8 @@ mps_ljlk_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
 
 template <int OutRank, int DispRank, int DerivRank>
 score::hbond::potentials::HBondCtx<Real, Int, D, OutRank, DispRank, DerivRank>
-mps_hbond_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
+mps_hbond_ctx(
+    const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) {
   score::hbond::potentials::HBondCtx<Real, Int, D, OutRank, DispRank, DerivRank>
       c{};
   c.rot_coords = TCAST(rot_coords);
@@ -182,15 +212,18 @@ mps_hbond_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a, size_t o) 
 }
 
 template <int OutRank>
-score::lk_ball::potentials::LKBallCtxT<
-    score::common::TViewBinder<D>::template View, Real, Int, OutRank>
-mps_lk_ball_ctx(
-    const Tensor& rot_coords,
-    const Tensor& water_coords,
-    const std::vector<Tensor>& a,
-    size_t o) {
+score::lk_ball::potentials::
+    LKBallCtxT<score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+    mps_lk_ball_ctx(
+        const Tensor& rot_coords,
+        const Tensor& water_coords,
+        const std::vector<Tensor>& a,
+        size_t o) {
   score::lk_ball::potentials::LKBallCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int, OutRank>
+      score::common::TViewBinder<D>::template View,
+      Real,
+      Int,
+      OutRank>
       c{};
   c.rot_coords = TCAST(rot_coords);
   c.water_coords = TCAST(water_coords);
@@ -219,9 +252,19 @@ Tensor MpsDispatch::build_compact_block_neighbors(
     const Tensor& rot_coords, const std::vector<Tensor>& a, double reach) {
   check_mps_f32(rot_coords, "build_compact_block_neighbors");
   return score::common::sphere_overlap::build_block_neighbor_indices<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(shared_ctx_mgr(), TCAST(rot_coords), TCAST(a[0]), TCAST(a[1]),
-        TCAST(a[2]), TCAST(a[3]), TCAST(a[4]), TCAST(a[5]), TCAST(a[6]),
+             score::common::DeviceOperations,
+             D,
+             Real,
+             Int>::
+      f(shared_ctx_mgr(),
+        TCAST(rot_coords),
+        TCAST(a[0]),
+        TCAST(a[1]),
+        TCAST(a[2]),
+        TCAST(a[3]),
+        TCAST(a[4]),
+        TCAST(a[5]),
+        TCAST(a[6]),
         Real(reach))
           .tensor;
 }
@@ -232,12 +275,19 @@ std::vector<Tensor> MpsDispatch::rotamer_spheres(
   auto& mgr = shared_ctx_mgr();
   auto rs = TPack<Real, 2, D>::empty({a[0].size(0), 4});
   auto bs = TPack<Real, 3, D>::empty({a[1].size(0), a[1].size(1), 4});
-  score::common::sphere_overlap::compute_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, TCAST(rot_coords), TCAST(a[0]), TCAST(a[2]), TCAST(a[5]), rs.view);
+  score::common::sphere_overlap::
+      compute_rot_spheres<score::common::DeviceOperations, D, Real, Int>::f(
+          mgr,
+          TCAST(rot_coords),
+          TCAST(a[0]),
+          TCAST(a[2]),
+          TCAST(a[5]),
+          rs.view);
   score::common::sphere_overlap::compute_block_spheres_from_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, rs.view, TCAST(a[3]), TCAST(a[4]), bs.view);
+      score::common::DeviceOperations,
+      D,
+      Real,
+      Int>::f(mgr, rs.view, TCAST(a[3]), TCAST(a[4]), bs.view);
   return {rs.tensor, bs.tensor};
 }
 
@@ -250,9 +300,19 @@ Tensor MpsDispatch::rotamer_dispatch_page(
   check_mps_f32(block_spheres, "rotamer_dispatch_page");
   return score::common::sphere_overlap::
       rot_neighbor_indices_from_block_neighbors<
-          score::common::DeviceOperations, D, Real, Int>::
-          f(shared_ctx_mgr(), TCAST(a[0]), TCAST(block_spheres), TCAST(a[1]),
-            TCAST(a[2]), TCAST(a[3]), TCAST(a[4]), Real(reach), cand_begin,
+             score::common::DeviceOperations,
+             D,
+             Real,
+             Int>::
+          f(shared_ctx_mgr(),
+            TCAST(a[0]),
+            TCAST(block_spheres),
+            TCAST(a[1]),
+            TCAST(a[2]),
+            TCAST(a[3]),
+            TCAST(a[4]),
+            Real(reach),
+            cand_begin,
             cand_end < 0 ? int64_t(-1) : cand_end - cand_begin)
               .tensor;
 }
@@ -267,17 +327,35 @@ Tensor MpsDispatch::ljlk_elec_rotamer_dispatch(
   auto& mgr = shared_ctx_mgr();
   auto rs = TPack<Real, 2, D>::empty({a[0].size(0), 4});
   auto bs = TPack<Real, 3, D>::empty({a[1].size(0), a[1].size(1), 4});
-  score::common::sphere_overlap::compute_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, TCAST(rot_coords), TCAST(a[0]), TCAST(a[2]), TCAST(a[6]), rs.view);
+  score::common::sphere_overlap::
+      compute_rot_spheres<score::common::DeviceOperations, D, Real, Int>::f(
+          mgr,
+          TCAST(rot_coords),
+          TCAST(a[0]),
+          TCAST(a[2]),
+          TCAST(a[6]),
+          rs.view);
   score::common::sphere_overlap::compute_block_spheres_from_rot_spheres<
-      score::common::DeviceOperations, D, Real, Int>::
-      f(mgr, rs.view, TCAST(a[3]), TCAST(a[4]), bs.view);
+      score::common::DeviceOperations,
+      D,
+      Real,
+      Int>::f(mgr, rs.view, TCAST(a[3]), TCAST(a[4]), bs.view);
   return score::common::sphere_overlap::
       rot_neighbor_indices_from_block_neighbors<
-          score::common::DeviceOperations, D, Real, Int>::
-          f(mgr, TCAST(a[1]), bs.view, TCAST(a[3]), TCAST(a[4]), rs.view,
-            TCAST(a[5]), Real(max_dis), cand_begin, cand_count)
+             score::common::DeviceOperations,
+             D,
+             Real,
+             Int>::
+          f(mgr,
+            TCAST(a[1]),
+            bs.view,
+            TCAST(a[3]),
+            TCAST(a[4]),
+            rs.view,
+            TCAST(a[5]),
+            Real(max_dis),
+            cand_begin,
+            cand_count)
               .tensor;
 }
 
@@ -287,7 +365,8 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
     const std::vector<Tensor>& a,
     double max_dis,
     bool output_block_pair,
-    bool compute_derivs) {
+    bool compute_derivs,
+    bool /*allow_split_pairs*/) {
   check_mps_f32(rot_coords, "nb_pose_fwd");
   auto& mgr = shared_ctx_mgr();
   int64_t n_atoms = rot_coords.size(0);
@@ -295,15 +374,18 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
   bool accum_derivs = compute_derivs && !output_block_pair;
   bool cell_red = !output_block_pair;
   if (op_id == 0) {
-    auto nb = mps_resolve_pose_nb(mgr, rot_coords, a, a[13], a[21], Real(max_dis));
+    auto nb =
+        mps_resolve_pose_nb(mgr, rot_coords, a, a[13], a[21], Real(max_dis));
     auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                            : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
-    auto sc = output_block_pair
-                  ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
-                  : TPack<Real, 4, D>::zeros({1, n_poses, 1, 1});
-    auto cells = cell_red
-                     ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
-                     : TPack<Real, 4, D>{};
+    auto sc =
+        output_block_pair
+            ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
+            : TPack<Real, 4, D>::zeros({1, n_poses, 1, 1});
+    auto cells =
+        cell_red
+            ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
+            : TPack<Real, 4, D>{};
     auto c = mps_elec_ctx<4>(rot_coords, a, 11);
     c.output = cell_red ? cells.view : sc.view;
     c.dV_dcoords = dV.view;
@@ -315,22 +397,27 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
         TMOL_MPS_SOURCE(kElecMetalShaderSource),
         accum_derivs ? "elec_eval_energies_f32"
                      : "elec_eval_energies_by_block_2_f32",
-        c, nb.view);
+        c,
+        nb.view);
     if (cell_red)
-      score::common::pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
-          mgr, cells.view, sc.view);
+      score::common::
+          pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
+              mgr, cells.view, sc.view);
     return {sc.tensor, dV.tensor, nb.tensor};
   }
   if (op_id == 1) {
-    auto nb = mps_resolve_pose_nb(mgr, rot_coords, a, a[13], a[23], Real(max_dis));
+    auto nb =
+        mps_resolve_pose_nb(mgr, rot_coords, a, a[13], a[23], Real(max_dis));
     auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({3, n_atoms})
                            : TPack<Vec<Real, 3>, 2, D>::empty({3, 0});
-    auto sc = output_block_pair
-                  ? TPack<Real, 4, D>::zeros({3, n_poses, max_blocks, max_blocks})
-                  : TPack<Real, 4, D>::zeros({3, n_poses, 1, 1});
-    auto cells = cell_red
-                     ? TPack<Real, 4, D>::zeros({3, n_poses, max_blocks, max_blocks})
-                     : TPack<Real, 4, D>{};
+    auto sc =
+        output_block_pair
+            ? TPack<Real, 4, D>::zeros({3, n_poses, max_blocks, max_blocks})
+            : TPack<Real, 4, D>::zeros({3, n_poses, 1, 1});
+    auto cells =
+        cell_red
+            ? TPack<Real, 4, D>::zeros({3, n_poses, max_blocks, max_blocks})
+            : TPack<Real, 4, D>{};
     auto c = mps_ljlk_ctx<4>(rot_coords, a, 11);
     c.shared_compact_block_neighbors = nb.view;
     c.output = cell_red ? cells.view : sc.view;
@@ -344,24 +431,30 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
         TMOL_MPS_SOURCE(kLJLKMetalShaderSource),
         accum_derivs ? "ljlk_eval_energies_f32"
                      : "ljlk_eval_energies_by_block_f32",
-        c, nb.view);
+        c,
+        nb.view);
     if (cell_red)
-      score::common::pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
-          mgr, cells.view, sc.view);
+      score::common::
+          pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
+              mgr, cells.view, sc.view);
     return {sc.tensor, dV.tensor, nb.tensor};
   }
   TORCH_CHECK(op_id == 2, "invalid Metal nb_pose_fwd op_id");
   auto nb = mps_resolve_pose_nb(
-      mgr, rot_coords, a, a[14], a[34],
+      mgr,
+      rot_coords,
+      a,
+      a[14],
+      a[34],
       Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = accum_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                          : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
   auto sc = output_block_pair
                 ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
                 : TPack<Real, 4, D>::zeros({1, n_poses, 1, 1});
-  auto cells = cell_red
-                   ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
-                   : TPack<Real, 4, D>{};
+  auto cells =
+      cell_red ? TPack<Real, 4, D>::zeros({1, n_poses, max_blocks, max_blocks})
+               : TPack<Real, 4, D>{};
   auto c = mps_hbond_ctx<4, 1, 2>(rot_coords, a, 11);
   c.dispatch_indices = nb.view;
   c.output = cell_red ? cells.view : sc.view;
@@ -375,10 +468,11 @@ std::vector<Tensor> MpsDispatch::nb_pose_fwd(
       TMOL_MPS_SOURCE(kHBondMetalShaderSource),
       accum_derivs ? "hbond_pose_eval_energies_derivs_f32"
                    : "hbond_pose_eval_energies_f32",
-      c, nb.view);
+      c,
+      nb.view);
   if (cell_red)
-    score::common::pose_total_reduce<score::common::DeviceOperations, D, Real>::f(
-        mgr, cells.view, sc.view);
+    score::common::pose_total_reduce<score::common::DeviceOperations, D, Real>::
+        f(mgr, cells.view, sc.view);
   return {sc.tensor, dV.tensor, nb.tensor};
 }
 
@@ -389,7 +483,8 @@ Tensor MpsDispatch::nb_pose_bwd(
     const Tensor& block_neighbors,
     const Tensor& dTdV) {
   check_mps_f32(rot_coords, "nb_pose_bwd");
-  TORCH_CHECK(op_id == 2, "Metal pose block-pair backward is only supported for hbond");
+  TORCH_CHECK(
+      op_id == 2, "Metal pose block-pair backward is only supported for hbond");
   int64_t n_atoms = rot_coords.size(0), max_blocks = a[2].size(1);
   auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
   TView<Int, 1, D> nb = TCAST(block_neighbors);
@@ -404,7 +499,9 @@ Tensor MpsDispatch::nb_pose_bwd(
   c.accumulate_derivs = true;
   score::common::sphere_overlap::mps_launch_block_neighbors<D>(
       TMOL_MPS_SOURCE(kHBondMetalShaderSource),
-      "hbond_pose_eval_derivs_f32", c, nb);
+      "hbond_pose_eval_derivs_f32",
+      c,
+      nb);
   return dV.tensor;
 }
 
@@ -432,7 +529,10 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
     c.max_n_upper_triangle_inds = 0;
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kElecMetalShaderSource),
-        "elec_eval_energies_by_block_f32", c, disp.view.size(1), true);
+        "elec_eval_energies_by_block_f32",
+        c,
+        disp.view.size(1),
+        true);
     return {sc.tensor, dV.tensor, disp.tensor};
   }
   if (op_id == 1) {
@@ -451,18 +551,24 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
     c.require_gradient = false;
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kLJLKMetalShaderSource),
-        "ljlk_eval_rotamer_energies_by_block_f32", c, disp.view.size(1), true);
+        "ljlk_eval_rotamer_energies_by_block_f32",
+        c,
+        disp.view.size(1),
+        true);
     return {sc.tensor, dV.tensor, disp.tensor};
   }
   TORCH_CHECK(op_id == 2, "invalid Metal nb_rot_fwd op_id");
   auto disp = mps_resolve_rot_dispatch(
-      mgr, rot_coords, a, a[15], a[35],
+      mgr,
+      rot_coords,
+      a,
+      a[15],
+      a[35],
       Real(score::hbond::potentials::hbond_neighbor_reach()));
   auto dV = compute_derivs ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
                            : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
-  auto sc = output_block_pair
-                ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
-                : TPack<Real, 2, D>::zeros({1, n_poses});
+  auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
+                              : TPack<Real, 2, D>::zeros({1, n_poses});
   auto c = mps_hbond_ctx<2, 2, 2>(rot_coords, a, 12);
   c.dispatch_indices = disp.view;
   c.output = sc.view;
@@ -475,7 +581,9 @@ std::vector<Tensor> MpsDispatch::nb_rot_fwd(
       TMOL_MPS_SOURCE(kHBondMetalShaderSource),
       compute_derivs ? "hbond_rotamer_eval_derivs_energies_f32"
                      : "hbond_rotamer_eval_energies_f32",
-      c, disp.view.size(1), true);
+      c,
+      disp.view.size(1),
+      true);
   return {sc.tensor, dV.tensor, disp.tensor};
 }
 
@@ -491,13 +599,17 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
     throw std::runtime_error(
         "tmol: the fused LJ/LK-elec rotamer backward has no Metal kernel");
   auto disp = mps_resolve_rot_dispatch(
-      shared_ctx_mgr(), rot_coords, a, a[14], shared_dispatch_indices,
+      shared_ctx_mgr(),
+      rot_coords,
+      a,
+      a[14],
+      shared_dispatch_indices,
       Real(max_dis));
   int64_t n_pairs = disp.view.size(1);
   auto out_t = TPack<Real, 4, D>::empty({1, 1, 1, n_pairs});
-  score::ljlk::potentials::LJLKElecRotCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int>
-      c{};
+  score::ljlk::potentials::
+      LJLKElecRotCtxT<score::common::TViewBinder<D>::template View, Real, Int>
+          c{};
   c.rot_coords = TCAST(rot_coords);
   c.rot_coord_offset = TCAST(a[0]);
   c.block_ind_for_rot = TCAST(a[4]);
@@ -522,21 +634,29 @@ std::vector<Tensor> MpsDispatch::ljlk_elec_weighted_rot(
   if (n_pairs > 0) {
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kLJLKElecMetalShaderSource),
-        "ljlk_elec_eval_weighted_rotamer_energies_f32", c, n_pairs, true);
+        "ljlk_elec_eval_weighted_rotamer_energies_f32",
+        c,
+        n_pairs,
+        true);
   }
   auto empty_g = TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
-  return {out_t.tensor.squeeze(1).squeeze(1), disp.tensor,
-          empty_g.tensor.squeeze(0)};
+  return {
+      out_t.tensor.squeeze(1).squeeze(1),
+      disp.tensor,
+      empty_g.tensor.squeeze(0)};
 }
 
-std::vector<Tensor> MpsDispatch::hbond_bases(const std::vector<Tensor>& a) {
+std::vector<Tensor> MpsDispatch::hbond_bases(
+    bool compute_coords, const std::vector<Tensor>& a) {
   check_mps_f32(a[0], "hbond_bases");
   int64_t n_atoms = a[0].size(0), n_rots = a[1].size(0);
-  auto dc = TPack<Vec<Real, 3>, 2, D>::full({n_atoms, 3}, Real(NAN));
+  auto dc = compute_coords
+                ? TPack<Vec<Real, 3>, 2, D>::full({n_atoms, 3}, Real(NAN))
+                : TPack<Vec<Real, 3>, 2, D>::empty({0, 3});
   auto di = TPack<Int, 2, D>::full({n_atoms, 3}, -1);
-  score::hbond::potentials::HBondBasesCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int>
-      c{};
+  score::hbond::potentials::
+      HBondBasesCtxT<score::common::TViewBinder<D>::template View, Real, Int>
+          c{};
   c.rot_coords = TCAST(a[0]);
   c.rot_coord_offset = TCAST(a[1]);
   c.first_rot_for_block = TCAST(a[2]);
@@ -560,8 +680,11 @@ std::vector<Tensor> MpsDispatch::hbond_bases(const std::vector<Tensor>& a) {
   c.derived_coords = dc.view;
   c.derived_atom_inds = di.view;
   score::common::mps_launch_if<D>(
-      TMOL_MPS_SOURCE(kHBondBasesMetalShaderSource), "hbond_bases_gen_f32", c,
-      n_rots, true);
+      TMOL_MPS_SOURCE(kHBondBasesMetalShaderSource),
+      compute_coords ? "hbond_bases_gen_f32" : "hbond_bases_indices_f32",
+      c,
+      n_rots,
+      true);
   return {dc.tensor, di.tensor};
 }
 
@@ -572,9 +695,9 @@ Tensor MpsDispatch::water_gen_fwd(
   auto waters = TPack<Vec<Real, 3>, 2, D>::full(
       {rot_coords.size(0), score::lk_ball::potentials::lk_max_n_water},
       Real(NAN));
-  score::lk_ball::potentials::WaterGenCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int>
-      c{};
+  score::lk_ball::potentials::
+      WaterGenCtxT<score::common::TViewBinder<D>::template View, Real, Int>
+          c{};
   c.rot_coords = TCAST(rot_coords);
   c.rot_coord_offset = TCAST(a[0]);
   c.first_rot_for_block = TCAST(a[2]);
@@ -607,8 +730,11 @@ Tensor MpsDispatch::water_gen_fwd(
   c.water_coords = waters.view;
   c.n_rots_total = Int(n_rots);
   score::common::mps_launch_if<D>(
-      TMOL_MPS_SOURCE(kWaterGenMetalShaderSource), "water_gen_build_waters_f32",
-      c, n_rots, true);
+      TMOL_MPS_SOURCE(kWaterGenMetalShaderSource),
+      "water_gen_build_waters_f32",
+      c,
+      n_rots,
+      true);
   return waters.tensor;
 }
 
@@ -627,9 +753,9 @@ Tensor MpsDispatch::water_gen_bwd(
     tmol::native::copy_into(dst, a[29 + row]);
   }
   auto dE = TPack<Vec<Real, 3>, 1, D>::zeros({rot_coords.size(0)});
-  score::lk_ball::potentials::WaterGenDerivCtxT<
-      score::common::TViewBinder<D>::template View, Real, Int>
-      c{};
+  score::lk_ball::potentials::
+      WaterGenDerivCtxT<score::common::TViewBinder<D>::template View, Real, Int>
+          c{};
   c.rot_coords = TCAST(rot_coords);
   c.rot_coord_offset = TCAST(a[0]);
   c.first_rot_for_block = TCAST(a[2]);
@@ -664,7 +790,10 @@ Tensor MpsDispatch::water_gen_bwd(
   c.n_ring_water_tors = Int(lens[2]);
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kWaterGenMetalShaderSource),
-      "water_gen_build_water_derivs_f32", c, n_rots, true);
+      "water_gen_build_water_derivs_f32",
+      c,
+      n_rots,
+      true);
   return dE.tensor;
 }
 
@@ -678,10 +807,9 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
   int64_t n_poses = a[7].size(0), max_blocks = a[2].size(1);
   auto nb = mps_resolve_pose_nb(
       shared_ctx_mgr(), rot_coords, a, a[14], a[23], Real(max_dis));
-  auto sc =
-      output_block_pair
-          ? TPack<Real, 4, D>::zeros({4, n_poses, max_blocks, max_blocks})
-          : TPack<Real, 4, D>::zeros({4, n_poses, 1, 1});
+  auto sc = output_block_pair
+                ? TPack<Real, 4, D>::zeros({4, n_poses, max_blocks, max_blocks})
+                : TPack<Real, 4, D>::zeros({4, n_poses, 1, 1});
   auto c = mps_lk_ball_ctx<4>(rot_coords, water_coords, a, 11);
   c.output = sc.view;
   c.n_block_pairs = score::common::checked_triangular_size(
@@ -690,7 +818,9 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_fwd(
   c.block_neighbors = nb.view;
   score::common::sphere_overlap::mps_launch_block_neighbors<D>(
       TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
-      "lk_ball_eval_energies_by_block_f32", c, nb.view);
+      "lk_ball_eval_energies_by_block_f32",
+      c,
+      nb.view);
   return {sc.tensor, nb.tensor};
 }
 
@@ -700,7 +830,9 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_bwd(
     const std::vector<Tensor>& a,
     const Tensor& block_neighbors,
     const Tensor& dTdV_in,
-    bool block_pair_scoring) {
+    bool block_pair_scoring,
+    bool /*allow_split_pairs*/,
+    const std::vector<Tensor>& /*water_meta*/) {
   check_mps_f32(rot_coords, "lk_ball_pose_bwd");
   int64_t n_atoms = water_coords.size(0), max_blocks = a[2].size(1);
   Tensor dTdV = tmol::native::realigned_copy(dTdV_in);
@@ -718,7 +850,9 @@ std::vector<Tensor> MpsDispatch::lk_ball_pose_bwd(
   c.block_pair_scoring = block_pair_scoring;
   c.output_block_pair_energies = false;
   score::common::sphere_overlap::mps_launch_block_neighbors<D>(
-      TMOL_MPS_SOURCE(kLKBallMetalShaderSource), "lk_ball_eval_derivs_f32", c,
+      TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
+      "lk_ball_eval_derivs_f32",
+      c,
       nb);
   return {dP.tensor, dW.tensor};
 }
@@ -733,10 +867,8 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
   int64_t n_poses = a[7].size(0);
   auto disp = mps_resolve_rot_dispatch(
       shared_ctx_mgr(), rot_coords, a, a[15], a[24], Real(max_dis));
-  auto sc =
-      output_block_pair
-          ? TPack<Real, 2, D>::zeros({4, disp.view.size(1)})
-          : TPack<Real, 2, D>::zeros({4, n_poses});
+  auto sc = output_block_pair ? TPack<Real, 2, D>::zeros({4, disp.view.size(1)})
+                              : TPack<Real, 2, D>::zeros({4, n_poses});
   auto c = mps_lk_ball_ctx<2>(rot_coords, water_coords, a, 12);
   c.dispatch_indices = disp.view;
   c.output = sc.view;
@@ -744,7 +876,10 @@ std::vector<Tensor> MpsDispatch::lk_ball_rot_fwd(
   c.n_block_pairs = 0;
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kLKBallMetalShaderSource),
-      "lk_ball_eval_rotamer_energies_by_block_f32", c, disp.view.size(1), true);
+      "lk_ball_eval_rotamer_energies_by_block_f32",
+      c,
+      disp.view.size(1),
+      true);
   return {sc.tensor, disp.tensor};
 }
 
@@ -752,7 +887,9 @@ std::vector<Tensor> MpsDispatch::pack_stream_ig(
     int64_t op, int64_t chunk_size, const std::vector<Tensor>& a) {
   check_mps_f32(a.back(), "pack_stream_ig");
   using Ctx = pack::compiled::InteractionGraphEntryCtxT<
-      score::common::TViewBinder<D>::template View, Real, int64_t>;
+      score::common::TViewBinder<D>::template View,
+      Real,
+      int64_t>;
   if (op == 1) {
     Ctx c{};
     c.block_ind_for_rot = TCAST(a[0]);
@@ -763,7 +900,11 @@ std::vector<Tensor> MpsDispatch::pack_stream_ig(
     c.max_n_molten_blocks = Int(c.block_adjacency.size(1));
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
-        "ig_note_block_pairs_f32", c, c.sparse_inds.size(1), false, 256);
+        "ig_note_block_pairs_f32",
+        c,
+        c.sparse_inds.size(1),
+        false,
+        256);
     return {a[2]};
   }
   if (op == 3) {
@@ -781,7 +922,11 @@ std::vector<Tensor> MpsDispatch::pack_stream_ig(
     c.max_n_molten_blocks = Int(c.n_bc_rots_for_molten_block.size(1));
     score::common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
-        "ig_note_chunk_pairs_f32", c, c.sparse_inds.size(1), false, 256);
+        "ig_note_chunk_pairs_f32",
+        c,
+        c.sparse_inds.size(1),
+        false,
+        256);
     return {a[8]};
   }
   TORCH_CHECK(op == 5, "invalid Metal pack_stream_ig op");
@@ -805,7 +950,11 @@ std::vector<Tensor> MpsDispatch::pack_stream_ig(
   c.max_n_molten_blocks = Int(c.n_bc_rots_for_molten_block.size(1));
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kStreamingInteractionGraphMetalShaderSource),
-      "ig_accumulate_entries_f32", c, c.sparse_inds.size(1), false, 256);
+      "ig_accumulate_entries_f32",
+      c,
+      c.sparse_inds.size(1),
+      false,
+      256);
   return {a[11], a[12], a[13]};
 }
 
@@ -815,8 +964,21 @@ std::vector<Tensor> MpsDispatch::pack_anneal(
     int64_t n_hitemp_traj,
     const std::vector<Tensor>& a) {
   auto r = pack::compiled::anneal_mps(
-      max_n_rots_per_pose, a[0], a[1], a[2], a[3], a[4], a[5], chunk_size, a[6],
-      a[7], a[8], a[9], a[10], a[11], n_hitemp_traj);
+      max_n_rots_per_pose,
+      a[0],
+      a[1],
+      a[2],
+      a[3],
+      a[4],
+      a[5],
+      chunk_size,
+      a[6],
+      a[7],
+      a[8],
+      a[9],
+      a[10],
+      a[11],
+      n_hitemp_traj);
   return {std::get<0>(r), std::get<1>(r)};
 }
 

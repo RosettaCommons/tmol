@@ -247,14 +247,24 @@ class _PreparedAtom37PoseTopology:
             defining = source_coords[self.methyl_def_mapping]
             present = torch.isfinite(defining).all(dim=(-1, -2))
             if bool(present.any()):
-                volume = _normalized_methyl_volume(
-                    defining[present].detach().to(torch.float64)
+                # Compute in float64 on CPU when on MPS (MPS lacks float64 support).
+                def_present = defining[present].detach()
+                vol_src = (
+                    def_present.cpu().to(torch.float64)
+                    if def_present.device.type == "mps"
+                    else def_present.to(torch.float64)
                 )
+                volume = _normalized_methyl_volume(vol_src)
                 if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
                     raise ValueError(
                         "Cannot canonically name a planar or numerically unresolved methyl-branch center"
                     )
-                swap_present = volume * self.methyl_desired_sign[present] < 0
+                desired = (
+                    self.methyl_desired_sign[present].cpu()
+                    if def_present.device.type == "mps"
+                    else self.methyl_desired_sign[present]
+                )
+                swap_present = (volume * desired < 0).to(present.device)
                 if bool(swap_present.any()):
                     swapped = torch.zeros_like(present)
                     swapped[present] = swap_present
@@ -649,7 +659,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     strict_atom_types: bool = False,
     strict_ligands: bool = True,
     return_context: bool = False,
-    device: torch.device | None = None,
+    device: torch.device | str | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from a Biotite AtomArray or AtomArrayStack."""
@@ -772,13 +782,10 @@ def _pose_stack_from_canonical_form_and_context(
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     from tmol.pack import FixedAAChiSampler
-    from tmol.pack.rotamer._samplers import _construct_single_residue_kinforest
-    from tmol_core.pack.input_completion import packer_atom_mask
+    from tmol_core.io.optimize_hydrogens import input_packer_atoms_for_context
 
     samplers = (context._dunbrack_sampler, FixedAAChiSampler())
-
-    def packer_atoms(rt):
-        return packer_atom_mask(rt, samplers, _construct_single_residue_kinforest)
+    packer_atoms = input_packer_atoms_for_context(context)
 
     if atom37_coords is not None:
         kwargs.setdefault("find_additional_disulfides", False)
@@ -1392,14 +1399,6 @@ def atom37_slot_map_for_ordering(
     return torch.as_tensor(
         _core_atom37_slot_map(canonical_ordering, atom_names_by_slot),
         device=resolve_device(device),
-    )
-
-
-def _default_slot_map(
-    canonical_ordering: CanonicalOrdering, device: torch.device
-) -> torch.Tensor:
-    return atom37_slot_map_for_ordering(
-        canonical_ordering, ATOMWORKS_ATOM37_NAMES, device=device
     )
 
 

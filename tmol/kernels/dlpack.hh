@@ -122,7 +122,8 @@ inline TensorRef dlpack_to_ref(const DLManagedTensor* mt) {
       expected *= t.shape[i];
     }
   }
-  check(t.data != nullptr || numel == 0, "DLPack non-empty tensor has null data");
+  check(
+      t.data != nullptr || numel == 0, "DLPack non-empty tensor has null data");
   r.data = t.data ? static_cast<uint8_t*>(t.data) + t.byte_offset : nullptr;
   return r;
 }
@@ -153,6 +154,9 @@ inline void owned_dlpack_deleter(DLManagedTensor* self) {
             else
               can_free = false;
           }
+          // Producers synchronize stream 0 before release_dlpack(), so freeing
+          // on stream 0 avoids referencing a caller stream that may no longer
+          // exist when Python GC runs the DLPack deleter.
           if (can_free) cudaFreeAsync(ctx->ptr, nullptr);
           if (switched && got_prev && prev_dev >= 0) cudaSetDevice(prev_dev);
         } else {
@@ -177,8 +181,7 @@ inline void* alloc_owned_bytes(size_t bytes) {
   if constexpr (D == Device::CUDA) {
     void* ptr = nullptr;
     cudaError_t err = cudaMallocAsync(&ptr, n, detail::tu_cuda_stream());
-    if (err != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(err));
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     return ptr;
   }
 #endif
@@ -205,8 +208,7 @@ inline void zero_owned_bytes(void* ptr, size_t bytes) {
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     cudaError_t err = cudaMemsetAsync(ptr, 0, bytes, detail::tu_cuda_stream());
-    if (err != cudaSuccess)
-      throw std::runtime_error(cudaGetErrorString(err));
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
     return;
   }
 #endif
@@ -258,13 +260,19 @@ struct OwnedPack {
   ~OwnedPack() { free_owned_bytes<D>(storage); }
 
   static OwnedPack empty(const int64_t (&dims)[Rank]) {
+    constexpr size_t maximum = std::numeric_limits<size_t>::max();
     OwnedPack p;
     size_t n = 1;
     for (size_t i = 0; i < Rank; ++i) {
       check(dims[i] >= 0, "OwnedPack negative shape");
       p.shape[i] = dims[i];
-      n *= size_t(dims[i]);
+      size_t const d = size_t(dims[i]);
+      if (d != 0 && n > maximum / d)
+        throw std::overflow_error("OwnedPack element count overflow");
+      n *= d;
     }
+    if (n > maximum / sizeof(T))
+      throw std::overflow_error("OwnedPack byte size overflow");
     int64_t s = 1;
     for (int i = int(Rank) - 1; i >= 0; --i) {
       p.strides[i] = s;
@@ -285,11 +293,13 @@ struct OwnedPack {
   static OwnedPack full(const int64_t (&dims)[Rank], T val) {
     auto p = empty(dims);
     if (p.count > 0) {
+      int const n_d = score::common::checked_dispatch_size(
+          int64_t(p.count), "OwnedPack::full");
       T* data = static_cast<T*>(p.storage);
       ContextManager ctx;
       LAUNCH_BOX_128;
       KernelOps<D>::template forall_independent<launch_t>(
-          ctx, int(p.count), [=] TMOL_DEVICE_FUNC(int i) { data[i] = val; });
+          ctx, n_d, [=] TMOL_DEVICE_FUNC(int i) { data[i] = val; });
     }
     return p;
   }
@@ -312,8 +322,12 @@ struct OwnedPack {
     }
     DType dt = ElemSpec<T>::dtype;
     int ndim = int(Rank);
+    int extra_dims = (ElemSpec<T>::lanes > 1 ? 1 : 0)
+                     + ((dt == DType::I64 && i64_as_u8) ? 1 : 0);
+    check(ndim + extra_dims <= 7, "DLPack output rank exceeds 7");
     for (size_t i = 0; i < Rank; ++i) ctx->shape[i] = shape[i];
-    if constexpr (ElemSpec<T>::lanes > 1) ctx->shape[ndim++] = ElemSpec<T>::lanes;
+    if constexpr (ElemSpec<T>::lanes > 1)
+      ctx->shape[ndim++] = ElemSpec<T>::lanes;
     if (dt == DType::I64 && i64_as_u8) {
       dt = DType::U8;
       ctx->shape[ndim++] = 8;
@@ -335,8 +349,7 @@ struct OwnedPack {
   }
 };
 
-inline int write_dlpack_error(
-    const char* msg, char* err_buf, size_t err_cap) {
+inline int write_dlpack_error(const char* msg, char* err_buf, size_t err_cap) {
   if (err_buf && err_cap) {
     std::strncpy(err_buf, msg ? msg : "native error", err_cap - 1);
     err_buf[err_cap - 1] = '\0';

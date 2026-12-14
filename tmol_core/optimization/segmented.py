@@ -305,26 +305,7 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
                 f" E={ctx.loss:.4f}"
             )
 
-        # d and x_backup persist via preallocation in state; save the rest.
-        ctx.state["d"] = ctx.d
-        ctx.state["x_backup"] = ctx.x_backup
-        ctx.state["converged"] = ctx.converged
-        ctx.state["stalled"] = ctx.stalled
-        ctx.state["t"] = ctx.t
-        ctx.state["history_start"] = ctx.history_start
-        ctx.state["history_count"] = ctx.history_count
-        ctx.state["old_dirs_mat"] = ctx.old_dirs_mat
-        ctx.state["old_stps_mat"] = ctx.old_stps_mat
-        ctx.state["prev_flat_grad"] = ctx.prev_flat_grad
-        ctx.state["prev_loss_vec"] = ctx.prev_loss_vec
-        ctx.state["x_ref"] = ctx.x_ref
-        ctx.state["needs_reset"] = ctx.needs_reset
-        ctx.state["was_reset"] = ctx.was_reset
-        ctx.state["small_steps"] = ctx.small_steps
-        ctx.state["any_needs_reset"] = ctx.any_needs_reset
-        ctx.state["any_was_reset"] = ctx.any_was_reset
-        ctx.state["any_inactive"] = ctx.any_inactive
-
+        ctx.state.update((name, getattr(ctx, name)) for name in self._step_fields)
         return ctx.orig_loss
 
     def _step_iteration(self, ctx, closure, line_search_closure, linefn, n_iter):

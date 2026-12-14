@@ -47,5 +47,23 @@ kernel void hbond_bases_gen_f32(
   BasesCtx ctx = tmol::score::common::mps_build_ctx<BasesCtx>(ptrs, meta);
   Lane lane(tid, n_threads, reduce_scratch);
   hbond_bases_gen<DeviceOperations, tmol::Device::MPS, float, int32_t,
-                  launch_t>(ctx, shared_m, int(cta), lane);
+                  launch_t, true>(ctx, shared_m, int(cta), lane);
+}
+
+kernel void hbond_bases_indices_f32(
+    device const int64_t* meta [[buffer(0)]],
+      TMOL_MPS_BIND_22,
+    uint cta [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]],
+    uint n_threads [[threads_per_threadgroup]]) {
+  static_assert(
+      BasesCtx::n_views == 22,
+      "buffer bindings here must cover every view visit_views enumerates");
+  device void* ptrs[22] = {TMOL_MPS_PTRS_22};
+  threadgroup BasesShared shared_m;
+  threadgroup float reduce_scratch[TMOL_N_SIMDS];
+  BasesCtx ctx = tmol::score::common::mps_build_ctx<BasesCtx>(ptrs, meta);
+  Lane lane(tid, n_threads, reduce_scratch);
+  hbond_bases_gen<DeviceOperations, tmol::Device::MPS, float, int32_t,
+                  launch_t, false>(ctx, shared_m, int(cta), lane);
 }

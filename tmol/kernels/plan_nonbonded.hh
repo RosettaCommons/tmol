@@ -62,7 +62,7 @@ inline size_t plan_neighbor_capacity(int64_t poses, int64_t blocks) {
       blocks, true, "WholePosePlan neighbors");
   return 1
          + score::common::checked_dispatch_product(
-               poses, pairs, "WholePosePlan neighbors");
+             poses, pairs, "WholePosePlan neighbors");
 }
 
 template <typename Real, bool Precise>
@@ -84,9 +84,6 @@ struct PlanWorkspace {
   double* lk_channel_energy = nullptr;
   int32_t* lk_lockstep = nullptr;
 
-  // Stream 2: HBond scratch
-  Real* hb_derived_coords = nullptr;
-
   // Stream 3: Dunbrack scratch
   Vec<int32_t, 4>* dun_atoms = nullptr;
   Real* dun_values = nullptr;
@@ -104,16 +101,17 @@ struct PlanWorkspace {
       bool deriv,
       void* data = nullptr)
       : storage(data) {
-    size_t count = size_t(score::common::checked_dispatch_product(
-        poses, atoms, "WholePosePlan atoms"));
-    size_t rots = size_t(score::common::checked_dispatch_product(
-        poses, blocks, "WholePosePlan blocks"));
+    size_t count = size_t(
+        score::common::checked_dispatch_product(
+            poses, atoms, "WholePosePlan atoms"));
+    size_t rots = size_t(
+        score::common::checked_dispatch_product(
+            poses, blocks, "WholePosePlan blocks"));
     bool has_spatial =
         (term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND)) != 0;
 
     accum_energy = storage.take<double>(size_t(poses));
-    accum_grad =
-        storage.take<double>(Precise && deriv ? count * 3 : 0);
+    accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
     if (has_spatial) {
       neighbor_capacity = plan_neighbor_capacity(poses, blocks);
       spheres = storage.take<Real>(rots * 4);
@@ -123,17 +121,15 @@ struct PlanWorkspace {
       lk_waters = storage.take<Real>(count * 4 * 3);
       lk_water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
       lk_weights = storage.take<Real>(deriv ? size_t(poses) * 4 : 0);
-      lk_channel_energy = storage.take<double>(size_t(poses) * 4);
+      lk_channel_energy = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
       lk_lockstep = storage.take<int32_t>(1);
-    }
-    if (term_mask & PLAN_HBOND) {
-      hb_derived_coords = storage.take<Real>(count * 9);
     }
     if (term_mask & PLAN_DUNBRACK) {
       check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
       size_t drots = deriv ? rots : 0;
-      size_t rd = size_t(score::common::checked_dispatch_product(
-          int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack"));
+      size_t rd = size_t(
+          score::common::checked_dispatch_product(
+              int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack"));
       size_t drd = deriv ? rd : 0;
       dun_atoms = storage.take<Vec<int32_t, 4>>(rd);
       dun_values = storage.take<Real>(rd);
@@ -217,8 +213,8 @@ PlanHeader<D, Real> bind_plan_header(
   h.type_ind = contiguous_view<I, 1, D>(a[4].data, {h.rots});
   h.near_blocks = in.template v<I, 4>(8, {h.poses, h.blocks, -1, 2});
   h.slots = h.near_blocks.size(2);
-  h.bondsep =
-      in.template v<int8_t, 5>(9, {h.poses, h.blocks, h.slots, h.ports, h.ports});
+  h.bondsep = in.template v<int8_t, 5>(
+      9, {h.poses, h.blocks, h.slots, h.ports, h.ports});
   h.type_n_atoms = in.template v<I, 1>(10, {-1});
   h.types = h.type_n_atoms.size(0);
 
@@ -242,13 +238,34 @@ PlanHeader<D, Real> bind_plan_header(
     check(
         (flags & PLAN_HAS_DOWNSTREAM) != 0,
         "WholePosePlan requires PLAN_HAS_DOWNSTREAM for dunbrack/backbone");
-  if (term_mask & PLAN_LJLK_ELEC) { h.ljlk_off = cur; cur += 11; }
-  if (term_mask & PLAN_LK_BALL) { h.lk_off = cur; cur += 24; }
-  if (term_mask & PLAN_HBOND) { h.hb_off = cur; cur += 18; }
-  if (term_mask & PLAN_CARTBONDED) { h.cb_off = cur; cur += 15; }
-  if (term_mask & PLAN_DUNBRACK) { h.dun_off = cur; cur += 30; }
-  if (term_mask & PLAN_BACKBONE) { h.bb_off = cur; cur += 10; }
-  if (term_mask & PLAN_GENBONDED) { h.gb_off = cur; cur += 13; }
+  if (term_mask & PLAN_LJLK_ELEC) {
+    h.ljlk_off = cur;
+    cur += 11;
+  }
+  if (term_mask & PLAN_LK_BALL) {
+    h.lk_off = cur;
+    cur += 24;
+  }
+  if (term_mask & PLAN_HBOND) {
+    h.hb_off = cur;
+    cur += 18;
+  }
+  if (term_mask & PLAN_CARTBONDED) {
+    h.cb_off = cur;
+    cur += 15;
+  }
+  if (term_mask & PLAN_DUNBRACK) {
+    h.dun_off = cur;
+    cur += 30;
+  }
+  if (term_mask & PLAN_BACKBONE) {
+    h.bb_off = cur;
+    cur += 10;
+  }
+  if (term_mask & PLAN_GENBONDED) {
+    h.gb_off = cur;
+    cur += 13;
+  }
   check(a.size() == cur, "WholePosePlan operand count mismatch");
   return h;
 }
@@ -283,48 +300,91 @@ void plan_run_ljlk_elec_impl(
   auto sep_a = in.template v<I, 3>(t0 + 8, {h.types, w, w});
   auto sep_b = in.template v<I, 3>(t0 + 9, {h.types, w, w});
   auto el_gp = in.template v<ElecGlobal, 1>(t0 + 10, {1});
-  auto w4 = contiguous_view<Real, 1, D>(
-      const_cast<Real*>(h.weights.data()), {4});
+  auto w4 =
+      contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()), {4});
   auto empty_e = contiguous_view<Real, 4, D>(nullptr, {0, 0, 0, 0});
   auto empty_idx = contiguous_view<I, 2, D>(nullptr, {0, 0});
   auto empty_ew = contiguous_view<Real, 1, D>(nullptr, {0});
+  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   if (deriv) {
-    score::ljlk::potentials::ljlk_elec_native_forward<
-        true, true, false, Ops, D, Real, I, GradReal>(
-        ctx, h.xyz, h.coord_offset, h.block_offset, h.block_ind, h.type_ind,
-        h.block_offset, h.near_blocks, h.bondsep, h.type_n_atoms, atom_types,
-        n_ib, conn_at, path_d, is_rep, lj_tp, lj_gp, q, sep_a, sep_b, el_gp,
-        neighbors, empty_idx, w4, empty_ew, I(h.rots), empty_e, accum_grad,
-        accum_energy);
+    score::ljlk::potentials::
+        ljlk_elec_native_forward<true, true, false, Ops, D, Real, I, GradReal>(
+            ctx,
+            h.xyz,
+            h.coord_offset,
+            h.block_offset,
+            h.block_ind,
+            h.type_ind,
+            h.block_offset,
+            h.near_blocks,
+            h.bondsep,
+            h.type_n_atoms,
+            atom_types,
+            n_ib,
+            conn_at,
+            path_d,
+            is_rep,
+            lj_tp,
+            lj_gp,
+            q,
+            sep_a,
+            sep_b,
+            el_gp,
+            neighbors,
+            empty_idx,
+            w4,
+            empty_ew,
+            I(h.rots),
+            empty_e,
+            accum_grad,
+            accum_energy,
+            allow_split);
   } else {
-    score::ljlk::potentials::ljlk_elec_native_forward<
-        false, true, false, Ops, D, Real, I, GradReal>(
-        ctx, h.xyz, h.coord_offset, h.block_offset, h.block_ind, h.type_ind,
-        h.block_offset, h.near_blocks, h.bondsep, h.type_n_atoms, atom_types,
-        n_ib, conn_at, path_d, is_rep, lj_tp, lj_gp, q, sep_a, sep_b, el_gp,
-        neighbors, empty_idx, w4, empty_ew, I(h.rots), empty_e, accum_grad,
-        accum_energy);
+    score::ljlk::potentials::
+        ljlk_elec_native_forward<false, true, false, Ops, D, Real, I, GradReal>(
+            ctx,
+            h.xyz,
+            h.coord_offset,
+            h.block_offset,
+            h.block_ind,
+            h.type_ind,
+            h.block_offset,
+            h.near_blocks,
+            h.bondsep,
+            h.type_n_atoms,
+            atom_types,
+            n_ib,
+            conn_at,
+            path_d,
+            is_rep,
+            lj_tp,
+            lj_gp,
+            q,
+            sep_a,
+            sep_b,
+            el_gp,
+            neighbors,
+            empty_idx,
+            w4,
+            empty_ew,
+            I(h.rots),
+            empty_e,
+            accum_grad,
+            accum_energy,
+            allow_split);
   }
 }
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename AccumReal>
-void plan_run_lk_ball_impl(
+template <Device D, typename Real>
+score::lk_ball::potentials::WaterGenCtx<Real, int32_t, D>
+plan_bind_lk_ball_water_ctx(
     const PlanHeader<D, Real>& h,
     TensorSpan a,
-    TView<int32_t, 1, D> neighbors,
     Real* lk_waters,
-    AccumReal* lk_water_grad,
-    Real* lk_weights,
-    double* lk_channel_energy,
     int32_t* lk_lockstep,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 1, D> accum_grad,
-    bool deriv) {
+    int64_t& ta_out,
+    int64_t& tiles_out) {
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
@@ -344,40 +404,106 @@ void plan_run_lk_ball_impl(
   water.block_type_atoms_forming_chemical_bonds =
       in.template v<I, 2>(t0 + 1, {h.types, h.ports});
   water.block_type_n_all_bonds = in.template v<I, 1>(t0 + 2, {h.types});
-  water.block_type_all_bonds = in.template v<Vec<I, 3>, 2>(t0 + 3, {h.types, -1});
+  water.block_type_all_bonds =
+      in.template v<Vec<I, 3>, 2>(t0 + 3, {h.types, -1});
   water.block_type_atom_all_bond_ranges =
       in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
-  auto ta = water.block_type_atom_all_bond_ranges.size(1);
+  ta_out = water.block_type_atom_all_bond_ranges.size(1);
   water.block_type_atom_is_hydrogen =
-      in.template v<I, 2>(t0 + 5, {h.types, ta});
+      in.template v<I, 2>(t0 + 5, {h.types, ta_out});
   water.block_type_tile_n_donH = in.template v<I, 2>(t0 + 6, {h.types, -1});
-  auto tiles = water.block_type_tile_n_donH.size(1);
-  water.block_type_tile_n_acc = in.template v<I, 2>(t0 + 7, {h.types, tiles});
+  tiles_out = water.block_type_tile_n_donH.size(1);
+  water.block_type_tile_n_acc =
+      in.template v<I, 2>(t0 + 7, {h.types, tiles_out});
   water.block_type_tile_donH_inds =
-      in.template v<I, 3>(t0 + 8, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 8, {h.types, tiles_out, 32});
   water.block_type_tile_don_hvy_inds =
-      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 9, {h.types, tiles_out, 32});
   water.block_type_tile_which_donH_for_hvy =
-      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 10, {h.types, tiles_out, 32});
   water.block_type_tile_acc_inds =
-      in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 11, {h.types, tiles_out, 32});
   water.block_type_tile_hybridization =
-      in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 12, {h.types, tiles_out, 32});
   water.block_type_tile_acc_n_attached_H =
-      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
+      in.template v<I, 3>(t0 + 13, {h.types, tiles_out, 32});
   water.global_params =
       in.template v<LKBallWaterGenGlobalParams<Real>, 1>(t0 + 14, {1});
   water.sp2_water_tors = in.template v<Real, 1>(t0 + 15, {-1});
   water.sp3_water_tors = in.template v<Real, 1>(t0 + 16, {-1});
   water.ring_water_tors = in.template v<Real, 1>(t0 + 17, {-1});
   water.n_rots_total = I(h.rots);
-
   int64_t ls_shape[2] = {h.poses, h.blocks}, ls_strides[2] = {0, 0};
   water.lockstep_group_for_block =
       TView<I, 2, D>(lk_lockstep, ls_shape, ls_strides);
-  auto waters =
-      contiguous_view<Vec<Real, 3>, 2, D>(lk_waters, {h.natoms, lk_max_n_water});
-  water.water_coords = waters;
+  water.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
+      lk_waters, {h.natoms, lk_max_n_water});
+  return water;
+}
+
+template <template <Device> class Ops, Device D, typename Real>
+void plan_run_lk_ball_water_gen_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    Real* lk_waters,
+    int32_t* lk_lockstep) {
+  int64_t ta = 0, tiles = 0;
+  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
+      h, a, lk_waters, lk_lockstep, ta, tiles);
+  ContextManager ctx;
+  score::lk_ball::potentials::water_gen_forward<Ops, D, Real, int32_t>(
+      ctx, water);
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename AccumReal>
+void plan_run_lk_ball_water_bwd_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    Real* lk_waters,
+    AccumReal* lk_water_grad,
+    int32_t* lk_lockstep,
+    TView<Vec<AccumReal, 3>, 1, D> accum_grad) {
+  using I = int32_t;
+  int64_t ta = 0, tiles = 0;
+  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
+      h, a, lk_waters, lk_lockstep, ta, tiles);
+  auto wg = contiguous_view<Vec<AccumReal, 3>, 2, D>(
+      lk_water_grad, {h.natoms, score::lk_ball::potentials::lk_max_n_water});
+  ContextManager ctx;
+  score::lk_ball::potentials::water_gen_backward<Ops, D, Real, I>(
+      ctx, water, wg, accum_grad);
+}
+
+template <
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename AccumReal>
+void plan_run_lk_ball_score_impl(
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    TView<int32_t, 1, D> neighbors,
+    Real* lk_waters,
+    AccumReal* lk_water_grad,
+    Real* lk_weights,
+    double* lk_channel_energy,
+    int32_t* lk_lockstep,
+    double* accum_energy,
+    TView<Vec<AccumReal, 3>, 1, D> accum_grad,
+    bool deriv,
+    bool run_water_gen = true,
+    bool run_water_bwd = true) {
+  using I = int32_t;
+  using namespace score::lk_ball::potentials;
+  Views<D> in{a};
+  size_t t0 = h.lk_off;
+  int64_t ta = 0, tiles = 0;
+  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
+      h, a, lk_waters, lk_lockstep, ta, tiles);
 
   LKBallCtx<Real, I, D, 4, AccumReal, double> score{};
   score.rot_coords = h.xyz;
@@ -405,15 +531,44 @@ void plan_run_lk_ball_impl(
   score.global_params =
       in.template v<LKBallGlobalParams<Real>, 1>(t0 + 23, {1});
   score.max_n_blocks = I(h.blocks);
-  score.water_coords = waters;
-  score.output =
-      contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
+  score.water_coords = water.water_coords;
   score.n_block_pairs = score::common::checked_triangular_size(
       h.blocks, true, "LKBall Plan block pairs");
 
+  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  water_gen_forward<Ops, D, Real, I>(ctx, water);
-  lk_ball_pose_native<false, Ops, D, Real, I>(ctx, score, neighbors, I(h.poses));
+  if (run_water_gen) water_gen_forward<Ops, D, Real, I>(ctx, water);
+
+  if (deriv) {
+    // Single-pass fused weighted energy + coordinate/water gradient.
+    score.output =
+        contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
+    score.dTdV = contiguous_view<Real, 4, D>(lk_weights, {4, h.poses, 1, 1});
+    score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
+        lk_water_grad, {h.natoms, lk_max_n_water});
+    score.dV_d_pose_coords = accum_grad;
+    if (run_water_bwd) {
+      lk_ball_score_water_backward<
+          false,
+          Ops,
+          D,
+          Real,
+          I,
+          4,
+          AccumReal,
+          double,
+          true>(ctx, score, water, neighbors, I(h.poses), allow_split);
+    } else {
+      lk_ball_pose_native<true, Ops, D, Real, I, AccumReal, double, true>(
+          ctx, score, neighbors, I(h.poses), allow_split);
+    }
+    return;
+  }
+
+  score.output =
+      contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
+  lk_ball_pose_native<false, Ops, D, Real, I>(
+      ctx, score, neighbors, I(h.poses), allow_split);
 
   // Fold 4 LKBall energy channels into shared accum_energy.
   auto w_ptr = h.weights.data() + 5;
@@ -424,16 +579,9 @@ void plan_run_lk_ball_impl(
         double sum = 0.0;
         for (int c = 0; c < 4; ++c)
           sum += double(w_ptr[c]) * lk_channel_energy[c * poses + p];
-        if (sum != 0.0) score::common::accumulate<D, double>::add(accum_energy[p], sum);
+        if (sum != 0.0)
+          score::common::accumulate<D, double>::add(accum_energy[p], sum);
       });
-
-  if (!deriv) return;
-  score.dTdV = contiguous_view<Real, 4, D>(lk_weights, {4, h.poses, 1, 1});
-  score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
-      lk_water_grad, {h.natoms, lk_max_n_water});
-  score.dV_d_pose_coords = accum_grad;
-  lk_ball_score_water_backward<false, Ops, D, Real, I>(
-      ctx, score, water, neighbors, I(h.poses));
 }
 
 template <
@@ -445,7 +593,6 @@ void plan_run_hbond_impl(
     const PlanHeader<D, Real>& h,
     TensorSpan a,
     TView<int32_t, 1, D> neighbors,
-    Real* hb_derived_coords,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 2, D> accum_grad,
     bool deriv) {
@@ -453,42 +600,10 @@ void plan_run_hbond_impl(
   using namespace score::hbond::potentials;
   Views<D> in{a};
   size_t t0 = h.hb_off;
-  HBondBasesCtxT<score::common::TViewBinder<D>::template View, Real, I> bases{};
-  bases.rot_coords = h.xyz;
-  bases.rot_coord_offset = h.coord_offset;
-  bases.first_rot_for_block = h.block_offset;
-  bases.first_rot_block_type = h.block_type;
-  bases.block_ind_for_rot = h.block_ind;
-  bases.pose_ind_for_rot = h.pose_ind;
-  bases.block_type_ind_for_rot = h.type_ind;
-  bases.pose_stack_inter_residue_connections = h.conns;
-  bases.block_type_n_atoms = h.type_n_atoms;
-  bases.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
-  bases.block_type_atoms_forming_chemical_bonds =
-      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
-  bases.block_type_n_all_bonds = in.template v<I, 1>(t0 + 2, {h.types});
-  bases.block_type_all_bonds = in.template v<Vec<I, 3>, 2>(t0 + 3, {h.types, -1});
-  bases.block_type_atom_all_bond_ranges =
-      in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
-  auto ta = bases.block_type_atom_all_bond_ranges.size(1);
-  bases.block_type_atom_is_hydrogen =
-      in.template v<I, 2>(t0 + 5, {h.types, ta});
-  auto path_d = in.template v<I, 3>(t0 + 6, {h.types, ta, ta});
-  bases.block_type_tile_n_donH = in.template v<I, 2>(t0 + 7, {h.types, -1});
-  auto tiles = bases.block_type_tile_n_donH.size(1);
-  bases.block_type_tile_n_acc = in.template v<I, 2>(t0 + 8, {h.types, tiles});
-  bases.block_type_tile_donH_inds =
-      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
-  bases.block_type_tile_acc_inds =
-      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
-  auto donor_t = in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
-  auto acc_t = in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
-  bases.block_type_tile_hybridization =
-      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
-  bases.derived_atom_inds = in.template v<I, 2>(t0 + 17, {h.natoms, 3});
-  auto derived =
-      contiguous_view<Vec<Real, 3>, 2, D>(hb_derived_coords, {h.natoms, 3});
-  bases.derived_coords = derived;
+  auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
+  auto ta = bond_ranges.size(1);
+  auto tile_n_donH = in.template v<I, 2>(t0 + 7, {h.types, -1});
+  auto tiles = tile_n_donH.size(1);
 
   HBondCtx<Real, I, D, 4, 3, 2, double, AccumReal> score{};
   score.rot_coords = h.xyz;
@@ -499,24 +614,32 @@ void plan_run_hbond_impl(
   score.pose_stack_near_blocks = h.near_blocks;
   score.pose_stack_inter_block_bondsep = h.bondsep;
   score.block_type_n_atoms = h.type_n_atoms;
-  score.block_type_n_interblock_bonds = bases.block_type_n_interblock_bonds;
+  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
-      bases.block_type_atoms_forming_chemical_bonds;
-  score.block_type_path_distance = path_d;
-  score.block_type_tile_n_donH = bases.block_type_tile_n_donH;
-  score.block_type_tile_n_acc = bases.block_type_tile_n_acc;
-  score.block_type_tile_donH_inds = bases.block_type_tile_donH_inds;
-  score.block_type_tile_acc_inds = bases.block_type_tile_acc_inds;
-  score.block_type_tile_donor_type = donor_t;
-  score.block_type_tile_acceptor_type = acc_t;
-  score.block_type_tile_hybridization = bases.block_type_tile_hybridization;
-  score.pair_params = in.template v<HBondPairParams<Real>, 2>(t0 + 14, {-1, -1});
+      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
+  score.block_type_path_distance =
+      in.template v<I, 3>(t0 + 6, {h.types, ta, ta});
+  score.block_type_tile_n_donH = tile_n_donH;
+  score.block_type_tile_n_acc = in.template v<I, 2>(t0 + 8, {h.types, tiles});
+  score.block_type_tile_donH_inds =
+      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
+  score.block_type_tile_acc_inds =
+      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
+  score.block_type_tile_donor_type =
+      in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
+  score.block_type_tile_acceptor_type =
+      in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
+  score.block_type_tile_hybridization =
+      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
+  score.pair_params =
+      in.template v<HBondPairParams<Real>, 2>(t0 + 14, {-1, -1});
   score.pair_polynomials = in.template poly_v<HBondPolynomials<double>, 2>(
       t0 + 15, {score.pair_params.size(0), score.pair_params.size(1)});
   score.global_params = in.template v<HBondGlobalParams<Real>, 1>(t0 + 16, {1});
-  score.derived_atom_inds = bases.derived_atom_inds;
-  score.derived_coords = derived;
-  score.output = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
+  score.derived_atom_inds = in.template v<I, 2>(t0 + 17, {h.natoms, 3});
+  score.derived_coords = TView<Vec<Real, 3>, 2, D>{};
+  score.output =
+      contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   score.dV_dcoords = accum_grad;
   score.max_n_blocks = I(h.blocks);
   score.output_block_pair_energies = false;
@@ -525,19 +648,19 @@ void plan_run_hbond_impl(
       h.blocks, true, "HBond Plan upper triangle");
   score.score_weight = h.weights.data() + 4;
 
+  bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  gather_hbond_bases<Ops, D, Real>(ctx, bases);
   LAUNCH_BOX_32;
   launch_hbond_pose<Ops, D, Real, I>(
       score,
       I(h.poses),
       I(h.rots),
       I(neighbors.size(0)) - 1,
-      true,
+      allow_split,
       [&](auto eval) {
-        score::common::sphere_overlap::launch_precomputed_block_neighbors<
-            Ops, D, launch_t, I>(
-            ctx, neighbors, I(h.poses), I(h.blocks), eval);
+        score::common::sphere_overlap::
+            launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
+                ctx, neighbors, I(h.poses), I(h.blocks), eval);
       });
 }
 
@@ -553,8 +676,16 @@ void plan_run_ljlk_elec_cuda(
     TView<Vec<AccumReal, 3>, 2, Device::CUDA> accum_grad,
     bool deriv);
 
+template <typename Real>
+void plan_run_lk_ball_water_gen_cuda(
+    void* stream,
+    const PlanHeader<Device::CUDA, Real>& h,
+    TensorSpan a,
+    Real* lk_waters,
+    int32_t* lk_lockstep);
+
 template <typename Real, typename AccumReal>
-void plan_run_lk_ball_cuda(
+void plan_run_lk_ball_score_cuda(
     void* stream,
     const PlanHeader<Device::CUDA, Real>& h,
     TensorSpan a,
@@ -566,7 +697,8 @@ void plan_run_lk_ball_cuda(
     int32_t* lk_lockstep,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 1, Device::CUDA> accum_grad,
-    bool deriv);
+    bool deriv,
+    bool run_water_gen);
 
 template <typename Real, typename AccumReal>
 void plan_run_hbond_cuda(
@@ -574,7 +706,6 @@ void plan_run_hbond_cuda(
     const PlanHeader<Device::CUDA, Real>& h,
     TensorSpan a,
     TView<int32_t, 1, Device::CUDA> neighbors,
-    Real* hb_derived_coords,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 2, Device::CUDA> accum_grad,
     bool deriv);

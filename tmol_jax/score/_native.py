@@ -353,7 +353,6 @@ def whole_pose_plan_energy(
         raise TypeError("WholePosePlan requires float32 or float64 coordinates")
     register("tmol_whole_pose_plan")
     use_precise = bool(precise and coords.dtype == jnp.float32)
-    blocks = int(parameters[2].shape[1])
     dun_dihedrals = (
         int(parameters[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])
         if term_mask & PLAN_DUNBRACK
@@ -362,50 +361,24 @@ def whole_pose_plan_energy(
     sizes = whole_pose_plan_workspace_sizes(
         term_mask,
         coords.shape[0],
-        blocks,
+        int(parameters[2].shape[1]),
         coords.shape[1],
         dun_dihedrals,
         coords.dtype.itemsize * 8,
         use_precise,
     )
-    weights = jax.lax.stop_gradient(weights.astype(coords.dtype))
-    # Preserve uint8 HBond polynomial blobs; cast floating parameter arrays to coords.dtype.
-    cast_params = tuple(
-        jax.lax.stop_gradient(
-            p.astype(coords.dtype) if jnp.issubdtype(p.dtype, jnp.floating) else p
-        )
-        for p in parameters
+    return coordinate_energy(
+        "tmol_whole_pose_plan",
+        coords,
+        (weights, *parameters),
+        attributes={
+            "term_mask": np.int64(term_mask),
+            "flags": np.int64(flags),
+            "shared_reach": np.float64(shared_reach),
+            "precise": use_precise,
+        },
+        workspace_bytes=sizes,
     )
-    e_shape = jax.ShapeDtypeStruct((coords.shape[0],), coords.dtype)
-    attrs = {
-        "term_mask": np.int64(term_mask),
-        "flags": np.int64(flags),
-        "shared_reach": np.float64(shared_reach),
-        "precise": use_precise,
-    }
-
-    def evaluate(x, w, args, derivative):
-        ws = jax.ShapeDtypeStruct((sizes[derivative],), np.uint8)
-        results = (
-            (e_shape, jax.ShapeDtypeStruct(x.shape, x.dtype), ws)
-            if derivative
-            else (e_shape, ws)
-        )
-        outputs = jax.ffi.ffi_call(
-            "tmol_whole_pose_plan", results, vmap_method="sequential"
-        )(x, w, *args, **attrs)
-        return (outputs[0], outputs[1]) if derivative else outputs[0]
-
-    @jax.custom_jvp
-    def energy(x, w, *args):
-        return evaluate(x, w, args, False)
-
-    @energy.defjvp
-    def energy_jvp(primals, tangents):
-        value, gradient = evaluate(primals[0], primals[1], primals[2:], True)
-        return value, jnp.sum(gradient * tangents[0], axis=(-2, -1))
-
-    return energy(coords, weights, *cast_params)
 
 
 @lru_cache(maxsize=1)

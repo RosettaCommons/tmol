@@ -11,11 +11,7 @@ import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
 from tmol_core.pack.streaming import packing_windows
-from tmol_core.scoring.channels import (
-    FUSED_PAIR_CHANNEL_NAMES,
-    ONE_BODY_CHANNEL_NAMES,
-)
-from tmol_jax.score.score_types import ScoreType
+from tmol_core.scoring.channels import FUSED_PAIR_CHANNEL_NAMES, ONE_BODY_CHANNEL_NAMES
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
     dlpack_all_finite,
@@ -35,6 +31,7 @@ from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
 from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
+from tmol_jax.score.score_types import ScoreType
 from tmol_jax.score.terms import (
     BackboneTorsionEnergyTerm,
     CartBondedEnergyTerm,
@@ -50,7 +47,8 @@ from tmol_jax.score.terms import (
     prepare_nonbonded,
 )
 
-_PRECISE_GRADIENT_TARGETS = frozenset(
+_S = jax.ShapeDtypeStruct
+_PRECISE_TARGETS = frozenset(
     (
         "tmol_rotamer_backbone_precise",
         "tmol_rotamer_elec_precise",
@@ -61,9 +59,21 @@ _PAIR_TYPES = tuple(ScoreType[name] for name in FUSED_PAIR_CHANNEL_NAMES)
 _ONE_BODY_TYPES = frozenset(ScoreType[name] for name in ONE_BODY_CHANNEL_NAMES)
 
 
-# ---------------------------------------------------------------------------
-# Candidate dispatch, VJP wrapper, and validation
-# ---------------------------------------------------------------------------
+def _ffi_attrs(op=0, reach=None, extra=None):
+    attrs = {"operation": np.int64(op), "extent": np.int64(0), "width": np.int64(0)}
+    if reach is not None:
+        attrs["reach"] = np.float64(reach)
+    if extra:
+        attrs.update(extra)
+    return attrs
+
+
+def _resolve_precise(target, coords, workspace=None):
+    if target in _PRECISE_TARGETS:
+        if coords.dtype == jnp.float32:
+            return target, workspace_sizes(target, (coords.shape[0],), 32)
+        return target.removesuffix("_precise"), workspace
+    return target, workspace
 
 
 def validate_rotamer_context(pose, rotamers):
@@ -78,7 +88,7 @@ def validate_rotamer_context(pose, rotamers):
         rotamers.correlated_groups,
     )
     prior = getattr(rotamers, "_validated_correspondence", None)
-    if prior is None or any(old is not new for old, new in zip(prior, sources)):
+    if prior is None or any(a is not b for a, b in zip(prior, sources)):
         expected = correlation_indices(
             sources[0].shape, sources[2], np.asarray(sources[0])
         )
@@ -169,22 +179,12 @@ def _evaluate(
     backward=False,
     workspace=None,
 ):
-    if target in _PRECISE_GRADIENT_TARGETS:
-        if coords.dtype == jnp.float32:
-            workspace = workspace_sizes(target, (coords.shape[0],), 32)
-        else:
-            target = target.removesuffix("_precise")
+    target, workspace = _resolve_precise(target, coords, workspace)
     operands = (coords, *parameters, indices, *((weights,) if backward else ()))
-    output = jax.ShapeDtypeStruct(
-        coords.shape if backward else (channels, indices.shape[1]), coords.dtype
-    )
-    outputs = (
-        output
-        if workspace is None
-        else (output, jax.ShapeDtypeStruct((workspace[backward],), jnp.uint8))
-    )
-    result = stage(operands, target, outputs, backward, reach=np.float64(reach))
-    return result if workspace is None else result[0]
+    out = _S(coords.shape if backward else (channels, indices.shape[1]), coords.dtype)
+    outputs = out if workspace is None else (out, _S((workspace[backward],), jnp.uint8))
+    res = stage(operands, target, outputs, backward, reach=np.float64(reach))
+    return res if workspace is None else res[0]
 
 
 def coordinate_vjp(coords, parameters, evaluate):
@@ -199,16 +199,13 @@ def coordinate_vjp(coords, parameters, evaluate):
     def value(x, *args):
         return evaluate(x, args)
 
-    def forward(x, *args):
-        return value(x, *args), (x, args)
-
-    def backward(residual, cotangent):
-        return (
-            evaluate(residual[0], residual[1], cotangent, backward=True),
-            *(None for _ in residual[1]),
-        )
-
-    value.defvjp(forward, backward)
+    value.defvjp(
+        lambda x, *args: (value(x, *args), (x, args)),
+        lambda res, g: (
+            evaluate(res[0], res[1], g, backward=True),
+            *(None for _ in res[1]),
+        ),
+    )
     return value(coords, *parameters)
 
 
@@ -243,58 +240,49 @@ sparse_hbond_values = partial(sparse_workspace_nonbonded_values, block_type_slot
 sparse_lk_ball_values = partial(sparse_workspace_nonbonded_values, block_type_slot=3)
 
 
-def _rotamer_common_topology(rotamers):
+def _rot_common(rot):
     return (
-        rotamers.coord_offset_for_rot,
-        rotamers.block_ind_for_rot,
-        rotamers.pose_for_rot,
-        rotamers.block_type_ind_for_rot,
-        rotamers.first_rot_block_type,
-        rotamers.rot_offset_for_block,
+        rot.coord_offset_for_rot,
+        rot.block_ind_for_rot,
+        rot.pose_for_rot,
+        rot.block_type_ind_for_rot,
+        rot.first_rot_block_type,
+        rot.rot_offset_for_block,
     )
 
 
-def _rot_pose_head(rotamers):
+def _rot_head(rot):
     return (
-        rotamers.coord_offset_for_rot,
-        rotamers.rot_offset_for_block,
-        rotamers.first_rot_block_type,
+        rot.coord_offset_for_rot,
+        rot.rot_offset_for_block,
+        rot.first_rot_block_type,
     )
-
-
-# ---------------------------------------------------------------------------
-# Per-term rotamer preparation & evaluation
-# ---------------------------------------------------------------------------
 
 
 def prepare_rotamer_nonbonded(
     pose, rotamers, database, *, electrostatic=False, soft_repulsive=False, weights=None
 ):
     validate_rotamer_context(pose, rotamers)
-    common = _rotamer_common_topology(rotamers)
+    common = _rot_common(rotamers)
     with jax.default_device(pose.device):
         if weights is not None:
-            state = prepare_nonbonded(pose, database, soft_repulsive=soft_repulsive)
-            target = "tmol_rotamer_nonbonded_weighted" + (
+            st = prepare_nonbonded(pose, database, soft_repulsive=soft_repulsive)
+            tgt = "tmol_rotamer_nonbonded_weighted" + (
                 "_precise" if pose.device.platform == "gpu" else ""
             )
             return (
-                target,
+                tgt,
                 1,
-                (
-                    *common,
-                    *state.parameters[5:],
-                    jnp.asarray(weights, pose.coords.dtype),
-                ),
-                state.reach,
+                (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
+                st.reach,
             )
-        target, channels, parameters, reach, _ = prepare_independent_nonbonded(
+        tgt, ch, params, reach, _ = prepare_independent_nonbonded(
             pose, database, electrostatic=electrostatic, soft_repulsive=soft_repulsive
         )
-    target = target.replace("tmol_", "tmol_rotamer_", 1)
+    tgt = tgt.replace("tmol_", "tmol_rotamer_", 1)
     if electrostatic and pose.device.platform == "gpu":
-        target += "_precise"
-    return (target, channels, (*common, *parameters[5:]), reach)
+        tgt += "_precise"
+    return (tgt, ch, (*common, *params[5:]), reach)
 
 
 def prepare_rotamer_hbond(pose, rotamers, database):
@@ -343,16 +331,16 @@ def prepare_rotamer_backbone(pose, rotamers, database, *, term=None):
             n_outputs=2,
         )
     params = (
-        *_rot_pose_head(rotamers),
+        *_rot_head(rotamers),
         *params[3:],
         rotamers.block_ind_for_rot,
         rotamers.block_type_ind_for_rot,
         rotamers.group_for_block,
     )
-    target = "tmol_rotamer_backbone" + (
+    tgt = "tmol_rotamer_backbone" + (
         "_precise" if pose.device.platform == "gpu" else ""
     )
-    return (target, 2, params, 0.0), indices
+    return (tgt, 2, params, 0.0), indices
 
 
 def connected_candidates(pose, rotamers):
@@ -407,8 +395,7 @@ def prepare_rotamer_bonded(
 
 
 def sparse_bonded_scores(coords, state):
-    prepared, indices = state
-    return sparse_nonbonded_values(coords, prepared, indices), indices
+    return sparse_nonbonded_values(coords, state[0], state[1]), state[1]
 
 
 def prepare_rotamer_connection(pose, rotamers, database, *, metal=False):
@@ -417,21 +404,14 @@ def prepare_rotamer_connection(pose, rotamers, database, *, metal=False):
         cls = MetalCoordinationEnergyTerm if metal else DisulfideEnergyTerm
         params = cls(database).setup_for_pose_stack(pose, include_empty=True)
         params = (
-            *_rot_pose_head(rotamers),
+            *_rot_head(rotamers),
             *params[3:],
             rotamers.block_ind_for_rot,
             rotamers.pose_for_rot,
             rotamers.block_type_ind_for_rot,
             rotamers.n_rots_for_block,
         )
-        count_params = tuple(
-            (
-                p.astype(rotamers.coords.dtype)
-                if jnp.issubdtype(p.dtype, jnp.floating)
-                else p
-            )
-            for p in params
-        )
+        count_params = _cast_float_params(params, rotamers.coords.dtype)
         family = "metal" if metal else "disulfide"
         target = f"tmol_{family}_rotamer_topology"
         counts = jitted_stage(
@@ -493,7 +473,7 @@ def prepare_rotamer_dunbrack(pose, rotamers, database, *, term=None):
         ).parameters
     if params:
         params = (
-            *_rot_pose_head(rotamers),
+            *_rot_head(rotamers),
             *params[3:],
             rotamers.pose_for_rot,
             rotamers.block_ind_for_rot,
@@ -504,17 +484,25 @@ def prepare_rotamer_dunbrack(pose, rotamers, database, *, term=None):
     )
 
 
+def _dunbrack_target_ws(coords, params, precise):
+    target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
+    dims = (params[0].size, params[24].shape[1])
+    if precise and coords.dtype == jnp.float32:
+        target += "_precise"
+        ws_target += "_precise"
+        dims += (0, coords.shape[0])
+    return target, workspace_sizes(ws_target, dims, coords.dtype.itemsize * 8)
+
+
 @partial(jit_without_autotuning, static_argnames=("workspace", "backward", "target"))
 def _eval_dunbrack(
     coords, parameters, weights=None, *, workspace, target, backward=False
 ):
     rots = parameters[0].shape[0]
     shapes = (
-        jax.ShapeDtypeStruct(
-            (3, *coords.shape) if backward else (3, rots), coords.dtype
-        ),
-        jax.ShapeDtypeStruct((workspace[backward],), jnp.uint8),
-        jax.ShapeDtypeStruct((3, 0 if backward else rots), jnp.int32),
+        _S((3, *coords.shape) if backward else (3, rots), coords.dtype),
+        _S((workspace[backward],), jnp.uint8),
+        _S((3, 0 if backward else rots), jnp.int32),
     )
     vals, _, _ = stage(
         (coords, *parameters, *((weights,) if backward else ())),
@@ -535,13 +523,7 @@ def sparse_dunbrack_scores(coords, state):
     indices = _diagonal_indices(poses)
     if not params:
         return jnp.zeros_like(coords, shape=(3, poses.shape[0])), indices
-    target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
-    dims = (params[0].size, params[24].shape[1])
-    if precise and coords.dtype == jnp.float32:
-        target += "_precise"
-        ws_target += "_precise"
-        dims += (0, coords.shape[0])
-    ws = workspace_sizes(ws_target, dims, coords.dtype.itemsize * 8)
+    target, ws = _dunbrack_target_ws(coords, params, precise)
     return (
         coordinate_vjp(
             coords, params, partial(_eval_dunbrack, workspace=ws, target=target)
@@ -552,19 +534,19 @@ def sparse_dunbrack_scores(coords, state):
 
 @jit_without_autotuning
 def _na_topology(arguments):
-    r, shape = arguments[0].shape[0], jax.ShapeDtypeStruct
+    r = arguments[0].shape[0]
     return stage(
         arguments,
         "tmol_na_rotamer_topology",
         (
-            shape((r, 8), np.uint8),
-            shape((r, 8), np.uint8),
-            shape((r,), np.bool_),
-            shape((r, 10, 4, 8), np.uint8),
-            shape((r, 10, 4), np.bool_),
-            shape((r, 10), np.bool_),
-            shape((r, 5, 8), np.uint8),
-            shape((r, 5), np.bool_),
+            _S((r, 8), np.uint8),
+            _S((r, 8), np.uint8),
+            _S((r,), np.bool_),
+            _S((r, 10, 4, 8), np.uint8),
+            _S((r, 10, 4), np.bool_),
+            _S((r, 10), np.bool_),
+            _S((r, 5, 8), np.uint8),
+            _S((r, 5), np.bool_),
         ),
         0,
     )
@@ -579,7 +561,7 @@ def prepare_rotamer_na_torsion(pose, rotamers, database):
                 rotamers.block_type_ind_for_rot,
                 rotamers.pose_for_rot,
                 rotamers.block_ind_for_rot,
-                *_rot_pose_head(rotamers),
+                *_rot_head(rotamers),
                 pose.inter_residue_connections,
                 *meta,
             )
@@ -593,9 +575,7 @@ def prepare_rotamer_na_torsion(pose, rotamers, database):
 
 @partial(jit_without_autotuning, static_argnames=("attributes", "backward"))
 def _eval_na(coords, parameters, weights=None, *, attributes, backward=False):
-    out = jax.ShapeDtypeStruct(
-        coords.shape if backward else (2, parameters[0].shape[0]), coords.dtype
-    )
+    out = _S(coords.shape if backward else (2, parameters[0].shape[0]), coords.dtype)
     return stage(
         (coords, *parameters, *((weights,) if backward else ())),
         "tmol_rotamer_na_torsion",
@@ -665,10 +645,6 @@ def sparse_constraint_scores(coords, state, parameters=None):
     return values[None, :], indices
 
 
-# ---------------------------------------------------------------------------
-# RotamerScorer (zero-compile DLPack eager path + transformable JAX path)
-# ---------------------------------------------------------------------------
-
 _EXECUTION = {
     ScoreType.fa_ljatr: (prepare_rotamer_nonbonded, sparse_nonbonded_values, True),
     ScoreType.fa_elec: (
@@ -705,16 +681,7 @@ def _reference(coords, state):
     return state[0][None, :].astype(coords.dtype), state[1]
 
 
-def _prepare_ref_state(per_type, block_type_ind_for_rot, pose_for_rot):
-    bti, poses = np.asarray(block_type_ind_for_rot), np.asarray(pose_for_rot)
-    ids = np.arange(bti.shape[0], dtype=np.int32)
-    return jax.device_put(
-        (np.asarray(per_type)[bti], np.stack((poses, ids, ids))),
-        block_type_ind_for_rot.device,
-    )
-
-
-def _cast_eager_params(params, dtype):
+def _cast_float_params(params, dtype):
     return tuple(
         (
             p.astype(dtype)
@@ -728,25 +695,18 @@ def _cast_eager_params(params, dtype):
 def _eval_sparse_ffi_eager(
     coords, target, channels, params, reach, indices, *, ws_bytes=None
 ):
-    if target in _PRECISE_GRADIENT_TARGETS:
-        if coords.dtype == jnp.float32:
-            ws_bytes = workspace_sizes(target, (coords.shape[0],), 32)[0]
-        else:
-            target = target.removesuffix("_precise")
-    operands = (coords, *_cast_eager_params(params, coords.dtype), indices)
-    out0 = jax.ShapeDtypeStruct((channels, indices.shape[1]), coords.dtype)
-    attrs = {
-        "operation": np.int64(0),
-        "extent": np.int64(0),
-        "width": np.int64(0),
-        "reach": np.float64(reach),
-    }
+    target, ws = _resolve_precise(target, coords)
+    if ws is not None:
+        ws_bytes = ws[0]
+    operands = (coords, *_cast_float_params(params, coords.dtype), indices)
+    out0 = _S((channels, indices.shape[1]), coords.dtype)
+    attrs = _ffi_attrs(0, reach=reach)
     if ws_bytes is None:
         return dlpack_call_ffi(target, operands, out0, attrs=attrs)
     return dlpack_call_ffi(
         target,
         operands,
-        (out0, jax.ShapeDtypeStruct((int(ws_bytes),), np.uint8)),
+        (out0, _S((int(ws_bytes),), np.uint8)),
         attrs=attrs,
         keep_outputs=(True, False),
     )[0]
@@ -756,45 +716,61 @@ def _cached_diag(poses, diag_cache):
     if diag_cache is not None and "idx" in diag_cache:
         return diag_cache["idx"]
     p_h = np.asarray(poses)
-    ids = np.arange(p_h.shape[0], dtype=np.int32)
-    indices = jax.device_put(np.stack((p_h, ids, ids)), poses.device)
+    indices = jax.device_put(
+        np.stack(
+            (
+                p_h,
+                np.arange(p_h.shape[0], dtype=np.int32),
+                np.arange(p_h.shape[0], dtype=np.int32),
+            )
+        ),
+        poses.device,
+    )
     if diag_cache is not None:
         diag_cache["idx"] = indices
     return indices
 
 
-def _eval_entry_raw_eager(coords, evaluate, state, cand_indices=None, diag_cache=None):
+def _eval_entry_raw_eager(
+    coords, evaluate, state, cand=None, diag_cache=None, lk_waters=None
+):
     if evaluate is _reference:
         vals, ids = state
         return (
             vals if vals.dtype == coords.dtype else vals.astype(coords.dtype)
         ).reshape(1, -1), ids
-    if evaluate is sparse_nonbonded_values:
+    if evaluate in (
+        sparse_nonbonded_values,
+        sparse_hbond_values,
+        sparse_lk_ball_values,
+    ):
         target, channels, params, reach = state
+        if evaluate is sparse_lk_ball_values and lk_waters is not None:
+            vals = dlpack_call_ffi(
+                target,
+                (coords, *_cast_float_params(params, coords.dtype), cand, lk_waters),
+                (_S((channels, cand.shape[1]), coords.dtype), _S((0,), np.uint8)),
+                attrs=_ffi_attrs(3, reach=reach),
+                keep_outputs=(True, False),
+            )[0]
+            return vals, cand
+        ws = None
+        if evaluate is not sparse_nonbonded_values:
+            poses, blocks = params[2 if evaluate is sparse_hbond_values else 3].shape
+            ws = workspace_sizes(
+                target, (poses, blocks, coords.shape[0]), coords.dtype.itemsize * 8
+            )[0]
         return (
             _eval_sparse_ffi_eager(
-                coords, target, channels, params, reach, cand_indices
+                coords, target, channels, params, reach, cand, ws_bytes=ws
             ),
-            cand_indices,
+            cand,
         )
-    if evaluate is sparse_hbond_values or evaluate is sparse_lk_ball_values:
-        target, channels, params, reach = state
-        poses, blocks = params[2 if evaluate is sparse_hbond_values else 3].shape
-        ws = workspace_sizes(
-            target, (poses, blocks, coords.shape[0]), coords.dtype.itemsize * 8
-        )[0]
-        return (
-            _eval_sparse_ffi_eager(
-                coords, target, channels, params, reach, cand_indices, ws_bytes=ws
-            ),
-            cand_indices,
-        )
-    if evaluate is sparse_bonded_scores or evaluate is sparse_connection_scores:
+    if evaluate in (sparse_bonded_scores, sparse_connection_scores):
         (target, channels, params, reach), indices = state
         ws = (
             coords.size * coords.dtype.itemsize
-            if evaluate is sparse_connection_scores
-            and target == "tmol_rotamer_disulfide"
+            if target == "tmol_rotamer_disulfide"
             else None
         )
         return (
@@ -808,45 +784,29 @@ def _eval_entry_raw_eager(coords, evaluate, state, cand_indices=None, diag_cache
         indices = _cached_diag(poses, diag_cache)
         if not params:
             return jnp.zeros((3, poses.shape[0]), coords.dtype), indices
-        target, ws_target = "tmol_rotamer_dunbrack", "tmol_dunbrack"
-        dims = (params[0].size, params[24].shape[1])
-        if precise and coords.dtype == jnp.float32:
-            target += "_precise"
-            ws_target += "_precise"
-            dims += (0, coords.shape[0])
-        ws = workspace_sizes(ws_target, dims, coords.dtype.itemsize * 8)[0]
+        target, ws = _dunbrack_target_ws(coords, params, precise)
         rots = params[0].shape[0]
         vals = dlpack_call_ffi(
             target,
-            (coords, *_cast_eager_params(params, coords.dtype)),
+            (coords, *_cast_float_params(params, coords.dtype)),
             (
-                jax.ShapeDtypeStruct((3, rots), coords.dtype),
-                jax.ShapeDtypeStruct((int(ws),), np.uint8),
-                jax.ShapeDtypeStruct((3, rots), np.int32),
+                _S((3, rots), coords.dtype),
+                _S((int(ws[0]),), np.uint8),
+                _S((3, rots), np.int32),
             ),
-            attrs={
-                "operation": np.int64(0),
-                "extent": np.int64(0),
-                "width": np.int64(0),
-            },
+            attrs=_ffi_attrs(0),
             keep_outputs=(True, False, False),
         )[0]
         return vals, indices
     if evaluate is sparse_na_torsion_scores:
         params, attrs_items, poses = state
-        indices = _cached_diag(poses, diag_cache)
         vals = dlpack_call_ffi(
             "tmol_rotamer_na_torsion",
-            (coords, *_cast_eager_params(params, coords.dtype)),
-            jax.ShapeDtypeStruct((2, params[0].shape[0]), coords.dtype),
-            attrs={
-                "operation": np.int64(0),
-                "extent": np.int64(0),
-                "width": np.int64(0),
-                **dict(attrs_items),
-            },
+            (coords, *_cast_float_params(params, coords.dtype)),
+            _S((2, params[0].shape[0]), coords.dtype),
+            attrs=_ffi_attrs(0, extra=dict(attrs_items)),
         )
-        return vals, indices
+        return vals, _cached_diag(poses, diag_cache)
     return evaluate(coords, state)
 
 
@@ -891,14 +851,15 @@ class RotamerScorer:
                         ),
                         soft_repulsive=score_function._options.get("soft_rep", False),
                     )
+                    w_arr = jax.device_put(
+                        np.asarray([1.0], dtype=score_function.weight_dtype),
+                        device=pose.device,
+                    )
                     entries.append(
                         (
                             (ScoreType.fa_ljatr,),
                             (0,),
-                            jax.device_put(
-                                np.asarray([1.0], dtype=score_function.weight_dtype),
-                                device=pose.device,
-                            ),
+                            w_arr,
                             sparse_nonbonded_values,
                             state,
                             True,
@@ -912,10 +873,19 @@ class RotamerScorer:
                 if provided == (ScoreType.ref,):
                     ref = RefEnergyTerm(score_function.param_db)
                     ref.set_options(score_function._options)
-                    state = _prepare_ref_state(
-                        ref.block_type_values(pose.packed_block_types),
-                        rotamers.block_type_ind_for_rot,
-                        rotamers.pose_for_rot,
+                    bti, poses = (
+                        np.asarray(rotamers.block_type_ind_for_rot),
+                        np.asarray(rotamers.pose_for_rot),
+                    )
+                    ids = np.arange(bti.shape[0], dtype=np.int32)
+                    state = jax.device_put(
+                        (
+                            np.asarray(ref.block_type_values(pose.packed_block_types))[
+                                bti
+                            ],
+                            np.stack((poses, ids, ids)),
+                        ),
+                        rotamers.block_type_ind_for_rot.device,
                     )
                     evaluate, spatial = _reference, False
                 else:
@@ -956,9 +926,13 @@ class RotamerScorer:
             self._candidate_slots = tuple(
                 self._reaches.index(e[4][3]) if e[5] else None for e in self.entries
             )
-        self._evaluate, self._arrays = self._compiled_evaluator(
-            self.entries, self._candidate_slots
-        )
+
+    @cached_property
+    def _compiled_full(self):
+        return self._compiled_evaluator(self.entries, self._candidate_slots)
+
+    _evaluate = property(lambda self: self._compiled_full[0])
+    _arrays = property(lambda self: self._compiled_full[1])
 
     def _validate_coordinates(self, coords):
         if isinstance(coords, jax.core.Tracer):
@@ -1065,6 +1039,23 @@ class RotamerScorer:
             for e in self.entries
         )
 
+    def _precompute_lk_waters(self, coords, spatial_groups):
+        for group in spatial_groups.values():
+            for _, entry, _ in group:
+                if entry[3] is sparse_lk_ball_values:
+                    target, _, params, reach = entry[4]
+                    empty_cand = jax.device_put(
+                        np.zeros((3, 0), dtype=np.int32), coords.device
+                    )
+                    return dlpack_call_ffi(
+                        target,
+                        (coords, *_cast_float_params(params, coords.dtype), empty_cand),
+                        (_S((coords.shape[0], 4, 3), coords.dtype), _S((0,), np.uint8)),
+                        attrs=_ffi_attrs(2, reach=reach),
+                        keep_outputs=(True, False),
+                    )[0]
+        return None
+
     def iter_packing_entries(
         self,
         coords,
@@ -1161,6 +1152,11 @@ class RotamerScorer:
             if topology_only and deduplicate_topology
             else spatial_groups.items()
         )
+        lk_waters = (
+            self._precompute_lk_waters(coords, spatial_groups)
+            if not topology_only and self.sum_terms and self.apply_weights
+            else None
+        )
         for reach, group in spatial_iter:
             for begin, size in packing_windows(count, block_pair_window):
                 indices = nonbonded_candidate_groups(
@@ -1182,7 +1178,7 @@ class RotamerScorer:
                         total = None
                         for _, entry, w_host in group:
                             raw_vals, _ = _eval_entry_raw_eager(
-                                coords, entry[3], entry[4], page
+                                coords, entry[3], entry[4], page, lk_waters=lk_waters
                             )
                             total = dlpack_combine_channels(
                                 raw_vals, entry[1], w_host, accum=total

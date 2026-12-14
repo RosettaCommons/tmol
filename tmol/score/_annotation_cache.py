@@ -50,3 +50,18 @@ def _store_annotation(owner, attribute, key, value, *, fields=(), bindings=()):
         bindings=bindings,
         capacity=_ANNOTATION_CACHE_SIZE,
     )
+
+
+def _get_or_store_annotation(
+    owner, attribute, key, build, *, fields=(), bindings=(), attr=None
+):
+    cached = _cached_annotation(owner, attribute, key)
+    if cached is not None:
+        return cached
+    value = build()
+    if attr is not None:
+        setattr(owner, attr, value)
+        fields = fields or (attr,)
+    return _store_annotation(
+        owner, attribute, key, value, fields=fields, bindings=bindings
+    )

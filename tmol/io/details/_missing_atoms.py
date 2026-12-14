@@ -1,6 +1,5 @@
 """Torch leaf-atom construction, context completion, hydrogen completion, and optH."""
 
-import copy
 import math
 
 import attr
@@ -46,10 +45,9 @@ from tmol_core.io.missing_atoms import (  # noqa: F401
     _uaid_for_at,
 )
 from tmol_core.io.optimize_hydrogens import (
-    PROTON_CHI_MIN_OPTIONS as _PROTON_CHI_MIN_OPTIONS,
-    plan_optimized_leaf_dihedrals,
-    proton_chi_torsion_mask,
-    run_optimize_hydrogens,
+    measure_opth_dihedrals_pose,
+    minimize_proton_chis_pose,
+    optimize_hydrogens_pose,
 )
 
 # ---- Differentiable geometric hydrogen completion ----
@@ -575,8 +573,7 @@ def _optimize_hydrogens(
 ):
     from tmol.pack._pack_rotamers import _build_missing_sidechains
 
-    device = pose_stack.device
-    dihedrals_dev = [None]
+    device, dihedrals_dev = pose_stack.device, [None]
 
     def pack(pose):
         with torch.no_grad():
@@ -591,34 +588,6 @@ def _optimize_hydrogens(
                 flip_NHQ=flip_NHQ,
             )
             return _minimize_proton_chis(packed, sfxn) if minimize else packed
-
-    def measure_plan(orig, packed):
-        pbt = packed.packed_block_types
-        return plan_optimized_leaf_dihedrals(
-            pbt.active_block_types,
-            pbt.n_atoms.detach().cpu().numpy(),
-            pbt.atom_is_hydrogen.detach().cpu().numpy(),
-            pbt.max_n_atoms,
-            pbt.build_missing_leaf_atom_icoor_ann.anc_uaids.detach().cpu().numpy(),
-            pbt.atom_downstream_of_conn.detach().cpu().numpy(),
-            orig.block_type_ind.detach().cpu().numpy(),
-            orig.block_coord_offset.detach().cpu().numpy(),
-            orig.coords.detach().cpu().numpy(),
-            packed.block_type_ind.detach().cpu().numpy(),
-            packed.block_coord_offset.detach().cpu().numpy(),
-            packed.inter_residue_connections.detach().cpu().numpy(),
-            packed.coords.detach().cpu().numpy(),
-            flip_NHQ=flip_NHQ,
-        )
-
-    def scatter_retyped(orig, packed, plan):
-        has_source = plan["has_source"]
-        pose_idx = torch.as_tensor(plan["pose"][has_source], device=device)
-        ind_idx = torch.as_tensor(plan["ind"][has_source], device=device)
-        src_idx = torch.as_tensor(plan["source"][has_source], device=device)
-        return torch.full_like(packed.coords, torch.nan).index_put(
-            (pose_idx, ind_idx), orig.coords[pose_idx, src_idx]
-        )
 
     def rebuild_wave(packed, coords, targets, missing_atoms, dihedrals):
         if dihedrals_dev[0] is None:
@@ -636,61 +605,32 @@ def _optimize_hydrogens(
             dihedrals=dihedrals_dev[0],
         )
 
-    def replace_pose(base, orig, coords):
-        result = copy.copy(base)
-        result.pdb_info = orig.pdb_info
-        result.constraint_set = orig.constraint_set
-        result.coords = coords
-        return result
-
-    return run_optimize_hydrogens(
+    return optimize_hydrogens_pose(
         pose_stack,
         pack=pack,
-        measure_plan=measure_plan,
-        scatter_retyped=scatter_retyped,
-        rebuild_wave=rebuild_wave,
-        to_numpy=lambda x: x.detach().cpu().numpy(),
-        replace_pose=replace_pose,
-        to_device_int64=lambda arr: torch.as_tensor(
-            arr, dtype=torch.int64, device=device
+        measure_plan=lambda orig, packed: measure_opth_dihedrals_pose(
+            orig,
+            packed,
+            packed.packed_block_types.build_missing_leaf_atom_icoor_ann.anc_uaids,
+            packed.packed_block_types.atom_downstream_of_conn,
+            flip_NHQ=flip_NHQ,
         ),
+        rebuild_wave=rebuild_wave,
         flip_NHQ=flip_NHQ,
     )
 
 
 def _minimize_proton_chis(pose_stack: PoseStack, sfxn) -> PoseStack:
-    from tmol.kinematics._fold_forest import FoldForest
     from tmol.kinematics._move_map import MoveMap
     from tmol.optimization._minimizers import run_kin_min
 
-    types = pose_stack.block_type_ind64
-    selected = (types >= 0)[..., None] & _proton_chi_torsions(
-        pose_stack.packed_block_types
-    )[types.clamp_min(0)]
-    if not bool(torch.any(selected)):
-        return pose_stack
-    move_map = MoveMap.from_pose_stack(pose_stack)
-    move_map.set_move_named_torsion_for_blocks(*torch.nonzero(selected, as_tuple=True))
     with torch.enable_grad():
-        minimized = run_kin_min(
-            pose_stack,
-            sfxn,
-            FoldForest.reasonable_fold_forest(pose_stack),
-            move_map,
-            optimizer_kwargs=_PROTON_CHI_MIN_OPTIONS,
+        minimized = minimize_proton_chis_pose(
+            pose_stack, sfxn, move_map_cls=MoveMap, run_kin_min=run_kin_min
         )
-    minimized.coords = minimized.coords.detach()
+    if minimized is not pose_stack:
+        minimized.coords = minimized.coords.detach()
     return minimized
-
-
-def _proton_chi_torsions(pbt):
-    if not hasattr(pbt, "opth_proton_chi_torsions"):
-        pbt.opth_proton_chi_torsions = torch.as_tensor(
-            proton_chi_torsion_mask(pbt.active_block_types, pbt.max_n_torsions),
-            dtype=torch.bool,
-            device=pbt.device,
-        )
-    return pbt.opth_proton_chi_torsions
 
 
 def _block_atoms(pose: PoseStack):

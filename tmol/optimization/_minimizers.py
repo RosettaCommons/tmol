@@ -363,11 +363,28 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self._kinematic_scoring = _KinematicScoringModule(
             kin_module, wpsm, raw_dofs, base_coords, self._dof_flat_idx, self._atom_idx
         )
+        self._work_dofs = raw_dofs.clone()
+        self._work_coords = base_coords.clone()
+        self._work_kin_grad = torch.zeros(
+            (kmd.forest.id.shape[0], 3), dtype=kin_dtype, device=torch_device
+        )
+        self._direct_cg: (
+            tuple[
+                torch.cuda.CUDAGraph,
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
+            ]
+            | None
+        ) = None
         self._cuda_graphs: dict[str, object] = {}
         if cuda_graph:
-            self.enable_cuda_graphs(
-                "forward_backward" if cuda_graph is True else cuda_graph
-            )
+            mode = "forward_backward" if cuda_graph is True else cuda_graph
+            if not (
+                mode == "forward_backward" and self._enable_direct_plan_cuda_graph()
+            ):
+                self.enable_cuda_graphs(mode)
 
     def _dofs_from_coords(self, coords: torch.Tensor) -> torch.Tensor:
         kmd = self.kin_module.kmd
@@ -383,6 +400,103 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             kmd.forest.frame_z,
             kmd.forest.doftype,
         )
+
+    def _direct_eval_body(
+        self, masked_dofs: torch.Tensor, *, for_graph_capture: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        vg_fn = getattr(self.whole_pose_scoring_module, "value_and_grad", None)
+        if vg_fn is None or masked_dofs.numel() == 0:
+            return None
+        from tmol.kinematics.compiled._compiled_ops import (
+            _forward_with_ht_op,
+            _kin_deriv_op,
+        )
+
+        km = self.kin_module
+        self._work_dofs.copy_(self._kinematic_scoring.base_dofs)
+        self._work_dofs.view(-1)[self._dof_flat_idx] = masked_dofs
+        kin_coords, hts = _forward_with_ht_op(
+            self._work_dofs, km.nodes_f, km.scans_f, km.gens_f, km.kinforest
+        )
+        self._work_coords.copy_(self._kinematic_scoring.base_coords)
+        self._work_coords.view(-1, 3)[self._atom_idx] = kin_coords[1:].to(
+            self._work_coords.dtype
+        )
+        res = (
+            vg_fn(self._work_coords, copy_grad=False, use_graph=False)
+            if for_graph_capture
+            else vg_fn(self._work_coords, copy_grad=False)
+        )
+        if res is None:
+            return None
+        energy, coord_grad = res
+        self._work_kin_grad.zero_()
+        self._work_kin_grad[1:] = coord_grad.view(-1, 3)[self._atom_idx].to(
+            self.kin_dtype
+        )
+        dof_grad = _kin_deriv_op(
+            self._work_kin_grad,
+            hts,
+            self._work_dofs,
+            km.nodes_b,
+            km.scans_b,
+            km.gens_b,
+            km.kinforest,
+        )
+        return energy, dof_grad.view(-1)[self._dof_flat_idx]
+
+    def _enable_direct_plan_cuda_graph(self) -> bool:
+        if not self.masked_dofs.is_cuda or self.masked_dofs.numel() == 0:
+            return False
+        get_plan = getattr(self.whole_pose_scoring_module, "_get_whole_pose_plan", None)
+        plan = get_plan(self._work_coords) if get_plan is not None else None
+        if plan is None or plan._extra_terms:
+            return False
+        if self._direct_cg is not None:
+            return True
+        with torch.no_grad():
+            static_in = self.masked_dofs.detach().clone()
+            captured_weights = self.whole_pose_scoring_module.weights
+            stream = torch.cuda.Stream(device=static_in.device)
+            stream.wait_stream(torch.cuda.current_stream(static_in.device))
+            with torch.cuda.stream(stream):
+                warm = self._direct_eval_body(static_in, for_graph_capture=True)
+                if warm is None:
+                    return False
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, stream=stream):
+                    res = self._direct_eval_body(static_in, for_graph_capture=True)
+                    assert res is not None
+                    static_e, static_g = res
+            torch.cuda.current_stream(static_in.device).wait_stream(stream)
+            self._direct_cg = (
+                graph,
+                static_in,
+                static_e,
+                static_g,
+                captured_weights,
+            )
+        return True
+
+    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
+        if self._direct_cg is not None:
+            graph, static_in, static_e, static_g, captured_weights = self._direct_cg
+            if self.whole_pose_scoring_module.weights is captured_weights:
+                with torch.no_grad():
+                    static_in.copy_(self.masked_dofs.detach())
+                    graph.replay()
+                    self.masked_dofs.grad = static_g.clone() if copy_grad else static_g
+                    return static_e.clone()
+            self._direct_cg = None
+        if self._cuda_graphs:
+            return None
+        with torch.no_grad():
+            res = self._direct_eval_body(self.masked_dofs.detach())
+            if res is None:
+                return None
+            energy, grad = res
+            self.masked_dofs.grad = grad
+            return energy
 
     def enable_cuda_graphs(
         self, mode: str = "forward_backward"

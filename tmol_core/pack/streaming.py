@@ -82,6 +82,39 @@ PACKER_TASK_POSE_TENSORS = (
 )
 
 
+def slice_packer_task(
+    task, first_pose: int, last_pose: int, *, pose_stack=None, materialize: bool = False
+):
+    """Slice per-pose tensors of a ``PackerTask`` to ``[first_pose:last_pose]``."""
+    import copy
+    from tmol_core.runtime import backend_for_array
+
+    chunk = copy.copy(task)
+    for cached in (
+        "_source_conformer_geometry",
+        "_target_conformer_geometry",
+        "_assembly_execution",
+    ):
+        chunk.__dict__.pop(cached, None)
+    for name in PACKER_TASK_POSE_TENSORS:
+        setattr(chunk, name, getattr(task, name)[first_pose:last_pose])
+    if pose_stack is not None:
+        chunk.pose_stack = pose_stack
+        chunk._coordinate_shape = pose_stack.coords.shape
+        chunk._topology = (
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+        )
+    if materialize:
+        from tmol_core.pack.task import SetPackerTask
+
+        return SetPackerTask.from_packer_task(chunk)
+    b = backend_for_array(chunk.is_real_block)
+    chunk.real_block_pose, chunk.real_block_block = b.nonzero_tuple(chunk.is_real_block)
+    return chunk
+
+
 def should_stream_interaction_graph(device_kind, correlated_groups, bump_check):
     """Use the mature inference-only GPU path when pruning permits replay."""
     return device_kind == "cuda" and not correlated_groups and not bump_check
@@ -144,38 +177,12 @@ def build_streaming_interaction_graph(
     pages additively, preserving duplicate entries and transpose symmetry.
     The caller disables autodiff retention for this inference-only operation.
     """
-    (
-        max_n_block_types,
-        n_rots_for_pose,
-        rot_offset_for_pose,
-        n_rots_for_block,
-        rot_offset_for_block,
-        pose_for_rot,
-        block_type_ind_for_rot,
-        block_ind_for_rot,
-    ) = graph_inputs
-
-    # Empty no-bump construction establishes the canonical kept/fixed rotamer
-    # numbering without retaining any score layout.
+    n_rots_for_block, rot_offset_for_block = graph_inputs[3:5]
+    block_ind_for_rot = graph_inputs[-1]
+    # An empty table establishes the kept/fixed numbering without score storage.
     base = list(
         execution._build_interaction_graph(
-            False,
-            chunk_size,
-            max_n_block_types,
-            n_rots_for_pose,
-            rot_offset_for_pose,
-            n_rots_for_block,
-            rot_offset_for_block,
-            pose_for_rot,
-            block_type_ind_for_rot,
-            block_ind_for_rot,
-            empty_indices,
-            empty_values,
-            # The table is empty: this call establishes the kept/fixed rotamer
-            # numbering and retains no score layout, so "all entries unique"
-            # is both true and irrelevant.
-            -1,
-            verbose,
+            False, chunk_size, *graph_inputs, empty_indices, empty_values, -1, verbose
         )
     )
     block_adjacency, orig_block_to_molten = (
@@ -230,11 +237,7 @@ def build_streaming_interaction_graph(
     base[14], base[15] = execution._finalize_interaction_graph_chunk_topology(
         chunk_size,
         base[4],
-        chunk_topology[0],
-        chunk_topology[1],
-        chunk_topology[2],
-        chunk_topology[3],
-        chunk_topology[4],
+        *chunk_topology,
         empty_values,
     )
     del chunk_topology
@@ -258,10 +261,7 @@ def build_streaming_interaction_graph(
             base[7],
             base[4],
             base[5],
-            base[11],
-            base[12],
-            base[13],
-            base[14],
+            *base[11:15],
             base[9],
             base[10],
             base[15],

@@ -69,9 +69,21 @@ void launch_hbond_pose(
       launch(
           std::true_type{},
           std::integral_constant<PairMode, PairMode::Inter>{});
-      launch(
-          std::true_type{},
-          std::integral_constant<PairMode, PairMode::Intra>{});
+      LAUNCH_BOX_32;
+      ContextManager intra_mgr;
+      using IntraEval = HBondPoseEvaluator<
+          DeviceDispatch,
+          Dev,
+          Real,
+          Int,
+          Ctx,
+          PairMode::Intra,
+          std::true_type>;
+      DeviceDispatch<Dev>::template foreach_pose_workgroup<launch_t>(
+          intra_mgr,
+          n_poses,
+          ctx.max_n_blocks,
+          IntraEval{ctx, std::true_type{}});
     } else {
       launch(accumulate_derivs, Both{});
     }

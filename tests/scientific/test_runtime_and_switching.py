@@ -45,6 +45,31 @@ def _run_unified_workflow(mod):
     return score, kin, cart, rel
 
 
+def test_explicit_frontends_survive_switches():
+    from contextvars import copy_context
+
+    tmol = _require_tmol_frontend()
+    pytest.importorskip("jax")
+    from tmol_core.pack.samplers import SidechainSampler
+
+    torch = tmol.get_backend("torch")
+    jax = tmol.get_backend("jax")
+    torch_db = torch.ParameterDatabase
+    with tmol.use_backend("jax"):
+        scoped = copy_context()
+        assert torch.ParameterDatabase is torch_db
+        assert tmol.ParameterDatabase is jax.ParameterDatabase
+    assert tmol.ParameterDatabase is torch_db
+    assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
+
+    for other, frontend in (("torch", jax), ("jax", torch)):
+        db = frontend.ParameterDatabase.get_default()
+        with tmol.use_backend(other):
+            for device in (None, "cpu"):
+                sampler = SidechainSampler.from_database(db, device=device)
+                assert isinstance(sampler.samplers[0], frontend.pack.DunbrackChiSampler)
+
+
 def test_runtime_backend_switching_and_parity():
     tmol = _require_tmol_frontend()
     pytest.importorskip("torch")
@@ -277,7 +302,10 @@ def test_workspace_query_precision_and_invalid_extents(native_runtime, target, d
     for dv in (0, 1):
         for bits in (32, 64):
             sz = call(dims, bits, dv)
-            assert 0 < sz < invalid
+            if target == "rotamer_hbond":
+                assert sz == 0
+            else:
+                assert 0 < sz < invalid
             for ax in range(len(dims)):
                 for bad in (-1, 1 << 62):
                     assert (

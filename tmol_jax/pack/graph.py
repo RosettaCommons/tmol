@@ -10,8 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.pack.correlation import (
-    collapse_group_rotamers,
-    expand_group_assignments,
+    _ROTAMER_LAYOUT_FIELDS,
+    collapse_rotamer_layout,
 )
 from tmol_core.pack.streaming import (
     PACK_FUSED_ROTAMER_SCORE_WINDOW,
@@ -21,7 +21,7 @@ from tmol_core.pack.streaming import (
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_build_ig, dlpack_stream_ig
-from tmol_jax._ffi import encode_i64, read_i64, validate_positive_int32
+from tmol_jax._ffi import validate_positive_int32
 from .scoring import nonbonded_candidate_groups, precompute_rotamer_spheres
 
 _RETAINED_KEYS = (
@@ -78,17 +78,7 @@ def _valid_entries(values, indices, pose_for_rotamer, block_for_rotamer, pose_co
 
 
 def _collapse_for_graph(rotamers, values, indices):
-    fields = (
-        "n_rots_for_pose",
-        "rot_offset_for_pose",
-        "n_rots_for_block",
-        "rot_offset_for_block",
-        "pose_for_rot",
-        "block_type_ind_for_rot",
-        "block_ind_for_rot",
-    )
-    host = SimpleNamespace(**{n: np.asarray(getattr(rotamers, n)) for n in fields})
-    res = collapse_group_rotamers(host, rotamers.correlated_groups)
+    res = collapse_rotamer_layout(rotamers, rotamers.correlated_groups)
     if res is None:
         return rotamers, values, indices, None
     collapse, group, conformer = res
@@ -109,21 +99,13 @@ def _collapse_for_graph(rotamers, values, indices):
         values, indices, keep, *arrays[2:], size=int(np.asarray(jnp.sum(keep)))
     )
     compact = jax.device_put(
-        {n: np.asarray(getattr(collapse, "compact_" + n), np.int32) for n in fields},
+        {
+            n: np.asarray(getattr(collapse, "compact_" + n), np.int32)
+            for n in _ROTAMER_LAYOUT_FIELDS
+        },
         rotamers.device,
     )
     return SimpleNamespace(**compact, device=rotamers.device), values, indices, collapse
-
-
-def expand_selected(selected, collapse, device):
-    if collapse is None:
-        return selected
-    original = read_i64(selected)
-    real = original >= 0
-    original[real] = collapse.compact_to_orig[original[real]]
-    return jax.device_put(
-        encode_i64(expand_group_assignments(original, collapse)), device
-    )
 
 
 def build_interaction_graph(
@@ -248,69 +230,29 @@ class _GraphExecution:
             *(self.graph[k] for k in _GRAPH_KEYS),
         )
 
-    def _initialize_interaction_graph_topology(self, original, counts, empty):
+    def _initialize_interaction_graph_topology(self, original, counts, _empty):
         return dlpack_stream_ig(1, (original, counts), n_outputs=2)
 
-    def _note_interaction_graph_topology(
-        self, blocks, mapping, adjacency, indices, values
-    ):
-        dlpack_stream_ig(2, (blocks, mapping, adjacency, indices), n_outputs=0)
-        return (adjacency,)
+    def _note_interaction_graph_topology(self, blocks, mapping, adj, indices, _values):
+        dlpack_stream_ig(2, (blocks, mapping, adj, indices), n_outputs=0)
+        return (adj,)
 
-    def _finalize_interaction_graph_topology(self, width, counts, adjacency, empty):
-        return dlpack_stream_ig(
-            3, (counts, adjacency), n_outputs=5, iattrs=(int(width),)
-        )
+    def _finalize_interaction_graph_topology(self, width, counts, adj, _empty):
+        return dlpack_stream_ig(3, (counts, adj), n_outputs=5, iattrs=(int(width),))
 
-    def _note_interaction_graph_chunk_topology(
-        self,
-        width,
-        original,
-        offsets,
-        blocks,
-        mapping,
-        counts,
-        rows,
-        neighbors,
-        word_offsets,
-        adjacency,
-        indices,
-        values,
-    ):
-        dlpack_stream_ig(
-            4,
-            (
-                offsets,
-                blocks,
-                mapping,
-                counts,
-                rows,
-                neighbors,
-                word_offsets,
-                adjacency,
-                indices,
-            ),
-            n_outputs=0,
-            iattrs=(int(width),),
-        )
-        return (adjacency,)
+    def _note_interaction_graph_chunk_topology(self, width, _orig, *rest):
+        # rest: offsets..adjacency (8), indices, values
+        dlpack_stream_ig(4, rest[:9], n_outputs=0, iattrs=(int(width),))
+        return (rest[7],)
 
-    def _finalize_interaction_graph_chunk_topology(
-        self,
-        width,
-        counts,
-        rows,
-        neighbors,
-        pair_offsets,
-        word_offsets,
-        adjacency,
-        empty,
-    ):
+    def _finalize_interaction_graph_chunk_topology(self, width, *rest):
+        # rest: counts, rows, neighbors, pair_offsets, word_offsets, adjacency, empty
+        counts, empty = rest[0], rest[6]
         wide_f64 = empty.dtype == jnp.float32 and empty.device.platform == "gpu"
         bits = 64 if empty.dtype == jnp.float64 else 32
         ch_off, energy_or_wide = dlpack_stream_ig(
             5,
-            (counts, rows, neighbors, pair_offsets, word_offsets, adjacency),
+            rest[:6],
             n_outputs=2,
             iattrs=(int(width), bits, self._n_kept, int(wide_f64)),
         )
@@ -325,40 +267,11 @@ class _GraphExecution:
             return ch_off, jnp.empty(0, empty.dtype)
         return ch_off, energy_or_wide
 
-    def _accumulate_interaction_graph_entries(
-        self,
-        width,
-        original,
-        offsets,
-        blocks,
-        mapping,
-        fixed,
-        counts,
-        compact_offsets,
-        rows,
-        neighbors,
-        pair_offsets,
-        chunk_offsets,
-        background,
-        one_body,
-        two_body,
-        indices,
-        values,
-    ):
-        args = (
-            indices,
-            values,
-            blocks,
-            mapping,
-            offsets,
-            fixed,
-            counts,
-            compact_offsets,
-            rows,
-            neighbors,
-            pair_offsets,
-            chunk_offsets,
-        )
+    def _accumulate_interaction_graph_entries(self, width, _orig, *rest):
+        # rest: offsets(0), blocks(1), mapping(2), fixed(3), counts(4), compact_offsets(5),
+        #       rows(6), neighbors(7), pair_offsets(8), chunk_offsets(9),
+        #       background(10), one_body(11), two_body(12), indices(13), values(14)
+        args = (rest[13], rest[14], rest[1], rest[2], rest[0], *rest[3:10])
         if self._wide is not None:
             dlpack_stream_ig(
                 6,
@@ -366,14 +279,11 @@ class _GraphExecution:
                 n_outputs=0,
                 iattrs=(int(width), 1, *self._wide_shapes),
             )
-            return background, one_body, two_body
-        dlpack_stream_ig(
-            6,
-            (*args, background, one_body, two_body),
-            n_outputs=0,
-            iattrs=(int(width), 0, 0, 0, 0),
-        )
-        return background, one_body, two_body
+        else:
+            dlpack_stream_ig(
+                6, (*args, *rest[10:13]), n_outputs=0, iattrs=(int(width), 0, 0, 0, 0)
+            )
+        return rest[10:13]
 
     def _finalize_wide(self, result):
         if self._wide is None:
@@ -419,13 +329,7 @@ def streaming_interaction_graph(
 
     graph_inputs = (
         scorer.packed_block_types.n_types,
-        rotamers.n_rots_for_pose,
-        rotamers.rot_offset_for_pose,
-        rotamers.n_rots_for_block,
-        rotamers.rot_offset_for_block,
-        rotamers.pose_for_rot,
-        rotamers.block_type_ind_for_rot,
-        rotamers.block_ind_for_rot,
+        *(getattr(rotamers, f) for f in _ROTAMER_LAYOUT_FIELDS),
     )
     with jax.default_device(coords.device):
         result = execution._finalize_wide(

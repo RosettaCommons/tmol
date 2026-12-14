@@ -1163,3 +1163,120 @@ def validate_required_donors(assignments, required):
             "Explicit metal coordination could not be resolved "
             "(pose, metal, donor residue, donor atom): " + str(missing)
         )
+
+
+def plan_metal_redetection(
+    pose_stack,
+    co,
+    *,
+    protonated_donors=None,
+    tolerance: float = 0.55,
+    only_donor_blocks=None,
+    drop_existing=False,
+):
+    """Host metal-coordination redetection shared by Torch and JAX frontends.
+
+    Returns ``None`` when no metals are present or coordination is unchanged,
+    otherwise ``(geometries, rows, cf_coords)`` with updated site rows and
+    canonical coordinates (site virtuals cleared to NaN on re-coordinated metals).
+    """
+    from tmol_core.io.canonical import _create_bt_to_canonical_atom_mapping
+    from tmol_core.runtime import to_numpy
+
+    pbt = pose_stack.packed_block_types
+    geometry_of = {
+        i: bt.metal_sites[0].geometry
+        for i, bt in enumerate(pbt.active_block_types)
+        if bt.metal_sites
+    }
+    if not geometry_of:
+        return None
+    bti = to_numpy(pose_stack.block_type_ind, numpy.int64)
+    present_metals = [
+        (int(p), int(b))
+        for p, b in zip(*numpy.nonzero(numpy.isin(bti, list(geometry_of))))
+    ]
+    if not present_metals:
+        return None
+
+    geometries = {pm: geometry_of[int(bti[pm])] for pm in present_metals}
+    n_poses, max_n_res = pose_stack.n_poses, pose_stack.max_n_blocks
+    bt_classes, can_map = _create_bt_to_canonical_atom_mapping(co, pbt)
+    is_real = bti >= 0
+    cf_res_types = numpy.full((n_poses, max_n_res), -1, dtype=numpy.int32)
+    cf_res_types[is_real] = bt_classes[bti[is_real]]
+    coords_np = to_numpy(pose_stack.coords, numpy.float32)
+    offsets_np = to_numpy(pose_stack.block_coord_offset, numpy.int64)
+    n_atoms_arr = to_numpy(pbt.n_atoms, numpy.int64)
+    cf_coords = numpy.full(
+        (n_poses, max_n_res, co.max_n_canonical_atoms, 3),
+        numpy.nan,
+        dtype=numpy.float32,
+    )
+    for p, b in zip(*numpy.nonzero(is_real)):
+        bt_i = int(bti[p, b])
+        off, na = int(offsets_np[p, b]), int(n_atoms_arr[bt_i])
+        slots = can_map[bt_i, :na]
+        valid = slots >= 0
+        cf_coords[p, b, slots[valid]] = coords_np[p, off : off + na][valid]
+
+    irc = to_numpy(pose_stack.inter_residue_connections, numpy.int64)
+    held = []
+    for p, m in present_metals:
+        mbt = pbt.active_block_types[int(bti[p, m])]
+        for k, name in enumerate(sorted({s.conn for s in mbt.metal_sites})):
+            partner, pconn = irc[p, m, mbt.connection_to_cidx[name]]
+            if partner >= 0:
+                other = pbt.active_block_types[int(bti[p, partner])]
+                atom_name = other.atoms[other.connections[int(pconn)].atom_index].name
+                can_idx = co.restypes_atom_index_mapping[other.io_equiv_class][
+                    atom_name
+                ]
+                held.append((p, m, k, int(partner), int(can_idx)))
+
+    droppable = (
+        None
+        if drop_existing is True
+        else (set() if drop_existing is False else {int(b) for b in drop_existing})
+    )
+    required = {}
+    for p, m, _, donor, atom in held:
+        if droppable is None or donor in droppable:
+            continue
+        required.setdefault((p, m), set()).add((donor, atom))
+
+    excluded = None
+    if only_donor_blocks is not None:
+        excluded = numpy.ones((n_poses, max_n_res), dtype=bool)
+        for blk in only_donor_blocks:
+            excluded[:, int(blk)] = False
+
+    _, assignments = find_metal_geometries(
+        co,
+        pbt.chem_db,
+        cf_res_types,
+        cf_coords,
+        geometries=geometries,
+        tolerance=tolerance,
+        excluded_donor_residues=excluded,
+        required_donors=required,
+        protonated_donors=(
+            None if protonated_donors is None else to_numpy(protonated_donors, bool)
+        ),
+    )
+    sites_in = {g["name"]: len(g["vertices"]) for g in _metal_table()["geometries"]}
+    rows = [
+        tuple(map(int, row))
+        for row in _metal_connection_rows(assignments)
+        if row[2] < sites_in.get(geometries.get((int(row[0]), int(row[1])), ""), 0)
+    ]
+    if sorted(rows) == sorted(held):
+        return None
+    for p, m in {(r[0], r[1]) for r in rows}:
+        mbt = pbt.active_block_types[int(bti[p, m])]
+        idx_map = co.restypes_atom_index_mapping[mbt.io_equiv_class]
+        for site in mbt.metal_sites:
+            for vname in site.site_virts:
+                if vname in idx_map:
+                    cf_coords[p, m, idx_map[vname]] = numpy.nan
+    return geometries, rows, cf_coords

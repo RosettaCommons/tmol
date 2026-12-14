@@ -21,7 +21,6 @@ from tmol import (
     beta2016_score_function,
 )
 from tmol.pack._impose_rotamers import (
-    _chosen_rotamer_for_block,
     _impose_top_rotamer_assignments,
 )
 from tmol.pack._pack_rotamers import _calculate_packer_energies
@@ -34,7 +33,6 @@ from tmol.pack import (
 from tmol.pack._simulated_annealing import _run_simulated_annealing
 from tmol.pack.rotamer._conjugated_groups import (
     _add_conjugated_group_sampler,
-    _write_group_members,
 )
 from tmol.pose._conjugated_groups import _find_conjugated_groups
 from tmol.tests.data import data_path
@@ -237,21 +235,8 @@ def _pack_and_check_score(pose_stack, param_db, torch_device, task=None):
         bc_rot_offset_for_molten_block,
         bc_rot_to_orig_rot,
         assignments,
+        collapse=collapse,
     )
-    if collapse is not None:
-        new_pose_stack = _write_group_members(
-            new_pose_stack,
-            rotamer_set,
-            collapse,
-            _chosen_rotamer_for_block(
-                pose_stack,
-                rotamer_for_nonmolten_block,
-                n_molten_blocks_per_pose,
-                bc_rot_offset_for_molten_block,
-                bc_rot_to_orig_rot,
-                assignments[:, 0, :],
-            ),
-        )
 
     wpsm = sfxn.render_whole_pose_scoring_module(new_pose_stack)
     # CUDA atomic reductions need a double-precision reference when large

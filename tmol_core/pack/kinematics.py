@@ -343,3 +343,19 @@ def prepare_block_group_rotamer_kinematics(
         ),
         offsets,
     )
+
+
+def prepare_pbt_rotamer_kinematics(pbt, inverse_kinematics=None):
+    """Ensure ``pbt.rotamer_kinforest`` is populated with device-resident ideal DOFs."""
+    if hasattr(pbt, "rotamer_kinforest"):
+        return pbt.rotamer_kinforest
+    from tmol_core.runtime import backend_for_array
+
+    b = backend_for_array(pbt.n_atoms)
+    inv = inverse_kinematics or b.inverse_kinematics_cpu
+    for bt in pbt.active_block_types:
+        annotate_residue_rotamer_kinematics(bt, inv)
+    packed = pack_rotamer_kinematics(pbt.active_block_types)
+    dofs = b.from_numpy(packed.dofs_ideal, device=pbt.device, dtype=b.dtype("float32"))
+    pbt.rotamer_kinforest = attr.evolve(packed, dofs_ideal=dofs)
+    return pbt.rotamer_kinforest

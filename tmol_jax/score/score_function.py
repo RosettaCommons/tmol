@@ -13,6 +13,7 @@ import numpy as np
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
     TERM_CHANNELS,
+    TERM_CLASSES,
     TERM_N_BODIES,
     coerce_score_type,
 )
@@ -21,16 +22,14 @@ from tmol_core.scoring.plan import (
     PLAN_CARTBONDED,
     PLAN_DUNBRACK,
     PLAN_GENBONDED,
-    PLAN_HAS_ATOM_PATHS,
-    PLAN_HAS_DOWNSTREAM,
-    PLAN_HAS_MOVABLE,
     PLAN_HAS_OFFSET,
-    PLAN_HAS_REF,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
     PLAN_SPEC_BY_KEY,
     PLAN_WEIGHT_NAMES,
+    assemble_plan_operands,
+    compute_plan_mask_and_reach,
 )
 from tmol_core.scoring.score_function import (
     ScoreTermLifecycle,
@@ -44,33 +43,11 @@ from .score_types import ScoreType
 
 _PLAN_SCORE_TYPES = tuple(ScoreType[name] for name in PLAN_WEIGHT_NAMES)
 _FUSED_PAIR_TYPES = tuple(ScoreType[name] for name in FUSED_PAIR_CHANNEL_NAMES)
-_NATIVE_CHANNEL_ORDER = [
-    ScoreType[n] for names in TERM_CHANNELS.values() for n in names
-]
-_CHANNEL_BODIES = {
-    ScoreType[n]: TERM_N_BODIES[g] for g, names in TERM_CHANNELS.items() for n in names
-}
-_STOCK_EXECUTORS: dict = {}
-
 _TERM_FOR_TYPE = {
-    ScoreType[st]: (f"tmol_jax.score.{mod}", cls)
-    for key, (mod, cls) in {
-        "ljlk": ("terms", "LJLKEnergyTerm"),
-        "elec": ("terms", "ElecEnergyTerm"),
-        "hbond": ("terms", "HBondEnergyTerm"),
-        "cartbonded": ("terms", "CartBondedEnergyTerm"),
-        "constraint": ("constraint", "ConstraintEnergyTerm"),
-        "disulfide": ("terms", "DisulfideEnergyTerm"),
-        "backbone_torsion": ("terms", "BackboneTorsionEnergyTerm"),
-        "dunbrack": ("terms", "DunbrackEnergyTerm"),
-        "lk_ball": ("terms", "LKBallEnergyTerm"),
-        "ref": ("terms", "RefEnergyTerm"),
-        "genbonded": ("terms", "GenBondedEnergyTerm"),
-        "metal": ("terms", "MetalCoordinationEnergyTerm"),
-        "na_torsion": ("terms", "NaTorsionEnergyTerm"),
-    }.items()
-    for st in TERM_CHANNELS[key]
+    ScoreType[name]: key for key, names in TERM_CHANNELS.items() for name in names
 }
+_NATIVE_CHANNEL_ORDER = {st: i for i, st in enumerate(_TERM_FOR_TYPE)}
+_STOCK_EXECUTORS: dict = {}
 
 
 @jit_without_autotuning
@@ -79,14 +56,14 @@ def _all_finite(x):
 
 
 def _provided_channels(term):
-    return sorted(term.score_types_provided(), key=_NATIVE_CHANNEL_ORDER.index)
+    return sorted(term.score_types_provided(), key=_NATIVE_CHANNEL_ORDER.__getitem__)
 
 
 def _term_bodies(term):
     return (
         term.n_bodies()
         if hasattr(term, "n_bodies")
-        else _CHANNEL_BODIES[term.score_types_provided()[0]]
+        else TERM_N_BODIES[_TERM_FOR_TYPE[term.score_types_provided()[0]]]
     )
 
 
@@ -210,51 +187,37 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
 _PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in ("ljlk", "elec"))
 
 
-def _build_whole_pose_plan(  # noqa: C901
-    pose_stack, entries, fused_state, mask, device
-):
+def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
     from tmol_jax.score._native import pose_arguments, whole_pose_plan_energy
     from tmol_jax.score.terms import _nonbonded_topology
 
     def has_params(s):
-        if s is None:
-            return False
-        p = getattr(s, "parameters", s)
-        if p is None:
-            return False
-        return len(p) > 0 if isinstance(p, (tuple, list)) else True
+        p = getattr(s, "parameters", s) if s is not None else None
+        return (
+            (len(p) > 0 if isinstance(p, (tuple, list)) else True)
+            if p is not None
+            else False
+        )
 
     by_key, extra = {}, []
     for term, state in entries:
         key = getattr(term, "_term_key", None)
         if key in _PLAN_KEYS:
-            by_key[key] = (term, state)
+            if key in ("lk_ball", "hbond", "ref") or has_params(state):
+                by_key[key] = (term, state)
         elif has_params(state):
             extra.append((term, state))
-
-    term_mask, reaches = 0, []
     if fused_state is not None:
-        term_mask |= PLAN_LJLK_ELEC
-        reaches.append(fused_state.reach)
-    if "lk_ball" in by_key:
-        term_mask |= PLAN_LK_BALL
-        reaches.append(by_key["lk_ball"][1][1])
-    if "hbond" in by_key:
-        term_mask |= PLAN_HBOND
-        reaches.append(by_key["hbond"][0]._reach(by_key["hbond"][1]))
-    states = {k: by_key[k][1] if k in by_key else None for k in _PLAN_KEYS[2:]}
-    for k, bit in (
-        ("cartbonded", PLAN_CARTBONDED),
-        ("dunbrack", PLAN_DUNBRACK),
-        ("backbone_torsion", PLAN_BACKBONE),
-        ("genbonded", PLAN_GENBONDED),
-    ):
-        if has_params(states[k]):
-            term_mask |= bit
-    ref_state = states["ref"]
+        by_key["ljlk"] = by_key["elec"] = (None, fused_state)
 
-    n_plan = bin(term_mask).count("1")
+    def _reach(k):
+        if k in ("ljlk", "elec"):
+            return fused_state.reach
+        return by_key[k][1][1] if k == "lk_ball" else by_key[k][0]._reach(by_key[k][1])
+
+    term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(by_key, _reach)
+    ref_state = by_key["ref"][1] if "ref" in by_key else None
     ports = int(pose_stack.inter_residue_connections.shape[2])
     if (
         n_plan == 0
@@ -271,15 +234,14 @@ def _build_whole_pose_plan(  # noqa: C901
         else:
             offsets, first, bti, _ = pose_arguments(pose_stack)
             poses, blocks = bti.shape
-            ports = int(pose_stack.inter_residue_connections.shape[2])
             topo = (
                 offsets,
                 first,
                 jax.device_put(
-                    np.tile(np.arange(blocks, dtype=np.int32), poses), device=device
+                    np.tile(np.arange(blocks, np.int32), poses), device=device
                 ),
                 jax.device_put(
-                    np.repeat(np.arange(poses, dtype=np.int32), blocks), device=device
+                    np.repeat(np.arange(poses, np.int32), blocks), device=device
                 ),
                 bti,
             )
@@ -291,50 +253,14 @@ def _build_whole_pose_plan(  # noqa: C901
             )
         n_atoms = jax.device_put(pose_stack.packed_block_types.n_atoms, device=device)
 
-    header = (
-        topo[0],
-        topo[1],
-        topo[4],
-        pose_stack.inter_residue_connections,
-        topo[2],
-        topo[3],
-        near_blocks,
-        bondsep,
-        n_atoms,
-    )
-    flags, prefix, suffix, payload = 0, [], [], []
-    if mask is not None:
-        flags |= PLAN_HAS_MOVABLE
-        prefix.append(mask)
-    if ref_state is not None:
-        flags |= PLAN_HAS_REF
-        prefix.append(ref_state)
-    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
-        flags |= PLAN_HAS_ATOM_PATHS
-        suffix.append(
-            (
-                states["cartbonded"]
-                if (term_mask & PLAN_CARTBONDED)
-                else states["genbonded"]
-            ).parameters[4]
-        )
-    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
-        flags |= PLAN_HAS_DOWNSTREAM
-        suffix.append(
-            (
-                states["dunbrack"]
-                if (term_mask & PLAN_DUNBRACK)
-                else states["backbone_torsion"]
-            ).parameters[4]
-        )
-
+    payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
-        payload.extend(fused_state.parameters[8:19])
+        payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:19]
     if term_mask & PLAN_LK_BALL:
         lk_p = by_key["lk_ball"][1][0]
-        payload.extend((*lk_p[7:25], *lk_p[27:33]))
+        payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:33])
     if term_mask & PLAN_HBOND:
-        payload.extend(by_key["hbond"][1].parameters[9:27])
+        payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:27]
     for bit, key, sl in (
         (PLAN_CARTBONDED, "cartbonded", slice(5, 20)),
         (PLAN_DUNBRACK, "dunbrack", slice(5, 35)),
@@ -342,16 +268,47 @@ def _build_whole_pose_plan(  # noqa: C901
         (PLAN_GENBONDED, "genbonded", slice(5, 18)),
     ):
         if term_mask & bit:
-            payload.extend(states[key].parameters[sl])
+            payloads[bit] = by_key[key][1].parameters[sl]
 
+    head, tail, flags = assemble_plan_operands(
+        header=(
+            topo[0],
+            topo[1],
+            topo[4],
+            pose_stack.inter_residue_connections,
+            topo[2],
+            topo[3],
+            near_blocks,
+            bondsep,
+            n_atoms,
+        ),
+        term_mask=term_mask,
+        movable=mask,
+        ref=ref_state,
+        atom_paths=(
+            by_key["cartbonded" if (term_mask & PLAN_CARTBONDED) else "genbonded"][
+                1
+            ].parameters[4]
+            if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED)
+            else None
+        ),
+        atom_downstream=(
+            by_key["dunbrack" if (term_mask & PLAN_DUNBRACK) else "backbone_torsion"][
+                1
+            ].parameters[4]
+            if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE)
+            else None
+        ),
+        payloads=payloads,
+    )
     return (
         whole_pose_plan_energy,
-        header + tuple(prefix),
-        tuple(suffix) + tuple(payload),
+        head,
+        tail,
         term_mask,
         flags,
-        float(max(reaches)) if reaches else 0.0,
-        device.platform == "gpu",
+        shared_reach,
+        False,
         tuple(extra),
     )
 
@@ -448,13 +405,8 @@ class ScoreFunction(ScoreTermLifecycle):
             apply_score_function_record,
             load_score_function_record,
         )
-        from tmol_jax.database import ParameterDatabase
 
-        score = cls(
-            ParameterDatabase.get_default() if param_db is None else param_db,
-            device=device,
-            weight_dtype=weight_dtype,
-        )
+        score = cls(param_db, device=device, weight_dtype=weight_dtype)
         return apply_score_function_record(
             score, load_score_function_record(path), ScoreType
         )
@@ -466,15 +418,12 @@ class ScoreFunction(ScoreTermLifecycle):
     def clone(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
         cloned.set_options(self._options)
-        for st, w in self._weights.items():
-            cloned.set_weight(st, w)
-        for term, other in zip(self._term_for_st, cloned._term_for_st):
-            if (
-                term is not None
-                and type(other) is type(term)
-                and hasattr(term, "_preparations")
-                and hasattr(other, "_preparations")
-            ):
+        cloned._weights = self._weights.copy()
+        for term in self.all_terms():
+            st = term.score_types_provided()[0]
+            cloned.retrieve_term_for_score_type(st)
+            other = cloned._term_for_st[st.value]
+            if type(other) is type(term) and hasattr(term, "_preparations"):
                 other._preparations._entries.update(term._preparations._entries)
         return cloned
 
@@ -502,8 +451,11 @@ class ScoreFunction(ScoreTermLifecycle):
         self._weights[score_type] = weight
 
     def _create_term_for_score_type(self, score_type):
-        mod, name = _TERM_FOR_TYPE[score_type]
-        return getattr(importlib.import_module(mod), name)(self._param_db)
+        key = _TERM_FOR_TYPE[score_type]
+        module = ".constraint" if key == "constraint" else ".terms"
+        return getattr(importlib.import_module(module, __package__), TERM_CLASSES[key])(
+            self._param_db
+        )
 
     def weights_tensor(self):
         return jnp.asarray(

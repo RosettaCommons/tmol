@@ -95,25 +95,21 @@ void launch_lk_ball_compact_pose_pair_workgroups(
   constexpr int min_split_workgroups = 1 << 15;
   if (allow_split_pairs && max_n_blocks > 1
       && neighbors.size(0) - 1 >= min_split_workgroups) {
-    // Keep both passes on the original list, including caller-provided
-    // subsets. Specialize the scoring body while retaining its triangular
-    // candidate IDs, so each pass excludes the other kind of pair.
+    // Inter pass scans compact neighbor list; intra pass launches directly
+    // over n_poses * max_n_blocks (no movable filter when allow_split_pairs).
     auto eval_inter = ([=] TMOL_DEVICE_FUNC(int cta) {
       eval(
           cta,
           TilePairModeTag<TilePairMode::Inter, TilePairMode::InterAndIntra>{});
     });
     auto eval_intra = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(
-          cta,
-          TilePairModeTag<TilePairMode::Intra, TilePairMode::InterAndIntra>{});
+      eval(cta, TilePairModeTag<TilePairMode::Intra, TilePairMode::Intra>{});
     });
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
             mgr, neighbors, n_poses, max_n_blocks, eval_inter);
-    common::sphere_overlap::
-        launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
-            mgr, neighbors, n_poses, max_n_blocks, eval_intra);
+    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
+        mgr, n_poses, max_n_blocks, eval_intra);
   } else {
     auto eval_all = ([=] TMOL_DEVICE_FUNC(int cta) {
       eval(cta, TilePairModeTag<TilePairMode::InterAndIntra>{});
@@ -133,7 +129,8 @@ template <
     typename Int,
     typename Launch,
     typename GradReal = Real,
-    typename EnergyReal = Real>
+    typename EnergyReal = Real,
+    bool AccumulateEnergy = false>
 struct LKBallPoseEvaluator {
   LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx;
   using Shared = LKBallSharedMem<
@@ -163,7 +160,9 @@ struct LKBallPoseEvaluator {
           decltype(ctx),
           Shared,
           pair_mode,
-          index_mode>(ctx, shared, cta);
+          index_mode,
+          false,
+          AccumulateEnergy>(ctx, shared, cta);
     } else {
       lk_ball_eval_energies_by_block<
           DeviceDispatch,
@@ -187,7 +186,8 @@ template <
     typename Int,
     typename Launch,
     typename GradReal = Real,
-    typename EnergyReal = Real>
+    typename EnergyReal = Real,
+    bool AccumulateEnergy = false>
 LKBallPoseEvaluator<
     Backward,
     DeviceDispatch,
@@ -196,7 +196,8 @@ LKBallPoseEvaluator<
     Int,
     Launch,
     GradReal,
-    EnergyReal>
+    EnergyReal,
+    AccumulateEnergy>
 lk_ball_pose_evaluator(LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx) {
   return {ctx};
 }
@@ -208,7 +209,8 @@ template <
     typename Real,
     typename Int,
     typename GradReal = Real,
-    typename EnergyReal = Real>
+    typename EnergyReal = Real,
+    bool AccumulateEnergy = false>
 void lk_ball_pose_native(
     ContextManager& mgr,
     LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx,
@@ -222,7 +224,10 @@ void lk_ball_pose_native(
       Dev,
       Real,
       Int,
-      launch_t>(ctx);
+      launch_t,
+      GradReal,
+      EnergyReal,
+      AccumulateEnergy>(ctx);
   bool const use_compact = compact_neighbors.size(0) > 0;
 #ifdef __NVCC__
   if (use_compact) {

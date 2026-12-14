@@ -1,4 +1,4 @@
-"""JAX implementation of the shared ``tmol_core.runtime.Backend`` protocol."""
+"""JAX implementation of the shared ``tmol_core.runtime.Backend`` adapter."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.runtime import register_backend, register_pytree_hook
+from tmol_core.runtime import (
+    Backend,
+    lazy_method,
+    register_backend,
+    register_pytree_hook,
+)
 from tmol_jax._ffi import resolve_device as _jax_resolve_device
 
 _JAX_DTYPES = {
@@ -22,15 +27,61 @@ _JAX_DTYPES = {
 }
 
 
-class JaxBackend:
+class JaxBackend(Backend):
     """Thin JAX runtime adapter for shared ``tmol_core`` containers & workflows."""
 
     name = "jax"
     is_mutable = False
     idx_dtype = jnp.int32
+    _dtypes = _JAX_DTYPES
+    _score_type_module = "tmol_jax.score"
+    _param_db_module = "tmol_jax.database"
+    _restype_set_module = "tmol_jax.chemical.restypes"
 
-    def resolve_device(self, device: Any = None) -> jax.Device:
-        return _jax_resolve_device(device)
+    resolve_device = staticmethod(_jax_resolve_device)
+    synchronize = staticmethod(lambda device=None: jax.effects_barrier())
+    is_array = staticmethod(
+        lambda value: isinstance(value, (jax.Array, jax.core.Tracer))
+    )
+    is_tracer = staticmethod(lambda value: isinstance(value, jax.core.Tracer))
+    is_float_dtype = staticmethod(
+        lambda arr: bool(jnp.issubdtype(arr.dtype, jnp.floating))
+    )
+    is_bool_dtype = staticmethod(lambda arr: arr.dtype == jnp.bool_)
+    to_numpy = staticmethod(np.asarray)
+    cast = staticmethod(
+        lambda arr, dtype: arr if arr.dtype == dtype else arr.astype(dtype)
+    )
+    clone = staticmethod(lambda arr: jnp.array(arr, copy=True))
+    concatenate = staticmethod(
+        lambda arrays, axis=0: jnp.concatenate(tuple(arrays), axis=axis)
+    )
+    stack = staticmethod(lambda arrays, axis=0: jnp.stack(tuple(arrays), axis=axis))
+    pad = staticmethod(
+        lambda arr, pad_width, value=0: jnp.pad(arr, pad_width, constant_values=value)
+    )
+    tile = staticmethod(jnp.tile)
+    repeat_interleave = staticmethod(
+        lambda arr, repeats, axis=None: jnp.repeat(arr, repeats, axis=axis)
+    )
+    broadcast_to = staticmethod(jnp.broadcast_to)
+    clip_min = staticmethod(jnp.maximum)
+    where = staticmethod(jnp.where)
+    sum = staticmethod(
+        lambda arr, axis=None: jnp.sum(arr) if axis is None else jnp.sum(arr, axis=axis)
+    )
+    any = staticmethod(
+        lambda arr, axis=None: jnp.any(arr) if axis is None else jnp.any(arr, axis=axis)
+    )
+    isfinite = staticmethod(jnp.isfinite)
+    argsort = staticmethod(
+        lambda arr, axis=-1, *, stable=True: jnp.argsort(arr, axis=axis, stable=stable)
+    )
+    take_along_axis = staticmethod(jnp.take_along_axis)
+    nonzero_flat = staticmethod(jnp.flatnonzero)
+    scatter_set = staticmethod(lambda arr, indices, values: arr.at[indices].set(values))
+    scatter_add = staticmethod(lambda arr, indices, values: arr.at[indices].add(values))
+    cumsum = staticmethod(lambda arr, axis=0: jnp.cumsum(arr, axis=axis))
 
     def device_of(self, arr: Any) -> jax.Device:
         if isinstance(arr, jax.Array) and not isinstance(arr, jax.core.Tracer):
@@ -42,15 +93,13 @@ class JaxBackend:
         return "cuda" if plat == "gpu" else plat
 
     def same_device(self, *named: tuple[str, Any]) -> jax.Device:
-        found: list[tuple[str, jax.Device]] = []
-        for label, item in named:
-            if item is None:
-                continue
-            if isinstance(item, jax.core.Tracer):
-                continue
-            dev = getattr(item, "device", item)
-            if isinstance(dev, jax.Device) or isinstance(dev, str):
-                found.append((label, self.resolve_device(dev)))
+        found = [
+            (label, self.resolve_device(dev))
+            for label, item in named
+            if item is not None and not isinstance(item, jax.core.Tracer)
+            for dev in (getattr(item, "device", item),)
+            if isinstance(dev, (jax.Device, str))
+        ]
         if not found:
             return self.resolve_device(None)
         first_label, first_dev = found[0]
@@ -64,32 +113,9 @@ class JaxBackend:
     def device_scope(self, device: Any):
         return jax.default_device(self.resolve_device(device))
 
-    def synchronize(self, device: Any = None) -> None:
-        jax.effects_barrier()
-
-    def is_array(self, value: Any) -> bool:
-        return isinstance(value, (jax.Array, jax.core.Tracer))
-
-    def is_tracer(self, value: Any) -> bool:
-        return isinstance(value, jax.core.Tracer)
-
-    def default_param_db(self):
-        from tmol_jax.database import ParameterDatabase
-
-        return ParameterDatabase.get_default()
-
     def check_float64_allowed(self) -> None:
         if not jax.config.x64_enabled:
             raise ValueError("float64 coordinates require jax_enable_x64=True")
-
-    def is_float_dtype(self, arr: Any) -> bool:
-        return bool(jnp.issubdtype(arr.dtype, jnp.floating))
-
-    def is_bool_dtype(self, arr: Any) -> bool:
-        return arr.dtype == jnp.bool_
-
-    def dtype(self, name: str):
-        return _JAX_DTYPES[name]
 
     def from_numpy(
         self, arr: Any, *, device: Any = None, dtype: Any = None
@@ -107,96 +133,32 @@ class JaxBackend:
             np_arr = np_arr.astype(dtype, copy=False)
         return jax.device_put(np_arr, dev)
 
-    def to_numpy(self, arr: Any) -> np.ndarray:
-        return np.asarray(arr)
-
     def to_device(self, arr: Any, device: Any) -> jax.Array:
         return jax.device_put(arr, self.resolve_device(device))
 
-    def cast(self, arr: Any, dtype: Any) -> jax.Array:
-        return arr if arr.dtype == dtype else arr.astype(dtype)
-
-    def clone(self, arr: Any) -> jax.Array:
-        return jnp.array(arr, copy=True)
-
-    def detach(self, arr: Any) -> Any:
-        return arr
-
-    def zeros(self, shape: tuple[int, ...], *, dtype: Any, device: Any) -> jax.Array:
+    def zeros(self, shape, *, dtype, device):
         with self.device_scope(device):
             return jnp.zeros(shape, dtype=dtype)
 
-    def ones(self, shape: tuple[int, ...], *, dtype: Any, device: Any) -> jax.Array:
+    def ones(self, shape, *, dtype, device):
         with self.device_scope(device):
             return jnp.ones(shape, dtype=dtype)
 
-    def full(
-        self, shape: tuple[int, ...], fill_value: Any, *, dtype: Any, device: Any
-    ) -> jax.Array:
+    def full(self, shape, fill_value, *, dtype, device):
         with self.device_scope(device):
             return jnp.full(shape, fill_value, dtype=dtype)
 
-    def empty(self, shape: tuple[int, ...], *, dtype: Any, device: Any) -> jax.Array:
+    def empty(self, shape, *, dtype, device):
         with self.device_scope(device):
             return jnp.empty(shape, dtype=dtype)
 
-    def arange(
-        self, start: int, stop: int | None = None, *, dtype: Any, device: Any
-    ) -> jax.Array:
+    def arange(self, start, stop=None, *, dtype, device):
         with self.device_scope(device):
-            if stop is None:
-                return jnp.arange(start, dtype=dtype)
-            return jnp.arange(start, stop, dtype=dtype)
-
-    def concatenate(self, arrays: Any, axis: int = 0) -> jax.Array:
-        return jnp.concatenate(tuple(arrays), axis=axis)
-
-    def stack(self, arrays: Any, axis: int = 0) -> jax.Array:
-        return jnp.stack(tuple(arrays), axis=axis)
-
-    def pad(self, arr: Any, pad_width: Any, value: Any = 0) -> jax.Array:
-        return jnp.pad(arr, pad_width, constant_values=value)
-
-    def tile(self, arr: Any, reps: Any) -> jax.Array:
-        return jnp.tile(arr, reps)
-
-    def repeat_interleave(
-        self, arr: Any, repeats: Any, axis: int | None = None
-    ) -> jax.Array:
-        return jnp.repeat(arr, repeats, axis=axis)
-
-    def broadcast_to(self, arr: Any, shape: tuple[int, ...]) -> jax.Array:
-        return jnp.broadcast_to(arr, shape)
-
-    def clip_min(self, arr: Any, minimum: Any) -> jax.Array:
-        return jnp.maximum(arr, minimum)
-
-    def where(self, cond: Any, x: Any, y: Any) -> jax.Array:
-        return jnp.where(cond, x, y)
-
-    def sum(self, arr: Any, axis: int | None = None) -> jax.Array:
-        return jnp.sum(arr) if axis is None else jnp.sum(arr, axis=axis)
-
-    def any(self, arr: Any, axis: int | None = None) -> jax.Array:
-        return jnp.any(arr) if axis is None else jnp.any(arr, axis=axis)
-
-    def all(self, arr: Any, axis: int | None = None) -> jax.Array:
-        return jnp.all(arr) if axis is None else jnp.all(arr, axis=axis)
-
-    def isfinite(self, arr: Any) -> jax.Array:
-        return jnp.isfinite(arr)
-
-    def equal(self, left: Any, right: Any) -> bool:
-        return bool(np.array_equal(np.asarray(left), np.asarray(right)))
-
-    def argsort(self, arr: Any, axis: int = -1, *, stable: bool = True) -> jax.Array:
-        return jnp.argsort(arr, axis=axis, stable=stable)
-
-    def take_along_axis(self, arr: Any, indices: Any, axis: int = -1) -> jax.Array:
-        return jnp.take_along_axis(arr, indices, axis=axis)
-
-    def nonzero_flat(self, mask: Any) -> jax.Array:
-        return jnp.flatnonzero(mask)
+            return (
+                jnp.arange(start, dtype=dtype)
+                if stop is None
+                else jnp.arange(start, stop, dtype=dtype)
+            )
 
     def nonzero_tuple(self, mask: Any) -> tuple[jax.Array, ...]:
         dev = self.device_of(mask)
@@ -205,58 +167,29 @@ class JaxBackend:
             for a in np.nonzero(np.asarray(mask))
         )
 
-    def scatter_set(self, arr: Any, indices: Any, values: Any) -> jax.Array:
-        return arr.at[indices].set(values)
-
-    def scatter_add(self, arr: Any, indices: Any, values: Any) -> jax.Array:
-        return arr.at[indices].add(values)
-
-    def cumsum(self, arr: Any, axis: int = 0) -> jax.Array:
-        return jnp.cumsum(arr, axis=axis)
-
-    def exclusive_cumsum2d(self, arr: Any) -> jax.Array:
-        return jnp.cumsum(arr, axis=1, dtype=jnp.int32) - arr
-
-    def coord_dihedrals(
-        self, p0: Any, p1: Any, p2: Any, p3: Any, *, output_dtype: Any = None
-    ) -> jax.Array:
+    def coord_dihedrals(self, p0, p1, p2, p3, *, output_dtype=None):
         from tmol_jax.score.constraint import torsion
 
-        dev = self.device_of(p0)
-        with jax.enable_x64(), self.device_scope(dev):
-            atoms = jnp.stack((p0, p1, p2, p3), axis=-2).astype(jnp.float64)
-            measured = torsion(atoms)
-            if output_dtype is not None:
-                measured = measured.astype(output_dtype)
-            return measured
+        with jax.enable_x64(), self.device_scope(self.device_of(p0)):
+            measured = torsion(jnp.stack((p0, p1, p2, p3), axis=-2).astype(jnp.float64))
+            return measured if output_dtype is None else measured.astype(output_dtype)
 
-    def fit_bspline_coefficients(self, values: np.ndarray) -> np.ndarray:
-        from tmol_jax.score._native import fit_bspline_coefficients
+    def inverse_kinematics_cpu(self, *arrays: np.ndarray) -> np.ndarray:
+        from tmol_jax.kinematics.pose import NativePosePlanner
 
-        return fit_bspline_coefficients(values)
+        return NativePosePlanner().inverse_kinematics(*arrays)
 
-    def beta2016_score_function(
-        self, *, param_db: Any = None, device: Any = None
-    ) -> Any:
+    def beta2016_score_function(self, *, param_db=None, device=None):
         from tmol_jax.score import beta2016_score_function
 
         return beta2016_score_function(param_db=param_db)
 
-    def pack_rotamers(
-        self, pose_stack: Any, sfxn: Any, task: Any, *, seed: int | None = None, **kw
-    ) -> Any:
-        from tmol_jax.pack.packing import pack_rotamers
-
-        return pack_rotamers(pose_stack, sfxn, task, seed=seed, **kw)
-
-    def dunbrack_sampler(self, param_db: Any, *, device: Any = None) -> Any:
+    def dunbrack_sampler(self, param_db, *, device=None):
         from tmol_jax.pack.samplers import DunbrackChiSampler
 
         return DunbrackChiSampler.from_database(param_db)
 
-    def add_conjugated_group_sampler(
-        self, task: Any, pose_stack: Any, sampler: Any = None, exclude: Any = ()
-    ) -> Any:
+    def add_conjugated_group_sampler(self, task, pose_stack, sampler=None, exclude=()):
         from tmol_jax.pack.samplers import add_conjugated_group_sampler
 
         return add_conjugated_group_sampler(task, sampler=sampler, exclude=exclude)
@@ -266,18 +199,12 @@ class JaxBackend:
             "JAX build_rotamers does not use fill_dofs_for_samples"
         )
 
-    def opth_score_function(self, param_db: Any, *, device: Any = None) -> Any:
-        from tmol_core.pack.input_completion import opth_score_function_from
-        from tmol_jax.score import ScoreType, beta2016_score_function
-
-        return opth_score_function_from(beta2016_score_function, ScoreType, param_db)
-
-    def na_sampler(self, param_db: Any, *, device: Any = None) -> Any:
+    def na_sampler(self, param_db, *, device=None):
         from tmol_jax.pack import NaChiRotamerSampler
 
         return NaChiRotamerSampler.from_database(param_db)
 
-    def prepare_ligands_from_smiles(self, smiles: Any, *, param_db: Any = None) -> Any:
+    def prepare_ligands_from_smiles(self, smiles, *, param_db=None):
         from tmol_core.ligand._preparation import _prepare_ligands_from_smiles
         from tmol_jax.ligand._execution import with_jax_execution
 
@@ -285,17 +212,7 @@ class JaxBackend:
             smiles, param_db=param_db
         )
 
-    def restype_set_for_db(self, param_db: Any) -> Any:
-        from tmol_jax.chemical.restypes import ResidueTypeSet
-        from tmol_jax.database import ParameterDatabase
-
-        if param_db is ParameterDatabase.get_default():
-            return ResidueTypeSet.get_default()
-        return ResidueTypeSet.from_database(param_db.chemical)
-
-    def packed_block_types_for_db(
-        self, restype_set: Any, *, device: Any = None, default_db: bool = False
-    ) -> Any:
+    def packed_block_types_for_db(self, restype_set, *, device=None, default_db=False):
         from tmol_jax.io.structure import default_packed_block_types
         from tmol_jax.pose import PackedBlockTypes
 
@@ -307,44 +224,81 @@ class JaxBackend:
                 restype_set.chem_db, restype_set.residue_types
             )
 
-    def apply_torsion_deltas(self, pose_stack: Any, requests: Any, deltas: Any) -> Any:
-        from tmol_jax.kinematics.pose import _apply_torsion_deltas
-
-        return _apply_torsion_deltas(pose_stack, requests, deltas)
-
-    def pose_stack_from_atom_array(
-        self, array: Any, *, device: Any = None, **kwargs: Any
-    ) -> Any:
-        from tmol_jax.io.structure import pose_stack_from_atom_array
-
-        return pose_stack_from_atom_array(array, device=device, **kwargs)
-
-    def canonical_ordering_default(self) -> Any:
-        from tmol_jax.io.structure import default_canonical_ordering
-
-        return default_canonical_ordering()
-
     def canonical_ordering_cls(self) -> type:
         from tmol_jax.io.structure import CanonicalOrdering
 
         return CanonicalOrdering
 
-    def minimize_proton_chis(self, pose_stack: Any, sfxn: Any) -> Any:
-        from tmol_jax.io.pose_stack_construction import minimize_proton_chis
+    pack_rotamers = lazy_method("tmol_jax.pack.packing", "pack_rotamers")
+    apply_torsion_deltas = lazy_method(
+        "tmol_jax.kinematics.pose", "_apply_torsion_deltas"
+    )
+    pose_stack_from_atom_array = lazy_method(
+        "tmol_jax.io.structure", "pose_stack_from_atom_array"
+    )
+    canonical_ordering_default = lazy_method(
+        "tmol_jax.io.structure", "default_canonical_ordering"
+    )
 
-        return minimize_proton_chis(pose_stack, sfxn)
+    def run_relax_cartesian_min(
+        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
+    ):
+        from tmol_jax.optimization import run_cart_min
+
+        options = dict(minimizer.options)
+        if minimizer.max_iter is not None:
+            options.setdefault("max_iter", minimizer.max_iter)
+        if options.get("optimizer", "armijo") != "strong_wolfe" and rtol is not None:
+            options["optimizer_kwargs"] = {
+                **(options.pop("optimizer_kwargs", {}) or {}),
+                "rtol": rtol,
+            }
+        return run_cart_min(
+            pose_stack,
+            sfxn,
+            minimizer.move_map.coord_mask,
+            verbose=verbose,
+            cuda_graph=minimizer.cuda_graph,
+            **options,
+        )
+
+    def run_relax_kinematic_min(
+        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
+    ):
+        from tmol_core.kinematics.fold_forest import FoldForest
+        from tmol_core.relax import (
+            KINEMATIC_RELAX_LBFGS_OPTIONS,
+            default_kinematic_relax_args,
+        )
+        from tmol_jax.kinematics import MoveMap as JaxMoveMap
+        from tmol_jax.optimization import run_kin_min
+
+        move_map, fold_forest = default_kinematic_relax_args(
+            pose_stack,
+            minimizer.move_map,
+            minimizer.fold_forest,
+            JaxMoveMap,
+            FoldForest,
+        )
+        options = dict(minimizer.options)
+        if options.get("optimizer", "armijo") != "strong_wolfe":
+            conv = {
+                **KINEMATIC_RELAX_LBFGS_OPTIONS,
+                **(options.pop("optimizer_kwargs", {}) or {}),
+            }
+            if rtol is not None:
+                conv["rtol"] = rtol
+            options["optimizer_kwargs"] = conv
+        return run_kin_min(
+            pose_stack,
+            sfxn,
+            fold_forest,
+            move_map,
+            verbose=verbose,
+            cuda_graph=minimizer.cuda_graph,
+            **options,
+        )
 
 
-_INSTANCE = JaxBackend()
-
-
-def get_jax_backend() -> JaxBackend:
-    return _INSTANCE
-
-
-def _register_jax_pytree(cls, flatten_fn, unflatten_fn) -> None:
-    jax.tree_util.register_pytree_node(cls, flatten_fn, unflatten_fn)
-
-
-register_backend("jax", get_jax_backend)
-register_pytree_hook(_register_jax_pytree)
+register_pytree_hook(lambda cls, f, u: jax.tree_util.register_pytree_node(cls, f, u))
+register_backend("jax", JaxBackend)

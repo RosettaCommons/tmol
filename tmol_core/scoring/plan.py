@@ -73,6 +73,66 @@ PLAN_SPEC_BY_CLASSNAME = {spec.torch_classname: spec for spec in PLAN_TERM_SPECS
 PLAN_NON_PAIR_SPECS = tuple(
     spec for spec in PLAN_TERM_SPECS if spec.bit not in (0, PLAN_LJLK_ELEC)
 )
+PLAN_KEY_ORDER = tuple(spec.key for spec in PLAN_TERM_SPECS)
+
+
+def compute_plan_mask_and_reach(present_keys, get_reach) -> tuple[int, float, int]:
+    """Compute canonical WholePosePlan bitmask, max neighbor reach, and active count."""
+    term_mask, reaches = 0, []
+    if "ljlk" in present_keys and "elec" in present_keys:
+        term_mask |= PLAN_LJLK_ELEC
+        for k in ("ljlk", "elec"):
+            r = get_reach(k)
+            if r is not None:
+                reaches.append(float(r))
+    for spec in PLAN_NON_PAIR_SPECS:
+        if spec.key in present_keys:
+            term_mask |= spec.bit
+            if spec.has_reach:
+                r = get_reach(spec.key)
+                if r is not None:
+                    reaches.append(float(r))
+    return term_mask, (max(reaches) if reaches else 0.0), bin(term_mask).count("1")
+
+
+def assemble_plan_operands(
+    *,
+    header,
+    term_mask: int,
+    movable=None,
+    ref=None,
+    atom_paths=None,
+    atom_downstream=None,
+    payloads: dict[int, tuple],
+) -> tuple[tuple, tuple, int]:
+    """Pack canonical WholePosePlan (head, tail, flags) matching plan_nonbonded.hh."""
+    head, tail, flags = list(header), [], 0
+    if movable is not None:
+        flags |= PLAN_HAS_MOVABLE
+        head.append(movable)
+    if ref is not None:
+        flags |= PLAN_HAS_REF
+        head.append(ref)
+    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
+        flags |= PLAN_HAS_ATOM_PATHS
+        tail.append(atom_paths)
+    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
+        flags |= PLAN_HAS_DOWNSTREAM
+        tail.append(atom_downstream)
+    for bit, _ in PLAN_TERM_PAYLOAD_LEN:
+        if term_mask & bit:
+            tail.extend(payloads[bit])
+    return tuple(head), tuple(tail), flags
+
+
+def plan_weight_slots(key_to_row: dict[str, int]) -> tuple[list[int], list[float]]:
+    """Map active term starting rows into the 21 canonical WholePosePlan weight slots."""
+    src, msk = [0] * PLAN_WEIGHT_COUNT, [0.0] * PLAN_WEIGHT_COUNT
+    for key, r0 in key_to_row.items():
+        for off, st_name in enumerate(PLAN_SPEC_BY_KEY[key].channels):
+            slot = PLAN_WEIGHT_SLOT[st_name]
+            src[slot], msk[slot] = r0 + off, 1.0
+    return src, msk
 
 
 def plan_dunbrack_dihedrals_index(

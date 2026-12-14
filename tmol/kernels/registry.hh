@@ -1,4 +1,5 @@
-// Framework-free kernel execution contexts, FP64 accumulators, and neighbor prep.
+// Framework-free kernel execution contexts, FP64 accumulators, and neighbor
+// prep.
 #pragma once
 
 #include <algorithm>
@@ -132,7 +133,11 @@ struct OptionalAccumulator {
   }
 };
 
-template <bool PreciseGrad, template <Device> class Ops, Device D, typename Real>
+template <
+    bool PreciseGrad,
+    template <Device> class Ops,
+    Device D,
+    typename Real>
 struct PrecisePairAccumulator {
   static constexpr bool precise_energy =
       D == Device::CUDA && std::is_same_v<Real, float>;
@@ -153,7 +158,8 @@ struct PrecisePairAccumulator {
       double* scratch_g)
       : energy_out(energy),
         grad_out(grad),
-        energy_ptr(precise_energy ? static_cast<void*>(scratch_e) : energy.data),
+        energy_ptr(
+            precise_energy ? static_cast<void*>(scratch_e) : energy.data),
         grad_ptr(
             !grad          ? nullptr
             : precise_grad ? static_cast<void*>(scratch_g)
@@ -200,13 +206,12 @@ struct PreciseWholePoseKernel : KernelBase {
   static size_t values(size_t poses, size_t atoms, bool derivative) {
     auto energy = score::common::checked_dispatch_product(
         poses, Channels, "precise whole-pose energy values");
-    auto grads = derivative
-                     ? score::common::checked_dispatch_product(
-                           energy,
-                           score::common::checked_dispatch_product(
-                               atoms, 3, "precise whole-pose atoms"),
-                           "precise whole-pose gradients")
-                     : 0;
+    auto grads = derivative ? score::common::checked_dispatch_product(
+                                  energy,
+                                  score::common::checked_dispatch_product(
+                                      atoms, 3, "precise whole-pose atoms"),
+                                  "precise whole-pose gradients")
+                            : 0;
     if (energy > INT32_MAX - grads)
       throw std::length_error("precise whole-pose accumulator exceeds int32");
     return energy + grads;
@@ -269,8 +274,8 @@ WholePoseViews<D, Real> bind_whole_pose(
     else
       require_shape(*k.gradient, dtype, {channels, poses, atoms, 3});
   }
-  auto total_atoms = score::common::checked_dispatch_product(
-      poses, atoms, "whole-pose atoms");
+  auto total_atoms =
+      score::common::checked_dispatch_product(poses, atoms, "whole-pose atoms");
   return {
       poses,
       atoms,
@@ -289,7 +294,7 @@ inline size_t pose_neighbor_capacity(int64_t poses, int64_t blocks) {
       blocks, true, "native block neighbors");
   return 1
          + score::common::checked_dispatch_product(
-               poses, pairs, "native block neighbors");
+             poses, pairs, "native block neighbors");
 }
 
 inline void validate_pose_neighbors(

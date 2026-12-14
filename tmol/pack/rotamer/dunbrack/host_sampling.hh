@@ -1,6 +1,6 @@
 #pragma once
 #include "native_sampling.impl.hh"
-#include <tmol/score/common/serial_cpu_operations.hh>
+#include <tmol/kernels/ops.hh>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/utility/tensor/owned_host_tensor.hh>
 
@@ -12,8 +12,7 @@ namespace dunbrack {
 template <Device D>
 struct HostSamplingOperations;
 template <>
-struct HostSamplingOperations<Device::CPU>
-    : score::common::SerialCPUOperations {
+struct HostSamplingOperations<Device::CPU> : kernels::KernelOps<Device::CPU> {
   template <
       tmol::portable::scan_type scan_type,
       typename T,
