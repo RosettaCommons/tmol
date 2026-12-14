@@ -317,6 +317,22 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
     )
 
 
+def test_move_map_paired_selections_and_explicit_false():
+    from tmol_core.kinematics.move_map import MoveMap
+
+    moves = MoveMap(2, 3, 4, 5)
+    poses, blocks, torsions = np.array([[0, 1], [1, 2], [3, 0]], dtype=np.int64)
+    moves.set_move_mc_tor_for_blocks(poses, blocks, torsions)
+    moves.set_move_mc_tor_for_blocks(0, 1, 3, False)
+    assert moves.move_mc_mask.sum() == 2
+    assert moves.move_mc.sum() == 1 and moves.move_mc[1, 2, 0]
+    assert not moves.move_sc_mask.any()
+    with pytest.raises(AssertionError):
+        moves.set_move_mc_tor_for_blocks(poses, blocks, torsions[:1])
+    with pytest.raises(AssertionError):
+        moves.set_move_all_sc_tors_for_blocks(np.ones((3, 2), dtype=bool))
+
+
 def test_segment_scatter_layout():
     from tmol_core.optimization.setup import prepare_segments_host
 

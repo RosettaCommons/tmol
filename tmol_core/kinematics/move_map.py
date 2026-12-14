@@ -34,38 +34,39 @@ MOVE_MAP_FLAGS = (
     "move_all_named_torsions",
     "non_ideal",
 )
-MOVE_MAP_ARRAYS = (
-    "move_jumps",
-    "move_jumps_mask",
-    "move_root_jumps",
-    "move_root_jumps_mask",
-    "move_mcs",
-    "move_mcs_mask",
-    "move_scs",
-    "move_scs_mask",
-    "move_named_torsions",
-    "move_named_torsions_mask",
-    "move_jump_dof",
-    "move_jump_dof_mask",
-    "move_root_jump_dof",
-    "move_root_jump_dof_mask",
-    "move_mc",
-    "move_mc_mask",
-    "move_sc",
-    "move_sc_mask",
-    "move_named_torsion",
-    "move_named_torsion_mask",
-    "move_atom_dof",
-    "move_atom_dof_mask",
+# The native API expects each flag array immediately followed by its mask.
+MOVE_MAP_ARRAYS = tuple(
+    name
+    for field in (
+        "move_jumps",
+        "move_root_jumps",
+        "move_mcs",
+        "move_scs",
+        "move_named_torsions",
+        "move_jump_dof",
+        "move_root_jump_dof",
+        "move_mc",
+        "move_sc",
+        "move_named_torsion",
+        "move_atom_dof",
+    )
+    for name in (field, field + "_mask")
 )
-
-
 _native_arguments = attrgetter(*(MOVE_MAP_FLAGS + MOVE_MAP_ARRAYS))
 
 
 @attrs.define(slots=True, auto_attribs=True)
 class MoveMap(Generic[ArrayT]):
-    """Hierarchical internal-coordinate degrees of freedom for a pose stack."""
+    """Hierarchical internal-coordinate degrees of freedom for a pose stack.
+
+    Pass a pose index to update an entire pose or a boolean mask to select
+    individual entries. With separate pose and block index arrays, entries
+    at the same position select one pose and block together. For example,
+    ``set_move_all_mc_tors_for_blocks(0, 2)`` selects block 2 of pose 0.
+
+    Each setter updates both a movement flag and its mask. An explicit
+    ``False`` can therefore override a broader setting.
+    """
 
     move_all_jumps: bool
     move_all_root_jumps: bool
@@ -112,13 +113,8 @@ class MoveMap(Generic[ArrayT]):
         jump_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable all jump dofs for a particular set of jumps on particular poses.
-
-        If jump_selection is None, then the two dimensional settings tensor will be indexed by
-        the pose_selection tensor only; if both are not None, then the settings tensor will be indexed by
-        both the pose_selection tensor and the jump_selection tensor.
-        """
-        self._set_val_and_mask_for_2dim(pose_selection, jump_selection, "jumps", value)
+        """Set all degrees of freedom for selected jumps."""
+        self._set("move_jumps", value, pose_selection, jump_selection, paired=False)
 
     def set_move_all_jump_dofs_for_root_jump(
         self,
@@ -126,14 +122,9 @@ class MoveMap(Generic[ArrayT]):
         root_jump_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable all jump dofs for a particular set of root-jumps on particular poses.
-
-        If root_jump_selection is None, then the two dimensional settings tensor will be indexed by
-        the pose_selection tensor only; if both are not None, then the settings tensor will be indexed by
-        both the pose_selection tensor and the jump_selection tensor.
-        """
-        self._set_val_and_mask_for_2dim(
-            pose_selection, root_jump_selection, "root_jumps", value
+        """Set all degrees of freedom for selected root jumps."""
+        self._set(
+            "move_root_jumps", value, pose_selection, root_jump_selection, paired=False
         )
 
     def set_move_all_mc_tors_for_blocks(
@@ -142,20 +133,8 @@ class MoveMap(Generic[ArrayT]):
         block_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable all DOFs for a partiular set of blocks on particular poses.
-
-        If block_selection is None, then the two dimensional settings tensor will be indexed by
-        the pose_selection tensor only; if both are not None, then the tensor will be indexed by
-        the pose_selection tensor and the block_selection tensor.
-
-        Valid combinations of pose_selection and block_selection are, e.g.:
-          - pose_selection: int, block_selection: int == a particular block on a particular pose
-          - pose_selection: int, block_selection: None == all blocks on a particular pose
-          - pose_selection: Tensor[bool][n_poses, max_n_blocks], block_selection: None == pose/block pairs encoded in "pose_selection" tensor
-          - pose_selection: Tensor[int][N], block_selection: Tensor[int][N] == different blocks on different poses, selected by index
-        """
-        self._assert_valid_pose_block_selection(pose_selection, block_selection)
-        self._set_val_and_mask_for_2dim(pose_selection, block_selection, "mcs", value)
+        """Set all main-chain torsions for selected blocks."""
+        self._set("move_mcs", value, pose_selection, block_selection)
 
     def set_move_all_sc_tors_for_blocks(
         self,
@@ -163,8 +142,8 @@ class MoveMap(Generic[ArrayT]):
         block_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        self._assert_valid_pose_block_selection(pose_selection, block_selection)
-        self._set_val_and_mask_for_2dim(pose_selection, block_selection, "scs", value)
+        """Set all side-chain torsions for selected blocks."""
+        self._set("move_scs", value, pose_selection, block_selection)
 
     def set_move_all_named_torsions_for_blocks(
         self,
@@ -172,14 +151,8 @@ class MoveMap(Generic[ArrayT]):
         block_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        self._assert_valid_pose_block_selection(pose_selection, block_selection)
-        self._set_val_and_mask_for_2dim(
-            pose_selection, block_selection, "named_torsions", value
-        )
-
-    def _set_3dim(self, p, s, d, limit: int, field: str, value: bool) -> None:
-        self._assert_valid_pose_block_dof_selection(p, s, d, limit)
-        self._set_val_and_mask_for_3dim(p, s, d, field, value)
+        """Set all named torsions for selected blocks."""
+        self._set("move_named_torsions", value, pose_selection, block_selection)
 
     def set_move_mc_tor_for_blocks(
         self,
@@ -188,15 +161,8 @@ class MoveMap(Generic[ArrayT]):
         tor_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable partiular main-chain torsions for a particular set of blocks on particular poses."""
-        self._set_3dim(
-            pose_selection,
-            block_selection,
-            tor_selection,
-            self.max_n_named_torsions,
-            "mc",
-            value,
-        )
+        """Set individual main-chain torsions for selected blocks."""
+        self._set("move_mc", value, pose_selection, block_selection, tor_selection)
 
     def set_move_sc_tor_for_blocks(
         self,
@@ -205,15 +171,8 @@ class MoveMap(Generic[ArrayT]):
         dof_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable partiular side-chain torsions for a particular set of blocks on particular poses."""
-        self._set_3dim(
-            pose_selection,
-            block_selection,
-            dof_selection,
-            self.max_n_named_torsions,
-            "sc",
-            value,
-        )
+        """Set individual side-chain torsions for selected blocks."""
+        self._set("move_sc", value, pose_selection, block_selection, dof_selection)
 
     def set_move_named_torsion_for_blocks(
         self,
@@ -222,14 +181,9 @@ class MoveMap(Generic[ArrayT]):
         tor_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable partiular named-torsions for a particular set of blocks on particular poses."""
-        self._set_3dim(
-            pose_selection,
-            block_selection,
-            tor_selection,
-            self.max_n_named_torsions,
-            "named_torsion",
-            value,
+        """Set individual named torsions for selected blocks."""
+        self._set(
+            "move_named_torsion", value, pose_selection, block_selection, tor_selection
         )
 
     def set_move_jump_dof_for_jumps(
@@ -239,15 +193,8 @@ class MoveMap(Generic[ArrayT]):
         dof_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable all jump dofs for a particular set of jumps on particular poses."""
-        self._set_3dim(
-            pose_selection,
-            jump_selection,
-            dof_selection,
-            n_movable_jump_dof_types,
-            "jump_dof",
-            value,
-        )
+        """Set individual degrees of freedom for selected jumps."""
+        self._set("move_jump_dof", value, pose_selection, jump_selection, dof_selection)
 
     def set_move_jump_dof_for_root_jumps(
         self,
@@ -256,14 +203,13 @@ class MoveMap(Generic[ArrayT]):
         dof_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable all jump dofs for a particular set of root-jumps on particular poses."""
-        self._set_3dim(
+        """Set individual degrees of freedom for selected root jumps."""
+        self._set(
+            "move_root_jump_dof",
+            value,
             pose_selection,
             root_jump_selection,
             dof_selection,
-            n_movable_jump_dof_types,
-            "root_jump_dof",
-            value,
         )
 
     def set_move_atom_dof_for_blocks(
@@ -274,29 +220,19 @@ class MoveMap(Generic[ArrayT]):
         dof_selection: TensorSelection | None = None,
         value: bool = True,
     ) -> None:
-        """Enable or disable partiular atom dofs for a particular set of blocks on particular poses.
+        """Set individual atomic degrees of freedom, overriding broader settings.
 
-        Either only "pose_selection" should be not None or all four "selection" variables should be
-        not None; in the former case, the settings tensor, self.move_atom_dof, will be indexed
-        solely by the pose_selection tensor; in the latter case, the settings tensor will be indexed
-        by all four selection tensors.
-
-        This function offers the finest grain control over which dofs should be minimized and
-        settings made using this function will override any settings made using the other
-        settings tensors.
+        Pass only a pose selection or specify all four selections.
         """
-        if block_selection is None:
-            assert atom_selection is None
-            assert dof_selection is None
-            self.move_atom_dof[pose_selection] = value
-            self.move_atom_dof_mask[pose_selection] = True
-        else:
-            self.move_atom_dof[
-                pose_selection, block_selection, atom_selection, dof_selection
-            ] = value
-            self.move_atom_dof_mask[
-                pose_selection, block_selection, atom_selection, dof_selection
-            ] = True
+        self._set(
+            "move_atom_dof",
+            value,
+            pose_selection,
+            block_selection,
+            atom_selection,
+            dof_selection,
+            paired=False,
+        )
 
     @property
     def n_poses(self) -> int:
@@ -337,51 +273,29 @@ class MoveMap(Generic[ArrayT]):
         max_n_atoms_per_block,
         allocate,
     ):
-        self.move_all_jumps = False
-        self.move_all_root_jumps = False
-        self.move_all_mc = False
-        self.move_all_sc = False
-        self.move_all_named_torsions = False
+        self.move_all_jumps = self.move_all_root_jumps = False
+        self.move_all_mc = self.move_all_sc = self.move_all_named_torsions = False
         self.non_ideal = False
 
-        def z_bool_pb(remaining_shape=()):
-            return allocate((n_poses, max_n_blocks) + remaining_shape)
+        blocks = (n_poses, max_n_blocks)
+        torsions = (*blocks, max_n_named_torsions)
+        jumps = (*blocks, n_movable_jump_dof_types)
+        atoms = (*blocks, max_n_atoms_per_block, n_movable_bond_dof_types)
 
-        # data members on a per-residue basis; plural, representing
-        # all of the torsions of a particular class for a residue
-        self.move_jumps = z_bool_pb()
-        self.move_jumps_mask = z_bool_pb()
-        self.move_root_jumps = z_bool_pb()
-        self.move_root_jumps_mask = z_bool_pb()
-        self.move_mcs = z_bool_pb()
-        self.move_mcs_mask = z_bool_pb()
-        self.move_scs = z_bool_pb()
-        self.move_scs_mask = z_bool_pb()
-        self.move_named_torsions = z_bool_pb()
-        self.move_named_torsions_mask = z_bool_pb()
+        def pair(shape):
+            return allocate(shape), allocate(shape)
 
-        # data members on a per-torsion, per-residue basis; singular,
-        # representing a single torsion of a particular class for a residue
-        self.move_mc = z_bool_pb((max_n_named_torsions,))
-        self.move_mc_mask = z_bool_pb((max_n_named_torsions,))
-        self.move_sc = z_bool_pb((max_n_named_torsions,))
-        self.move_sc_mask = z_bool_pb((max_n_named_torsions,))
-        self.move_named_torsion = z_bool_pb((max_n_named_torsions,))
-        self.move_named_torsion_mask = z_bool_pb((max_n_named_torsions,))
-
-        # data members on a per-DOF basis:
-        # RBx,y,z and RBdel_alpha,_beta,_gamma for jumps, and
-        # phi_p, theta, d, phi_c for atoms
-        self.move_jump_dof = z_bool_pb((n_movable_jump_dof_types,))
-        self.move_jump_dof_mask = z_bool_pb((n_movable_jump_dof_types,))
-        self.move_root_jump_dof = z_bool_pb((n_movable_jump_dof_types,))
-        self.move_root_jump_dof_mask = z_bool_pb((n_movable_jump_dof_types,))
-        self.move_atom_dof = z_bool_pb(
-            (max_n_atoms_per_block, n_movable_bond_dof_types)
-        )
-        self.move_atom_dof_mask = z_bool_pb(
-            (max_n_atoms_per_block, n_movable_bond_dof_types)
-        )
+        self.move_jumps, self.move_jumps_mask = pair(blocks)
+        self.move_root_jumps, self.move_root_jumps_mask = pair(blocks)
+        self.move_mcs, self.move_mcs_mask = pair(blocks)
+        self.move_scs, self.move_scs_mask = pair(blocks)
+        self.move_named_torsions, self.move_named_torsions_mask = pair(blocks)
+        self.move_mc, self.move_mc_mask = pair(torsions)
+        self.move_sc, self.move_sc_mask = pair(torsions)
+        self.move_named_torsion, self.move_named_torsion_mask = pair(torsions)
+        self.move_jump_dof, self.move_jump_dof_mask = pair(jumps)
+        self.move_root_jump_dof, self.move_root_jump_dof_mask = pair(jumps)
+        self.move_atom_dof, self.move_atom_dof_mask = pair(atoms)
 
     @property
     def native_arguments(self):
@@ -396,62 +310,19 @@ class MoveMap(Generic[ArrayT]):
     def _is_integer_selection(value):
         return isinstance(value, np.ndarray) and value.dtype == np.int64
 
-    def _assert_valid_pose_block_selection(self, pose_sel, block_sel):
-        if block_sel is None:
-            if isinstance(pose_sel, int):
-                return
-            if self._is_boolean_selection(pose_sel) and pose_sel.ndim == 2:
-                assert pose_sel.shape == (self.n_poses, self.max_n_blocks)
+    def _set(self, field, value, pose, block, *dofs, paired=True):
+        """Apply one index to both arrays, preserving paired index validation."""
+        values = getattr(self, field)
+        if block is None:
+            assert not dofs or all(d is None for d in dofs)
+            if paired and self._is_boolean_selection(pose) and pose.ndim == values.ndim:
+                assert pose.shape == values.shape
+            index = pose
         else:
-            if self._is_integer_selection(pose_sel) and self._is_integer_selection(
-                block_sel
-            ):
-                assert pose_sel.shape == block_sel.shape
-
-    def _assert_valid_pose_block_dof_selection(
-        self, pose_sel, block_sel, dof_sel, n_dofs
-    ):
-        if block_sel is None:
-            assert dof_sel is None
-            if isinstance(pose_sel, int):
-                return
-            if self._is_boolean_selection(pose_sel) and pose_sel.ndim == 3:
-                assert pose_sel.shape == (
-                    self.n_poses,
-                    self.max_n_blocks,
-                    n_dofs,
-                )
-        else:
-            assert dof_sel is not None
-            if self._is_integer_selection(pose_sel) and self._is_integer_selection(
-                block_sel
-            ):
-                assert pose_sel.shape == block_sel.shape
-            if self._is_integer_selection(pose_sel) and self._is_integer_selection(
-                dof_sel
-            ):
-                assert pose_sel.shape == dof_sel.shape
-            if self._is_integer_selection(block_sel) and self._is_integer_selection(
-                dof_sel
-            ):
-                assert block_sel.shape == dof_sel.shape
-
-    def _set_val_and_mask_for_2dim(self, sel1, sel2, varname, value):
-        var_to_set = getattr(self, "move_" + varname)
-        mask_to_set = getattr(self, "move_" + varname + "_mask")
-        if sel2 is None:
-            var_to_set[sel1] = value
-            mask_to_set[sel1] = True
-        else:
-            var_to_set[sel1, sel2] = value
-            mask_to_set[sel1, sel2] = True
-
-    def _set_val_and_mask_for_3dim(self, sel1, sel2, sel3, varname, value):
-        var_to_set = getattr(self, "move_" + varname)
-        mask_to_set = getattr(self, "move_" + varname + "_mask")
-        if sel2 is None and sel3 is None:
-            var_to_set[sel1] = value
-            mask_to_set[sel1] = True
-        else:
-            var_to_set[sel1, sel2, sel3] = value
-            mask_to_set[sel1, sel2, sel3] = True
+            index = (pose, block, *dofs)
+            if paired:
+                assert not dofs or dofs[0] is not None
+                shapes = {s.shape for s in index if self._is_integer_selection(s)}
+                assert len(shapes) <= 1
+        values[index] = value
+        getattr(self, field + "_mask")[index] = True
