@@ -173,7 +173,12 @@ def test_kernel_header_is_self_contained(tmp_path, header):
 @requires_cxx
 @pytest.mark.parametrize(
     "filename",
-    ["native_headers_freestanding.cc", "dihedral_precision.cc", "native_buffers.cc"],
+    [
+        "native_headers_freestanding.cc",
+        "dihedral_precision.cc",
+        "native_buffers.cc",
+        "block_pair.cc",
+    ],
 )
 def test_native_headers_without_frameworks(tmp_path, filename):
     out = tmp_path / Path(filename).stem

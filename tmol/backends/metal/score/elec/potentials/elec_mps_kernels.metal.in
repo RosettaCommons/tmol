@@ -48,42 +48,38 @@ typedef ElecSharedMem<float, elec_tile_size, elec_max_n_conn, launch_t> ElecShar
 // PREAMBLE runs once the context is built and WORK is the index the body
 // decodes: the threadgroup itself for rotamer pairs, the candidate read from
 // the block-neighbor list for whole poses.
-#define TMOL_ELEC_ENTRY_AT(ENTRY_NAME, BODY, CTX_T, PREAMBLE, WORK)          \
-  kernel void ENTRY_NAME(                                                    \
-      device const int64_t* meta [[buffer(0)]],                              \
-      TMOL_MPS_BIND_20, \
-      uint cta [[threadgroup_position_in_grid]],                             \
-      uint tid [[thread_position_in_threadgroup]],                           \
-      uint n_threads [[threads_per_threadgroup]]) {                          \
-    static_assert(                                                           \
-        CTX_T::n_views == 20,                                                \
+#define TMOL_ELEC_ENTRY_AT(ENTRY_NAME, MODE, CTX_T, PREAMBLE, WORK)         \
+  kernel void ENTRY_NAME(                                                   \
+      device const int64_t* meta [[buffer(0)]],                             \
+      TMOL_MPS_BIND_20,                                                     \
+      uint cta [[threadgroup_position_in_grid]],                            \
+      uint tid [[thread_position_in_threadgroup]],                          \
+      uint n_threads [[threads_per_threadgroup]]) {                         \
+    static_assert(                                                          \
+        CTX_T::n_views == 20,                                               \
         "buffer bindings here must cover every view visit_views enumerates");\
-    device void* ptrs[20] = {TMOL_MPS_PTRS_20};                                                                \
-    threadgroup ElecShared shared;                                           \
-    threadgroup float reduce_scratch[TMOL_N_SIMDS];                          \
-    CTX_T ctx = tmol::score::common::mps_build_ctx<CTX_T>(ptrs, meta);                     \
-    PREAMBLE;                                                                \
-    Lane lane(tid, n_threads, reduce_scratch);                               \
-    BODY<DeviceOperations, tmol::Device::MPS, float, int32_t, launch_t>(     \
-        ctx, shared, WORK, lane);                                            \
+    device void* ptrs[20] = {TMOL_MPS_PTRS_20};                             \
+    threadgroup ElecShared shared;                                          \
+    threadgroup float reduce_scratch[TMOL_N_SIMDS];                         \
+    CTX_T ctx = tmol::score::common::mps_build_ctx<CTX_T>(ptrs, meta);      \
+    PREAMBLE;                                                               \
+    Lane lane(tid, n_threads, reduce_scratch);                              \
+    elec_evaluate_pair<                                                     \
+        PairEvaluationMode::MODE, DeviceOperations, tmol::Device::MPS>(     \
+        ctx, shared, WORK, lane);                                           \
   }
 
-#define TMOL_ELEC_ENTRY(ENTRY_NAME, BODY, CTX_T) \
-  TMOL_ELEC_ENTRY_AT(ENTRY_NAME, BODY, CTX_T, (void)0, int(cta))
-
 // Whole-pose entries walk the compact block-neighbor list.
-#define TMOL_ELEC_POSE_ENTRY(ENTRY_NAME, BODY)                         \
-  TMOL_ELEC_ENTRY_AT(                                                   \
-      ENTRY_NAME,                                                       \
-      BODY,                                                             \
-      PoseCtx,                                                          \
-      TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                                \
-          candidate, ctx.block_neighbors, cta),                         \
+#define TMOL_ELEC_POSE_ENTRY(ENTRY_NAME, MODE)                              \
+  TMOL_ELEC_ENTRY_AT(                                                       \
+      ENTRY_NAME,                                                           \
+      MODE,                                                                 \
+      PoseCtx,                                                              \
+      TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                                    \
+          candidate, ctx.block_neighbors, cta),                             \
       candidate)
 
-TMOL_ELEC_POSE_ENTRY(
-    elec_eval_energies_by_block_2_f32, elec_eval_energies_by_block_2)
-TMOL_ELEC_POSE_ENTRY(elec_eval_energies_f32, elec_eval_energies)
-
-TMOL_ELEC_ENTRY(
-    elec_eval_energies_by_block_f32, elec_eval_energies_by_block, RotCtx)
+TMOL_ELEC_POSE_ENTRY(elec_eval_energies_by_block_2_f32, Energy)
+TMOL_ELEC_POSE_ENTRY(elec_eval_energies_f32, EnergyAndDerivatives)
+TMOL_ELEC_ENTRY_AT(
+    elec_eval_energies_by_block_f32, Energy, RotCtx, (void)0, int(cta))
