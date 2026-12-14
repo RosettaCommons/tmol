@@ -18,7 +18,7 @@ class _Store(BaseEnergyTensorStore):
 
     def _load_plan_worker(self, key):
         self.loads[key] += 1
-        return SimpleNamespace(key=key), None
+        return SimpleNamespace(key=key, source_heavy_to_packed=None), None
 
     def _bind_plan(self, key, plan):
         return plan
@@ -33,6 +33,14 @@ def test_overlapping_prefetch_preserves_resident_futures():
         assert len(store.acquire_batch(["aa", "bb", "cc", "aa"])) == 3
         assert store.loads == {"aa": 1, "bb": 1, "cc": 1}
         assert store._prefetched_bytes == 0
+
+
+def test_overlap_does_not_prefetch_a_just_loaded_key_twice():
+    with _Store(2, cache_bytes=2) as store:
+        for keys in store.prefetch_loader([["aa", "bb"], ["bb", "cc"]], lambda x: x):
+            store.acquire_batch(keys)
+        assert not store._prefetched
+        assert store.loads == {"aa": 1, "bb": 1, "cc": 1}
 
 
 def test_fast_worker_cannot_evict_current_batch_before_consumption():

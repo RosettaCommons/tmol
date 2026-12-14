@@ -903,29 +903,25 @@ def write_sqlite_index(
 ) -> dict[str, Any]:
     db_path, tmp_db = root / "rows.sqlite", root / f".rows.sqlite.{os.getpid()}.tmp"
     tmp_db.unlink(missing_ok=True)
-    cctx, count = zstandard.ZstdCompressor(level=3), 0
-    conn = sqlite3.connect(tmp_db)
-    try:
+    cctx = zstandard.ZstdCompressor(level=3)
+
+    def encoded_rows():
+        for key, row in iter_rows:
+            raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+            yield key, str(row.get("id", key)), cctx.compress(raw)
+
+    with closing(sqlite3.connect(tmp_db)) as conn:
         conn.execute("PRAGMA journal_mode = OFF")
         conn.execute("PRAGMA synchronous = OFF")
         conn.execute(
             "CREATE TABLE rows "
             "(key TEXT PRIMARY KEY, id TEXT NOT NULL, payload BLOB NOT NULL)"
         )
-        batch: list[tuple[str, str, bytes]] = []
-        for ukey, row in iter_rows:
-            count += 1
-            raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
-            batch.append((ukey, str(row.get("id", ukey)), cctx.compress(raw)))
-            if len(batch) >= 4096:
-                conn.executemany("INSERT INTO rows VALUES (?, ?, ?)", batch)
-                batch.clear()
-        if batch:
-            conn.executemany("INSERT INTO rows VALUES (?, ?, ?)", batch)
+        count = conn.executemany(
+            "INSERT INTO rows VALUES (?, ?, ?)", encoded_rows()
+        ).rowcount
         conn.execute("CREATE INDEX idx_rows_id ON rows(id)")
         conn.commit()
-    finally:
-        conn.close()
     os.replace(tmp_db, db_path)
     return {
         "file": db_path.name,
@@ -1204,11 +1200,7 @@ class BaseEnergyTensorStoreWriter:
         device: Any = None,
     ) -> Any:
         active = self.parameters if parameters is None else parameters
-        target = (
-            self._store_cls._resolve_cls_device(device)
-            if device is not None
-            else active.device
-        )
+        target = active.device if device is None else active._resolve_device(device)
         if active.device != target:
             active = active.to(target)
         rows_map, bounds_map = {}, {}
@@ -1354,7 +1346,7 @@ class BaseEnergyTensorStore:
         ):
             raise ValueError("max_cached_gpu_bytes and prefetch_workers must be >= 0")
         score_dtype = self._resolve_score_dtype(dtype)
-        target_dev = self._resolve_cls_device(device)
+        target_dev = self._param_cls._resolve_device(device)
         self.root = Path(root).resolve()
         self.records_root = (
             rec_sub if (rec_sub := self.root / "records").is_dir() else self.root
@@ -1512,14 +1504,6 @@ class BaseEnergyTensorStore:
             merged._tables.update(loaded._tables)
         return merged
 
-    @classmethod
-    def _resolve_cls_device(cls, device: Any) -> Any:
-        raise NotImplementedError
-
-    @classmethod
-    def _default_bound_dtype(cls, sample: Any) -> Any:
-        raise NotImplementedError
-
     def __enter__(self):
         return self
 
@@ -1542,7 +1526,7 @@ class BaseEnergyTensorStore:
             cuda_streams=self.cuda_streams,
             runtime_id=self.runtime_id,
             dtype=self.score_dtype,
-            device=self._resolve_cls_device(device),
+            device=device,
         )
 
     @classmethod
@@ -1713,21 +1697,18 @@ class BaseEnergyTensorStore:
         device: Any = None,
     ) -> BaseEnergyTensorStore:
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        resolved = cls._resolve_cls_device(device)
+        resolved = cls._param_cls._resolve_device(device)
         inst = cls.__new__(cls)
         inst.root = inst.records_root = Path(".")
         sample = next(iter(bounds.values()), None)
         params = cls._param_cls(rid)
         params.device, params._sealed = resolved, True
         rows_copy = {str(k): dict(v) for k, v in rows.items()}
-        budget = max(
-            sum(
-                max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
-                for k in bounds
-            )
-            * 4,
-            64 * 2**20,
-        )
+        sizes = {
+            k: max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
+            for k in bounds
+        }
+        budget = max(sum(sizes.values()) * 4, 64 * 2**20)
         inst._configure_common(
             {
                 **dict(manifest_extra or {}),
@@ -1735,7 +1716,7 @@ class BaseEnergyTensorStore:
                 "runtime_id": rid,
             },
             rid,
-            cls._default_bound_dtype(sample),
+            cls._resolve_score_dtype(getattr(sample, "_score_dtype", None)),
             resolved,
             params,
             rows_copy,
@@ -1745,9 +1726,8 @@ class BaseEnergyTensorStore:
         )
         inst._loads = len(bounds)
         for k, b in bounds.items():
-            eb = max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
-            inst._gpu_cache[str(k)] = (eb, b, inst._bound_version(b))
-            inst._cached_gpu_bytes += eb
+            inst._gpu_cache[k] = (sizes[k], b, inst._bound_version(b))
+        inst._cached_gpu_bytes = sum(sizes.values())
         return inst
 
     def metadata(self, key: str) -> dict[str, Any]:
@@ -1978,21 +1958,15 @@ class BaseEnergyTensorStore:
         futures = {}
         if missing:
             with self._prefetch_lock:
-                for k in missing:
-                    if (item := self._prefetched.pop(k, None)) is not None:
+                for key in missing:
+                    if (item := self._prefetched.pop(key, None)) is not None:
                         self._prefetched_bytes -= item[0]
-                        futures[k] = item[1]
+                        futures[key] = item[1]
             self._prefetch_hits += len(futures)
             if self._executor and len(missing) - len(futures) > 1:
-                for key in missing:
-                    if key not in futures:
-                        futures[key] = self._executor.submit(
-                            self._load_plan_worker, key
-                        )
-        # Schedule foreground reads ahead of speculative work on the same pool.
-        if (deferred := self._deferred_keys) is not None:
-            self._deferred_keys = None
-            self.prefetch(deferred)
+                for k in missing:
+                    if k not in futures:
+                        futures[k] = self._executor.submit(self._load_plan_worker, k)
         for k in missing:
             if k in futures:
                 plan, ev = futures[k].result()
@@ -2002,6 +1976,10 @@ class BaseEnergyTensorStore:
                 plan = self._load_sync(k)
             staged[k] = bound = self._bind_plan(k, plan)
             self._cache_insert(k, bound, unique)
+        # Submit lookahead after admission so overlapping keys hit the cache.
+        if (deferred := self._deferred_keys) is not None:
+            self._deferred_keys = None
+            self.prefetch(deferred)
         return staged
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:

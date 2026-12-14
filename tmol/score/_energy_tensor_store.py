@@ -15,7 +15,6 @@ from tmol.score._energy_tensor_plan import (
     ScoringTensorParameters,
     _AttachHeavyGrad,
 )
-from tmol.utility import resolve_device
 from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 
@@ -80,18 +79,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     def _is_gpu_device(self) -> bool:
         return self.device.type == "cuda"
 
-    @classmethod
-    def _resolve_cls_device(cls, device: Any) -> torch.device:
-        return torch.empty(0, device=resolve_device(device)).device
-
-    @classmethod
-    def _default_bound_dtype(cls, sample: Any) -> torch.dtype:
-        return getattr(
-            sample,
-            "_score_dtype",
-            getattr(getattr(sample, "scorer", None), "_dtype", torch.float64),
-        )
-
     def _prepare_parameters(self, parameters, score_dtype):
         if score_dtype == torch.float64:
             for key in parameters._tables:
@@ -129,7 +116,8 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         torch.cuda.current_stream(self.device).wait_event(ev)
 
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]:
-        with torch.no_grad():
+        # Cached indices need version counters even when validation loads them first.
+        with torch.inference_mode(False), torch.no_grad():
             return super().acquire_batch(keys)
 
     def _score_batch(

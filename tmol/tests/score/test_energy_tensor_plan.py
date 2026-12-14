@@ -356,7 +356,9 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
     with EnergyTensorStore(
         files_dir, prefetch_workers=0, device=torch_device
     ) as fstore:
-        sc = fstore["short_ubq"]
+        # A cold inference read must leave a versioned plan for training.
+        with torch.inference_mode():
+            sc = fstore["short_ubq"]
         real_pose = pose_stack_from_file(
             pdb_dir / "short_ubq.pdb", optimize_hydrogens=False, device=torch_device
         )

@@ -1796,14 +1796,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     def _is_gpu_device(self) -> bool:
         return self.device.platform == "gpu"
 
-    @classmethod
-    def _resolve_cls_device(cls, device: Any) -> jax.Device:
-        return resolve_device(device)
-
-    @classmethod
-    def _default_bound_dtype(cls, sample: Any) -> jnp.dtype:
-        return getattr(sample, "_score_dtype", _resolve_jax_score_dtype(None))
-
     def score_batch(
         self,
         keys: Sequence[str],
