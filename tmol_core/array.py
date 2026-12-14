@@ -4,6 +4,14 @@ import numpy
 from typing import Optional
 
 
+def check_int32(value, message: str = "indices exceed int32") -> numpy.ndarray:
+    """Validate signed int32 range and return an int32 NumPy view/copy."""
+    arr = numpy.asarray(value)
+    if arr.size and (arr.min() < -(1 << 31) or arr.max() >= (1 << 31)):
+        raise OverflowError(message)
+    return arr.astype(numpy.int32, copy=False)
+
+
 def invert_mapping(
     a_2_b: numpy.ndarray,
     n_elements_b: Optional[int] = None,

@@ -41,14 +41,6 @@ def i32_shape(*dimensions) -> jax.ShapeDtypeStruct:
     return jax.ShapeDtypeStruct(dimensions, np.int32)
 
 
-def check_int32(value, message: str = "indices exceed int32") -> np.ndarray:
-    """Validate signed int32 range and return an int32 NumPy view/copy."""
-    arr = np.asarray(value)
-    if arr.size and (arr.min() < -(1 << 31) or arr.max() >= (1 << 31)):
-        raise OverflowError(message)
-    return arr.astype(np.int32, copy=False)
-
-
 def validate_positive_int32(value, message: str) -> int:
     """Ensure a scalar parameter is a positive signed int32."""
     if not isinstance(value, (int, np.integer)) or not 0 < value < (1 << 31):

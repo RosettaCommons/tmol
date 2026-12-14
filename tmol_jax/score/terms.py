@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.chemical.bonds import pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.scoring.atom_types import atom_type_parameters
@@ -48,7 +49,7 @@ from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from tmol_core.scoring.ref import reference_energies, reference_weight
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._compilation import jit_without_autotuning
-from tmol_jax._ffi import check_int32, stage
+from tmol_jax._ffi import stage
 from tmol_jax.score._native import (
     PreciseTermState,
     atom_downstream_of_conn,

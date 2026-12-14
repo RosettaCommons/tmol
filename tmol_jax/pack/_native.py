@@ -7,12 +7,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.pack.dunbrack import (
     DUNBRACK_SAMPLING_TABLE_ARGUMENTS as _TABLE_ARGUMENTS,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_call_ffi
-from tmol_jax._ffi import check_int32, encode_i64
+from tmol_jax._ffi import encode_i64
 from tmol_jax._host import invoke
 from tmol_jax.score._native import cfunc, register
 

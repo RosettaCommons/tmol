@@ -3,6 +3,7 @@ import torch
 
 from tmol import PackerPalette, PackerTask, PoseStackBuilder, pose_stack_from_file
 from tmol.pack import SetPackerTask
+from tmol_core.pack.streaming import packing_chunks
 
 # choices are padded to the largest palette: an AIB position offers the 21
 #    canonical choices and AIB itself
@@ -325,6 +326,17 @@ def test_set_packer_task_ctor(ubq_pdb, torch_device):
     assert set_task.allowed_bt_block_type.shape == (n_allowed,)
     assert set_task.is_cons_bt_allowed.shape == (12 * 21,)
     assert set_task.allowed_cons_bt.shape == (n_allowed,)
+
+    for (pose, chunk), size in zip(
+        packing_chunks(poses, set_task, 1), (5, 7), strict=True
+    ):
+        chunk._validate_pose(pose)
+        assert isinstance(chunk, SetPackerTask)
+        assert chunk.allowed_bt_pose.shape == (size,)
+        assert torch.count_nonzero(chunk.allowed_bt_pose) == 0
+        assert torch.equal(
+            chunk.real_block_block, torch.arange(size, device=torch_device)
+        )
 
 
 def test_types_only_metal_detection_selects_keep_their_own_palette(

@@ -36,21 +36,17 @@ def packing_pose_chunk_size(max_n_blocks, free_memory_bytes=None, override=None)
     residue count and rotamer density. The environment override is primarily
     for deterministic tests and performance tuning.
     """
-    configured = override
-    if configured is not None:
+    if override is not None:
         try:
-            chunk_size = int(configured)
-        except ValueError as error:
-            raise ValueError(
-                "TMOL_PACK_MAX_POSES_PER_CHUNK must be a positive integer; "
-                f"got {configured!r}"
-            ) from error
-        if chunk_size <= 0:
-            raise ValueError(
-                "TMOL_PACK_MAX_POSES_PER_CHUNK must be a positive integer; "
-                f"got {configured!r}"
-            )
-        return chunk_size
+            chunk_size = int(override)
+            if chunk_size > 0:
+                return chunk_size
+        except ValueError:
+            pass
+        raise ValueError(
+            "TMOL_PACK_MAX_POSES_PER_CHUNK must be a positive integer; "
+            f"got {override!r}"
+        )
 
     small_limit = (
         _SMALL_GPU_PACKING_POSE_CHUNK
@@ -82,47 +78,31 @@ PACKER_TASK_POSE_TENSORS = (
 )
 
 
-def packing_chunks(pose_stack, task, limit, *, materialize=False):
+def packing_chunks(pose_stack, task, limit):
     """Yield each pose view with a task bound to that exact view."""
-    for first, count in packing_windows(pose_stack.n_poses, limit):
-        last = first + count
-        pose = pose_stack._select_poses(slice(first, last), copy=False)
-        yield pose, slice_packer_task(
-            task, first, last, pose_stack=pose, materialize=materialize
-        )
-
-
-def slice_packer_task(
-    task, first_pose: int, last_pose: int, *, pose_stack=None, materialize: bool = False
-):
-    """Slice per-pose tensors of a ``PackerTask`` to ``[first_pose:last_pose]``."""
     import copy
-    from tmol_core.runtime import backend_for_array
+    from tmol_core.pack.task import SetPackerTask
 
-    chunk = copy.copy(task)
-    for cached in (
-        "_source_conformer_geometry",
-        "_target_conformer_geometry",
-        "_assembly_execution",
-    ):
-        chunk.__dict__.pop(cached, None)
-    for name in PACKER_TASK_POSE_TENSORS:
-        setattr(chunk, name, getattr(task, name)[first_pose:last_pose])
-    if pose_stack is not None:
-        chunk.pose_stack = pose_stack
-        chunk._coordinate_shape = pose_stack.coords.shape
-        chunk._topology = (
-            pose_stack.block_type_ind,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-        )
-    if materialize:
-        from tmol_core.pack.task import SetPackerTask
-
-        return SetPackerTask.from_packer_task(chunk)
-    b = backend_for_array(chunk.is_real_block)
-    chunk.real_block_pose, chunk.real_block_block = b.nonzero_tuple(chunk.is_real_block)
-    return chunk
+    for first, count in packing_windows(pose_stack.n_poses, limit):
+        window = slice(first, first + count)
+        pose = pose_stack._select_poses(window, copy=False)
+        chunk = copy.copy(task)
+        chunk._bind_pose(pose)
+        for cached in (
+            "_source_conformer_geometry",
+            "_target_conformer_geometry",
+            "_assembly_execution",
+        ):
+            vars(chunk).pop(cached, None)
+        for name in PACKER_TASK_POSE_TENSORS:
+            setattr(chunk, name, getattr(task, name)[window])
+        if isinstance(task, SetPackerTask):
+            chunk = SetPackerTask.from_packer_task(chunk)
+        elif hasattr(task, "real_block_pose"):
+            chunk.real_block_pose, chunk.real_block_block = task._backend.nonzero_tuple(
+                chunk.is_real_block
+            )
+        yield pose, chunk
 
 
 def should_stream_interaction_graph(device_kind, correlated_groups, bump_check):

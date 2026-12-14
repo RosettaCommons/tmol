@@ -417,9 +417,7 @@ def _pack_rotamers(
                 seed_state=seed_state,
                 n_anneal_trajectories=n_anneal_trajectories,
             )
-            for pose, chunk_task in packing_chunks(
-                pose_stack, task, limit, materialize=True
-            )
+            for pose, chunk_task in packing_chunks(pose_stack, task, limit)
         ]
         return PoseStackBuilder.from_poses(chunks, device=pose_stack.device)
     kind = "cuda" if pose_stack.device.platform == "gpu" else pose_stack.device.platform
