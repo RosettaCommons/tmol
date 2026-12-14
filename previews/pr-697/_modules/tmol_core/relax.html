@@ -1133,7 +1133,7 @@
                 <span class="n">cuda_graph</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">cuda_graph</span><span class="p">,</span>
                 <span class="o">**</span><span class="n">options</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._move_map</span><span class="w"> </span><span class="kn">import</span> <span class="n">MoveMap</span> <span class="k">as</span> <span class="n">TorchMoveMap</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">MoveMap</span> <span class="k">as</span> <span class="n">TorchMoveMap</span>
 
         <span class="n">move_map</span><span class="p">,</span> <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">default_kinematic_relax_args</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span><span class="p">,</span> <span class="n">TorchMoveMap</span><span class="p">,</span> <span class="n">FoldForest</span>

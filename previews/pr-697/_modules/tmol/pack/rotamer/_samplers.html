@@ -483,8 +483,9 @@
 <span></span><span class="sd">"""Consolidated PyTorch conformer samplers, kinforest, fingerprint, and group helpers."""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">OrderedDict</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SimpleNamespace</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
@@ -492,17 +493,17 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.chemical</span><span class="w"> </span><span class="kn">import</span> <span class="n">RefinedResidueType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database._patched_chemdb</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._datatypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.patching</span><span class="w"> </span><span class="kn">import</span> <span class="n">PatchedChemicalDatabase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics._kinematics</span><span class="w"> </span><span class="kn">import</span> <span class="n">KinForest</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.numeric</span><span class="w"> </span><span class="kn">import</span> <span class="n">coord_dihedrals</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_named_torsions</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._conjugated_groups</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">ConjugatedGroup</span><span class="p">,</span>
     <span class="n">_find_conjugated_groups</span><span class="p">,</span>
     <span class="n">_lockstep_group_for_block</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._annotation_cache</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">AnnotationKey</span><span class="p">,</span>
     <span class="n">_cached_annotation</span><span class="p">,</span>
@@ -1106,7 +1107,7 @@
         <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._util</span><span class="w"> </span><span class="kn">import</span> <span class="n">_measure_torsion_indices</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.query</span><span class="w"> </span><span class="kn">import</span> <span class="n">_measure_torsion_indices</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">_measure_frozen</span><span class="p">(</span><span class="n">indices</span><span class="p">):</span>
             <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
@@ -2060,6 +2061,21 @@
     <span class="p">)</span>
 
 
+<div class="viewcode-block" id="add_conjugated_group_sampler">
+<a class="viewcode-back" href="../../../../api/pack.html#tmol.pack.add_conjugated_group_sampler">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">add_conjugated_group_sampler</span><span class="p">(</span>
+    <span class="n">task</span><span class="p">:</span> <span class="n">PackerTask</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">sampler</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">SidechainSampler</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">exclude</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">SidechainSampler</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ConjugatedSCSampler</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Register conjugated-group rotamer sampling on ``task`` for its ``pose_stack``."""</span>
+    <span class="k">return</span> <span class="n">_add_conjugated_group_sampler</span><span class="p">(</span>
+        <span class="n">task</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sampler</span><span class="o">=</span><span class="n">sampler</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="n">exclude</span>
+    <span class="p">)</span></div>
+
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_collapse_group_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">groups</span><span class="p">):</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">groups</span><span class="p">:</span>
         <span class="k">return</span> <span class="kc">None</span>
@@ -2296,7 +2312,7 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">group_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="n">conformers</span><span class="p">):</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._util</span><span class="w"> </span><span class="kn">import</span> <span class="n">_measure_torsions</span><span class="p">,</span> <span class="n">_torsion_requests</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.query</span><span class="w"> </span><span class="kn">import</span> <span class="n">_measure_torsions</span><span class="p">,</span> <span class="n">_torsion_requests</span>
 
         <span class="n">rot_kf</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_group_kinforest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">group</span><span class="p">)</span>
         <span class="n">device</span><span class="p">,</span> <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>

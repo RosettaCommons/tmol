@@ -8,6 +8,9 @@ the top-level package and documented in :doc:`top_level`. The samplers,
 rotamer construction, and :class:`tmol.pack.SetPackerTask` are exported by
 :mod:`tmol.pack`.
 
+Use :func:`tmol.pack.add_conjugated_group_sampler` to register a sampler on
+a task. It uses the pose already associated with the task.
+
 .. automodule:: tmol.pack
    :members:
    :imported-members:

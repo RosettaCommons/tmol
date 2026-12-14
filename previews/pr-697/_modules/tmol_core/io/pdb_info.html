@@ -485,6 +485,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">numpy.typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">ArrayLike</span>
 
 <span class="n">DEFAULT_ATOM_OCCUPANCY</span> <span class="o">=</span> <span class="mf">1.0</span>
 <span class="c1"># fpd: B factors of 0 are badly behaved in crystal refinement/MR/etc., 30 is a very reasonable "average"</span>
@@ -550,7 +551,7 @@
 
 <div class="viewcode-block" id="PDBInfo.take">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PDBInfo.take">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">indices</span><span class="p">:</span> <span class="n">ArrayLike</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Copy selected poses, including optional structured annotations."""</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">indices</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
@@ -574,7 +575,11 @@
 <div class="viewcode-block" id="PDBInfo.select_poses_from">
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PDBInfo.select_poses_from">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">select_poses_from</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">candidate</span><span class="p">:</span> <span class="s2">"PDBInfo | None"</span><span class="p">,</span> <span class="n">better_mask</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">atom_width</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">candidate</span><span class="p">:</span> <span class="s2">"PDBInfo | None"</span><span class="p">,</span>
+        <span class="n">better_mask</span><span class="p">:</span> <span class="n">ArrayLike</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">atom_width</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PDBInfo"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Merge poses where ``better_mask`` is true, zero-padding ragged 2D fields."""</span>
         <span class="k">if</span> <span class="n">candidate</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>

@@ -71,8 +71,8 @@
    "source": [
     "import torch\n",
     "import tmol\n",
-    "from tmol.io._canonical_form import CanonicalForm\n",
-    "from tmol.io._canonical_ordering import (\n",
+    "from tmol.io._canonical import CanonicalForm\n",
+    "from tmol.io._canonical import (\n",
     "    _default_canonical_ordering,\n",
     "    _default_packed_block_types,\n",
     ")\n",
@@ -203,7 +203,7 @@
    "cell_type": "code",
    "metadata": {},
    "source": [
-    "from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack\n",
+    "from tmol.io._canonical import _canonical_form_from_pose_stack\n",
     "\n",
     "\n",
     "def check_and_score(pose, input_coords, expected_ca):\n",
