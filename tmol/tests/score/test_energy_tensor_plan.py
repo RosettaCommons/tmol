@@ -306,6 +306,13 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
     manifest = EnergyTensorStore.seal(store_dir, sqlite_threshold=2)
     assert manifest["rows_sqlite"]["count"] == 3
     assert EnergyTensorStore.seal(store_dir, sqlite_threshold=2) == manifest
+    with EnergyTensorStore.writer(store_dir) as writer:
+        assert writer.reusable_manifest(sqlite_threshold=2) == manifest
+        writer.update_metadata("ubq_a", {"revision": 2})
+        assert writer.reusable_manifest(sqlite_threshold=2) is None
+    with pytest.raises(ValueError, match="changed after sealing"):
+        EnergyTensorStore(store_dir, device=torch_device)
+    EnergyTensorStore.seal(store_dir, sqlite_threshold=2)
 
     with EnergyTensorStore(
         store_dir,
@@ -314,6 +321,7 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         device=torch_device,
     ) as store:
         assert len(store) == 3 and store.metadata("ubq_a")["tag"] == "ubq_a"
+        assert store.metadata("ubq_a")["revision"] == 2
         heavy_by_key = {
             k: p.coords[0, store[k].source_heavy_to_packed].detach()
             for k, p in dataset_items

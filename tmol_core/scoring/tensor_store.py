@@ -609,6 +609,12 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
             self._fetch_ids.cache_clear()
 
 
+def _invalidate_seal(root: Path) -> None:
+    # A rewrite can change qualifications without changing row or byte counts.
+    if (root / "manifest.json").is_file():
+        (root / ".unsealed").touch()
+
+
 def reusable_sealed_manifest(
     root: Path,
     rid: str,
@@ -617,7 +623,9 @@ def reusable_sealed_manifest(
     thresh: int,
     extra: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    if not (mf_path := root / "manifest.json").is_file():
+    if (root / ".unsealed").exists() or not (
+        mf_path := root / "manifest.json"
+    ).is_file():
         return None
     ex = json.loads(mf_path.read_text())
     ps = ex.get("parameters", {})
@@ -626,7 +634,8 @@ def reusable_sealed_manifest(
         ex.get("runtime_id") != rid
         or any(ex.get(k) != v for k, v in extra.items())
         or ps.get("nbytes") != nbytes
-        or Path(pfile).name != pfile
+        or pfile not in ("parameters.bin", "parameters.pt")
+        or (root / pfile).resolve().parent != root
         or not matches_file_spec(root / pfile, ps)
     ):
         return None
@@ -634,7 +643,9 @@ def reusable_sealed_manifest(
         rs = ex.get("rows_sqlite", {})
         return (
             ex
-            if rs.get("count") == n_rows and matches_file_spec(root / "rows.sqlite", rs)
+            if rs.get("count") == n_rows
+            and rs.get("file") == "rows.sqlite"
+            and matches_file_spec(root / "rows.sqlite", rs)
             else None
         )
     return ex if len(ex.get("rows", {})) == n_rows else None
@@ -859,6 +870,7 @@ class BaseEnergyTensorStoreWriter:
                         **dict(manifest_extra or {}),
                     },
                 )
+        self._manifest_extra = dict(manifest_extra or {})
         self.parameters = self._param_cls(self.runtime_id)
         tag = f"-{shard_tag}" if shard_tag else ""
         self._shard_param_path = (
@@ -893,6 +905,7 @@ class BaseEnergyTensorStoreWriter:
         if self._dirty_params and not self.read_only:
             tmp = self._shard_param_path.with_suffix(".bin.tmp")
             self.parameters.save(tmp)
+            _invalidate_seal(self.root)
             os.replace(tmp, self._shard_param_path)
             self._dirty_params = False
 
@@ -935,8 +948,36 @@ class BaseEnergyTensorStoreWriter:
             for k, v in updates.items():
                 if k not in {"key", "digest", "record", "metadata"}:
                     row[k] = v
+            _invalidate_seal(self.root)
             atomic_json(self._file(self.rows_dir, d, ".json"), row)
             return row
+
+    def reusable_manifest(
+        self, *, sqlite_threshold: int = DEFAULT_SQLITE_THRESHOLD
+    ) -> dict[str, Any] | None:
+        """Check a completed seal against the workspace and its parameter and index checksums.
+
+        Finish all writes before inspecting or sealing a workspace. This check
+        does not read individual record payloads.
+        """
+        if (self.root / ".unsealed").exists() or not (
+            self.root / "manifest.json"
+        ).is_file():
+            return None
+        n_rows = sum(
+            1
+            for pattern in ("*.json", "*/*.json")
+            for path in self.rows_dir.glob(pattern)
+            if not path.name.endswith(".qualification.json")
+        )
+        return reusable_sealed_manifest(
+            self.root,
+            self.runtime_id,
+            self.merge_parameters().nbytes,
+            n_rows,
+            sqlite_threshold,
+            self._manifest_extra,
+        )
 
     def merge_parameters(self, *, device: Any = None) -> Any:
         self.flush()
@@ -1027,6 +1068,7 @@ class BaseEnergyTensorStoreWriter:
             rec_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_rec = rec_path.with_suffix(".bin.tmp")
             spec = plan.save(tmp_rec)
+            _invalidate_seal(self.root)
             os.replace(tmp_rec, rec_path)
             spec["file"] = rec_path.name
             meta = dict(metadata or {})
@@ -1089,6 +1131,10 @@ class BaseEnergyTensorStore:
         self.records_root = (
             rec_sub if (rec_sub := self.root / "records").is_dir() else self.root
         )
+        if (self.root / ".unsealed").exists():
+            raise ValueError(
+                "Tensor workspace changed after sealing. Call seal() again."
+            )
         if not (mf_path := self.root / "manifest.json").is_file():
             raise FileNotFoundError(
                 f"Sealed manifest.json missing under {self.root}; call seal()"
@@ -1288,6 +1334,7 @@ class BaseEnergyTensorStore:
 
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
         merged.save(tmp_p)
+        _invalidate_seal(sroot)
         os.replace(tmp_p, ppath)
         check_sha = len(row_files) <= sqlite_threshold
 
@@ -1321,6 +1368,7 @@ class BaseEnergyTensorStore:
         if manifest_extra is not None:
             manifest.update(dict(manifest_extra))
         atomic_json(sroot / "manifest.json", manifest)
+        (sroot / ".unsealed").unlink(missing_ok=True)
         return manifest
 
     @classmethod
