@@ -7,6 +7,7 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 
+from tmol_core._compat import lazy_exports as _lazy_exports
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
 from tmol_core.io.canonical_records import (  # noqa: F401
@@ -29,6 +30,7 @@ from tmol_core.io.residue_blocks import prepare_residue_block_coordinates
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._ffi import resolve_device as _device
 from tmol_jax.database import ParameterDatabase
+from tmol_jax.io import _SHARED
 from tmol_jax.pose.packed_block_types import PackedBlockTypes
 
 _CONTEXTS = WeakIdentityLRU()
@@ -585,17 +587,4 @@ def redetect_metal_coordination(
     return rebuilt
 
 
-def __getattr__(name):
-    if name in ("view", "switchable_view", "overlay_view", "selection_gallery"):
-        from tmol_core.io import visualize
-
-        val = getattr(visualize, name)
-        globals()[name] = val
-        return val
-    if name in ("atom_array_from_file", "file_from_atom_array", "file_from_pose_stack"):
-        from tmol_core.io import structure_io
-
-        val = getattr(structure_io, name)
-        globals()[name] = val
-        return val
-    raise AttributeError(name)
+__getattr__, __dir__ = _lazy_exports(globals(), _SHARED)

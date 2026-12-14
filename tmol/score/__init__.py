@@ -6,6 +6,7 @@ import toolz.functoolz
 import torch
 import os
 
+from tmol_core._compat import lazy_exports as _lazy_exports
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 
@@ -112,17 +113,4 @@ _LAZY_ATTRS = {
     "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
 }
 
-
-def __getattr__(name):
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    value = getattr(import_module(module_name), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

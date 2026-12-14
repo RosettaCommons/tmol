@@ -9,6 +9,26 @@ import types
 _LAZY_ALIASES: dict[str, str] = {}
 
 
+def lazy_exports(namespace, exports, *, submodules=()):
+    """Provide module lookup and completion without importing unused frontends."""
+    package = namespace["__name__"]
+
+    def lookup(name):
+        if name in exports:
+            value = getattr(import_module(exports[name], package), name)
+        elif name in submodules:
+            value = import_module(f"{package}.{name}")
+        else:
+            raise AttributeError(f"module {package!r} has no attribute {name!r}")
+        namespace[name] = value
+        return value
+
+    def names():
+        return sorted(namespace.keys() | exports.keys() | set(submodules))
+
+    return lookup, names
+
+
 def install_frontend_proxy(module_name: str, core, *, decorator=None, wrapped=()):
     """Keep frontend overrides local and forward other reads and writes to core."""
     module = sys.modules[module_name]

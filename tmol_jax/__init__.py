@@ -1,8 +1,8 @@
 """JAX scoring frontend for TMol; no PyTorch runtime dependency."""
 
-from importlib import import_module as _import_module
 from importlib.metadata import PackageNotFoundError, version
 
+from tmol_core._compat import lazy_exports as _lazy_exports
 from tmol_core.backend import (
     active_backend,
     available_backends,
@@ -80,7 +80,7 @@ for _module, _names in (
         ("PatchedChemicalDatabase",),
     ),
     (
-        "tmol_jax.io.structure",
+        "tmol_jax.io",
         ("CanonicalOrdering",),
     ),
     (
@@ -140,7 +140,7 @@ for _module, _names in (
         ),
     ),
     (
-        "tmol_jax.io.structure",
+        "tmol_jax.io",
         (
             "overlay_view",
             "selection_gallery",
@@ -182,18 +182,4 @@ _SUBMODULES = {
     "score",
 }
 
-
-def __getattr__(name):
-    module_name = _LAZY_ATTRS.get(name)
-    if module_name is not None:
-        value = getattr(_import_module(module_name), name)
-    elif name in _SUBMODULES:
-        value = _import_module(f"{__name__}.{name}")
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(__all__) | _SUBMODULES)
+__getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS, submodules=_SUBMODULES)

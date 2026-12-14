@@ -153,9 +153,14 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
             import sys, tmol_jax
             assert not ({'jax', 'torch', 'tmol_jax_native'} & set(sys.modules))
             assert set(tmol_jax.__all__) <= set(dir(tmol_jax))
-            from tmol_jax import ScoreType, PoseStack, io
+            from tmol_jax import io, view
+            assert set(io.__all__) <= set(dir(io))
+            assert view is io.view
+            assert not ({'jax', 'torch', 'tmol_jax_native'} & set(sys.modules))
+            from tmol_jax import ScoreType, PoseStack
             from tmol_jax.score import ScoreType as s_st
             from tmol_jax.pose import PoseStack as p_ps
+            assert set(tmol_jax.pose.__all__) <= set(dir(tmol_jax.pose))
             assert ScoreType is s_st and PoseStack is p_ps and io is sys.modules['tmol_jax.io']
             assert 'torch' not in sys.modules
             try: tmol_jax.no_such_public_api
