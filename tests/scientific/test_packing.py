@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -195,32 +196,38 @@ def test_end_to_end_packing_and_streaming_ig(
         assert np.isfinite(
             backend.numpy(sfxn.render_whole_pose_scoring_module(packed)(packed.coords))
         ).all()
-        if (
-            backend.framework == "jax"
-            and name == "mixed_batch"
-            and not bump
-            and not soft_rep
-        ):
-            import tmol_core.pack.streaming as policy
-            from tmol_jax.pack import graph as streaming
+        if backend.framework != "jax" or name != "mixed_batch":
+            return
 
-            orig_fit = streaming.use_complete_table
-            for force_pages in (False, True):
-                with monkeypatch.context() as mp:
-                    mp.setattr(
-                        policy, "should_stream_interaction_graph", lambda *_: True
-                    )
-                    mp.setattr(
-                        streaming,
-                        "use_complete_table",
-                        lambda sc, c: orig_fit(
-                            sc, c, **({"score_window": 1} if force_pages else {})
-                        ),
-                    )
-                    st = mod.pack_rotamers(backend.pose, sfxn, task, seed=19)
-                    assert np.isfinite(
-                        np.asarray(sfxn.render_whole_pose_scoring_module(st)(st.coords))
-                    ).all()
+        from tmol_jax.pack import packing
+
+        if bump:
+            monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "1")
+            pose = backend.pose
+            with patch.object(
+                type(pose),
+                "_select_poses",
+                autospec=True,
+                side_effect=type(pose)._select_poses,
+            ) as select:
+                chunked = mod.pack_rotamers(pose, sfxn, task, seed=19)
+            assert (
+                sum(call.args[0] is pose for call in select.call_args_list)
+                == pose.n_poses
+            )
+            np.testing.assert_array_equal(chunked.block_type_ind, packed.block_type_ind)
+            assert np.isfinite(np.asarray(chunked.coords)).all()
+            return
+
+        stream = Mock(wraps=packing.streaming_interaction_graph)
+        monkeypatch.setattr(packing, "streaming_interaction_graph", stream)
+        monkeypatch.setattr(packing, "should_stream_interaction_graph", lambda *_: True)
+        monkeypatch.setattr(packing, "use_complete_table", lambda *_: False)
+        streamed = mod.pack_rotamers(backend.pose, sfxn, task, seed=19)
+        stream.assert_called_once()
+        assert np.isfinite(
+            np.asarray(sfxn.render_whole_pose_scoring_module(streamed)(streamed.coords))
+        ).all()
 
 
 def test_repack_metal_and_fragment_complexes(backend):

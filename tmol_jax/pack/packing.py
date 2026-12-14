@@ -23,10 +23,9 @@ from tmol_core.pack.pose_imposition import (
 )
 from tmol_core.pack.streaming import (
     interaction_graph_chunk_size,
+    packing_chunks,
     packing_pose_chunk_size,
-    packing_windows,
     should_stream_interaction_graph,
-    slice_packer_task,
 )
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol_jax._compilation import jit_without_autotuning
@@ -38,6 +37,7 @@ from tmol_jax._dlpack import (
 from tmol_jax._ffi import encode_i64, read_i64, validate_positive_int32
 from tmol_jax.score._native import cfunc
 from .graph import (
+    _annealing_arguments,
     build_interaction_graph,
     streaming_interaction_graph,
     use_complete_table,
@@ -81,10 +81,6 @@ def max_poses_per_chunk(pose):
     if configured is None and pose.device.platform == "gpu" and pose.n_poses > 1:
         free, _ = cuda_memory_info(pose.device)
     return packing_pose_chunk_size(pose.max_n_blocks, free, configured)
-
-
-def slice_task(task, pose, first, last):
-    return slice_packer_task(task, first, last, pose_stack=pose, materialize=True)
 
 
 # ---------------------------------------------------------------------------
@@ -412,18 +408,18 @@ def _pack_rotamers(
     if pose_stack.n_poses > limit:
         chunks = [
             _pack_rotamers(
-                pose_stack[first : first + count],
+                pose,
                 sfxn,
-                slice_task(
-                    task, pose_stack[first : first + count], first, first + count
-                ),
+                chunk_task,
                 seed=seed,
                 chunk_size=chunk_size,
                 anneal_device=device,
                 seed_state=seed_state,
                 n_anneal_trajectories=n_anneal_trajectories,
             )
-            for first, count in packing_windows(pose_stack.n_poses, limit)
+            for pose, chunk_task in packing_chunks(
+                pose_stack, task, limit, materialize=True
+            )
         ]
         return PoseStackBuilder.from_poses(chunks, device=pose_stack.device)
     kind = "cuda" if pose_stack.device.platform == "gpu" else pose_stack.device.platform
@@ -444,28 +440,7 @@ def _pack_rotamers(
         graph = build_interaction_graph(
             rotamers, scorer=scorer, chunk_size=chunk_size, bump_check=task.bump_check
         )
-    r = graph["retained"]
-    arguments = tuple(
-        r[k]
-        for k in (
-            "block_pose_counts",
-            "rotamer_pose_counts",
-            "rotamer_pose_offsets",
-            "block_rotamer_counts",
-            "block_rotamer_offsets",
-            "block_for_rotamer",
-        )
-    ) + tuple(
-        graph[k]
-        for k in (
-            "neighbor_row_offsets",
-            "neighbor_blocks",
-            "neighbor_chunk_offset_offsets",
-            "chunk_offsets",
-            "energy1b",
-            "energy2b",
-        )
-    )
+    arguments = _annealing_arguments(graph)
     if device != pose.device:
         arguments = jax.device_put(arguments, device)
     if device.platform == "cpu":
@@ -477,13 +452,14 @@ def _pack_rotamers(
             n_trajectories=n_anneal_trajectories,
         )
     else:
+        counts = graph["retained"]["rotamer_pose_counts"]
         seeds = cuda_phase_seeds(seed, seed_state[0])
         seed_state[0] += 1
         _, assignments = anneal_cuda(
             *arguments,
             chunk_size=chunk_size,
             phase_seeds=jax.device_put(seeds, device),
-            max_rotamers=int(np.asarray(r["rotamer_pose_counts"]).max(initial=0)),
+            max_rotamers=int(np.asarray(counts).max(initial=0)),
             n_trajectories=n_anneal_trajectories,
         )
     if device != pose.device:

@@ -82,6 +82,16 @@ PACKER_TASK_POSE_TENSORS = (
 )
 
 
+def packing_chunks(pose_stack, task, limit, *, materialize=False):
+    """Yield each pose view with a task bound to that exact view."""
+    for first, count in packing_windows(pose_stack.n_poses, limit):
+        last = first + count
+        pose = pose_stack._select_poses(slice(first, last), copy=False)
+        yield pose, slice_packer_task(
+            task, first, last, pose_stack=pose, materialize=materialize
+        )
+
+
 def slice_packer_task(
     task, first_pose: int, last_pose: int, *, pose_stack=None, materialize: bool = False
 ):
