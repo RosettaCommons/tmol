@@ -92,6 +92,7 @@ def _load_bridge():
             "torch_bridge.cpp",
             "torch_bridge_exact.cuda.cu",
             "torch_bridge_nonbonded.cuda.cu",
+            "../cuda/score/common/whole_pose_scoring.cuda.cu",
         ],
         "tmol_bridge",
     )
