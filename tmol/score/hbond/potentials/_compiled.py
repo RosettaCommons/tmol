@@ -1,5 +1,5 @@
-import torch
 from tmol._load_ext import _load_bridge
+from tmol.score.common._scoring_module import _shared_rotamer_tensors
 
 _bridge = _load_bridge()
 
@@ -10,7 +10,7 @@ def _hbond_pose_scores(rot_coords, *rest, allow_split_pairs=False):
         rest = rest[:37]
     return _bridge.nb_pose_score(
         rot_coords,
-        list(rest[:11]) + list(rest[12:35]) + [rest[36]],
+        [*rest[:11], *rest[12:35], rest[36]],
         2,
         5.5,
         bool(rest[35]),
@@ -18,34 +18,10 @@ def _hbond_pose_scores(rot_coords, *rest, allow_split_pairs=False):
     )
 
 
-def _hbond_rotamer_scores(rot_coords, *rest):
-    empty = torch.empty((0, 0), dtype=torch.int32, device=rot_coords.device)
-    return _bridge.nb_rotamer_score(
-        rot_coords,
-        list(rest[:12]) + list(rest[13:36]) + [empty],
-        2,
-        5.5,
-        bool(rest[36]),
-    )
-
-
 def _hbond_rotamer_scores_shared(rot_coords, *rest):
-    shared = rest[37]
-    if shared.dim() != 2 or shared.size(0) != 3:
-        raise RuntimeError(
-            "shared hydrogen-bond rotamer dispatch must have shape [3, nnz]"
-        )
-    if shared.dtype != torch.int32:
-        raise RuntimeError(
-            "shared hydrogen-bond rotamer dispatch must have dtype int32"
-        )
-    if shared.device != rot_coords.device:
-        raise RuntimeError(
-            "shared hydrogen-bond rotamer dispatch must be on the coordinate device"
-        )
     return _bridge.nb_rotamer_score(
         rot_coords,
-        list(rest[:12]) + list(rest[13:36]) + [shared],
+        _shared_rotamer_tensors(rot_coords, rest, param_end=36),
         2,
         5.5,
         bool(rest[36]),

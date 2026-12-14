@@ -527,6 +527,16 @@ def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
         return sparse.coalesce().to_dense()
 
     coords = rotamer_set.coords.detach()
+    # [3, 0] explicitly selects no pairs. Only [0, 0] requests a fresh search.
+    empty = torch.empty((3, 0), dtype=torch.int32, device=torch_device)
+    scores, indices = hbond.forward(coords, empty)
+    assert scores.shape == (1, 0)
+    assert indices.shape == (3, 0)
+    with pytest.raises(RuntimeError, match="shape"):
+        hbond.forward(coords, empty[:2])
+    with pytest.raises(RuntimeError, match="dtype int32"):
+        hbond.forward(coords, empty.long())
+
     _, shared_indices = ljlk.forward(coords)
     torch.testing.assert_close(dense_hbond(coords, shared_indices), dense_hbond(coords))
 

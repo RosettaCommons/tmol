@@ -674,21 +674,14 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         )
 
     def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
-        from tmol.score.hbond.potentials._compiled import (
-            _hbond_rotamer_scores,
-            _hbond_rotamer_scores_shared,
-        )
+        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
 
         common, (pose_stack, hb, base_inds, block_pair, shared_idx) = (
             args[:-5],
             args[-5:],
         )
         sargs = self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
-        return (
-            _hbond_rotamer_scores_shared(*sargs, shared_idx)
-            if shared_idx.numel() != 0
-            else _hbond_rotamer_scores(*sargs)
-        )
+        return _hbond_rotamer_scores_shared(*sargs, shared_idx)
 
     def iter_packing_rotamer_scores(
         self, *args
