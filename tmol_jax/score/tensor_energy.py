@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
@@ -58,7 +59,6 @@ from tmol_jax._dlpack import (
     dlpack_scatter_rows,
 )
 from tmol_jax._ffi import (
-    check_int32,
     encode_i64,
     i32_shape,
     jitted_stage,
@@ -2265,16 +2265,7 @@ class BoundEnergyTensors:
             if not dlpack_all_finite(coords.reshape(-1, 3)):
                 raise ValueError("OptH coordinates differ from the prepared layout")
             return coords
-        packed = self._opth(
-            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-        )
-        res = (
-            copy_conformer_rows(
-                coords[0], packed[0], *self._h_copy[:3], n_rows=self._h_copy[3]
-            )[None, :, :]
-            if self._h_copy is not None
-            else coords
-        )
+        res = self._optimize_unchecked(coords, seed)
         if not (
             dlpack_all_finite(coords.reshape(-1, 3))
             and dlpack_all_finite(res.reshape(-1, 3))
@@ -2282,33 +2273,30 @@ class BoundEnergyTensors:
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
-    def _prepare_live(self, heavy_eager: jax.Array, seed: int) -> jax.Array:
-        comp = self._leaf(heavy_eager.astype(jnp.float32), _check_finite=False)
-        if self._opth is not None:
-            pk = self._opth(
-                comp, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-            )
-            if self._h_copy is not None:
-                comp = copy_conformer_rows(
-                    comp[0], pk[0], *self._h_copy[:3], n_rows=self._h_copy[3]
-                )[None, :, :]
-        live = comp.astype(self._score_dtype)
-        if (hc := self._leaf._heavy_copy) is not None:
-            live = copy_conformer_rows(
-                live[0], heavy_eager.astype(self._score_dtype), *hc[:3], n_rows=hc[3]
-            )[None, :, :]
-        return live
+    def _optimize_unchecked(self, coords: jax.Array, seed: int) -> jax.Array:
+        if self._opth is None or self._h_copy is None:
+            return coords
+        packed = self._opth(
+            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
+        )
+        return copy_conformer_rows(
+            coords[0], packed[0], *self._h_copy[:3], n_rows=self._h_copy[3]
+        )[None, :, :]
 
-    def _score_pose_unchecked(
+    def _score_completed(
         self,
         heavy: jax.Array,
-        seed: int,
+        completed: jax.Array,
         *,
         needs_grad: bool,
-        sum_terms: bool = True,
-        apply_weights: bool = True,
+        sum_terms: bool,
+        apply_weights: bool,
     ) -> tuple[jax.Array, jax.Array | None]:
-        live = self._prepare_live(heavy, seed)
+        live = completed.astype(self._score_dtype)
+        if (hc := self._leaf._heavy_copy) is not None:
+            live = copy_conformer_rows(
+                live[0], heavy.astype(self._score_dtype), *hc[:3], n_rows=hc[3]
+            )[None, :, :]
         e, g_full = self.scorer.eval_eager(
             live,
             needs_grad=needs_grad,
@@ -2336,42 +2324,35 @@ class BoundEnergyTensors:
                 "EnergyTensorPlan.score requires eager coordinates (jax.grad and "
                 "jax.value_and_grad work eagerly without jax.jit)"
             )
-        s_int = int(seed)
-        if not sum_terms:
-            if not dlpack_all_finite(h):
+
+        def evaluate(x: jax.Array, *, needs_grad: bool):
+            if not dlpack_all_finite(x):
                 raise ValueError("Nonfinite coordinates in tensor score")
-            e, _ = self._score_pose_unchecked(
-                h, s_int, needs_grad=False, sum_terms=False, apply_weights=apply_weights
+            coords = self._leaf(x.astype(jnp.float32), _check_finite=False)
+            e, g = self._score_completed(
+                x,
+                self._optimize_unchecked(coords, int(seed)),
+                needs_grad=needs_grad,
+                sum_terms=sum_terms,
+                apply_weights=apply_weights,
             )
             if not dlpack_all_finite(e.reshape(-1, 1)):
                 raise ValueError("Nonfinite energy in tensor score")
-            return e
+            if g is not None and not dlpack_all_finite(g):
+                raise ValueError("Nonfinite gradient in tensor score")
+            return e, g
+
+        if not sum_terms:
+            return evaluate(h, needs_grad=False)[0]
 
         in_dt = h.dtype
 
         @jax.custom_vjp
         def _eval(x: jax.Array) -> jax.Array:
-            if not dlpack_all_finite(x):
-                raise ValueError("Nonfinite coordinates in tensor score")
-            e, _ = self._score_pose_unchecked(
-                x, s_int, needs_grad=False, sum_terms=True, apply_weights=apply_weights
-            )
-            if not dlpack_all_finite(e.reshape(-1, 1)):
-                raise ValueError("Nonfinite energy in tensor score")
-            return e
+            return evaluate(x, needs_grad=False)[0]
 
         def _fwd(x: jax.Array):
-            if not dlpack_all_finite(x):
-                raise ValueError("Nonfinite coordinates in tensor score")
-            e, g = self._score_pose_unchecked(
-                x, s_int, needs_grad=True, sum_terms=True, apply_weights=apply_weights
-            )
-            assert g is not None
-            if not (dlpack_all_finite(e.reshape(-1, 1)) and dlpack_all_finite(g)):
-                raise ValueError(
-                    "Nonfinite coordinates, energy, or gradient in tensor score"
-                )
-            return e, g
+            return evaluate(x, needs_grad=True)
 
         def _bwd(g: jax.Array, g_out: jax.Array):
             return ((g * g_out.astype(g.dtype).reshape(())).astype(in_dt),)
@@ -2414,7 +2395,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     def _default_bound_dtype(cls, sample: Any) -> jnp.dtype:
         return getattr(sample, "_score_dtype", _resolve_jax_score_dtype(None))
 
-    def score_batch(  # noqa: C901
+    def score_batch(
         self,
         keys: Sequence[str],
         heavy_coords: Sequence[jax.Array] | jax.Array,
@@ -2435,26 +2416,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                 "score_batch requires eager coordinates (jax.grad and "
                 "jax.value_and_grad work eagerly without jax.jit)"
             )
-
-        if not sum_terms:
-            outs = []
-            for b, h, s_i in zip(bounds, heavies, seeds, strict=True):
-                if not dlpack_all_finite(h):
-                    raise ValueError("Nonfinite coordinates in score_batch")
-                e, _ = b._score_pose_unchecked(
-                    h,
-                    s_i,
-                    needs_grad=False,
-                    sum_terms=False,
-                    apply_weights=apply_weights,
-                )
-                e_t = (
-                    jnp.squeeze(e, axis=-1) if (e.ndim == 2 and e.shape[-1] == 1) else e
-                )
-                if not dlpack_all_finite(e_t.reshape(-1, 1)):
-                    raise ValueError("Nonfinite energy in score_batch")
-                outs.append(e_t)
-            return jnp.stack(outs, axis=0)
 
         def _exec_batch(
             xs: tuple[jax.Array, ...], *, needs_grad: bool
@@ -2477,33 +2438,26 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             energies: list[jax.Array] = []
             grads: list[jax.Array] = []
             for b, h, comp in zip(bounds, xs, comps, strict=True):
-                dt = b._score_dtype
-                live = comp.astype(dt)
-                if (hc := b._leaf._heavy_copy) is not None:
-                    live = copy_conformer_rows(
-                        live[0], h.astype(dt), *hc[:3], n_rows=hc[3]
-                    )[None, :, :]
-                e_i, g_full = b.scorer.eval_eager(
-                    live,
+                e, g = b._score_completed(
+                    h,
+                    comp,
                     needs_grad=needs_grad,
-                    sum_terms=True,
+                    sum_terms=sum_terms,
                     apply_weights=apply_weights,
                 )
-                e_s = (
-                    jnp.squeeze(e_i, axis=0)
-                    if (e_i.ndim > 0 and e_i.shape[0] == 1)
-                    else e_i
-                )
-                if not dlpack_all_finite(e_s.reshape(-1, 1)):
-                    raise ValueError("Nonfinite energy in score_batch")
-                energies.append(e_s)
-                if needs_grad:
-                    assert g_full is not None
-                    gh = dlpack_gather_rows(g_full[0], b.source_heavy_to_packed)
-                    if not dlpack_all_finite(gh):
+                energies.append(e)
+                if g is not None:
+                    if not dlpack_all_finite(g):
                         raise ValueError("Nonfinite gradient in score_batch")
-                    grads.append(gh)
-            return jnp.stack(energies, axis=0), (tuple(grads) if needs_grad else None)
+                    grads.append(g)
+            # Each pose has a trailing singleton axis, including per-term scores.
+            out = jnp.stack(energies, axis=0).squeeze(axis=-1)
+            if not dlpack_all_finite(out.reshape(-1, 1)):
+                raise ValueError("Nonfinite energy in score_batch")
+            return out, (tuple(grads) if needs_grad else None)
+
+        if not sum_terms:
+            return _exec_batch(heavies, needs_grad=False)[0]
 
         in_dtypes = tuple(h.dtype for h in heavies)
 

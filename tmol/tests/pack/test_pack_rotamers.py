@@ -35,12 +35,10 @@ from tmol.tests.data import data_path
 
 from tmol.score import ConstraintEnergyTerm
 from tmol.pack._pack_rotamers import (
-    _PACKER_TASK_POSE_TENSORS,
     _interaction_graph_chunk_size,
     _max_poses_per_packing_chunk,
-    _slice_packer_task,
-    _slice_pose_stack_for_packing,
 )
+from tmol_core.pack.streaming import PACKER_TASK_POSE_TENSORS, packing_chunks
 
 
 def test_interaction_graph_chunk_size_is_backend_specific(torch_device):
@@ -345,17 +343,18 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
         missing_density_distance_threshold=0.0,
     )
     pose_stack, task = setup_pose_stack_and_task([pose] * 4, torch_device, dun_sampler)
-    sliced_pose_stack = _slice_pose_stack_for_packing(pose_stack, 1, 3)
+    first, (sliced_pose_stack, sliced_task) = packing_chunks(pose_stack, task, 2)
+    assert first[0].n_poses == 2
+    sliced_task._validate_pose(sliced_pose_stack)
     assert sliced_pose_stack.n_poses == 2
-    assert torch.equal(sliced_pose_stack.coords, pose_stack.coords[1:3])
+    assert torch.equal(sliced_pose_stack.coords, pose_stack.coords[2:])
     assert (
         sliced_pose_stack.coords.untyped_storage().data_ptr()
         == pose_stack.coords.untyped_storage().data_ptr()
     )
-    sliced_task = _slice_packer_task(task, 1, 3)
-    for attribute in _PACKER_TASK_POSE_TENSORS:
+    for attribute in PACKER_TASK_POSE_TENSORS:
         assert torch.equal(
-            getattr(sliced_task, attribute), getattr(task, attribute)[1:3]
+            getattr(sliced_task, attribute), getattr(task, attribute)[2:]
         )
     sfxn = get_packer_sfxn(default_database, torch_device)
 

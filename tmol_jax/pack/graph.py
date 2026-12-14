@@ -24,25 +24,32 @@ from tmol_jax._dlpack import dlpack_build_ig, dlpack_stream_ig
 from tmol_jax._ffi import validate_positive_int32
 from .scoring import nonbonded_candidate_groups, precompute_rotamer_spheres
 
-_RETAINED_KEYS = (
+_LAYOUT_KEYS = (
     "block_pose_counts",
     "rotamer_pose_counts",
     "rotamer_pose_offsets",
     "block_rotamer_counts",
     "block_rotamer_offsets",
     "block_for_rotamer",
-    "fixed",
-    "inverse_rotamers",
 )
-_GRAPH_KEYS = (
-    "background",
-    "energy1b",
+_RETAINED_KEYS = (*_LAYOUT_KEYS, "fixed", "inverse_rotamers")
+_NEIGHBOR_KEYS = (
     "neighbor_row_offsets",
     "neighbor_blocks",
     "neighbor_chunk_offset_offsets",
     "chunk_offsets",
-    "energy2b",
 )
+_GRAPH_KEYS = ("background", "energy1b", *_NEIGHBOR_KEYS, "energy2b")
+
+
+def _annealing_arguments(graph):
+    """Order the graph arrays for the native annealer."""
+    return (
+        *(graph["retained"][key] for key in _LAYOUT_KEYS),
+        *(graph[key] for key in _NEIGHBOR_KEYS),
+        graph["energy1b"],
+        graph["energy2b"],
+    )
 
 
 @jit_without_autotuning
@@ -209,10 +216,7 @@ class _GraphExecution:
                         (rot.n_rots_for_block.shape[0],), values.dtype
                     ),
                     energy1b=jnp.zeros((self._n_kept,), values.dtype),
-                    neighbor_row_offsets=None,
-                    neighbor_blocks=None,
-                    neighbor_chunk_offset_offsets=None,
-                    chunk_offsets=None,
+                    **dict.fromkeys(_NEIGHBOR_KEYS),
                     energy2b=jnp.zeros((0,), values.dtype),
                     chunk_size=chunk_size,
                     bump_check=False,

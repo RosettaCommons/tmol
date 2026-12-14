@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as dataclass_fields
+from dataclasses import dataclass
 import operator
 from typing import TYPE_CHECKING, Any, Sequence
 
 import attr
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.pack.chi import (
     DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
     DEFAULT_CHI_SAMPLE_LIMIT,
@@ -237,15 +238,9 @@ class PackerTask:
         palette = PackerPalette() if palette is None else palette
         be = backend_for_pose(pose_stack)
         self._backend = be
-        self.pose_stack = pose_stack
         self.pbt = pose_stack.packed_block_types
         self.device = pose_stack.device
-        self._coordinate_shape = pose_stack.coords.shape
-        self._topology = (
-            pose_stack.block_type_ind,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-        )
+        self._bind_pose(pose_stack)
         orig_block_type = (
             be.clone(be.detach(pose_stack.block_type_ind64))
             if be.name == "torch"
@@ -309,6 +304,15 @@ class PackerTask:
         if arr.shape != self.is_real_block.shape or arr.dtype != np.bool_:
             raise ValueError("block mask must be boolean with the pose/block shape")
         return be.from_numpy(arr, device=self.device, dtype=be.dtype("bool"))
+
+    def _bind_pose(self, pose_stack: PoseStack) -> None:
+        self.pose_stack = pose_stack
+        self._coordinate_shape = pose_stack.coords.shape
+        self._topology = (
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+        )
 
     def _validate_pose(self, pose_stack: PoseStack) -> None:
         be = self._backend
@@ -467,73 +471,38 @@ class PackerTask:
 PackerTaskBase = PackerTask
 
 
-def finalize_packer_task_fields(
-    target: Any,
-    task: PackerTask,
-    *,
-    to_numpy: Any,
-    to_device: Any,
-    copy_containers: bool = False,
-) -> Any:
-    """Populate a concrete SetPackerTask from a mutable PackerTask."""
-    be = task._backend
-    for name, value in task.__dict__.items():
-        if be.is_mutable and be.is_array(value) and hasattr(value, "clone"):
-            value = value.clone()
-        setattr(target, name, value)
-    target.bump_check = task.bump_check
-    target.conformer_samplers = list(task.conformer_samplers)
-    target.conformer_sampler_index = dict(task.conformer_sampler_index)
-    rows = prepare_packing_task_rows(
-        to_numpy(task.is_real_block),
-        to_numpy(task.per_block_considered_block_types),
-        to_numpy(task.per_block_is_block_type_allowed),
-    )
-    prepared = {
-        field.name: getattr(rows, field.name) for field in dataclass_fields(rows)
-    }
-    target.__dict__.update(to_device(prepared))
-    return target
-
-
-def _check_int32(array: np.ndarray, message: str) -> np.ndarray:
-    arr = np.asarray(array)
-    if arr.size and (int(arr.min()) < -(1 << 31) or int(arr.max()) > (1 << 31) - 1):
-        raise OverflowError(message)
-    return arr.astype(np.int32, copy=False)
-
-
 class SetPackerTask:
     """Snapshot of task masks with canonical concrete row identities."""
 
+    _bind_pose = PackerTask._bind_pose
     _validate_pose = PackerTask._validate_pose
 
     @classmethod
     def from_packer_task(cls, task: PackerTask) -> SetPackerTask:
         """Freeze a mutable ``PackerTask`` into concrete indexed packing rows."""
         be = task._backend
-        narrow = be.name == "jax"
-
-        def to_device(rows: dict[str, np.ndarray]) -> dict[str, Array]:
-            out: dict[str, Array] = {}
-            for name, value in rows.items():
-                if value.dtype.kind in "iu":
-                    arr = (
-                        _check_int32(value, "packing row indices exceed int32")
-                        if narrow
-                        else value
-                    )
-                    out[name] = be.from_numpy(
-                        arr, device=task.device, dtype=be.idx_dtype
-                    )
-                else:
-                    out[name] = be.from_numpy(value, device=task.device)
-            return out
-
-        return finalize_packer_task_fields(
-            cls(),
-            task,
-            to_numpy=be.to_numpy,
-            to_device=to_device,
-            copy_containers=True,
+        rows = prepare_packing_task_rows(
+            be.to_numpy(task.is_real_block),
+            be.to_numpy(task.per_block_considered_block_types),
+            be.to_numpy(task.per_block_is_block_type_allowed),
         )
+        snapshot = cls()
+        for name, value in vars(task).items():
+            if name in vars(rows):
+                continue
+            if be.is_mutable and be.is_array(value):
+                value = be.clone(value)
+            setattr(snapshot, name, value)
+        snapshot.bump_check = task.bump_check
+        snapshot.conformer_samplers = list(task.conformer_samplers)
+        snapshot.conformer_sampler_index = dict(task.conformer_sampler_index)
+        for name, value in vars(rows).items():
+            dtype = None
+            if value.dtype.kind in "iu":
+                dtype = be.idx_dtype
+                if be.name == "jax":
+                    value = check_int32(value, "packing row indices exceed int32")
+            setattr(
+                snapshot, name, be.from_numpy(value, device=task.device, dtype=dtype)
+            )
+        return snapshot

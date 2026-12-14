@@ -12,13 +12,25 @@ from tmol_jax.score._native import register
 def resolve_device(device=None):
     """Resolve an optional device string, object or default into a JAX device."""
     if device is None:
-        return jax.config.jax_default_device or jax.devices()[0]
+        device = jax.config.jax_default_device or jax.devices()[0]
     if not isinstance(device, str) and hasattr(device, "type"):
         device = str(device)
-    if isinstance(device, str):
-        platform, _, index = device.partition(":")
-        return jax.devices(platform)[int(index or 0)]
-    return device
+    if not isinstance(device, str):
+        return device
+    platform, sep, index = device.partition(":")
+    if not platform or (sep and not index.isdecimal()):
+        raise ValueError(
+            f"Invalid JAX device {device!r}. Use a platform with an optional "
+            "nonnegative index, such as 'cpu' or 'gpu:0'."
+        )
+    devices = jax.devices(platform)
+    position = int(index or 0)
+    if position >= len(devices):
+        raise ValueError(
+            f"JAX device {device!r} is out of range. "
+            f"Available {platform} device count is {len(devices)}."
+        )
+    return devices[position]
 
 
 def encode_i64(values) -> np.ndarray:
@@ -39,14 +51,6 @@ def wide_shape(*dimensions) -> jax.ShapeDtypeStruct:
 
 def i32_shape(*dimensions) -> jax.ShapeDtypeStruct:
     return jax.ShapeDtypeStruct(dimensions, np.int32)
-
-
-def check_int32(value, message: str = "indices exceed int32") -> np.ndarray:
-    """Validate signed int32 range and return an int32 NumPy view/copy."""
-    arr = np.asarray(value)
-    if arr.size and (arr.min() < -(1 << 31) or arr.max() >= (1 << 31)):
-        raise OverflowError(message)
-    return arr.astype(np.int32, copy=False)
 
 
 def validate_positive_int32(value, message: str) -> int:

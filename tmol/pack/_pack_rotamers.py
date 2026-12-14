@@ -41,14 +41,13 @@ from tmol_core.pack.pose_imposition import (
     select_pose_rotamers,
 )
 from tmol_core.pack.rotamer_set import RotamerSet
-from tmol_core.pack.streaming import (  # noqa: F401
-    PACKER_TASK_POSE_TENSORS as _PACKER_TASK_POSE_TENSORS,
+from tmol_core.pack.streaming import (
     build_streaming_interaction_graph,
     complete_table_fits_window,
     interaction_graph_chunk_size,
+    packing_chunks,
     packing_pose_chunk_size,
     should_stream_interaction_graph,
-    slice_packer_task,
 )
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 
@@ -268,15 +267,16 @@ def pack_rotamers(
             task = prepared_task._unprepared_task
         packed_chunks = [
             pack_rotamers(
-                _slice_pose_stack_for_packing(pose_stack, first, last),
+                pose,
                 sfxn,
-                _slice_packer_task(task, first, last),
+                chunk_task,
                 verbose=verbose,
                 anneal_device=anneal_device,
                 n_anneal_trajectories=n_anneal_trajectories,
             )
-            for first in range(0, pose_stack.n_poses, max_poses_per_chunk)
-            for last in (min(first + max_poses_per_chunk, pose_stack.n_poses),)
+            for pose, chunk_task in packing_chunks(
+                pose_stack, task, max_poses_per_chunk
+            )
         ]
         return _in_caller_dtype(
             PoseStackBuilder.from_poses(packed_chunks, device=pose_stack.device),
@@ -367,16 +367,6 @@ def _max_poses_per_packing_chunk(pose_stack: PoseStack) -> int:
             pose_stack.device
         ) - torch.cuda.memory_allocated(pose_stack.device)
     return packing_pose_chunk_size(pose_stack.max_n_blocks, free_bytes, configured)
-
-
-def _slice_pose_stack_for_packing(
-    pose_stack: PoseStack, first_pose: int, last_pose: int
-) -> PoseStack:
-    return pose_stack._select_poses(slice(first_pose, last_pose), copy=False)
-
-
-def _slice_packer_task(task: PackerTask, first_pose: int, last_pose: int) -> PackerTask:
-    return slice_packer_task(task, first_pose, last_pose)
 
 
 def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):

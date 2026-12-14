@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.cache import AnnotationKey, PreparationCache, _AnnotationLRU
 from tmol_core.kinematics.scan_ordering import scan_ordering_from_forward
 from tmol_core.pack.chi import chi4_by_defining_atom, ring_chi_phi_c_corrections
@@ -31,7 +32,6 @@ from tmol_jax._dlpack import (
     dlpack_gather_rows,
     dlpack_scatter_rows,
 )
-from tmol_jax._ffi import check_int32
 from tmol_jax.kinematics._native import (
     _scan_workspace_size,
     forward_coordinates,

@@ -6,11 +6,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.pack.conformer_merge import prepare_conformer_origins
 from tmol_core.pack.correlation import correlation_indices
-from tmol_jax._compilation import jit_without_autotuning
-from tmol_jax._ffi import check_int32
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
+from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax.pack.scoring import RotamerScorer
 
 

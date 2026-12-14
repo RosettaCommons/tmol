@@ -224,6 +224,25 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                 )
 
                 ch_w = store.score("ubq_a", heavies[0], seed=seeds[0], sum_terms=False)
+                batch_terms = store.score_batch(
+                    keys[:2], heavies[:2], seed=seeds[:2], sum_terms=False
+                )
+                np.testing.assert_allclose(
+                    np.asarray(batch_terms[0]),
+                    np.asarray(ch_w)[:, 0],
+                    rtol=1e-5,
+                    atol=1e-8,
+                )
+                np.testing.assert_allclose(
+                    np.asarray(batch_terms).sum(axis=1),
+                    single_e[:2],
+                    rtol=1e-5,
+                    atol=1e-8,
+                )
+                with pytest.raises(ValueError, match="Nonfinite coordinates"):
+                    store.score_batch(
+                        keys[:2], [heavies[0], heavies[1].at[0, 0].set(jnp.nan)]
+                    )
                 assert np.isclose(
                     float(np.asarray(ch_w).sum()), single_e[0], rtol=1e-5, atol=1e-8
                 )
