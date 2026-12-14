@@ -1240,9 +1240,10 @@ python -m pytest -q tmol/tests/utility/portable/test_portable.py
 TMOL_TEST_BACKENDS=torch-cpu,jax-cpu python -m pytest -q tests/core tests/scientific
 ```
 
-The portability tests compile each host-compatible `tmol/kernels/*.hh`
-independently and compile a broader set together. CUDA-only headers need an
-NVCC build. `scripts/check_native_abi.py` checks imported symbols in wheels.
+The portability tests check that `#pragma once` is the first directive in
+project headers. They compile each host-compatible `tmol/kernels/*.hh`
+independently and a broader set together. CUDA-only headers need NVCC.
+`scripts/check_native_abi.py` checks imported symbols in wheels.
 Runtime tests check ABI versions and frontend isolation. Review ownership,
 exception handling, stream use, precision and capture safety in the code.
 For performance changes, follow the [benchmarking guide](user_guide/benchmarking.md)

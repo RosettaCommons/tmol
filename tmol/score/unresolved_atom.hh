@@ -1,5 +1,7 @@
-#include <tmol/utility/tensor/native.hh>
 #pragma once
+
+#include <tmol/utility/tensor/TensorUtil.h>
+#include <tmol/utility/tensor/native.hh>
 
 #include "unresolved_atom_types.hh"
 

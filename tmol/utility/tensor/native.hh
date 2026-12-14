@@ -262,7 +262,7 @@ using at::empty;
 using at::Error;
 using at::full;
 using at::get_num_threads;
-using at::IntList;
+using IntList = at::IntArrayRef;
 using at::ones;
 using at::parallel_for;
 using at::ScalarType;

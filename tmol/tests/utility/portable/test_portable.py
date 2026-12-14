@@ -139,20 +139,34 @@ def test_native_gradient_copy_compiles_for_both_torch_abis(tmp_path, stable):
     assert proc.returncode == 0, proc.stderr
 
 
+def test_project_header_guards():
+    """KER1 puts the guard before all includes, even in adapter headers."""
+    for path in (ROOT / "tmol").rglob("*"):
+        if path.suffix not in {".h", ".hh", ".cuh"} or path.name.startswith("."):
+            continue
+        if path.is_relative_to(ROOT / "tmol/extern"):
+            continue
+        with path.open() as source:
+            first = next((s.strip() for s in source if s.lstrip().startswith("#")), "")
+        assert first == "#pragma once", path.relative_to(ROOT)
+
+
 @requires_cxx
 @pytest.mark.parametrize(
     "header",
     sorted(
-        p.name
+        p.relative_to(ROOT).as_posix()
         for p in (ROOT / "tmol/kernels").glob("[!.]*.hh")
         if not p.name.endswith("_cuda.hh")
-    ),
+    )
+    + ["tmol/score/common/sphere_overlap.impl.hh", "tmol/score/unresolved_atom.hh"],
 )
 def test_kernel_header_is_self_contained(tmp_path, header):
     """Compile each host header first so a sibling cannot supply missing includes."""
     source = tmp_path / "standalone.cc"
-    source.write_text(f"#include <tmol/kernels/{header}>\n")
-    proc = _compile(source, tmp_path / "standalone")
+    source.write_text(f"#include <{header}>\n")
+    flags = [] if header.startswith("tmol/kernels/") else _torch_flags()
+    proc = _compile(source, tmp_path / "standalone", defines=flags)
     assert proc.returncode == 0, proc.stderr
 
 
