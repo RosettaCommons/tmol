@@ -93,6 +93,8 @@ def test_indexed_rows_for_sparse_and_full_reports(tmp_path):
         assert row["id"] == str(pending.pop(key))
     assert pending == {"missing": None}
     assert dict(writer.indexed_rows(rows)) == rows
+    with pytest.raises(ValueError, match="count differs"):
+        SqliteRowMap(tmp_path / spec["file"], expected_count=len(rows) + 1)
     index = SqliteRowMap(tmp_path / spec["file"], expected_count=len(rows))
     try:
         it = iter(index)
@@ -126,3 +128,22 @@ def test_packed_batch_cache_is_local_and_does_not_pin_evicted_plans(monkeypatch)
         assert old() is None
         store.clear_cache()
         assert store._packed_batches.cache_info().currsize == 0
+
+
+def test_ragged_batch_offsets_exclude_fixed_and_padded_blocks():
+    import numpy as np
+    from tmol_core.scoring.tensor_store import pack_batch_static_ig_numpy
+
+    def row(*counts):
+        return {
+            "n_rots_for_pose": np.array([sum(counts)]),
+            "n_rots_for_block": np.array([counts]),
+            "rot_offset_for_block": (np.cumsum(counts) - counts)[None],
+            "block_ind_for_rot": np.repeat(np.arange(len(counts)), counts),
+        }
+
+    _, graph, shifts = pack_batch_static_ig_numpy([row(1, 2, 3), row(2, 1)])
+    np.testing.assert_array_equal(shifts[:, :, 0], [[0, 0, 0], [1, 6, 6]])
+    np.testing.assert_array_equal(graph["fixed"], [[0, -1, -1], [-1, 8, -1]])
+    np.testing.assert_array_equal(graph["block_rotamer_offsets"], [[0, 2], [5, 0]])
+    np.testing.assert_array_equal(graph["inverse_rotamers"], [1, 2, 3, 4, 5, 6, 7])

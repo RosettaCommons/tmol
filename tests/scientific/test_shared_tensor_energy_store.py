@@ -73,179 +73,135 @@ def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def _poses(api, device, *, split=False):
+    def load(path, **crop):
+        return api.pose_stack_from_file(
+            path, optimize_hydrogens=False, device=device, **crop
+        )
+
+    poses = (
+        {
+            "ubq_a": load(UBQ, residue_start=0, residue_end=10),
+            "ubq_b": load(UBQ, residue_start=12, residue_end=24),
+        }
+        if split
+        else {"ubq": load(UBQ, residue_start=0, residue_end=12)}
+    )
+    return {
+        **poses,
+        "dslf": load(DSLF),
+        "dna": load(DNA, residue_start=0, residue_end=4),
+    }
+
+
+def _jitter(bound, pose, rng, scale):
+    from tmol_core.runtime import to_numpy
+
+    h = to_numpy(bound.heavy_coords(pose), np.float64)
+    return h + scale * rng.standard_normal(h.shape)
+
+
+def _value_and_grad(module, device, score, inputs, weights=1.0):
+    """Return host energies and one gradient per input for the same weighted loss."""
+    if module.__name__ == "torch":
+        xs = [module.tensor(x, device=device, requires_grad=True) for x in inputs]
+        energies = score(xs)
+        loss = (energies * module.as_tensor(weights, device=device)).sum()
+        grads = module.autograd.grad(loss, xs)
+        return energies.detach().cpu().numpy(), [
+            g.detach().cpu().numpy() for g in grads
+        ]
+
+    xs = module.device_put(tuple(inputs), device)
+
+    def loss(coords):
+        energies = score(coords)
+        return (energies * module.device_put(weights, device)).sum(), energies
+
+    (_, energies), grads = module.value_and_grad(loss, has_aux=True)(xs)
+    return np.asarray(energies), [np.asarray(g) for g in grads]
+
+
+def _close(actual, expected):
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-8)
+
+
+def _compare(result, reference):
+    _close(result[0], reference[0])
+    for actual, expected in zip(result[1], reference[1], strict=True):
+        _close(actual, expected)
+
+
 def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
-    api = backend.api()
-    dev = backend.device
-
+    api, mod, dev = backend.api(), backend.module, backend.device
     with _jax_x64_ctx(backend), backend.device_ctx():
-        poses = {
-            "ubq_a": api.pose_stack_from_file(
-                UBQ,
-                residue_start=0,
-                residue_end=10,
-                optimize_hydrogens=False,
-                device=dev,
-            ),
-            "ubq_b": api.pose_stack_from_file(
-                UBQ,
-                residue_start=12,
-                residue_end=24,
-                optimize_hydrogens=False,
-                device=dev,
-            ),
-            "dslf": api.pose_stack_from_file(
-                DSLF, optimize_hydrogens=False, device=dev
-            ),
-            "dna": api.pose_stack_from_file(
-                DNA,
-                residue_start=0,
-                residue_end=4,
-                optimize_hydrogens=False,
-                device=dev,
-            ),
-        }
-        store_dir = tmp_path / f"store_{backend.name}"
-        api.score.EnergyTensorStore.from_poses(store_dir, poses, seal=False)
-        manifest = api.score.EnergyTensorStore.seal(store_dir, sqlite_threshold=1)
+        poses = _poses(api, dev, split=True)
+        store_cls = api.score.EnergyTensorStore
+        store_cls.from_poses(tmp_path, poses, seal=False)
+        manifest = store_cls.seal(tmp_path, sqlite_threshold=1)
         assert "rows_sqlite" in manifest
         assert manifest["parameters"]["file"] == "parameters.bin"
 
-        with api.score.EnergyTensorStore(
-            store_dir, prefetch_workers=2, cuda_streams=2, device=dev
+        with store_cls(
+            tmp_path, prefetch_workers=2, cuda_streams=2, device=dev
         ) as store:
-            keys = list(poses)
-            bounds = [store[k] for k in keys]
+            keys, seeds = list(poses), [5, 11, 17, 23]
             rng = np.random.default_rng(19)
-            heavies = []
-            for k, b in zip(keys, bounds, strict=True):
-                h0 = backend.numpy(b.heavy_coords(poses[k])).astype(np.float64)
-                jitter = 0.015 * rng.standard_normal(h0.shape)
-                h_np = (h0 + jitter).astype(np.float64)
-                if backend.framework == "torch":
-                    t_h = backend.module.tensor(
-                        h_np,
-                        dtype=backend.module.float64,
-                        device=dev,
-                        requires_grad=True,
-                    )
-                    heavies.append(t_h)
-                else:
-                    heavies.append(backend.module.device_put(h_np, dev))
+            inputs = [_jitter(store[k], poses[k], rng, 0.015) for k in keys]
+            weights = np.array([0.7, -1.3, 0.5, 1.1])
+            singles = []
+            for k, seed, h in zip(keys, seeds, inputs, strict=True):
 
-            seeds = [5, 11, 17, 23]
+                def score_one(xs):
+                    return store.score(k, xs[0], seed=seed)
+
+                singles.append(_value_and_grad(mod, dev, score_one, [h]))
+
+            energies = [e.item() for e, _ in singles]
+            grads = [g[0] for _, g in singles]
+            batch = _value_and_grad(
+                mod,
+                dev,
+                lambda xs: store.score_batch(keys, xs, seed=seeds),
+                inputs,
+                weights,
+            )
+            _compare(
+                batch, (energies, [g * w for g, w in zip(grads, weights, strict=True)])
+            )
+
             if backend.framework == "torch":
-                torch = backend.module
-                single_e, single_g = [], []
-                for k, h, s in zip(keys, heavies, seeds, strict=True):
-                    h_c = h.detach().clone().requires_grad_(True)
-                    e_i = store.score(k, h_c, seed=s)
-                    (g_i,) = torch.autograd.grad(e_i.sum(), h_c)
-                    single_e.append(float(e_i.detach().cpu().item()))
-                    single_g.append(g_i.detach().cpu().numpy())
-
-                batch_e = store.score_batch(keys, heavies, seed=seeds)
-                w = torch.tensor([0.7, -1.3, 0.5, 1.1], dtype=torch.float64, device=dev)
-                batch_g = [
-                    g.detach().cpu().numpy()
-                    for g in torch.autograd.grad((batch_e * w).sum(), heavies)
-                ]
-                np.testing.assert_allclose(
-                    batch_e.detach().cpu().numpy(), single_e, rtol=1e-5, atol=1e-8
-                )
-                for g_b, g_s, wi in zip(
-                    batch_g, single_g, [0.7, -1.3, 0.5, 1.1], strict=True
-                ):
-                    np.testing.assert_allclose(g_b, g_s * wi, rtol=1e-5, atol=1e-8)
-
-                # Unsummed & unweighted channel check
-                ch_w = store.score(
-                    "ubq_a", heavies[0].detach(), seed=5, sum_terms=False
-                )
-                assert np.isclose(
-                    float(ch_w.sum().detach().cpu().item()),
-                    single_e[0],
-                    rtol=1e-5,
-                    atol=1e-8,
-                )
+                xs = [mod.tensor(h, device=dev) for h in inputs[:2]]
             else:
-                jax = backend.module
-                jnp = jax.numpy
-                single_e, single_g = [], []
-                for k, h, s in zip(keys, heavies, seeds, strict=True):
-                    e_i, g_i = jax.value_and_grad(
-                        lambda x, kk=k, ss=s: store.score(kk, x, seed=ss).sum()
-                    )(h)
-                    single_e.append(float(np.asarray(e_i)))
-                    single_g.append(np.asarray(g_i))
-
-                w_np = np.asarray([0.7, -1.3, 0.5, 1.1], dtype=np.float64)
-                w_dev = jax.device_put(w_np, dev)
-
-                def batch_loss(xs):
-                    ev = store.score_batch(keys, xs, seed=seeds)
-                    return jnp.sum(ev * w_dev), ev
-
-                (_, batch_ev), batch_grads = jax.value_and_grad(
-                    batch_loss, has_aux=True
-                )(tuple(heavies))
-                np.testing.assert_allclose(
-                    np.asarray(batch_ev), single_e, rtol=1e-5, atol=1e-8
+                xs = mod.device_put(tuple(inputs[:2]), dev)
+                b0 = store[keys[0]]
+                comp = b0.optimize_hydrogens(
+                    b0.complete(xs[0].astype(mod.numpy.float32)), seed=seeds[0]
                 )
-                for g_b, g_s, wi in zip(batch_grads, single_g, w_np, strict=True):
-                    np.testing.assert_allclose(
-                        np.asarray(g_b), g_s * wi, rtol=1e-5, atol=1e-8
-                    )
-
-                # Verify online OptH + float64 beta2016 parity on completed live pose
-                b0 = bounds[0]
-                comp0 = b0.optimize_hydrogens(
-                    b0.complete(heavies[0].astype(jnp.float32)), seed=seeds[0]
-                )
-                live0 = (
-                    comp0.astype(jnp.float64)
+                live = (
+                    comp.astype(mod.numpy.float64)
                     .at[0, b0.source_heavy_to_packed]
-                    .set(heavies[0])
+                    .set(xs[0])
                 )
-                pose0_64 = poses["ubq_a"].replace(coords=live0)
-                online_sc = api.beta2016_score_function(
+                scorer = api.beta2016_score_function(
                     device=dev
-                ).render_whole_pose_scoring_module(pose0_64)
-                ref_e, ref_g = online_sc.value_and_grad()(live0)
-                np.testing.assert_allclose(
-                    single_e[0], float(np.asarray(ref_e[0])), rtol=1e-5, atol=1e-8
-                )
-                np.testing.assert_allclose(
-                    single_g[0],
+                ).render_whole_pose_scoring_module(poses[keys[0]].replace(coords=live))
+                ref_e, ref_g = scorer.value_and_grad()(live)
+                _close(energies[0], np.asarray(ref_e)[0])
+                _close(
+                    grads[0],
                     np.asarray(ref_g)[0, np.asarray(b0.source_heavy_to_packed)],
-                    rtol=1e-5,
-                    atol=1e-8,
-                )
-
-                ch_w = store.score("ubq_a", heavies[0], seed=seeds[0], sum_terms=False)
-                batch_terms = store.score_batch(
-                    keys[:2], heavies[:2], seed=seeds[:2], sum_terms=False
-                )
-                np.testing.assert_allclose(
-                    np.asarray(batch_terms[0]),
-                    np.asarray(ch_w)[:, 0],
-                    rtol=1e-5,
-                    atol=1e-8,
-                )
-                np.testing.assert_allclose(
-                    np.asarray(batch_terms).sum(axis=1),
-                    single_e[:2],
-                    rtol=1e-5,
-                    atol=1e-8,
                 )
                 with pytest.raises(ValueError, match="Nonfinite coordinates"):
-                    store.score_batch(
-                        keys[:2], [heavies[0], heavies[1].at[0, 0].set(jnp.nan)]
-                    )
-                assert np.isclose(
-                    float(np.asarray(ch_w).sum()), single_e[0], rtol=1e-5, atol=1e-8
-                )
+                    store.score_batch(keys[:2], [xs[0], xs[1].at[0, 0].set(np.nan)])
+
+            channels = store.score(keys[0], xs[0], seed=seeds[0], sum_terms=False)
+            terms = store.score_batch(keys[:2], xs, seed=seeds[:2], sum_terms=False)
+            _close(backend.numpy(channels).sum(), energies[0])
+            _close(backend.numpy(terms)[0], backend.numpy(channels)[:, 0])
+            _close(backend.numpy(terms).sum(axis=1), energies[:2])
 
 
 def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
@@ -257,181 +213,50 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
             t_api.score.ScoringTensorParameters().runtime_id
             == j_api.score.ScoringTensorParameters().runtime_id
         )
-
-        # 1. Prepare single plan & sealed dataset store in PyTorch -> consume in JAX
-        t_poses = {
-            "ubq": t_api.pose_stack_from_file(
-                UBQ,
-                residue_start=0,
-                residue_end=12,
-                optimize_hydrogens=False,
-                device=t_dev,
-            ),
-            "dslf": t_api.pose_stack_from_file(
-                DSLF, optimize_hydrogens=False, device=t_dev
-            ),
-            "dna": t_api.pose_stack_from_file(
-                DNA,
-                residue_start=0,
-                residue_end=4,
-                optimize_hydrogens=False,
-                device=t_dev,
-            ),
-        }
-        torch_plan_path = tmp_path / "torch_ubq.bin"
-        t_api.score.EnergyTensorPlan.from_pose(t_poses["ubq"]).save(torch_plan_path)
-        torch_store_dir = tmp_path / "torch_prepared_store"
-        t_api.score.EnergyTensorStore.from_poses(torch_store_dir, t_poses)
-
-        t_bound_single = t_api.score.EnergyTensorPlan.load(
-            torch_plan_path, device=t_dev
-        )
-        j_bound_from_torch = j_api.score.EnergyTensorPlan.load(
-            torch_plan_path, device=j_dev
-        )
-
         rng = np.random.default_rng(101)
-        h_ubq_np = t_bound_single.heavy_coords(
-            t_poses["ubq"]
-        ).detach().cpu().numpy().astype(np.float64) + 0.01 * rng.standard_normal(
-            (t_bound_single.n_heavy, 3)
-        )
-        t_h = torch.tensor(
-            h_ubq_np, dtype=torch.float64, device=t_dev, requires_grad=True
-        )
-        t_e = t_bound_single(t_h, seed=9)
-        (t_g,) = torch.autograd.grad(t_e.sum(), t_h)
 
-        j_h = jax.device_put(h_ubq_np, j_dev)
-        j_e, j_g = jax.value_and_grad(lambda x: j_bound_from_torch(x, seed=9).sum())(
-            j_h
-        )
-        np.testing.assert_allclose(
-            float(np.asarray(j_e)),
-            float(t_e.detach().cpu().item()),
-            rtol=1e-5,
-            atol=1e-8,
-        )
-        np.testing.assert_allclose(
-            np.asarray(j_g), t_g.detach().cpu().numpy(), rtol=1e-5, atol=1e-8
-        )
+        def write(api, device, root):
+            poses = _poses(api, device)
+            api.score.EnergyTensorPlan.from_pose(poses["ubq"]).save(root / "ubq.bin")
+            api.score.EnergyTensorStore.from_poses(root, poses)
+            return poses
 
-        # Open the PyTorch-sealed EnergyTensorStore via `with tmol.use_backend("jax"):`
-        keys = ["ubq", "dslf", "dna"]
-        with t_api.score.EnergyTensorStore(torch_store_dir, device=t_dev) as t_store:
-            batch_np = [
-                t_store[k]
-                .heavy_coords(t_poses[k])
-                .detach()
-                .cpu()
-                .numpy()
-                .astype(np.float64)
-                + 0.008 * rng.standard_normal((t_store[k].n_heavy, 3))
-                for k in keys
-            ]
-            t_xs = [
-                torch.tensor(arr, dtype=torch.float64, device=t_dev, requires_grad=True)
-                for arr in batch_np
-            ]
-            t_be = t_store.score_batch(keys, t_xs, seed=7)
-            t_bgrads = [
-                g.detach().cpu().numpy() for g in torch.autograd.grad(t_be.sum(), t_xs)
-            ]
+        torch_root, jax_root = tmp_path / "torch", tmp_path / "jax"
+        poses = write(t_api, t_dev, torch_root)
+        keys = list(poses)
+        with t_api.score.EnergyTensorStore(torch_root, device=t_dev) as store:
+            single = [_jitter(store["ubq"], poses["ubq"], rng, 0.01)]
+            batch = [_jitter(store[k], poses[k], rng, 0.008) for k in keys]
 
-        with tmol.use_backend("jax") as jax_ns:
+        def read(api, module, device, root):
+            bound = api.score.EnergyTensorPlan.load(root / "ubq.bin", device=device)
+            one = _value_and_grad(
+                module, device, lambda xs: bound(xs[0], seed=9), single
+            )
+            with api.score.EnergyTensorStore(root, device=device) as store:
+
+                def score(xs):
+                    return store.score_batch(keys, xs, seed=7)
+
+                many = _value_and_grad(module, device, score, batch)
+                if module is jax:
+                    _close(
+                        np.asarray(score(jax.device_put(tuple(batch), device))), many[0]
+                    )
+            return one, many
+
+        one, many = read(t_api, torch, t_dev, torch_root)
+        with tmol.use_backend("jax") as ns:
             assert (
                 tmol.get_backend(tmol.active_backend()).score.EnergyTensorStore
                 is j_api.score.EnergyTensorStore
             )
-            assert jax_ns.score.EnergyTensorStore is j_api.score.EnergyTensorStore
-            with jax_ns.score.EnergyTensorStore(
-                torch_store_dir, device=j_dev
-            ) as j_store:
-                j_xs = tuple(jax.device_put(arr, j_dev) for arr in batch_np)
+            assert ns.score.EnergyTensorStore is j_api.score.EnergyTensorStore
+            j_one, j_many = read(ns, jax, j_dev, torch_root)
+            _compare(j_one, one)
+            _compare(j_many, many)
 
-                def batch_loss(xs):
-                    energies = j_store.score_batch(keys, xs, seed=7)
-                    return energies.sum(), energies
-
-                (_, j_be), j_bgrads = jax.value_and_grad(batch_loss, has_aux=True)(j_xs)
-                np.testing.assert_allclose(
-                    np.asarray(j_store.score_batch(keys, j_xs, seed=7)),
-                    np.asarray(j_be),
-                    rtol=1e-5,
-                    atol=1e-8,
-                )
-                np.testing.assert_allclose(
-                    np.asarray(j_be),
-                    t_be.detach().cpu().numpy(),
-                    rtol=1e-5,
-                    atol=1e-8,
-                )
-                for jg, tg in zip(j_bgrads, t_bgrads, strict=True):
-                    np.testing.assert_allclose(np.asarray(jg), tg, rtol=1e-5, atol=1e-8)
-
-        # 2. Reverse direction: Prepare single plan & sealed dataset store in JAX -> consume in PyTorch
-        j_poses = {
-            "ubq": j_api.pose_stack_from_file(
-                UBQ,
-                residue_start=0,
-                residue_end=12,
-                optimize_hydrogens=False,
-                device=j_dev,
-            ),
-            "dslf": j_api.pose_stack_from_file(
-                DSLF, optimize_hydrogens=False, device=j_dev
-            ),
-            "dna": j_api.pose_stack_from_file(
-                DNA,
-                residue_start=0,
-                residue_end=4,
-                optimize_hydrogens=False,
-                device=j_dev,
-            ),
-        }
-        jax_plan_path = tmp_path / "jax_ubq.bin"
-        j_api.score.EnergyTensorPlan.from_pose(j_poses["ubq"]).save(jax_plan_path)
-        jax_store_dir = tmp_path / "jax_prepared_store"
-        j_api.score.EnergyTensorStore.from_poses(jax_store_dir, j_poses)
-
-        t_bound_from_jax = t_api.score.EnergyTensorPlan.load(
-            jax_plan_path, device=t_dev
-        )
-        t_h2 = torch.tensor(
-            h_ubq_np, dtype=torch.float64, device=t_dev, requires_grad=True
-        )
-        t_e2 = t_bound_from_jax(t_h2, seed=9)
-        (t_g2,) = torch.autograd.grad(t_e2.sum(), t_h2)
-        np.testing.assert_allclose(
-            float(t_e2.detach().cpu().item()),
-            float(t_e.detach().cpu().item()),
-            rtol=1e-5,
-            atol=1e-8,
-        )
-        np.testing.assert_allclose(
-            t_g2.detach().cpu().numpy(),
-            t_g.detach().cpu().numpy(),
-            rtol=1e-5,
-            atol=1e-8,
-        )
-
-        with t_api.score.EnergyTensorStore(
-            jax_store_dir, device=t_dev
-        ) as t_from_jax_store:
-            t_xs2 = [
-                torch.tensor(arr, dtype=torch.float64, device=t_dev, requires_grad=True)
-                for arr in batch_np
-            ]
-            t_be2 = t_from_jax_store.score_batch(keys, t_xs2, seed=7)
-            t_bgrads2 = [
-                g.detach().cpu().numpy()
-                for g in torch.autograd.grad(t_be2.sum(), t_xs2)
-            ]
-            np.testing.assert_allclose(
-                t_be2.detach().cpu().numpy(),
-                t_be.detach().cpu().numpy(),
-                rtol=1e-5,
-                atol=1e-8,
-            )
-            for tg2, tg1 in zip(t_bgrads2, t_bgrads, strict=True):
-                np.testing.assert_allclose(tg2, tg1, rtol=1e-5, atol=1e-8)
+        write(j_api, j_dev, jax_root)
+        t_one, t_many = read(t_api, torch, t_dev, jax_root)
+        _compare(t_one, one)
+        _compare(t_many, many)

@@ -7,30 +7,14 @@ from typing import Any
 import jax
 import numpy as np
 
-from tmol_core.chemical.bonds import pack_bond_topology
-from tmol_core.pack.chi import chi4_by_defining_atom, ring_chi_phi_c_corrections
-from tmol_core.pack.conformer_layout import prepare_conformer_layout
-from tmol_core.pack.conformer_merge import (
-    prepare_conformer_merge,
-    run_conformer_samplers,
-)
-from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
+from tmol_core.io.tensor_plan import conformer_record, packing_topology
+from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.scoring.atom_types import atom_type_parameters
-from tmol_core.scoring.channels import TERM_CHANNELS
-from tmol_core.scoring.count_pair import packed_ljlk_distances
-from tmol_core.scoring.disulfide import (
-    native_disulfide_parameters,
-    pack_disulfide_connections,
-)
+from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
 from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
-)
-from tmol_core.scoring.hbond import native_hbond_parameters
-from tmol_core.scoring.ljlk import (
-    ljlk_type_parameters,
-    native_ljlk_global_parameters,
 )
 from tmol_core.scoring.lk_ball import (
     native_lk_ball_global_parameters,
@@ -51,7 +35,7 @@ from tmol_core.scoring.tensor_leaf import (
 from tmol_core.scoring.tensor_store import (
     OPTH_ZERO_TERMS,
     TENSOR_PLAN_SCHEMA,
-    TENSOR_SCORE_SCHEMA,
+    ScoreRecord,
 )
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
@@ -63,56 +47,18 @@ from tmol_jax.score.terms import (
     MetalCoordinationEnergyTerm,
     RefEnergyTerm,
     _electrostatic_parameters,
-    _hbond_base_indices,
-    _nonbonded_topology,
+    _ljlk_parameters,
+    _ljlk_distances,
+    DisulfideEnergyTerm,
     na_block_parameters,
     prepare_dunbrack_parameters,
-    prepare_hbond_metadata,
+    prepare_hbond,
     prepare_lk_ball,
 )
-
-_CLASS_BY_KEY = {
-    "ljlk": "LJLK",
-    "elec": "Elec",
-    "hbond": "HBond",
-    "lk_ball": "LKBall",
-    "cartbonded": "CartBonded",
-    "genbonded": "GenBonded",
-    "backbone_torsion": "BackboneTorsion",
-    "dunbrack": "Dunbrack",
-    "disulfide": "Disulfide",
-    "metal": "MetalCoordination",
-    "na_torsion": "NaTorsion",
-    "ref": "Ref",
-}
-
-_SHARED_SPECS: dict[str, tuple[tuple[int, ...], Any]] = {
-    "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
-    "CartBonded": ((), slice(1, None)),
-    "Disulfide": ((), (2, 3, 4)),
-    "Dunbrack": (tuple(range(2, 20)), (1, slice(20, None))),
-    "Elec": ((9,), range(2, 9)),
-    "GenBonded": ((), slice(1, None)),
-    "HBond": ((18, 19, 20), tuple(range(3, 18))),
-    "LJLK": ((10, 11), range(2, 10)),
-    "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
-    "MetalCoordination": ((), slice(1, None)),
-    "NaTorsion": (tuple(range(15, 32)), range(8, 13)),
-    "Ref": ((), (2,)),
-}
 
 _TAKES_MOVABLE = frozenset(
     ("BackboneTorsion", "CartBonded", "Dunbrack", "GenBonded", "MetalCoordination")
 )
-
-
-def _expand_shared(spec: Any, n: int) -> tuple[int, ...]:
-    if isinstance(spec, (slice, range)):
-        return tuple(range(*spec.indices(n)) if isinstance(spec, slice) else spec)
-    out: list[int] = []
-    for item in spec:
-        out.extend(range(*item.indices(n)) if isinstance(item, slice) else (int(item),))
-    return tuple(out)
 
 
 def _as_host_i32(x: Any) -> np.ndarray:
@@ -183,13 +129,12 @@ def _export_term_numpy(  # noqa: C901
     sfxn: Any,
     *,
     rotamers: RotamerSet | None,
-    share_bt: bool,
-    encode: Any,
+    record: ScoreRecord,
 ) -> dict[str, Any]:
     key = getattr(term, "_term_key", None)
-    if key not in _CLASS_BY_KEY:
+    if key not in TERM_CLASSES:
         raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
-    cname = _CLASS_BY_KEY[key]
+    cname = TERM_CLASSES[key].removesuffix("EnergyTerm")
     db = sfxn.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
@@ -212,19 +157,9 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if cname == "LJLK":
-        names, flags = atom_type_parameters(db.chemical.atom_types)
-        lj = ljlk_type_parameters(names, db.scoring.ljlk)
-        type_p = _as_host(lj.native_parameters(flags), np.float32)
-        glob_p = _as_host(
-            native_ljlk_global_parameters(
-                db.scoring.ljlk.global_parameters, soft_repulsive=soft_rep
-            ),
-            np.float32,
-        )
+        type_p, glob_p = _ljlk_parameters(pose_stack, db, soft_repulsive=soft_rep)
         n_hvy, hvy = _ljlk_tiles_numpy(pbt)
-        dists, all_lig = packed_ljlk_distances(
-            pbt.active_block_types, pbt.max_n_atoms, db.scoring.genbonded.rosetta_typed
-        )
+        dists, all_lig = _ljlk_distances(pose_stack, db)
         max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
         cutoff, acc_shared, disp_key = max_dis, True, "nonbonded"
         args = (
@@ -238,8 +173,8 @@ def _export_term_numpy(  # noqa: C901
             conn_atom_bt,
             _as_host_i32(dists),
             _as_host_i32(all_lig),
-            type_p,
-            glob_p,
+            _as_host(type_p, np.float32),
+            _as_host(glob_p, np.float32),
             max_dis,
         )
     elif cname == "Elec":
@@ -260,56 +195,10 @@ def _export_term_numpy(  # noqa: C901
             max_dis,
         )
     elif cname == "HBond":
-        _, hb = prepare_hbond_metadata(pbt, db)
-        bonds = pack_bond_topology(pbt.active_block_types, max_n_atoms=pbt.max_n_atoms)
-        hb_p = native_hbond_parameters(db.chemical, db.scoring.hbond)
-        topo = _nonbonded_topology(pose_stack)
-        if not is_rot:
-            t_hb = (
-                topo[0],
-                topo[1],
-                topo[4],
-                topo[2],
-                topo[3],
-                pose_stack.inter_residue_connections,
-            )
-            extra_hb, n_coords = (), int(
-                pose_stack.coords.shape[0] * pose_stack.coords.shape[1]
-            )
-        else:
-            assert rotamers is not None
-            t_hb = (
-                rotamers.coord_offset_for_rot,
-                rotamers.rot_offset_for_block,
-                rotamers.first_rot_block_type,
-                rotamers.block_ind_for_rot,
-                rotamers.pose_for_rot,
-                pose_stack.inter_residue_connections,
-            )
-            extra_hb = (jax.device_put(rotamers.block_type_ind_for_rot, dev),)
-            n_coords = int(rotamers.coords.shape[0])
-        chem_dev = jax.device_put(
-            (
-                n_atoms_bt,
-                n_conn_bt,
-                conn_atom_bt,
-                bonds["n_all_bonds"],
-                bonds["all_bonds"],
-                bonds["atom_all_bond_ranges"],
-                hb["is_hydrogen"],
-                hb["tile_n_donH"],
-                hb["tile_n_acc"],
-                hb["tile_donH_inds"],
-                hb["tile_acc_inds"],
-                hb["tile_acceptor_hybridization"],
-            ),
-            dev,
-        )
-        base_inds = _as_host_i32(
-            _hbond_base_indices(
-                (*t_hb, *chem_dev, *extra_hb), op=int(is_rot), n_coords=n_coords
-            )
-        )
+        # The native layout packs the float64 polynomial as bytes even when
+        # JAX x64 is disabled. Restore its original shape for the shared record.
+        hb = prepare_hbond(pose_stack, db, rotamers=rotamers)
+        poly = _as_host(hb[24]).view(np.float64)
         cutoff = float(hbond_neighbor_reach())
         no_grad = dev.platform == "gpu"
         acc_shared, pack_iter = True, True
@@ -317,26 +206,12 @@ def _export_term_numpy(  # noqa: C901
             conns,
             near_blocks,
             bondsep,
-            n_atoms_bt,
-            n_conn_bt,
-            conn_atom_bt,
-            _as_host_i32(bonds["n_all_bonds"]),
-            _as_host_i32(bonds["all_bonds"]),
-            _as_host_i32(bonds["atom_all_bond_ranges"]),
-            _as_host_i32(bonds["bond_separation"]),
-            _as_host_i32(hb["tile_n_donH"]),
-            _as_host_i32(hb["tile_n_acc"]),
-            _as_host_i32(hb["tile_donH_inds"]),
-            _as_host_i32(hb["tile_acc_inds"]),
-            _as_host_i32(hb["tile_donorH_type"]),
-            _as_host_i32(hb["tile_acceptor_type"]),
-            _as_host_i32(hb["tile_acceptor_hybridization"]),
-            _as_host_i32(hb["is_hydrogen"]),
-            _as_host(hb_p["pair_param_table"], np.float32),
-            _as_host(hb_p["pair_poly_table"], np.float64),
-            _as_host(hb_p["global_param_table"], np.float32),
+            *(_as_host_i32(hb[i]) for i in (*range(8, 14), *range(15, 23), 14)),
+            _as_host(hb[23], np.float32),
+            poly,
+            _as_host(hb[25], np.float32),
             False,
-            base_inds,
+            _as_host_i32(hb[26]),
         )
     elif cname == "LKBall":
         lk_params, lk_reach, _ = prepare_lk_ball(pose_stack, db)
@@ -345,21 +220,7 @@ def _export_term_numpy(  # noqa: C901
         cutoff, acc_shared, disp_key = float(lk_reach), True, "nonbonded"
         args = (
             conns,
-            _as_host_i32(p_np[6]),
-            _as_host_i32(p_np[7]),
-            _as_host_i32(p_np[8]),
-            _as_host_i32(p_np[9]),
-            _as_host_i32(p_np[10]),
-            _as_host_i32(p_np[11]),
-            _as_host_i32(p_np[13]),
-            _as_host_i32(p_np[14]),
-            _as_host_i32(p_np[15]),
-            _as_host_i32(p_np[16]),
-            _as_host_i32(p_np[17]),
-            _as_host_i32(p_np[18]),
-            _as_host_i32(p_np[19]),
-            _as_host_i32(p_np[20]),
-            _as_host_i32(p_np[12]),
+            *(_as_host_i32(p_np[i]) for i in (*range(6, 12), *range(13, 21), 12)),
             _as_host(native_water_gen_global_parameters(gp), np.float32),
             _as_host(gp.lkb_water_tors_sp2, np.float32),
             _as_host(gp.lkb_water_tors_sp3, np.float32),
@@ -422,40 +283,18 @@ def _export_term_numpy(  # noqa: C901
             *(_as_host_i32(v) for v in blocks.values()),
         )
     elif cname == "Disulfide":
-        d_conns, mirrored = pack_disulfide_connections(
-            pbt.active_block_types, max_n_conn=pbt.max_n_conn
+        state = DisulfideEnergyTerm(db).setup_for_pose_stack(
+            pose_stack, include_empty=is_rot
         )
-        if not is_rot:
-            real = bti >= 0
-            has_dslf = (
-                bool(d_conns.size)
-                and bool(real.any())
-                and bool(
-                    (
-                        d_conns[np.maximum(bti, 0)]
-                        & (conns[..., 0] >= 0)
-                        & real[..., None]
-                    ).any()
-                )
-            )
-            if not has_dslf:
-                return {
-                    "name": cname,
-                    "zero": True,
-                    "shape": (n_st, pose_stack.n_poses),
-                }
+        if not state:
+            return {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
         no_grad = dev.platform == "gpu"
         args = (
             bti,
             conns,
-            _as_host(d_conns, bool),
-            _as_host_i32(atom_downstream_of_conn(pbt)),
-            _as_host(
-                native_disulfide_parameters(
-                    db.scoring.disulfide.global_parameters, mirrored
-                ),
-                np.float32,
-            ),
+            _as_host(state[4], bool),
+            _as_host_i32(state[5]),
+            _as_host(state[6], np.float32),
         )
     elif cname == "MetalCoordination":
         st_m = MetalCoordinationEnergyTerm(db).setup_for_pose_stack(
@@ -554,25 +393,15 @@ def _export_term_numpy(  # noqa: C901
     else:
         raise ValueError(f"Unsupported score term: {cname}")
 
+    n_parameters = len(args)
     if not is_rot and cname in _TAKES_MOVABLE:
         args = (*args, np.empty((0, 0), dtype=np.int32))
-
-    g_sh, b_spec = _SHARED_SPECS[cname]
-    n_share = len(args) - (1 if (not is_rot and cname in _TAKES_MOVABLE) else 0)
-    shared = frozenset(g_sh + _expand_shared(b_spec, n_share) if share_bt else g_sh)
     common = (
-        _rotamer_common_numpy(rotamers)  # type: ignore[arg-type]
-        if is_rot
+        _rotamer_common_numpy(rotamers)
+        if rotamers is not None
         else _pose_common_numpy(pose_stack)
     )
-    entry: dict[str, Any] = {
-        "name": cname,
-        "zero": False,
-        "n_score_types": n_st,
-        "common": tuple(encode(p) for p in common),
-        "arguments": tuple(encode(p, i in shared) for i, p in enumerate(args)),
-        "cutoff": cutoff,
-    }
+    entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if is_rot:
         entry.update(
             accepts_shared_dispatch=acc_shared,
@@ -580,7 +409,7 @@ def _export_term_numpy(  # noqa: C901
             packing_iterator=pack_iter,
         )
     else:
-        entry["n_atoms"] = encode(n_atoms_bt, share_bt)
+        entry["n_atoms"] = record.encode(n_atoms_bt, record.share_blocks)
         entry["score_only_in_no_grad"] = no_grad
     return entry
 
@@ -593,56 +422,21 @@ def _export_sfxn_numpy(
     rotamers: RotamerSet | None = None,
     share_block_types: bool = False,
 ) -> dict[str, Any]:
-    is_rot = rotamers is not None
-    cshape = (
-        tuple(int(d) for d in rotamers.coords.shape)
-        if is_rot
-        else tuple(int(d) for d in pose_stack.coords.shape)
+    record = ScoreRecord(
+        parameters, rotamers=rotamers is not None, share_blocks=share_block_types
     )
-    local: dict[str, np.ndarray] = {}
-
-    def encode(val: Any, shared: bool = False) -> tuple[str, Any]:
-        if isinstance(val, np.ndarray):
-            arr = np.ascontiguousarray(val)
-            if shared:
-                return ("shared", parameters._add(arr))
-            key = str(len(local))
-            local[key] = arr
-            return ("local", key)
-        if type(val) not in (int, float, bool, type(None)):
-            raise ValueError(f"Unsupported scoring argument: {type(val).__name__}")
-        return ("scalar", val)
-
-    terms = []
-    weights_flat: list[float] = []
+    terms, weights = [], []
     for term in sfxn.terms:
-        provided = tuple(term.score_types_provided())
-        w_term = [float(sfxn.get_weight(st)) for st in provided]
-        if not any(w_term):
-            continue
-        terms.append(
-            _export_term_numpy(
-                term,
-                pose_stack,
-                sfxn,
-                rotamers=rotamers,
-                share_bt=share_block_types,
-                encode=encode,
+        w = [float(sfxn.get_weight(st)) for st in term.score_types_provided()]
+        if any(w):
+            terms.append(
+                _export_term_numpy(
+                    term, pose_stack, sfxn, rotamers=rotamers, record=record
+                )
             )
-        )
-        weights_flat.extend(w_term)
-
-    w_arr = np.asarray(weights_flat, dtype=np.float32)
-    return {
-        "schema": TENSOR_SCORE_SCHEMA,
-        "kind": "plan",
-        "rotamers": is_rot,
-        "runtime_id": parameters.runtime_id,
-        "coordinate_shape": cshape,
-        "terms": terms,
-        "weights": encode(w_arr, True),
-        "tensors": local,
-    }
+            weights.extend(w)
+    shape = (pose_stack if rotamers is None else rotamers).coords.shape
+    return record.finish(shape, terms, np.asarray(weights, np.float32))
 
 
 def _export_opth_packing_numpy(
@@ -672,194 +466,22 @@ def _export_opth_packing_numpy(
     task.add_conformer_sampler_by_block_mask(opth_s, enabled)
     task.disable_packing_by_block_mask((types >= 0) & ~enabled)
     set_task = SetPackerTask.from_packer_task(task)
-    samplers, samples = run_conformer_samplers(
-        set_task.conformer_samplers, pose_stack, set_task
-    )
-    host_samples = [(np.asarray(s[0]), np.asarray(s[1])) for s in samples]
-    merge = prepare_conformer_merge(host_samples)
-    active = [i for i, s in enumerate(samples) if s[1].size]
-    act_samples = [samples[i] for i in active]
-    destinations = [np.asarray(merge.destinations[i], np.int64) for i in active]
-
     _, rotamers = build_rotamers(pose_stack, set_task, pbt.chem_db)
-    types = np.asarray(rotamers.block_type_ind_for_rot, np.int64)
-    offsets = np.asarray(rotamers.coord_offset_for_rot, np.int64)
-    n_total = int(rotamers.coords.shape[0])
-    n_atoms_by_type = np.asarray(
-        [bt.n_atoms for bt in pbt.active_block_types], np.int32
-    )
-    packed_kin = prepare_rotamer_kinematics(pbt)
-    tgt_layout = prepare_conformer_layout(
-        packed_kin, pbt.max_n_atoms, n_atoms_by_type, types.astype(np.int32)
-    )
-
-    bti = np.asarray(pose_stack.block_type_ind, np.int64)
-    src_types = bti.ravel().astype(np.int32)
-    real_blk = src_types >= 0
-    bco = np.asarray(pose_stack.block_coord_offset, np.int64)
-    coord_offsets = (
-        bco
-        + np.arange(pose_stack.n_poses, dtype=np.int64)[:, None]
-        * pose_stack.coords.shape[1]
-    ).ravel()
-    src_layout = prepare_conformer_layout(
-        packed_kin,
-        pbt.max_n_atoms,
-        n_atoms_by_type,
-        src_types[real_blk],
-        coord_offsets[real_blk].astype(np.int32),
-    )
-
-    bt_clamped = np.maximum(bti, 0)
-    src_counts = (
-        np.where(bti >= 0, n_atoms_by_type[bt_clamped], 0).ravel().astype(np.int64)
-    )
-    src_offsets = np.cumsum(src_counts) - src_counts
-    rot_n_atoms = n_atoms_by_type[types].astype(np.int64)
-    owners = np.repeat(np.arange(len(types), dtype=np.int64), rot_n_atoms)
-    atom_in_rot = np.arange(n_total, dtype=np.int64) - offsets[owners]
-    pose_for_rot = np.asarray(rotamers.pose_for_rot, np.int64)
-    blk_for_rot = np.asarray(rotamers.block_ind_for_rot, np.int64)
-    src_blocks = pose_for_rot * bti.shape[1] + blk_for_rot
-    dof_source = src_offsets[src_blocks[owners]] + atom_in_rot + 1
-
-    kfidx = np.asarray(packed_kin.kinforest_idx, np.int64)
-    chi4 = np.asarray(
-        chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms), np.int64
-    )
-    ring = np.asarray(
-        ring_chi_phi_c_corrections(pbt.active_block_types, pbt.max_n_atoms), np.float32
-    )
-
-    chi_t, chi_i, copied = [], [], []
-    corr_t, corr_a, corr_v, chi_int = [], [], [], []
-    for sample, idx in zip(act_samples, destinations, strict=True):
-        vals = sample[2]
-        if vals.get("copy_input_coordinates"):
-            copied.append(idx)
-        if "chi_for_rotamers" not in vals:
-            continue
-        defining = np.asarray(vals["chi_defining_atom_for_rotamer"], np.int64)
-        intended = np.asarray(vals["chi_for_rotamers"], np.float32)
-        bt, off, safe = types[idx, None], offsets[idx, None], np.maximum(defining, 0)
-        target = kfidx[bt, safe] + off + 1
-        sel = defining >= 0
-        four = chi4[bt, safe]
-        valid = (sel & np.all(four >= 0, axis=-1)).ravel()
-        chi_t.append(target[sel].astype(np.int64))
-        chi_i.append((intended - ring[bt, safe])[sel].astype(np.float32))
-        corr_t.append(np.where(valid, target.ravel(), 0).astype(np.int64))
-        corr_a.append(
-            np.where(four >= 0, four + off[..., None], 0)
-            .reshape(-1, 4)
-            .astype(np.int64)
-        )
-        corr_v.append(valid.astype(bool))
-        corr_int = intended.ravel().astype(np.float64)
-        chi_int.append(corr_int)
-
-    def cat_np(rows: list[np.ndarray], shape: tuple[int, ...], dt: Any) -> np.ndarray:
-        return (
-            np.ascontiguousarray(np.concatenate(rows), dtype=dt)
-            if rows
-            else np.empty(shape, dtype=dt)
-        )
-
-    is_copied = np.zeros(len(types), dtype=bool)
-    if copied:
-        is_copied[np.concatenate(copied)] = True
-    copy_t = np.arange(n_total, dtype=np.int64)[is_copied[owners]]
-    co = owners[copy_t]
-    copy_s = (
-        pose_for_rot[co] * pose_stack.coords.shape[1]
-        + bco[pose_for_rot[co], blk_for_rot[co]]
-        + atom_in_rot[copy_t]
-    ).astype(np.int64)
-
-    rot_indices = {
-        "n_rots_for_pose": np.asarray(rotamers.n_rots_for_pose, np.int64),
-        "rot_offset_for_pose": np.asarray(rotamers.rot_offset_for_pose, np.int64),
-        "n_rots_for_block": np.asarray(rotamers.n_rots_for_block, np.int64),
-        "rot_offset_for_block": np.asarray(rotamers.rot_offset_for_block, np.int64),
-        "pose_for_rot": pose_for_rot,
-        "block_type_ind_for_rot": types,
-        "block_ind_for_rot": blk_for_rot.astype(np.int32),
-        "coord_offset_for_rot": offsets.astype(np.int32),
-        "group_for_block": _as_host_i32(rotamers.group_for_block),
-        "first_rot_block_type": _as_host_i32(rotamers.first_rot_block_type),
-        "max_n_rots_per_pose": int(rotamers.max_n_rots_per_pose),
-        "pose_ind_for_atom": np.asarray(rotamers.pose_ind_for_atom, np.int64),
-    }
-    conformers = {
-        "original_forest": tuple(
-            np.ascontiguousarray(src_layout.forest[i], np.int32) for i in range(6)
-        ),
-        "conformer_forest": np.ascontiguousarray(tgt_layout.forest.T, np.int32),
-        "nodes": np.ascontiguousarray(tgt_layout.nodes, np.int32),
-        "scans": np.ascontiguousarray(tgt_layout.scans, np.int32),
-        "generations": np.ascontiguousarray(tgt_layout.gens, np.int32),
-        "dof_source": np.ascontiguousarray(dof_source, np.int64),
-        "chi_target": cat_np(chi_t, (0,), np.int64),
-        "chi_initial": cat_np(chi_i, (0,), np.float32),
-        "correction_target": cat_np(corr_t, (0,), np.int64),
-        "correction_atoms": cat_np(corr_a, (0, 4), np.int64),
-        "correction_valid": cat_np(corr_v, (0,), bool),
-        "chi_intended": cat_np(chi_int, (0,), np.float64),
-        "copy_target": np.ascontiguousarray(copy_t, np.int64),
-        "copy_source": np.ascontiguousarray(copy_s, np.int64),
-        "rotamer_indices": rot_indices,
-        "coordinate_shape": tuple(int(d) for d in pose_stack.coords.shape),
-    }
-
-    rot_with_ctx = RotamerSet(
-        coords=rotamers.coords,
-        context=ConformerContext(pose_stack),
-        **{
-            k: getattr(rotamers, k)
-            for k in (
-                "n_rots_for_pose",
-                "rot_offset_for_pose",
-                "n_rots_for_block",
-                "rot_offset_for_block",
-                "pose_for_rot",
-                "block_type_ind_for_rot",
-                "block_ind_for_rot",
-                "coord_offset_for_rot",
-                "group_for_block",
-                "first_rot_block_type",
-                "max_n_rots_per_pose",
-                "pose_ind_for_atom",
-            )
-        },
+    conformers = conformer_record(
+        pose_stack, set_task, rotamers, prepare_rotamer_kinematics(pbt)
     )
     rot_scoring = _export_sfxn_numpy(
         orientation_score,
         pose_stack,
         parameters,
-        rotamers=rot_with_ctx if rotamers.context is None else rotamers,
+        rotamers=rotamers,
         share_block_types=share_block_types,
     )
 
-    counts_blk = n_atoms_by_type[bt_clamped]
-    atom_grid = np.arange(pbt.max_n_atoms, dtype=np.int64)[None, None, :]
-    poses_idx, blocks_idx, atoms_idx = np.where(
-        (bti >= 0)[..., None] & (atom_grid < counts_blk[..., None])
-    )
-    dest = (
-        poses_idx * pose_stack.coords.shape[1] + bco[poses_idx, blocks_idx] + atoms_idx
-    ).astype(np.int64)
-    topology = {
-        "block_types": np.ascontiguousarray(bti, np.int64),
-        "n_types": int(pbt.n_types),
-        "destination": np.ascontiguousarray(dest, np.int64),
-        "pose_for_atom": np.ascontiguousarray(poses_idx, np.int64),
-        "block_for_atom": np.ascontiguousarray(blocks_idx, np.int64),
-        "atom_in_block": np.ascontiguousarray(atoms_idx, np.int64),
-    }
     return {
         "conformers": conformers,
         "scoring": rot_scoring,
-        "topology": topology,
+        "topology": packing_topology(pose_stack),
     }
 
 

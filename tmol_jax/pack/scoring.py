@@ -411,27 +411,36 @@ def prepare_rotamer_connection(pose, rotamers, database, *, metal=False):
             rotamers.block_type_ind_for_rot,
             rotamers.n_rots_for_block,
         )
-        count_params = _cast_float_params(params, rotamers.coords.dtype)
+        return _connection_candidates(
+            rotamers.coords, params, rotamers.group_for_block, metal
+        )
+
+
+def _connection_candidates(coords, params, groups, metal):
+    """Count and materialize native connections for online and archived rotamers."""
+    n_rotamers = params[0].shape[0]
+    with jax.default_device(coords.device):
+        count_params = _cast_float_params(params, coords.dtype)
         family = "metal" if metal else "disulfide"
         target = f"tmol_{family}_rotamer_topology"
         counts = jitted_stage(
-            (rotamers.coords, *count_params, rotamers.group_for_block),
+            (coords, *count_params, groups),
             target=target,
             operation=0,
-            outputs=wide_shape(rotamers.n_rotamers_total),
+            outputs=wide_shape(n_rotamers),
         )
         host = read_i64(counts).reshape(-1)
         total, largest = int(host.sum()), int(host.max(initial=0))
         offsets = jax.device_put(
-            encode_i64(np.cumsum(host, dtype=np.int64) - host), pose.device
+            encode_i64(np.cumsum(host, dtype=np.int64) - host), coords.device
         )
-        extent = rotamers.n_rotamers_total * largest
+        extent = n_rotamers * largest
         if max(total, largest, extent) > np.iinfo(np.int32).max:
             raise OverflowError(
                 "connection candidate dispatch exceeds native int32 capacity"
             )
         indices, identities = jitted_stage(
-            (rotamers.coords, *count_params, counts, offsets, rotamers.group_for_block),
+            (coords, *count_params, counts, offsets, groups),
             target=target,
             operation=1,
             outputs=(i32_shape(3, total), i32_shape(3 if metal else 2, total)),
@@ -807,6 +816,38 @@ def _packing_entry_indices(evaluate, coords, arrays):
     return evaluate(coords, arrays, (None,))[1]
 
 
+def _candidate_slots(reaches, gpu):
+    unique = tuple(dict.fromkeys(r for r in reaches if r is not None))
+    if gpu and len(unique) > 1:
+        return (max(unique),), tuple(0 if r is not None else None for r in reaches)
+    return unique, tuple(unique.index(r) if r is not None else None for r in reaches)
+
+
+def _weighted_entries(x, entries, candidates, slots, diag_cache):
+    all_values, all_indices, merged_slots = [], [], {}
+    for (selected, evaluate, state, w_host), cand_slot in zip(
+        entries, slots, strict=True
+    ):
+        cand = None if cand_slot is None else candidates[cand_slot]
+        vals, ids = _eval_entry_raw_eager(
+            x, evaluate, state, cand, diag_cache=diag_cache
+        )
+        slot = merged_slots.get(id(ids))
+        if slot is not None:
+            all_values[slot] = dlpack_combine_channels(
+                vals, selected, w_host, accum=all_values[slot]
+            )
+        else:
+            merged_slots[id(ids)] = len(all_values)
+            all_values.append(dlpack_combine_channels(vals, selected, w_host))
+            all_indices.append(ids)
+    if not all_values:
+        return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
+    if len(all_values) == 1:
+        return all_values[0], all_indices[0]
+    return jnp.concatenate(all_values, axis=-1), jnp.concatenate(all_indices, axis=1)
+
+
 class RotamerScorer:
     """Eager candidate selection with a separately transformable evaluator."""
 
@@ -909,15 +950,17 @@ class RotamerScorer:
         self.entries = tuple(entries)
         self._entry_weights_host = tuple(entry_w_host)
         self._diag_cache = {}
-        raw_reaches = tuple(dict.fromkeys(e[4][3] for e in self.entries if e[5]))
-        if pose.device.platform == "gpu" and len(raw_reaches) > 1:
-            self._reaches = (max(raw_reaches),)
-            self._candidate_slots = tuple(0 if e[5] else None for e in self.entries)
-        else:
-            self._reaches = raw_reaches
-            self._candidate_slots = tuple(
-                self._reaches.index(e[4][3]) if e[5] else None for e in self.entries
-            )
+        self._reaches, self._candidate_slots = _candidate_slots(
+            [e[4][3] if e[5] else None for e in self.entries],
+            pose.device.platform == "gpu",
+        )
+
+    @cached_property
+    def _eager_entries(self):
+        return tuple(
+            (e[1], e[3], e[4], w)
+            for e, w in zip(self.entries, self._entry_weights_host, strict=True)
+        )
 
     @cached_property
     def _compiled_full(self):
@@ -970,31 +1013,12 @@ class RotamerScorer:
                     raise ValueError(
                         f"expected float32/64 coordinates with shape {self.shape}"
                     )
-                all_values, all_indices, merged_slots = [], [], {}
-                for (_, selected, _, evaluate, state, _), w_host, cand_slot in zip(
-                    self.entries, self._entry_weights_host, self._candidate_slots
-                ):
-                    cand = None if cand_slot is None else candidates[cand_slot]
-                    vals, ids = _eval_entry_raw_eager(
-                        x, evaluate, state, cand, diag_cache=self._diag_cache
-                    )
-                    slot = merged_slots.get(id(ids))
-                    if slot is not None:
-                        all_values[slot] = dlpack_combine_channels(
-                            vals, selected, w_host, accum=all_values[slot]
-                        )
-                    else:
-                        merged_slots[id(ids)] = len(all_values)
-                        all_values.append(
-                            dlpack_combine_channels(vals, selected, w_host)
-                        )
-                        all_indices.append(ids)
-                if not all_values:
-                    return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
-                if len(all_values) == 1:
-                    return all_values[0], all_indices[0]
-                return jnp.concatenate(all_values, axis=-1), jnp.concatenate(
-                    all_indices, axis=1
+                return _weighted_entries(
+                    x,
+                    self._eager_entries,
+                    candidates,
+                    self._candidate_slots,
+                    self._diag_cache,
                 )
 
             return run

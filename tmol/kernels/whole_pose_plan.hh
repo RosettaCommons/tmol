@@ -452,9 +452,7 @@ void execute_whole_pose_plan_typed(
          & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED))
         != 0;
     int active_groups = int(has_lk) + int(use_lj) + int(use_hb) + int(use_bd);
-    auto check_cuda = [](cudaError_t err) {
-      if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    };
+    using detail::check_cuda;
     if (pool && active_groups >= 2
         && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
       struct ForkJoinGuard {
@@ -470,7 +468,7 @@ void execute_whole_pose_plan_typed(
             }
           }
         }
-      } fj{main_stream, pool.entry};
+      } fj{main_stream, pool.get()};
       // Launch neighbor-independent work immediately after Step 0 init.
       if (use_bd) {
         check_cuda(cudaStreamWaitEvent(pool->streams[2], pool->fork_ev, 0));

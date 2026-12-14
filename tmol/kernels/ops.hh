@@ -2,15 +2,13 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
-#include <exception>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
-#include <vector>
 
+#include <tmol/kernels/host_parallel.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/accumulate.hh>
@@ -33,97 +31,6 @@
 #endif
 
 namespace tmol::kernels {
-
-namespace detail {
-// Optional host thread-pool parallel_chunks hook (e.g. XLA ThreadPool).
-using ParallelRangeBody = void (*)(void*, int, int);
-using ParallelChunksFn = void (*)(void*, int, int, ParallelRangeBody, void*);
-
-struct HostParallelHook {
-  ParallelChunksFn fn = nullptr;
-  void* ctx = nullptr;
-  int num_threads = 1;
-};
-
-inline HostParallelHook& tu_host_parallel() {
-  thread_local HostParallelHook h{};
-  return h;
-}
-
-inline int host_parallel_threads() {
-  auto h = tu_host_parallel();
-  return h.fn ? std::max(1, h.num_threads) : 1;
-}
-
-inline int default_host_threads() {
-  unsigned hw = std::thread::hardware_concurrency();
-  return hw > 1 ? int(std::min<unsigned>(hw, 16u)) : 1;
-}
-
-inline void std_host_parallel_chunks(
-    void*,
-    int count,
-    int min_parallel,
-    ParallelRangeBody body,
-    void* body_ctx) {
-  int const threads = default_host_threads();
-  if (count < min_parallel || threads <= 1) {
-    body(body_ctx, 0, count);
-    return;
-  }
-  int const chunks = std::min(count, threads);
-  int const base = count / chunks;
-  int const extra = count % chunks;
-  std::vector<std::thread> workers;
-  workers.reserve(size_t(chunks - 1));
-  std::vector<std::exception_ptr> excs(size_t(chunks - 1));
-  int offset = 0;
-  for (int c = 0; c < chunks - 1; ++c) {
-    int const begin = offset;
-    int const end = begin + base + (c < extra ? 1 : 0);
-    offset = end;
-    workers.emplace_back([body, body_ctx, begin, end, &exc = excs[size_t(c)]] {
-      try {
-        body(body_ctx, begin, end);
-      } catch (...) {
-        exc = std::current_exception();
-      }
-    });
-  }
-  std::exception_ptr main_exc;
-  try {
-    body(body_ctx, offset, count);
-  } catch (...) {
-    main_exc = std::current_exception();
-  }
-  for (auto& w : workers) w.join();
-  if (main_exc) std::rethrow_exception(main_exc);
-  for (auto& e : excs)
-    if (e) std::rethrow_exception(e);
-}
-
-struct HostParallelScope {
-  HostParallelHook prev;
-  HostParallelScope(ParallelChunksFn fn, void* ctx, int num_threads = 1)
-      : prev(tu_host_parallel()) {
-    tu_host_parallel() = {fn, ctx, num_threads};
-  }
-  ~HostParallelScope() { tu_host_parallel() = prev; }
-};
-
-template <typename RangeFn>
-inline void run_host_parallel(int count, int min_parallel, RangeFn&& body) {
-  auto hook = tu_host_parallel();
-  if (hook.fn && count >= min_parallel) {
-    auto thunk = [](void* raw, int b, int e) {
-      (*static_cast<std::remove_reference_t<RangeFn>*>(raw))(b, e);
-    };
-    hook.fn(hook.ctx, count, min_parallel, thunk, &body);
-    return;
-  }
-  body(0, count);
-}
-}  // namespace detail
 
 template <Device D>
 struct KernelOps;
@@ -348,6 +255,13 @@ struct KernelOps<Device::CPU> {
 
 #ifdef __CUDACC__
 namespace detail {
+inline constexpr int kMaxDevices = 32;
+
+inline void check_cuda(cudaError_t status) {
+  if (status != cudaSuccess)
+    throw std::runtime_error(cudaGetErrorString(status));
+}
+
 inline cudaStream_t& tu_cuda_stream() {
   thread_local cudaStream_t s = nullptr;
   return s;
@@ -387,9 +301,9 @@ __global__ MGPU_LAUNCH_BOUNDS(Launch) void kernel_independent(int count, F f) {
 // multi-stream execution, and CUDA Graph / XLA Command Buffer capture.
 struct CudaWorkerPool {
   static constexpr int kWorkers = 3;
-  static constexpr int kMaxDevices = 32;
   struct Entry {
     int dev = -1;
+    Entry* next = nullptr;
     cudaStream_t streams[kWorkers] = {};
     cudaEvent_t fork_ev = nullptr;
     cudaEvent_t nb_ev = nullptr;
@@ -405,53 +319,36 @@ struct CudaWorkerPool {
       if (fork_ev) cudaEventDestroy(fork_ev);
     }
   };
-  struct Lease {
-    CudaWorkerPool* pool = nullptr;
-    Entry* entry = nullptr;
-    Lease() = default;
-    Lease(CudaWorkerPool* p, Entry* e) : pool(p), entry(e) {}
-    Lease(const Lease&) = delete;
-    Lease& operator=(const Lease&) = delete;
-    Lease(Lease&& o) noexcept : pool(o.pool), entry(o.entry) {
-      o.pool = nullptr;
-      o.entry = nullptr;
+  struct Recycle {
+    CudaWorkerPool* pool;
+    void operator()(Entry* e) const noexcept {
+      std::lock_guard<std::mutex> lock(pool->mu);
+      e->next = pool->free_lists[e->dev];
+      pool->free_lists[e->dev] = e;
     }
-    Lease& operator=(Lease&& o) noexcept {
-      if (this != &o) {
-        if (pool && entry) pool->release(entry);
-        pool = o.pool;
-        entry = o.entry;
-        o.pool = nullptr;
-        o.entry = nullptr;
-      }
-      return *this;
-    }
-    ~Lease() {
-      if (pool && entry) pool->release(entry);
-    }
-    explicit operator bool() const { return entry != nullptr; }
-    Entry* operator->() const { return entry; }
   };
+  using Lease = std::unique_ptr<Entry, Recycle>;
   std::mutex mu;
-  std::vector<Entry*> free_lists[kMaxDevices];
+  // Returning a lease must not allocate, including during stack unwinding.
+  Entry* free_lists[kMaxDevices] = {};
 
   static CudaWorkerPool& instance() {
     static CudaWorkerPool* pool = new CudaWorkerPool();
     return *pool;
   }
 
-  // Safely checks out or creates a worker entry even during stream capture.
+  // Reuse an idle stream group on the current device when possible.
   Lease acquire() {
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices)
       return {};
     {
       std::lock_guard<std::mutex> lock(mu);
-      auto& fl = free_lists[dev];
-      if (!fl.empty()) {
-        Entry* e = fl.back();
-        fl.pop_back();
-        return Lease{this, e};
+      auto& head = free_lists[dev];
+      if (head) {
+        Entry* e = head;
+        head = e->next;
+        return Lease(e, Recycle{this});
       }
     }
     auto e = std::make_unique<Entry>();
@@ -481,18 +378,11 @@ struct CudaWorkerPool {
       }
     }
     restore();
-    return Lease{this, e.release()};
-  }
-
-  void release(Entry* e) {
-    if (!e || e->dev < 0 || e->dev >= kMaxDevices) return;
-    std::lock_guard<std::mutex> lock(mu);
-    free_lists[e->dev].push_back(e);
+    return Lease(e.release(), Recycle{this});
   }
 };
 
 struct KernelMgpuContext final : public mgpu::context_t {
-  static constexpr int kMaxDevices = 32;
   cudaStream_t s;
   int ptx;
   const cudaDeviceProp* prop_ptr;
@@ -501,17 +391,14 @@ struct KernelMgpuContext final : public mgpu::context_t {
     static int cached_ptx[kMaxDevices] = {};
     static std::once_flag flags[kMaxDevices];
     int dev = 0;
-    cudaError_t err = cudaGetDevice(&dev);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    check_cuda(cudaGetDevice(&dev));
     if (dev < 0 || dev >= kMaxDevices)
       throw std::out_of_range(
           "CUDA device index exceeds KernelMgpuContext limit");
     std::call_once(flags[dev], [dev]() {
-      cudaError_t pe = cudaGetDeviceProperties(&cached[dev], dev);
-      if (pe != cudaSuccess) throw std::runtime_error(cudaGetErrorString(pe));
+      check_cuda(cudaGetDeviceProperties(&cached[dev], dev));
       cudaFuncAttributes attrs{};
-      cudaError_t ae = cudaFuncGetAttributes(&attrs, mgpu::dummy_k<0>);
-      if (ae != cudaSuccess) throw std::runtime_error(cudaGetErrorString(ae));
+      check_cuda(cudaFuncGetAttributes(&attrs, mgpu::dummy_k<0>));
       cached_ptx[dev] = attrs.ptxVersion;
     });
     prop_ptr = &cached[dev];
@@ -538,10 +425,7 @@ struct KernelMgpuContext final : public mgpu::context_t {
     else
       std::free(p);
   }
-  void synchronize() override {
-    cudaError_t err = cudaStreamSynchronize(s);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-  }
+  void synchronize() override { check_cuda(cudaStreamSynchronize(s)); }
   cudaEvent_t event() override { return nullptr; }
   void timer_begin() override {}
   double timer_end() override { return 0.0; }
@@ -563,12 +447,10 @@ struct KernelOps<Device::CUDA> {
   }
   template <typename Launch, typename F>
   static void foreach_pose_workgroup(
-      ContextManager&, int poses, int groups, F f) {
+      ContextManager& ctx, int poses, int groups, F f) {
     int n = score::common::checked_dispatch_product(
         poses, groups, "CUDA workgroups");
-    if (n > 0)
-      detail::kernel_workgroups<Launch, detail::TuMathTag>
-          <<<n, Launch::sm_ptx::nt, 0, detail::tu_cuda_stream()>>>(f);
+    foreach_workgroup<Launch>(ctx, n, f);
   }
   template <typename Launch, typename F>
   static void foreach_grouped_workgroup(
@@ -660,13 +542,12 @@ struct KernelOps<Device::CUDA> {
   }
 
   struct ScalarD2HScratch {
-    static constexpr int kMaxDevices = 32;
-    void* dev_buf[kMaxDevices] = {};
+    void* dev_buf[detail::kMaxDevices] = {};
     void* host_buf = nullptr;
     ~ScalarD2HScratch() {
       int prev_dev = -1;
       bool got_prev = (cudaGetDevice(&prev_dev) == cudaSuccess);
-      for (int d = 0; d < kMaxDevices; ++d) {
+      for (int d = 0; d < detail::kMaxDevices; ++d) {
         if (dev_buf[d]) {
           if (cudaSetDevice(d) == cudaSuccess) cudaFree(dev_buf[d]);
           dev_buf[d] = nullptr;
@@ -681,7 +562,8 @@ struct KernelOps<Device::CUDA> {
     template <typename T>
     T* device_slot() {
       int dev = 0;
-      if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices)
+      if (cudaGetDevice(&dev) != cudaSuccess || dev < 0
+          || dev >= detail::kMaxDevices)
         throw std::runtime_error("Invalid CUDA device for scalar staging");
       if (!dev_buf[dev]) {
         if (cudaMalloc(&dev_buf[dev], 16) != cudaSuccess)
@@ -698,6 +580,22 @@ struct KernelOps<Device::CUDA> {
       return static_cast<T*>(host_buf);
     }
   };
+  // Only eager operations returning a host scalar need this synchronization.
+  template <typename T, typename Run>
+  static T scalar_result(int n, Run run) {
+    static_assert(sizeof(T) <= 16);
+    if (n <= 0) return T{};
+    detail::KernelMgpuContext ctx(detail::tu_cuda_stream());
+    auto& scratch = scalar_scratch();
+    T* device = scratch.template device_slot<T>();
+    T* host = scratch.template host_slot<T>();
+    run(ctx, device);
+    detail::check_cuda(cudaMemcpyAsync(
+        host, device, sizeof(T), cudaMemcpyDeviceToHost, ctx.stream()));
+    ctx.synchronize();
+    return *host;
+  }
+
   static ScalarD2HScratch& scalar_scratch() {
     thread_local ScalarD2HScratch s;
     return s;
@@ -706,41 +604,18 @@ struct KernelOps<Device::CUDA> {
   template <tmol::portable::scan_type Scan, typename T, typename Op>
   static T scan_and_return_total(
       ContextManager&, const T* src, T* dst, int n, Op op) {
-    static_assert(sizeof(T) <= 16);
-    if (n <= 0) return T{};
-    cudaStream_t s = detail::tu_cuda_stream();
-    detail::KernelMgpuContext mctx(s);
-    auto& scratch = scalar_scratch();
-    T* dev_total = scratch.template device_slot<T>();
-    T* host_total = scratch.template host_slot<T>();
-    constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
-                              ? mgpu::scan_type_inc
-                              : mgpu::scan_type_exc;
-    mgpu::scan<kind>(src, n, dst, op, dev_total, mctx);
-    cudaError_t err = cudaMemcpyAsync(
-        host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, s);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    err = cudaStreamSynchronize(s);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    return *host_total;
+    return scalar_result<T>(n, [&](auto& ctx, T* total) {
+      constexpr auto kind = (Scan == tmol::portable::scan_type::inclusive)
+                                ? mgpu::scan_type_inc
+                                : mgpu::scan_type_exc;
+      mgpu::scan<kind>(src, n, dst, op, total, ctx);
+    });
   }
 
   template <typename T, typename Op>
   static T reduce(ContextManager&, const T* src, int n, Op op) {
-    static_assert(sizeof(T) <= 16);
-    if (n <= 0) return T{};
-    cudaStream_t s = detail::tu_cuda_stream();
-    detail::KernelMgpuContext mctx(s);
-    auto& scratch = scalar_scratch();
-    T* dev_total = scratch.template device_slot<T>();
-    T* host_total = scratch.template host_slot<T>();
-    mgpu::reduce(src, n, dev_total, op, mctx);
-    cudaError_t err = cudaMemcpyAsync(
-        host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, s);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    err = cudaStreamSynchronize(s);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-    return *host_total;
+    return scalar_result<T>(
+        n, [&](auto& ctx, T* total) { mgpu::reduce(src, n, total, op, ctx); });
   }
 
   template <typename Offset, typename Int>
@@ -801,8 +676,7 @@ struct KernelOps<Device::CUDA> {
   }
 
   static void synchronize_device() {
-    cudaError_t err = cudaStreamSynchronize(detail::tu_cuda_stream());
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    detail::check_cuda(cudaStreamSynchronize(detail::tu_cuda_stream()));
   }
 };
 #endif

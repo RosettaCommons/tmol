@@ -153,32 +153,45 @@ def rebuild_missing_atoms(
 
     block[rebuild] = float("nan")
 
-    # 1. Build any masked heavy leaf atoms (e.g. terminal metal-donor oxygens) first.
-    heavy_targets = block_mask & ~block_hydrogen & ~block_virtual
-    if bool(heavy_targets.any()):
+    def pack(values, fill=0):
+        result = torch.full(
+            (*pose_stack.real_atoms.shape, *values.shape[3:]),
+            fill,
+            dtype=values.dtype,
+            device=device,
+        )
+        result[pose_stack.real_atoms] = values[block_real]
+        return result
+
+    def build_leaf(targets):
         completed, offsets, _, real, unbuilt = _build_missing_leaf_atoms(
             pbt,
             types,
             block_real,
             block,
-            heavy_targets,
+            targets,
             pose_stack.inter_residue_connections,
             fail_on_missing_nonleaf_atoms=True,
         )
-        packed_heavy = torch.zeros_like(pose_stack.real_atoms)
-        packed_heavy[pose_stack.real_atoms] = heavy_targets[block_real]
-        if (
-            not torch.equal(offsets, pose_stack.block_coord_offset)
-            or not torch.equal(real, pose_stack.real_atoms)
-            or bool(unbuilt.any())
-            or not bool(torch.isfinite(completed[packed_heavy]).all())
+        if not torch.equal(offsets, pose_stack.block_coord_offset) or not torch.equal(
+            real, pose_stack.real_atoms
         ):
+            raise ValueError("missing-atom construction changed packed topology")
+        if bool(unbuilt.any()):
+            raise ValueError("missing-atom construction left unresolved atoms")
+        return completed
+
+    # Reconstruct donor atoms before orienting metal virtual sites.
+    heavy_targets = block_mask & ~block_hydrogen & ~block_virtual
+    if bool(heavy_targets.any()):
+        heavy = build_leaf(heavy_targets)[pack(heavy_targets)]
+        if not bool(torch.isfinite(heavy).all()):
             raise ValueError("heavy leaf-atom construction left unresolved atoms")
-        block[heavy_targets] = completed[packed_heavy]
+        block[heavy_targets] = heavy
 
     pending = rebuild & ~heavy_targets
 
-    # 2. Orient declared metal coordination virtual sites from live donor coordinates.
+    # Orient declared metal coordination virtual sites from live donor coordinates.
     if bool(block_virtual.any()):
         ordering = (
             CanonicalOrdering.from_chemdb(pbt.chem_db)
@@ -191,8 +204,7 @@ def rebuild_missing_atoms(
         coordinates = torch.full(
             cf_shape, float("nan"), dtype=torch.float32, device=device
         )
-        packed_now = torch.full_like(coords32, float("nan"))
-        packed_now[pose_stack.real_atoms] = block[block_real]
+        packed_now = pack(block, float("nan"))
         coordinates.reshape(-1, 3)[selected] = packed_now.reshape(-1, 3)[packed_indices]
         _, assignments = _find_metal_geometries(
             ordering,
@@ -207,17 +219,16 @@ def rebuild_missing_atoms(
             pbt, types, block, pending | block_virtual, assignments
         )
 
-    # 3. Build declared hydrogens on 3-atom connection-free non-polymer components.
+    # Build declared hydrogens on 3-atom connection-free non-polymer components.
     small_targets = (
         pending & block_hydrogen & small_bt[clamped][..., None] & real_blocks[..., None]
     )
     if bool(small_targets.any()):
-        packed_now = torch.zeros_like(coords32)
-        packed_now[pose_stack.real_atoms] = block[block_real]
-        packed_missing = torch.zeros_like(pose_stack.real_atoms)
-        packed_missing[pose_stack.real_atoms] = pending[block_real]
-        packed_targets = torch.zeros_like(pose_stack.real_atoms)
-        packed_targets[pose_stack.real_atoms] = small_targets[block_real]
+        packed_now, packed_missing, packed_targets = (
+            pack(block),
+            pack(pending),
+            pack(small_targets),
+        )
         completed, built = _build_missing_by_context(
             pbt,
             packed_now,
@@ -242,37 +253,12 @@ def rebuild_missing_atoms(
         block[small_targets] = completed[packed_targets]
         pending = pending & ~small_targets
 
-    # 4. Build remaining missing leaf atoms / hydrogens.
-    if bool(pending.any()):
-        coords_out, offsets, _, real, unbuilt = _build_missing_leaf_atoms(
-            pbt,
-            types,
-            block_real,
-            block,
-            pending,
-            pose_stack.inter_residue_connections,
-            fail_on_missing_nonleaf_atoms=True,
-        )
-        if not torch.equal(offsets, pose_stack.block_coord_offset) or not torch.equal(
-            real, pose_stack.real_atoms
-        ):
-            raise ValueError("missing-atom construction changed packed topology")
-        if bool(unbuilt.any()) or not bool(torch.isfinite(coords_out[real]).all()):
-            raise ValueError(
-                "missing-atom construction left unresolved or nonfinite atoms"
-            )
-    else:
-        coords_out = torch.zeros_like(coords32)
-        coords_out[pose_stack.real_atoms] = block[block_real]
-        if not bool(torch.isfinite(coords_out[pose_stack.real_atoms]).all()):
-            raise ValueError(
-                "missing-atom construction left unresolved or nonfinite atoms"
-            )
+    coords_out = build_leaf(pending) if bool(pending.any()) else pack(block)
+    if not bool(torch.isfinite(coords_out[pose_stack.real_atoms]).all()):
+        raise ValueError("missing-atom construction left unresolved or nonfinite atoms")
 
     final_coords = coords_out.to(in_dtype)
-    packed_fixed = torch.zeros_like(pose_stack.real_atoms)
-    packed_fixed[pose_stack.real_atoms] = fixed[block_real]
-
+    packed_fixed = pack(fixed)
     if coords_in.requires_grad:
         final_coords = torch.where(packed_fixed[..., None], coords_in, final_coords)
     else:

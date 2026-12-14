@@ -17,16 +17,18 @@ from tmol_core.scoring.tensor_leaf import (
 )
 
 
-def _to_torch_tree(value: Any, device: torch.device) -> Any:
+def _move_tensor_state(value: Any, device: torch.device) -> Any:
     if isinstance(value, torch.Tensor):
-        return value.to(device)
+        return value.detach().to(device)
     if isinstance(value, np.ndarray):
         return torch.from_numpy(np.ascontiguousarray(value)).to(device)
     if type(value) in (tuple, list):
-        return type(value)(_to_torch_tree(v, device) for v in value)
+        return type(value)(_move_tensor_state(item, device) for item in value)
     if type(value) is dict:
-        return {k: _to_torch_tree(v, device) for k, v in value.items()}
-    return value
+        return {k: _move_tensor_state(v, device) for k, v in value.items()}
+    if type(value) in (int, float, bool, str, type(None)):
+        return value
+    raise ValueError(f"Unexpected tensor state value: {type(value).__name__}")
 
 
 def _place_torch(
@@ -95,7 +97,7 @@ def _place_hydrogens(
 def _free_ion_frames(pose: Any) -> tuple[tuple[Any, ...], torch.Tensor]:
     frames, virtual = _free_ion_frames_numpy(pose)
     dev = getattr(pose, "device", torch.device("cpu"))
-    return _to_torch_tree(frames, dev), torch.from_numpy(virtual).to(dev)
+    return _move_tensor_state(frames, dev), torch.from_numpy(virtual).to(dev)
 
 
 def _place_free_ions(coords: torch.Tensor, frames: tuple[Any, ...]) -> torch.Tensor:
@@ -149,7 +151,7 @@ class _TensorLeafPlan:
         raw = prepare_tensor_leaf_plan_numpy(
             pose, source.detach().cpu().numpy(), run_leaf_probe=run_probe
         )
-        return cls(**_to_torch_tree(raw, pose.device))
+        return cls(**_move_tensor_state(raw, pose.device))
 
     @torch.no_grad()
     def __call__(

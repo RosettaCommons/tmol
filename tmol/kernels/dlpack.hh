@@ -157,8 +157,7 @@ inline void* alloc_owned_bytes(size_t bytes) {
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     void* ptr = nullptr;
-    cudaError_t err = cudaMallocAsync(&ptr, n, detail::tu_cuda_stream());
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    detail::check_cuda(cudaMallocAsync(&ptr, n, detail::tu_cuda_stream()));
     return ptr;
   }
 #endif
@@ -184,8 +183,8 @@ inline void zero_owned_bytes(void* ptr, size_t bytes) {
   if (!bytes) return;
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
-    cudaError_t err = cudaMemsetAsync(ptr, 0, bytes, detail::tu_cuda_stream());
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    detail::check_cuda(
+        cudaMemsetAsync(ptr, 0, bytes, detail::tu_cuda_stream()));
     return;
   }
 #endif
@@ -212,8 +211,7 @@ DLManagedTensor* export_dlpack(
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     tensor.device.device_type = kDLCUDA;
-    cudaError_t err = cudaGetDevice(&tensor.device.device_id);
-    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    detail::check_cuda(cudaGetDevice(&tensor.device.device_id));
   }
 #endif
   if (ndim) std::copy_n(shape, ndim, ctx->shape);
@@ -301,13 +299,9 @@ struct DlpackExecGuard {
               "CUDA DLPack op received tensors on different CUDA devices");
       }
       if (target_dev >= 0) {
-        cudaError_t err = cudaGetDevice(&prev_dev);
-        if (err != cudaSuccess)
-          throw std::runtime_error(cudaGetErrorString(err));
+        detail::check_cuda(cudaGetDevice(&prev_dev));
         if (prev_dev != target_dev) {
-          err = cudaSetDevice(target_dev);
-          if (err != cudaSuccess)
-            throw std::runtime_error(cudaGetErrorString(err));
+          detail::check_cuda(cudaSetDevice(target_dev));
           switched = true;
         }
       }
@@ -319,10 +313,7 @@ struct DlpackExecGuard {
     }
   }
 #else
-  detail::HostParallelScope host_par{
-      detail::std_host_parallel_chunks,
-      nullptr,
-      detail::default_host_threads()};
+  detail::HostParallelScope host_par{detail::eager_host_parallel()};
   DlpackExecGuard(const DLManagedTensor* const* in_ptrs, int32_t n_in) {
     check(n_in >= 0, "DLPack negative input count");
     for (int32_t i = 0; i < n_in; ++i) {

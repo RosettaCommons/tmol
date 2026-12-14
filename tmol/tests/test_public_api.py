@@ -39,6 +39,16 @@ def test_public_package_all_is_explicit_and_resolvable(module_name):
     assert all(hasattr(module, name) for name in exported)
 
 
+def test_pose_builder_uses_its_canonical_module():
+    import tmol
+
+    module = importlib.import_module("tmol_core.pose.builder")
+    assert tmol.PoseStackBuilder is module.PoseStackBuilder
+    for name in ("tmol.pose._connections", "tmol.pose._pose_stack_builder"):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(name)
+
+
 def test_ligand_all_excludes_vendored_and_internal_helpers():
     from tmol import ligand
 

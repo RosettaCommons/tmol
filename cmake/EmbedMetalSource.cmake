@@ -2,6 +2,8 @@
 # preceded by the metal_stdlib include that the stubbed-out one stood in for
 # during flattening.
 file(READ "${IN}" _text)
+# Discard host line markers before escaping the source.
+string(REGEX REPLACE "(^|\n)#[^\n]*" "\\1" _text "${_text}")
 string(REPLACE "\\" "\\\\" _text "${_text}")
 string(REPLACE "\"" "\\\"" _text "${_text}")
 string(REPLACE "\n" "\\n\"\n\"" _text "${_text}")

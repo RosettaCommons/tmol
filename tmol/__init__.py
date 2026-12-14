@@ -1,7 +1,5 @@
 """TMol: GPU-accelerated molecular modeling with PyTorch and optional JAX."""
 
-# flake8: noqa
-
 import contextlib
 from importlib import import_module as _import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -111,75 +109,56 @@ __all__ = [
 ]
 
 
-_LAZY_ATTRS = {}
-for _module, _names in (
-    ("tmol._cpp_lib", ("has_cuda",)),
-    ("tmol.database", ("ParameterDatabase",)),
-    ("tmol_core.chemical.patching", ("PatchedChemicalDatabase",)),
-    ("tmol.io._canonical", ("CanonicalOrdering",)),
-    (
-        "tmol.io._pose_stack_from_biotite",
-        (
-            "atom_array_from_file",
-            "atom_array_from_pose_stack",
-            "extended_pose_stack_from_sequences",
-            "file_from_atom_array",
-            "file_from_pose_stack",
-            "pose_stack_from_atom_array",
-            "pose_stack_from_file",
-        ),
-    ),
-    ("tmol.io._pose_stack_construction", ("redetect_metal_coordination",)),
-    (
-        "tmol_core.io.visualize",
-        (
-            "overlay_view",
-            "selection_gallery",
-            "switchable_view",
-            "view",
-        ),
-    ),
-    ("tmol_core.kinematics.fold_forest", ("EdgeType", "FoldForest")),
-    ("tmol.kinematics._kinematics", ("CartesianMoveMap", "MoveMap")),
-    (
-        "tmol.ligand._fragmentation",
-        (
-            "LigandFragmentDefinition",
-            "recombine_fragmented_ligands",
-        ),
-    ),
-    ("tmol.optimization._minimizers", ("run_cart_min", "run_kin_min")),
-    ("tmol_core.pack.mutation", ("mutate_residue", "mutate_to_sequence")),
-    ("tmol.pack._pack_rotamers", ("pack_rotamers",)),
-    ("tmol_core.pack.task", ("PackerPalette", "PackerTask")),
-    ("tmol.pose._constraint_set", ("ConstraintSet",)),
-    ("tmol.pose._packed_block_types", ("PackedBlockTypes",)),
-    ("tmol_core.io.pdb_info", ("PDBInfo",)),
-    ("tmol_core.pose.pose_stack", ("PoseStack",)),
-    ("tmol_core.pose.builder", ("PoseStackBuilder",)),
-    (
-        "tmol_core.pose.query",
-        (
-            "atom_for_residue_label",
-            "block_for_residue_label",
-            "blocks_for_residue_labels",
-            "constraint_atoms_for_labels",
-            "get_ligand_mask",
-            "get_sequence",
-            "get_torsion_names",
-        ),
-    ),
-    (
-        "tmol.relax._fast_relax",
-        ("CartesianRelaxMinimizer", "KinematicRelaxMinimizer", "fast_relax"),
-    ),
-    ("tmol.score", ("beta2016_score_function",)),
-    ("tmol.score._fragment_interactions", ("calculate_fragment_interactions",)),
-    ("tmol.score._score_function", ("ScoreFunction",)),
-    ("tmol.score._score_types", ("ScoreType",)),
-):
-    _LAZY_ATTRS.update(dict.fromkeys(_names, _module))
-del _module, _names
+_LAZY_ATTRS = {
+    "CanonicalOrdering": "tmol.io._canonical",
+    "CartesianMoveMap": "tmol.kinematics._kinematics",
+    "CartesianRelaxMinimizer": "tmol.relax._fast_relax",
+    "ConstraintSet": "tmol.pose._constraint_set",
+    "EdgeType": "tmol_core.kinematics.fold_forest",
+    "FoldForest": "tmol_core.kinematics.fold_forest",
+    "KinematicRelaxMinimizer": "tmol.relax._fast_relax",
+    "LigandFragmentDefinition": "tmol.ligand._fragmentation",
+    "MoveMap": "tmol.kinematics._kinematics",
+    "PDBInfo": "tmol_core.io.pdb_info",
+    "PackedBlockTypes": "tmol.pose._packed_block_types",
+    "PackerPalette": "tmol_core.pack.task",
+    "PackerTask": "tmol_core.pack.task",
+    "ParameterDatabase": "tmol.database",
+    "PatchedChemicalDatabase": "tmol_core.chemical.patching",
+    "PoseStack": "tmol_core.pose.pose_stack",
+    "PoseStackBuilder": "tmol_core.pose.builder",
+    "ScoreFunction": "tmol.score._score_function",
+    "ScoreType": "tmol.score._score_types",
+    "atom_array_from_file": "tmol.io._pose_stack_from_biotite",
+    "atom_array_from_pose_stack": "tmol.io._pose_stack_from_biotite",
+    "atom_for_residue_label": "tmol_core.pose.query",
+    "beta2016_score_function": "tmol.score",
+    "block_for_residue_label": "tmol_core.pose.query",
+    "blocks_for_residue_labels": "tmol_core.pose.query",
+    "calculate_fragment_interactions": "tmol.score._fragment_interactions",
+    "constraint_atoms_for_labels": "tmol_core.pose.query",
+    "extended_pose_stack_from_sequences": "tmol.io._pose_stack_from_biotite",
+    "fast_relax": "tmol.relax._fast_relax",
+    "file_from_atom_array": "tmol.io._pose_stack_from_biotite",
+    "file_from_pose_stack": "tmol.io._pose_stack_from_biotite",
+    "get_ligand_mask": "tmol_core.pose.query",
+    "get_sequence": "tmol_core.pose.query",
+    "get_torsion_names": "tmol_core.pose.query",
+    "has_cuda": "tmol._cpp_lib",
+    "mutate_residue": "tmol_core.pack.mutation",
+    "mutate_to_sequence": "tmol_core.pack.mutation",
+    "overlay_view": "tmol_core.io.visualize",
+    "pack_rotamers": "tmol.pack._pack_rotamers",
+    "pose_stack_from_atom_array": "tmol.io._pose_stack_from_biotite",
+    "pose_stack_from_file": "tmol.io._pose_stack_from_biotite",
+    "recombine_fragmented_ligands": "tmol.ligand._fragmentation",
+    "redetect_metal_coordination": "tmol.io._pose_stack_construction",
+    "run_cart_min": "tmol.optimization._minimizers",
+    "run_kin_min": "tmol.optimization._minimizers",
+    "selection_gallery": "tmol_core.io.visualize",
+    "switchable_view": "tmol_core.io.visualize",
+    "view": "tmol_core.io.visualize",
+}
 
 
 class _TorchBackendView:

@@ -342,81 +342,313 @@ def is_zstd_tensor_record(path: Path) -> bool:
     return magic == b"\x28\xb5\x2f\xfd"
 
 
-def precompute_static_retained_ig(
-    n_rots_for_block: np.ndarray,
-    rot_offset_for_block: np.ndarray,
-    rot_offset_for_pose: np.ndarray,
-    pose_for_rot: np.ndarray,
-    block_ind_for_rot: np.ndarray,
-    block_types: np.ndarray,
-) -> dict[str, Any]:
-    """Precompute static no-bump retained interaction-graph topology in NumPy."""
-    del rot_offset_for_pose
-    nrb = np.asarray(n_rots_for_block, dtype=np.int32)
-    rob = np.asarray(rot_offset_for_block, dtype=np.int32)
-    pfr = np.asarray(pose_for_rot, dtype=np.int32)
-    bfr = np.asarray(block_ind_for_rot, dtype=np.int32)
-    bt = np.asarray(block_types, dtype=np.int64)
-    poses, blocks = nrb.shape
-    rots = int(pfr.shape[0])
+_SHARED_SPECS = {
+    "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
+    "CartBonded": ((), slice(1, None)),
+    "Disulfide": ((), (2, 3, 4)),
+    "Dunbrack": (tuple(range(2, 20)), (1, slice(20, None))),
+    "Elec": ((9,), range(2, 9)),
+    "GenBonded": ((), slice(1, None)),
+    "HBond": ((18, 19, 20), tuple(range(3, 18))),
+    "LJLK": ((10, 11), range(2, 10)),
+    "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
+    "MetalCoordination": ((), slice(1, None)),
+    "NaTorsion": (tuple(range(15, 32)), range(8, 13)),
+    "Ref": ((), (2,)),
+}
 
-    keep_block = (nrb > 1).astype(np.int64)
-    fixed = np.where(nrb == 1, rob.astype(np.int64), -1)
-    keep_rot = (nrb[pfr, bfr] > 1).astype(np.int64) if rots else np.zeros(0, np.int64)
-    n_kept = int(keep_rot.sum())
-    old_to_new = (
-        (np.cumsum(keep_rot, dtype=np.int64) - keep_rot)
-        if rots
-        else np.zeros(0, np.int64)
+
+def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozenset[int]:
+    """Indices into the on-disk argument list, shared by both exporters."""
+    global_args, block_args = _SHARED_SPECS[name]
+    indices = set(global_args)
+    if share_blocks:
+        for item in (block_args,) if isinstance(block_args, slice) else block_args:
+            if isinstance(item, slice):
+                indices.update(range(*item.indices(count)))
+            else:
+                indices.add(item)
+    return frozenset(indices)
+
+
+class ScoreRecord:
+    """Encode a scorer using one table of local tensors and shared parameter keys."""
+
+    def __init__(self, parameters, *, rotamers, share_blocks):
+        self.parameters = parameters
+        self.rotamers = rotamers
+        self.share_blocks = share_blocks
+        self.local = {}
+
+    def encode(self, value, shared=False):
+        if type(value) in (int, float, bool, type(None)):
+            return ("scalar", value)
+        if shared:
+            return ("shared", self.parameters._add(value))
+        key = str(len(self.local))
+        self.local[key] = self.parameters._local(value)
+        return ("local", key)
+
+    def term(self, name, channels, common, args, cutoff, *, n_parameters=None):
+        count = len(args) if n_parameters is None else n_parameters
+        shared = shared_score_arguments(name, count, self.share_blocks)
+        return {
+            "name": name,
+            "zero": False,
+            "n_score_types": channels,
+            "common": tuple(self.encode(p) for p in common),
+            "arguments": tuple(self.encode(p, i in shared) for i, p in enumerate(args)),
+            "cutoff": cutoff,
+        }
+
+    def finish(self, shape, terms, weights):
+        return {
+            "schema": TENSOR_SCORE_SCHEMA,
+            "kind": "plan",
+            "rotamers": self.rotamers,
+            "runtime_id": self.parameters.runtime_id,
+            "coordinate_shape": tuple(shape),
+            "terms": terms,
+            "weights": self.encode(weights, True),
+            "tensors": self.local,
+        }
+
+
+class BaseScoringTensorParameters:
+    """One versioned parameter table shared by every plan in an archive."""
+
+    def __init__(self, runtime_id: str | None = None):
+        self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
+        if not self.runtime_id:
+            raise ValueError("An explicit qualified runtime identity is required")
+        self.device = self._resolve_device("cpu")
+        self._tables = {}
+        self._sealed = False
+
+    def _add(self, value):
+        if self._sealed:
+            raise ValueError("A loaded parameter bundle cannot be extended")
+        arr = self._to_numpy(value)
+        if arr is None:
+            raise ValueError("Unsupported shared scoring tensor")
+        key = array_sha256_key(arr)
+        if key not in self._tables:
+            self._tables[key] = self._table(arr.copy(), self.device)
+        return key
+
+    def save(self, path: str | Path):
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return self._write(
+            target,
+            {
+                "schema": TENSOR_SCORE_SCHEMA,
+                "kind": "parameters",
+                "runtime_id": self.runtime_id,
+                "tables": self._tables,
+            },
+        )
+
+    @classmethod
+    def _from_tables(cls, rid, tables, device, *, verify_keys=True):
+        res = cls(rid)
+        res.device = cls._resolve_device(device)
+        for key, raw in tables.items():
+            if verify_keys:
+                array = cls._to_numpy(raw)
+                if array is None or array_sha256_key(array) != key:
+                    raise ValueError("Corrupt shared scoring tensor")
+            res._tables[key] = cls._table(raw, res.device)
+        res._sealed = True
+        return res
+
+    @classmethod
+    def load(
+        cls,
+        path: str | Path,
+        runtime_id: str | None = None,
+        *,
+        max_bytes: int = 512 * 2**20,
+        device=None,
+        _verify_keys=True,
+    ):
+        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
+        target = cls._resolve_device(device)
+        st = cls._read(Path(path), max_bytes)
+        if (
+            type(st) is not dict
+            or st.get("schema") != TENSOR_SCORE_SCHEMA
+            or st.get("runtime_id") != rid
+            or st.get("kind") != "parameters"
+            or type(st.get("tables")) is not dict
+        ):
+            raise ValueError("Tensor scoring schema, runtime or artifact kind differs")
+        return cls._from_tables(rid, st["tables"], target, verify_keys=_verify_keys)
+
+
+class BaseEnergyTensorPlan:
+    """Shared single-plan persistence and binding of inline or external tables."""
+
+    def __init__(self, state, *, _decoded_bytes=None, _default_device=None):
+        self._state = state
+        self._decoded_bytes = _decoded_bytes
+        self._default_device = _default_device
+
+    @classmethod
+    def from_file(
+        cls,
+        path: str | Path,
+        parameters=None,
+        source_heavy_to_packed=None,
+        scorer=None,
+        orientation_score=None,
+        *,
+        optimize_hydrogens: bool = True,
+        device=None,
+    ):
+        """Export a PDB, CIF or BCIF file directly into an energy plan."""
+        return cls.from_pose(
+            cls._pose_from_file(path, device),
+            parameters,
+            source_heavy_to_packed,
+            scorer,
+            orientation_score,
+            optimize_hydrogens=optimize_hydrogens,
+        )
+
+    def save(self, path: str | Path) -> dict[str, Any]:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return write_tensor_record(
+            target, self._state, to_numpy=self._param_cls._to_numpy
+        )
+
+    @staticmethod
+    def _verify_header(state, runtime_id):
+        expected = tensor_runtime_id() if runtime_id is None else str(runtime_id)
+        if (
+            type(state) is not dict
+            or state.get("schema") != TENSOR_PLAN_SCHEMA
+            or state.get("runtime_id") != expected
+        ):
+            raise ValueError("Energy tensor schema or runtime differs")
+
+    @classmethod
+    def load(
+        cls,
+        path: str | Path,
+        parameters=None,
+        *,
+        max_bytes: int = 256 * 2**20,
+        dtype=None,
+        device=None,
+    ):
+        target = (
+            parameters.device
+            if parameters is not None and device is None
+            else cls._param_cls._resolve_device(device)
+        )
+        rid = parameters.runtime_id if parameters is not None else tensor_runtime_id()
+        plan = cls._load_plan(path, None, rid, max_bytes=max_bytes, device=target)
+        return plan.bind(parameters, dtype=dtype, device=target)
+
+    def _parameters(self, parameters, device):
+        if parameters is None:
+            if (inline := self._state.get("inline_tables")) is None:
+                raise ValueError("Plan requires shared ScoringTensorParameters")
+            target = self._default_device if device is None else device
+            parameters = self._param_cls._from_tables(
+                self._state["runtime_id"], inline, target
+            )
+        elif device is not None:
+            target = self._param_cls._resolve_device(device)
+            if parameters.device != target:
+                parameters = parameters.to(target)
+        self._verify_header(self._state, parameters.runtime_id)
+        return parameters
+
+
+class BaseBoundEnergyTensors:
+    """Coordinate layout shared by the Torch and JAX adapters."""
+
+    @property
+    def n_heavy(self) -> int:
+        return self.source_heavy_to_packed.shape[0]
+
+    def heavy_coords(self, pose_stack):
+        """Extract or validate [n_heavy, 3] coordinates on the plan's device."""
+        from tmol_core.pose.pose_stack import PoseStack
+
+        h = pose_stack
+        if isinstance(h, PoseStack):
+            if h.coords.shape[:2] != self.coordinate_shape[:2]:
+                raise ValueError("PoseStack layout differs from the prepared plan")
+            h = h.coords[0, self.source_heavy_to_packed]
+        if h.ndim == 3 and h.shape[0] == 1:
+            h = h[0]
+        if (
+            h.shape != (self.n_heavy, 3)
+            or h.dtype not in self._float_dtypes
+            or (
+                not isinstance(h, self._tracers)
+                and h.device != self.source_heavy_to_packed.device
+            )
+        ):
+            raise ValueError(
+                "heavy_coords must have shape [n_heavy, 3] on the bound device"
+            )
+        return h
+
+    _tracers = ()
+
+
+IG_INPUTS = (
+    "n_rots_for_pose",
+    "rot_offset_for_pose",
+    "n_rots_for_block",
+    "rot_offset_for_block",
+    "pose_for_rot",
+    "block_ind_for_rot",
+)
+ANNEAL_INPUTS = (
+    "block_pose_counts",
+    "rotamer_pose_counts",
+    "rotamer_pose_offsets",
+    "block_rotamer_counts",
+    "block_rotamer_offsets",
+    "block_for_rotamer",
+)
+
+
+def precompute_static_retained_ig(rot, block_types=None):
+    """Compact variable blocks in pose order and retain the reverse mapping."""
+    counts = rot["n_rots_for_block"]
+    poses, blocks = rot["pose_for_rot"], rot["block_ind_for_rot"]
+    keep = counts > 1
+    fixed = np.where(counts == 1, rot["rot_offset_for_block"], -1).astype(np.int64)
+    keep_rot = keep[poses, blocks].astype(np.int64)
+    inv_rot = np.flatnonzero(keep_rot)
+    molten_pose_cnt = keep.sum(axis=1, dtype=np.int32)
+    # Slot numbers restart in each pose, while rotamer offsets span the batch.
+    slot = keep.cumsum(axis=1, dtype=np.int32) - 1
+    rm_p, b = np.nonzero(keep)
+    rm_s = slot[rm_p, b].astype(np.int64)
+    selected = counts[keep].astype(np.int32)
+    rm_off = np.cumsum(selected, dtype=np.int64) - selected
+    blk_rot_cnt = np.zeros(
+        (len(counts), molten_pose_cnt.max(initial=0)), dtype=np.int32
     )
-    inv_rot = np.flatnonzero(keep_rot).astype(np.int64)
-
-    flat_kb = keep_block.reshape(-1)
-    n_molten = int(flat_kb.sum())
-    block_to_molten = np.cumsum(flat_kb, dtype=np.int64) - flat_kb
-    molten_pose_cnt = keep_block.sum(axis=1, dtype=np.int32)
-    molten_pose_off = (
-        np.cumsum(molten_pose_cnt, dtype=np.int32) - molten_pose_cnt
-    ).astype(np.int32)
-    max_m = int(molten_pose_cnt.max()) if poses else 0
-
-    rot_pose_cnt = np.zeros(poses, dtype=np.int32)
-    rot_pose_off = np.zeros(poses, dtype=np.int32)
-    blk_rot_cnt = np.zeros((poses, max_m), dtype=np.int32)
-    blk_rot_off = np.zeros((poses, max_m), dtype=np.int32)
-    cur_rot = 0
-    orig_to_molten = np.full((poses, blocks), -1, dtype=np.int64)
-    for p in range(poses):
-        rot_pose_off[p] = cur_rot
-        m_slot = 0
-        for b in range(blocks):
-            if keep_block[p, b]:
-                orig_to_molten[p, b] = m_slot
-                cnt = int(nrb[p, b])
-                blk_rot_off[p, m_slot] = cur_rot
-                blk_rot_cnt[p, m_slot] = cnt
-                cur_rot += cnt
-                m_slot += 1
-        rot_pose_cnt[p] = cur_rot - rot_pose_off[p]
-    assert cur_rot == n_kept
-
-    if n_kept:
-        kept_p = pfr[inv_rot]
-        kept_b = bfr[inv_rot]
-        blk_for_rot = orig_to_molten[kept_p, kept_b].astype(np.int32)
-    else:
-        blk_for_rot = np.zeros(0, dtype=np.int32)
-
-    max_rots_pose = int(rot_pose_cnt.max()) if poses else 0
-    mp_idx, mb_idx = np.where((fixed == -1) & (bt != -1))
-    slots = np.arange(max_m, dtype=np.int64)[None, :]
-    rm_p, rm_s = np.where(slots < molten_pose_cnt[:, None])
-    rm_off = blk_rot_off[rm_p, rm_s].astype(np.int64)
-    return {
-        "has_molten": bool(n_molten > 0),
-        "max_n_rotamers_per_pose": max_rots_pose,
-        "max_molten_blocks": max_m,
-        "n_kept_rotamers": n_kept,
+    blk_rot_cnt[rm_p, rm_s] = selected
+    blk_rot_off = np.zeros_like(blk_rot_cnt)
+    blk_rot_off[rm_p, rm_s] = rm_off
+    rot_pose_cnt = blk_rot_cnt.sum(axis=1, dtype=np.int32)
+    rot_pose_off = rot_pose_cnt.cumsum(dtype=np.int32) - rot_pose_cnt
+    if rot_pose_cnt.sum() != len(inv_rot):
+        raise ValueError("Rotamer counts disagree with the retained topology")
+    blk_for_rot = slot[poses[inv_rot], blocks[inv_rot]]
+    result = {
+        "has_molten": bool(len(inv_rot)),
+        "max_n_rotamers_per_pose": int(rot_pose_cnt.max(initial=0)),
         "block_pose_counts": molten_pose_cnt,
         "rotamer_pose_counts": rot_pose_cnt,
         "rotamer_pose_offsets": rot_pose_off,
@@ -425,17 +657,21 @@ def precompute_static_retained_ig(
         "block_for_rotamer": blk_for_rot,
         "fixed": fixed,
         "inverse_rotamers": inv_rot,
-        "old_to_new_rot": old_to_new,
+        "old_to_new_rot": keep_rot.cumsum() - keep_rot,
         "keep_rotamer": keep_rot,
-        "keep_block": keep_block,
-        "block_to_molten": block_to_molten,
-        "molten_block_offset_for_pose": molten_pose_off,
-        "molten_pose_idx": mp_idx.astype(np.int64),
-        "molten_block_idx": mb_idx.astype(np.int64),
-        "real_molten_pose_idx": rm_p.astype(np.int64),
-        "real_molten_slot_idx": rm_s.astype(np.int64),
-        "real_molten_offsets": rm_off,
+        "keep_block": keep.astype(np.int64),
     }
+    # A merged batch scatters through each original plan's mapping.
+    if block_types is not None:
+        mp_idx, mb_idx = np.where((fixed == -1) & (block_types != -1))
+        result.update(
+            molten_pose_idx=mp_idx,
+            molten_block_idx=mb_idx,
+            real_molten_pose_idx=rm_p,
+            real_molten_slot_idx=rm_s,
+            real_molten_offsets=rm_off,
+        )
+    return result
 
 
 def sha256_file(path: Path) -> str:
@@ -558,7 +794,7 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         self._conn.execute("PRAGMA query_only = ON")
         actual = self._conn.execute("SELECT COUNT(*) FROM rows").fetchone()
         if not actual or int(actual[0]) != expected_count:
-            self.close()
+            self._conn.close()
             raise ValueError("Tensor row SQLite count differs from manifest")
         self._fetch_row = lru_cache(maxsize=8192)(self._query_row)
         self._fetch_ids = lru_cache(maxsize=8192)(self._query_ids)
@@ -730,100 +966,38 @@ def extract_loader_keys(
     return tuple(m[0] for x in seq if len(m := keys_for_id(str(x))) == 1)
 
 
-def pack_batch_static_ig_numpy(
-    rot_nps: Sequence[Mapping[str, np.ndarray]],
-    ret_nps: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Merge per-pose static OptH interaction-graph topology into one B-pose batch."""
-    b = len(rot_nps)
-    max_blocks = max(int(r["n_rots_for_block"].shape[1]) for r in rot_nps)
-    max_mb = max(int(ret["max_molten_blocks"]) for ret in ret_nps)
-    max_rots_pose = max(int(ret["max_n_rotamers_per_pose"]) for ret in ret_nps)
-
-    n_rots_pose = np.zeros(b, dtype=np.int64)
-    rot_off_pose = np.zeros(b, dtype=np.int64)
-    n_rots_blk = np.zeros((b, max_blocks), dtype=np.int64)
-    rot_off_blk = np.zeros((b, max_blocks), dtype=np.int64)
-    pose_for_rot_parts: list[np.ndarray] = []
-    blk_for_rot_parts: list[np.ndarray] = []
-
-    n_mb_pose = np.zeros(b, dtype=np.int64)
-    n_bc_pose = np.zeros(b, dtype=np.int64)
-    bc_off_pose = np.zeros(b, dtype=np.int64)
-    n_bc_mb = np.zeros((b, max_mb), dtype=np.int64)
-    bc_off_mb = np.zeros((b, max_mb), dtype=np.int64)
-    mb_for_rot_parts: list[np.ndarray] = []
-    fixed = np.full((b, max_blocks), -1, dtype=np.int64)
-    n2o_parts: list[np.ndarray] = []
-    o2n_parts: list[np.ndarray] = []
-    keep_rot_parts: list[np.ndarray] = []
-    keep_blk = np.zeros((b, max_blocks), dtype=np.int64)
-    ind_shifts = np.zeros((b, 3, 1), dtype=np.int32)
-    mb_widths: list[int] = []
-
-    rot_base = kept_base = 0
-    for i, (rnp, ret) in enumerate(zip(rot_nps, ret_nps, strict=True)):
-        nr = int(rnp["n_rots_for_pose"][0])
-        nb = int(rnp["n_rots_for_block"].shape[1])
-        nmb = int(ret["max_molten_blocks"])
-        nk = int(ret["n_kept_rotamers"])
-        mb_widths.append(nmb)
-
-        n_rots_pose[i], rot_off_pose[i] = nr, rot_base
-        n_rots_blk[i, :nb] = rnp["n_rots_for_block"][0]
-        rot_off_blk[i, :nb] = rnp["rot_offset_for_block"][0] + rot_base
-        pose_for_rot_parts.append(np.full(nr, i, dtype=np.int64))
-        blk_for_rot_parts.append(rnp["block_ind_for_rot"].astype(np.int32))
-
-        n_mb_pose[i] = int(ret["block_pose_counts"][0])
-        n_bc_pose[i], bc_off_pose[i] = nk, kept_base
-        if nmb > 0:
-            n_bc_mb[i, :nmb] = ret["block_rotamer_counts"][0]
-            bc_off_mb[i, :nmb] = ret["block_rotamer_offsets"][0] + kept_base
-        mb_for_rot_parts.append(ret["block_for_rotamer"].astype(np.int64))
-        fx = ret["fixed"][0]
-        fixed[i, :nb] = np.where(fx >= 0, fx + rot_base, -1)
-        n2o_parts.append(ret["inverse_rotamers"] + rot_base)
-        o2n_parts.append(ret["old_to_new_rot"] + kept_base)
-        keep_rot_parts.append(ret["keep_rotamer"])
-        keep_blk[i, :nb] = ret["keep_block"][0]
-        ind_shifts[i, :, 0] = (i, rot_base, rot_base)
-        rot_base += nr
-        kept_base += nk
-
-    return {
-        "n_rots_pose": n_rots_pose,
-        "rot_off_pose": rot_off_pose,
-        "n_rots_blk": n_rots_blk,
-        "rot_off_blk": rot_off_blk,
-        "pose_for_rot": np.concatenate(pose_for_rot_parts),
-        "blk_for_rot": np.concatenate(blk_for_rot_parts),
-        "n_mb_pose": n_mb_pose,
-        "n_bc_pose": n_bc_pose,
-        "bc_off_pose": bc_off_pose,
-        "n_bc_mb": n_bc_mb,
-        "bc_off_mb": bc_off_mb,
-        "mb_for_rot": np.concatenate(mb_for_rot_parts),
-        "fixed": fixed,
-        "n2o": np.concatenate(n2o_parts),
-        "o2n": np.concatenate(o2n_parts),
-        "keep_rot": np.concatenate(keep_rot_parts),
-        "keep_blk": keep_blk,
-        "ind_shifts": ind_shifts,
-        "max_rots_pose": max_rots_pose,
-        "mb_widths": mb_widths,
+def pack_batch_static_ig_numpy(rows):
+    """Stack singleton layouts, translating local offsets to batch offsets."""
+    counts = np.concatenate([row["n_rots_for_pose"] for row in rows]).astype(np.int64)
+    offsets = counts.cumsum() - counts
+    width = max(row["n_rots_for_block"].shape[1] for row in rows)
+    per_block = np.zeros((len(rows), width), np.int64)
+    starts = np.zeros_like(per_block)
+    for i, row in enumerate(rows):
+        n = row["n_rots_for_block"].shape[1]
+        per_block[i, :n] = row["n_rots_for_block"][0]
+        starts[i, :n] = row["rot_offset_for_block"][0] + offsets[i]
+    poses = np.arange(len(rows))
+    rot = {
+        "n_rots_for_pose": counts,
+        "rot_offset_for_pose": offsets,
+        "n_rots_for_block": per_block,
+        "rot_offset_for_block": starts,
+        "pose_for_rot": np.repeat(poses, counts),
+        "block_ind_for_rot": np.concatenate(
+            [r["block_ind_for_rot"] for r in rows]
+        ).astype(np.int32),
     }
+    shifts = np.stack([poses, offsets, offsets], axis=1).astype(np.int32)[..., None]
+    return rot, precompute_static_retained_ig(rot), shifts
 
 
 class BaseEnergyTensorStoreWriter:
     """Framework-neutral sharded writer for EnergyTensorStore archives."""
 
-    _store_cls: Any
-    _plan_cls: Any
-    _param_cls: Any
-
     def __init__(
         self,
+        store_cls: type[BaseEnergyTensorStore],
         root: Path,
         *,
         shard_index: int = 0,
@@ -833,14 +1007,13 @@ class BaseEnergyTensorStoreWriter:
         manifest_extra: Mapping[str, Any] | None = None,
         read_only: bool = False,
     ) -> None:
+        self._store_cls = store_cls
         if shard_count < 1 or not 0 <= shard_index < shard_count:
             raise ValueError("Invalid shard_index / shard_count")
         self.root = Path(root).resolve()
-        self.shard_index, self.shard_count, self.read_only = (
-            shard_index,
-            shard_count,
-            read_only,
-        )
+        self.shard_index = shard_index
+        self.shard_count = shard_count
+        self.read_only = read_only
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if not self.runtime_id:
             raise ValueError("runtime_id must be non-empty")
@@ -879,7 +1052,7 @@ class BaseEnergyTensorStoreWriter:
                     },
                 )
         self._manifest_extra = dict(manifest_extra or {})
-        self.parameters = self._param_cls(self.runtime_id)
+        self.parameters = self._store_cls._param_cls(self.runtime_id)
         tag = f"-{shard_tag}" if shard_tag else ""
         self._shard_param_path = (
             self.param_shards_dir
@@ -888,13 +1061,12 @@ class BaseEnergyTensorStoreWriter:
         for suffix in self._store_cls._parameter_suffixes:
             path = self._shard_param_path.with_suffix(suffix)
             if path.is_file():
-                loaded = self._param_cls.load(path, self.runtime_id, device="cpu")
+                loaded = self._store_cls._param_cls.load(
+                    path, self.runtime_id, device="cpu"
+                )
                 self.parameters._tables.update(loaded._tables)
                 break
         self._dirty_params = False
-
-    def _pose_from_file(self, path: str | Path, device: Any) -> Any:
-        raise NotImplementedError
 
     def __enter__(self):
         return self
@@ -1021,11 +1193,7 @@ class BaseEnergyTensorStoreWriter:
     def merge_parameters(self, *, device: Any = None) -> Any:
         self.flush()
         merged = self._store_cls._merge_parameter_shards(self.root, self.runtime_id)
-        return (
-            merged
-            if device is None
-            else merged.to(self._store_cls._resolve_cls_device(device))
-        )
+        return merged if device is None else merged.to(device)
 
     def to_store(
         self,
@@ -1048,7 +1216,7 @@ class BaseEnergyTensorStoreWriter:
             row = self.read_row(k, verify_sha256=False)
             rows_map[k] = row
             rdir = self._file(self.records_dir, storage_digest(k), ".bin").parent
-            plan = self._plan_cls._load_plan(
+            plan = self._store_cls._plan_cls._load_plan(
                 rdir, row["record"], self.runtime_id, device=target
             )
             bounds_map[k] = plan.bind(active, dtype=dtype, device=target)
@@ -1067,7 +1235,7 @@ class BaseEnergyTensorStoreWriter:
         overwrite: bool = False,
         device: Any = None,
     ) -> dict[str, Any]:
-        pose = self._pose_from_file(path, device)
+        pose = self._store_cls._plan_cls._pose_from_file(path, device)
         meta = {"source_file": str(path), **dict(metadata or {})}
         return self.add_pose(
             key,
@@ -1104,7 +1272,7 @@ class BaseEnergyTensorStoreWriter:
                     raise ValueError(f"Key digest collision for {key!r}")
                 return existing
             prev_n = len(self.parameters._tables)
-            plan = self._plan_cls.from_pose(
+            plan = self._store_cls._plan_cls.from_pose(
                 pose_stack,
                 self.parameters,
                 source_heavy_to_packed,
@@ -1125,18 +1293,12 @@ class BaseEnergyTensorStoreWriter:
                 for k, v in meta.items()
                 if k not in {"key", "digest", "record", "metadata"}
             }
-            src_leaf = plan._state["leaf"]["source"]
-            n_heavy = int(
-                src_leaf.numel()
-                if hasattr(src_leaf, "numel")
-                else np.asarray(src_leaf).size
-            )
             row = {
                 **top,
                 "key": key,
                 "id": rid,
                 "digest": digest,
-                "n_heavy": n_heavy,
+                "n_heavy": len(plan._state["leaf"]["source"]),
                 "record": spec,
                 "metadata": meta,
             }
@@ -1152,17 +1314,13 @@ class BaseEnergyTensorStoreWriter:
 
 def _pack_static_batch(build, device, refs):
     # The caller owns the plans throughout the lookup. The cache must not pin them.
-    plans = [r() for r in refs]
-    data = pack_batch_static_ig_numpy(
-        [p._rot_np for p in plans], [p._ret_np for p in plans]
-    )
+    data = pack_batch_static_ig_numpy([r()._rot_np for r in refs])
     return build(data, device)
 
 
 class BaseEnergyTensorStore:
     """Framework-neutral sharded EnergyTensorStore base (LRU + async prefetch)."""
 
-    _writer_cls: Any
     _plan_cls: Any
     _param_cls: Any
 
@@ -1222,9 +1380,14 @@ class BaseEnergyTensorStore:
             ppath, pspec, max_bytes=max_parameter_bytes
         ):
             raise ValueError(f"Shared {pfile} missing, oversized, or checksum differs")
-        params = self._load_parameters(
-            ppath, expected_rid, target_dev, max_parameter_bytes, score_dtype
+        params = self._param_cls.load(
+            ppath,
+            expected_rid,
+            device=target_dev,
+            max_bytes=max_parameter_bytes,
+            _verify_keys=False,
         )
+        self._prepare_parameters(params, score_dtype)
         if params.nbytes > max_parameter_bytes:
             raise ValueError("Shared parameters exceed max_parameter_bytes")
 
@@ -1269,19 +1432,16 @@ class BaseEnergyTensorStore:
         self.parameters = parameters
         self.rows = rows
         self._ids_lookup = lru_cache(maxsize=8192)(
-            lambda rid: tuple(k for k, v in self.rows.items() if v.get("id") == rid)
+            lambda rid: tuple(k for k, v in rows.items() if v.get("id") == rid)
         )
         self.max_cached_gpu_bytes, self.max_batch_bytes, self.max_parameter_bytes = (
             budgets
         )
         self.prefetch_workers, self.cuda_streams = prefetch_workers, cuda_streams
         self._gpu_cache: OrderedDict[str, tuple[int, Any, int]] = OrderedDict()
-        self._cached_gpu_bytes = self._cache_hits = self._cache_misses = (
-            self._cache_evictions
-        ) = 0
-        self._loads = self._prefetch_batches = self._prefetch_hits = (
-            self._prefetched_bytes
-        ) = 0
+        self._cached_gpu_bytes = self._prefetched_bytes = self._loads = 0
+        self._cache_hits = self._cache_misses = self._cache_evictions = 0
+        self._prefetch_batches = self._prefetch_hits = 0
         self._prefetch_lock = threading.Lock()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
         self._deferred_keys: tuple[str, ...] | None = None
@@ -1315,34 +1475,21 @@ class BaseEnergyTensorStore:
     def _bound_version(self, bound: Any) -> int:
         return int(getattr(bound.source_heavy_to_packed, "_version", 0))
 
-    def _load_parameters(
-        self,
-        ppath: Path,
-        expected_rid: str,
-        target_dev: Any,
-        max_parameter_bytes: int,
-        score_dtype: Any,
-    ) -> Any:
-        return self._param_cls.load(
-            ppath,
-            expected_rid,
-            max_bytes=max_parameter_bytes,
-            device=target_dev,
-            _verify_keys=False,
+    def _prepare_parameters(self, parameters, score_dtype):
+        """Allow a frontend to stage derived parameter tables before concurrent reads."""
+
+    def _load_sync(self, key):
+        row = self.rows[key]
+        return self._plan_cls._load_plan(
+            self._record_dir(key, row),
+            row["record"],
+            self.runtime_id,
+            max_bytes=self.max_batch_bytes,
+            device=self.device,
         )
 
-    def _load_plan_worker(self, key: str) -> tuple[Any, Any]:
-        row = self.rows[key]
-        return (
-            self._plan_cls._load_plan(
-                self._record_dir(key, row),
-                row["record"],
-                self.runtime_id,
-                max_bytes=self.max_batch_bytes,
-                device=self.device,
-            ),
-            None,
-        )
+    def _load_plan_worker(self, key):
+        return self._load_sync(key), None
 
     def _wait_worker_event(self, ev: Any) -> None:
         pass
@@ -1400,7 +1547,7 @@ class BaseEnergyTensorStore:
 
     @classmethod
     def writer(cls, root: str | Path, **kwargs: Any) -> BaseEnergyTensorStoreWriter:
-        return cls._writer_cls(Path(root), **kwargs)
+        return BaseEnergyTensorStoreWriter(cls, Path(root), **kwargs)
 
     @classmethod
     def seal(
@@ -1477,8 +1624,6 @@ class BaseEnergyTensorStore:
             manifest["rows_sqlite"] = write_sqlite_index(sroot, iter_validated())
         else:
             manifest["rows"] = dict(iter_validated())
-        if manifest_extra is not None:
-            manifest.update(dict(manifest_extra))
         atomic_json(sroot / "manifest.json", manifest)
         (sroot / ".unsealed").unlink(missing_ok=True)
         return manifest
@@ -1497,29 +1642,19 @@ class BaseEnergyTensorStore:
         seal: bool = True,
         device: Any = None,
     ) -> Path:
-        if seal and shard_count != 1:
-            raise ValueError(
-                "Pass seal=False when shard_count > 1, then call seal(root) once"
-            )
-        sroot = Path(root).resolve()
-        items = discover_structure_files(files)[shard_index::shard_count]
-        with cls.writer(
-            sroot,
-            shard_index=shard_index,
-            shard_count=shard_count,
-            runtime_id=runtime_id,
-        ) as w:
-            for k, fp in items:
-                w.add_file(
-                    k,
-                    fp,
+        items = discover_structure_files(files)
+        with cls._prepare_shard(
+            root, shard_index, shard_count, runtime_id, seal
+        ) as writer:
+            for key, path in items[shard_index::shard_count]:
+                writer.add_file(
+                    key,
+                    path,
+                    device=device,
                     optimize_hydrogens=optimize_hydrogens,
                     overwrite=overwrite,
-                    device=device,
                 )
-        if seal:
-            cls.seal(sroot, runtime_id=runtime_id)
-        return sroot
+        return writer.root
 
     @classmethod
     def from_poses(
@@ -1534,27 +1669,38 @@ class BaseEnergyTensorStore:
         overwrite: bool = False,
         seal: bool = True,
     ) -> Path:
+        raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
+        items = [(str(k), pose) for k, pose in raw]
+        if not items:
+            raise ValueError("pose_stacks must be non-empty")
+        with cls._prepare_shard(
+            root, shard_index, shard_count, runtime_id, seal
+        ) as writer:
+            for key, pose in items[shard_index::shard_count]:
+                writer.add_pose(
+                    key,
+                    pose,
+                    optimize_hydrogens=optimize_hydrogens,
+                    overwrite=overwrite,
+                )
+        return writer.root
+
+    @classmethod
+    @contextmanager
+    def _prepare_shard(cls, root, shard_index, shard_count, runtime_id, seal):
         if seal and shard_count != 1:
             raise ValueError(
                 "Pass seal=False when shard_count > 1, then call seal(root) once"
             )
-        raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
-        if not (items := [(str(k), p) for k, p in raw]):
-            raise ValueError("pose_stacks must be non-empty")
-        sroot = Path(root).resolve()
         with cls.writer(
-            sroot,
+            root,
             shard_index=shard_index,
             shard_count=shard_count,
             runtime_id=runtime_id,
-        ) as w:
-            for k, p in items[shard_index::shard_count]:
-                w.add_pose(
-                    k, p, optimize_hydrogens=optimize_hydrogens, overwrite=overwrite
-                )
+        ) as writer:
+            yield writer
         if seal:
-            cls.seal(sroot, runtime_id=runtime_id)
-        return sroot
+            cls.seal(writer.root, runtime_id=runtime_id)
 
     @classmethod
     def from_bound(
@@ -1675,9 +1821,7 @@ class BaseEnergyTensorStore:
     def _bind_plan(self, key: str, plan: Any) -> Any:
         row = self.rows[key]
         bound = plan.bind(self.parameters, dtype=self.score_dtype)
-        src = bound.source_heavy_to_packed
-        nh = int(src.numel() if hasattr(src, "numel") else src.size)
-        if "n_heavy" in row and nh != int(row["n_heavy"]):
+        if "n_heavy" in row and bound.n_heavy != int(row["n_heavy"]):
             raise ValueError(f"Tensor record heavy-atom count mismatch for {key!r}")
         if self.parameters.nbytes > self.max_parameter_bytes:
             raise ValueError(
@@ -1828,48 +1972,34 @@ class BaseEnergyTensorStore:
         yield current
 
     def _acquire_missing_plans(self, unique: Collection[str]) -> dict[str, Any]:
-        staged: dict[str, Any] = {}
-        missing = []
-        for key in unique:
-            bound = self._cache_lookup(key)
-            if bound is None:
-                missing.append(key)
-            else:
-                staged[key] = bound
+        staged = {k: b for k in unique if (b := self._cache_lookup(k)) is not None}
+        missing = [k for k in unique if k not in staged]
         self._cache_misses += len(missing)
-        pf_futs, cold = {}, []
+        futures = {}
         if missing:
             with self._prefetch_lock:
                 for k in missing:
                     if (item := self._prefetched.pop(k, None)) is not None:
                         self._prefetched_bytes -= item[0]
-                        pf_futs[k] = item[1]
-                    else:
-                        cold.append(k)
-        cold_futs = (
-            {k: self._executor.submit(self._load_plan_worker, k) for k in cold}
-            if len(cold) > 1 and self._executor
-            else {}
-        )
+                        futures[k] = item[1]
+            self._prefetch_hits += len(futures)
+            if self._executor and len(missing) - len(futures) > 1:
+                for key in missing:
+                    if key not in futures:
+                        futures[key] = self._executor.submit(
+                            self._load_plan_worker, key
+                        )
         # Schedule foreground reads ahead of speculative work on the same pool.
         if (deferred := self._deferred_keys) is not None:
             self._deferred_keys = None
             self.prefetch(deferred)
         for k in missing:
-            if (fut := pf_futs.get(k) or cold_futs.get(k)) is not None:
-                plan, ev = fut.result()
-                self._prefetch_hits += int(k in pf_futs)
+            if k in futures:
+                plan, ev = futures[k].result()
                 if ev is not None:
                     self._wait_worker_event(ev)
             else:
-                row = self.rows[k]
-                plan = self._plan_cls._load_plan(
-                    self._record_dir(k, row),
-                    row["record"],
-                    self.runtime_id,
-                    max_bytes=self.max_batch_bytes,
-                    device=self.device,
-                )
+                plan = self._load_sync(k)
             staged[k] = bound = self._bind_plan(k, plan)
             self._cache_insert(k, bound, unique)
         return staged
@@ -1927,7 +2057,7 @@ class BaseEnergyTensorStore:
         staged = self.acquire_batch(key_list)
         bounds = [staged[k] for k in key_list]
         heavies = [
-            b._normalize_heavy(c[: b.n_heavy] if is_padded_array else c)
+            b.heavy_coords(c[: b.n_heavy] if is_padded_array else c)
             for b, c in zip(bounds, heavy_coords, strict=True)
         ]
         return key_list, bounds, heavies, seeds

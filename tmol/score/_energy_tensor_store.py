@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import nullcontext
-from pathlib import Path
 import threading
 from typing import Any
 
@@ -18,10 +17,7 @@ from tmol.score._energy_tensor_plan import (
 )
 from tmol.utility import resolve_device
 from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
-from tmol_core.scoring.tensor_store import (
-    BaseEnergyTensorStore,
-    BaseEnergyTensorStoreWriter,
-)
+from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
 _prefetch_streams: dict[int, tuple[torch.cuda.Stream, threading.Lock]] = {}
@@ -60,22 +56,9 @@ def _get_prefetch_stream(
         return _prefetch_streams[idx]
 
 
-class _EnergyTensorStoreWriter(BaseEnergyTensorStoreWriter):
-    _plan_cls = EnergyTensorPlan
-    _param_cls = ScoringTensorParameters
-
-    def _pose_from_file(self, path: str | Path, device: Any) -> Any:
-        from tmol.io._pose_stack_from_biotite import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
-
-
 class EnergyTensorStore(BaseEnergyTensorStore):
     """Dataset-scale precompiled energy store with GPU LRU and async prefetch."""
 
-    _writer_cls = _EnergyTensorStoreWriter
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
@@ -109,22 +92,10 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             getattr(getattr(sample, "scorer", None), "_dtype", torch.float64),
         )
 
-    def _load_parameters(
-        self,
-        ppath: Path,
-        expected_rid: str,
-        target_dev: torch.device,
-        max_parameter_bytes: int,
-        score_dtype: torch.dtype,
-    ) -> ScoringTensorParameters:
-        params = super()._load_parameters(
-            ppath, expected_rid, target_dev, max_parameter_bytes, score_dtype
-        )
+    def _prepare_parameters(self, parameters, score_dtype):
         if score_dtype == torch.float64:
-            for k, v in params._tables.items():
-                if v.dtype == torch.float32:
-                    params._tables_f64[k] = v.double()
-        return params
+            for key in parameters._tables:
+                parameters._resolve(key, score_dtype)
 
     def _load_plan_worker(self, key: str) -> tuple[EnergyTensorPlan, Any]:
         row, pin = self.rows[key], self.device.type == "cuda"
@@ -217,27 +188,15 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         results = []
         for i, (b, h, stream) in enumerate(zip(bounds, heavies, streams, strict=True)):
             with torch.cuda.stream(stream) if stream is not None else nullcontext():
-                if comps:
-                    with torch.no_grad():
-                        live = comps[i].to(b._score_dtype)
-                        live[0, b.source_heavy_to_packed] = h.detach().to(
-                            b._score_dtype
-                        )
-                    result = b._eval_whole_pose(
-                        live,
-                        needs_grad=torch.is_grad_enabled() and h.requires_grad,
-                        sum_terms=True,
-                        apply_weights=apply_weights,
-                    )
-                else:
-                    result = b._score_pose_unchecked(
+                results.append(
+                    b._score_pose_unchecked(
                         h,
                         seeds[i],
                         sum_terms=sum_terms,
                         apply_weights=apply_weights,
-                        _fork_rng=False,
+                        completed=comps[i] if comps else None,
                     )
-                results.append(result)
+                )
         if pool:
             for stream in pool:
                 caller.wait_stream(stream)
@@ -297,6 +256,3 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         return out
 
     __call__ = score_batch
-
-
-_EnergyTensorStoreWriter._store_cls = EnergyTensorStore

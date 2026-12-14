@@ -18,9 +18,7 @@ import torch
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 from tmol_core.pose.pose_stack import PoseStack
-from tmol.score._standard_terms import ElecEnergyTerm
-from tmol.score._standard_terms import LJLKEnergyTerm
-from tmol.score._standard_terms import LKBallEnergyTerm
+from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEnergyTerm
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 

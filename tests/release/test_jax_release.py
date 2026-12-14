@@ -57,12 +57,20 @@ def test_archive_requires_verified_revision(tmp_path):
     assert source_identity(tmp_path, revision) == dict(revision=revision, dirty=None)
 
 
-def test_stage_sources_skips_filesystem_metadata(tmp_path):
+def test_stage_sources_only_copies_requested_inputs(tmp_path):
     src, dst = tmp_path / "src", tmp_path / "dst"
     (src / "nested").mkdir(parents=True)
-    for name in ("kernel.hh", "._kernel.hh", ".DS_Store", "kernel.cu", "cache.pyc"):
+    for name in (
+        "kernel.hh",
+        "._kernel.hh",
+        ".DS_Store",
+        "kernel.cu",
+        "cache.pyc",
+        "_compiled.cpython-312-darwin.so",
+        "generated.o",
+    ):
         (src / "nested" / name).touch()
-    copy_sources(src, dst, "*.cu")
+    copy_sources(src, dst, ".hh")
     assert list((dst / "nested").iterdir()) == [dst / "nested/kernel.hh"]
 
 
@@ -75,9 +83,13 @@ def test_native_license_files_and_metadata(tmp_path):
         "tmol_jax_native/__init__.py",
         "xla_bridge.cpp",
         "include/tmol/utility/nvtx.hh",
+        "include/tmol/extern/Eigen/Core",
+        "include/tmol/extern/moderngpu/kernel_scan.hxx",
     ):
         assert sources[name] == release.digest((tmp_path / name).read_bytes())
-    assert not any("__pycache__" in name for name in sources)
+    assert not any(
+        "__pycache__" in name or name.endswith((".so", ".o")) for name in sources
+    )
     proj = tomllib.loads((ROOT / "packages/jax-native/pyproject.toml").read_text())[
         "project"
     ]

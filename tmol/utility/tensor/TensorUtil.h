@@ -1,6 +1,7 @@
+#pragma once
+
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/tensor/native.hh>
-#pragma once
 
 #include <array>
 

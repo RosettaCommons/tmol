@@ -1,5 +1,8 @@
-#include <tmol/utility/tensor/native.hh>
 #pragma once
+
+#include <cstdint>
+#include <vector>
+#include <tmol/utility/tensor/native.hh>
 
 namespace tmol {
 namespace score {

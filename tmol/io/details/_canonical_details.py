@@ -10,6 +10,7 @@ import torch
 
 from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
 from tmol_core.pose.builder import (  # noqa: F401
+    PoseStackBuilder,
     _assert_connections_are_well_formed,
     _wire_canonical_connections,
 )
@@ -19,7 +20,6 @@ from tmol.pose._packed_block_types import (
     _annotate_packed_block_types_w_dslf_conn_inds,
 )
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
-from tmol_core.pose.builder import PoseStackBuilder
 from tmol.score.common._stack_condense import _condense_torch_inds
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args

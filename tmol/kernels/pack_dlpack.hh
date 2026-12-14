@@ -6,10 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <exception>
-#include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 
 #include <tmol/kernels/dlpack.hh>
@@ -25,10 +22,8 @@ namespace tmol::kernels {
 namespace detail {
 inline void sync_dlpack_cuda() {
 #ifdef __CUDACC__
-  cudaError_t err = cudaGetLastError();
-  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
-  err = cudaStreamSynchronize(nullptr);
-  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  check_cuda(cudaGetLastError());
+  check_cuda(cudaStreamSynchronize(nullptr));
 #endif
 }
 }  // namespace detail
@@ -611,36 +606,6 @@ void execute_dlpack_anneal(
     funnel = threads >= AnnealerTrajectoryCounts::min_cpu_threads;
     std::memcpy(&cpu_seed, in_span[12].data, sizeof(cpu_seed));
   }
-  auto parallel_for = [threads](
-                          int64_t begin, int64_t end, int64_t grain, auto fn) {
-    if (end <= begin) return;
-    int chunks =
-        int(std::min<int64_t>(threads, (end - begin + grain - 1) / grain));
-    if (chunks <= 1) {
-      fn(begin, end);
-      return;
-    }
-    int64_t sz = (end - begin + chunks - 1) / chunks;
-    std::mutex err_mu;
-    std::exception_ptr first_err;
-    auto run_range = [&](int64_t b, int64_t e) {
-      try {
-        fn(b, e);
-      } catch (...) {
-        std::lock_guard<std::mutex> lk(err_mu);
-        if (!first_err) first_err = std::current_exception();
-      }
-    };
-    std::vector<std::thread> workers;
-    workers.reserve(chunks - 1);
-    for (int t = 1; t < chunks; ++t) {
-      int64_t b = begin + t * sz;
-      if (b < end) workers.emplace_back(run_range, b, std::min(end, b + sz));
-    }
-    run_range(begin, std::min(end, begin + sz));
-    for (auto& w : workers) w.join();
-    if (first_err) std::rethrow_exception(first_err);
-  };
   auto [scores, assign] = run_anneal_core<D, OwnedPack>(
       max_rotamers,
       chunk_size,
@@ -662,7 +627,7 @@ void execute_dlpack_anneal(
           && in_span[12].size_bytes() == size_t(poses) * 3 * sizeof(uint64_t),
       cpu_seed,
       funnel,
-      parallel_for);
+      detail::ThreadExecutor{threads});
   detail::sync_dlpack_cuda();
   out_ptrs[0] = std::move(scores).release_dlpack(false);
   out_ptrs[1] = std::move(assign).release_dlpack(false);

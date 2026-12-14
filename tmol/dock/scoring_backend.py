@@ -32,14 +32,13 @@ from tmol.dock.ligand_dofs import (
     repeat_docking_dofs,
     LigandVariantDOFs,
 )
-from tmol.kinematics._kinematics import KinForest, NodeType
+from tmol.kinematics._kinematics import KinForest, MinimizerMap, NodeType
 from tmol.kinematics.compiled._compiled_ops import (
     _forward_only_op,
     _forward_with_ht_op,
     _inverse_kin,
     _kin_deriv_op,
 )
-from tmol.kinematics._kinematics import MinimizerMap
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import _build_kinforest_network, _run_min
 from tmol_core.pose.pose_stack import PoseStack

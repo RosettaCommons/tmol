@@ -11,6 +11,7 @@ from tmol import (
     ScoreFunction,
     ScoreType,
     beta2016_score_function,
+    extended_pose_stack_from_sequences,
     pack_rotamers,
     pose_stack_from_atom_array,
     pose_stack_from_file,
@@ -127,18 +128,20 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             )
 
 
+def _write_crop(path, pdb, end):
+    lines = (
+        line
+        for line in pdb.splitlines()
+        if not line.startswith("ATOM") or int(line[22:26]) <= end
+    )
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
 def test_from_file_self_contained_opth_guards_and_corrupt_records(
     ubq_pdb, torch_device, tmp_path
 ):
-    short_pdb = tmp_path / "short_ubq.pdb"
-    short_pdb.write_text(
-        "\n".join(
-            line
-            for line in ubq_pdb.splitlines()
-            if not line.startswith("ATOM") or int(line[22:26]) <= 8
-        )
-        + "\n"
-    )
+    short_pdb = _write_crop(tmp_path / "short_ubq.pdb", ubq_pdb, 8)
     EnergyTensorPlan.from_file(short_pdb, device=torch_device).save(
         tmp_path / "1ubq.bin"
     )
@@ -147,11 +150,14 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
         short_pdb, optimize_hydrogens=False, device=torch_device
     )
     with pytest.raises(ValueError, match="flip_NHQ=False"):
-        _OptHConformerPlan.from_pose(pose, PreparedOptHTask(pose, flip_NHQ=True))
+        _OptHConformerPlan.prepare(pose, PreparedOptHTask(pose, flip_NHQ=True))
 
     # Conformer coordinates follow live backbone displacements without PreparedOptHTask
     prep = PreparedOptHTask(pose, flip_NHQ=False)
-    cplan = _OptHConformerPlan.from_pose(pose, prep)
+    cplan, initial = _OptHConformerPlan.prepare(pose, prep)
+    torch.testing.assert_close(
+        cplan.build(pose.coords).coords, initial.coords, rtol=0, atol=0
+    )
     moved = copy.copy(pose)
     moved.coords = pose.coords + 0.025 * pose.coords.sin()
     _, want_rots = build_rotamers(
@@ -196,31 +202,7 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
     )
 
     # Zero-molten PRO-GLY OptH fast path
-    pro_gly = tmp_path / "pro_gly.pdb"
-    pro_gly.write_text(
-        "\n".join(
-            f"ATOM  {i:5d}  {a:<3s} {r} A{rid:4d}    "
-            f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00          {el:>2s}"
-            for i, a, r, rid, x, y, z, el in [
-                (1, "N", "PRO", 1, 0.000, 0.000, 0.000, "N"),
-                (2, "CA", "PRO", 1, 1.466, 0.000, 0.000, "C"),
-                (3, "C", "PRO", 1, 2.018, 1.420, 0.000, "C"),
-                (4, "O", "PRO", 1, 1.260, 2.390, 0.000, "O"),
-                (5, "CB", "PRO", 1, 1.855, -0.840, 1.220, "C"),
-                (6, "CG", "PRO", 1, 0.790, -1.910, 1.270, "C"),
-                (7, "CD", "PRO", 1, -0.485, -1.150, 0.920, "C"),
-                (8, "N", "GLY", 2, 3.338, 1.540, 0.000, "N"),
-                (9, "CA", "GLY", 2, 3.990, 2.845, 0.000, "C"),
-                (10, "C", "GLY", 2, 5.505, 2.710, 0.000, "C"),
-                (11, "O", "GLY", 2, 6.050, 1.605, 0.000, "O"),
-                (12, "OXT", "GLY", 2, 6.150, 3.775, 0.000, "O"),
-            ]
-        )
-        + "\nEND\n"
-    )
-    pg_pose = pose_stack_from_file(
-        pro_gly, optimize_hydrogens=False, device=torch_device
-    )
+    pg_pose = extended_pose_stack_from_sequences("PG", device=torch_device)
     pg_params = ScoringTensorParameters("pg")
     pg_bound = (
         _TensorOptHPlan.from_pose(pg_pose, _orientation_score(torch_device), pg_params)
@@ -268,28 +250,18 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
 def test_energy_tensor_store_sharded_from_poses_and_from_files(
     ubq_pdb, rna_pdb, torch_device, tmp_path
 ):
-    pose_0 = pose_stack_from_file(
-        ubq_pdb,
-        residue_end=8,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        device=torch_device,
-    )
-    pose_1 = pose_stack_from_file(
-        ubq_pdb,
-        residue_start=9,
-        residue_end=18,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        device=torch_device,
-    )
-    pose_2 = pose_stack_from_file(
-        rna_pdb,
-        residue_end=6,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        device=torch_device,
-    )
+    def load(pdb, start, end):
+        return pose_stack_from_file(
+            pdb,
+            residue_start=start,
+            residue_end=end,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+            device=torch_device,
+        )
+
+    pose_0, pose_1 = load(ubq_pdb, 0, 8), load(ubq_pdb, 9, 18)
+    pose_2 = load(rna_pdb, 0, 6)
     dataset_items = [("ubq_a", pose_0), ("ubq_b", pose_1), ("rna_a", pose_2)]
     store_dir = tmp_path / "dataset_store"
 
@@ -360,22 +332,12 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         g1, g2 = torch.autograd.grad(
             (0.7 * single(h1, seed=19) + 1.3 * single(h2, seed=19)).sum(), (h1, h2)
         )
-        h1_r, h2_r = (
-            h1.detach().clone().requires_grad_(),
-            h2.detach().clone().requires_grad_(),
-        )
-        torch.testing.assert_close(
-            g1,
-            torch.autograd.grad((0.7 * single(h1_r, seed=19)).sum(), h1_r)[0],
-            rtol=0,
-            atol=0,
-        )
-        torch.testing.assert_close(
-            g2,
-            torch.autograd.grad((1.3 * single(h2_r, seed=19)).sum(), h2_r)[0],
-            rtol=0,
-            atol=0,
-        )
+        for h, weight, grad in ((h1, 0.7, g1), (h2, 1.3, g2)):
+            other = h.detach().clone().requires_grad_()
+            reference = torch.autograd.grad(
+                (weight * single(other, seed=19)).sum(), other
+            )[0]
+            torch.testing.assert_close(grad, reference, rtol=0, atol=0)
 
     poses_dir = EnergyTensorStore.from_poses(
         tmp_path / "from_poses_store", {"ubq_a": pose_0, "rna_a": pose_2}
@@ -387,14 +349,7 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
 
     pdb_dir = tmp_path / "raw_pdbs"
     pdb_dir.mkdir()
-    (pdb_dir / "short_ubq.pdb").write_text(
-        "\n".join(
-            line
-            for line in ubq_pdb.splitlines()
-            if not line.startswith("ATOM") or int(line[22:26]) <= 5
-        )
-        + "\n"
-    )
+    _write_crop(pdb_dir / "short_ubq.pdb", ubq_pdb, 5)
     files_dir = EnergyTensorStore.from_files(
         tmp_path / "from_files_store", pdb_dir, device=torch_device
     )
@@ -405,17 +360,9 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         real_pose = pose_stack_from_file(
             pdb_dir / "short_ubq.pdb", optimize_hydrogens=False, device=torch_device
         )
+        heavy = sc.heavy_coords(real_pose)
         padded = (
-            torch.cat(
-                [
-                    real_pose.coords[0, sc.source_heavy_to_packed],
-                    torch.zeros((4, 3), device=torch_device),
-                ],
-                dim=0,
-            )
-            .unsqueeze(0)
-            .detach()
-            .requires_grad_()
+            torch.nn.functional.pad(heavy, (0, 0, 0, 4))[None].detach().requires_grad_()
         )
         eb = fstore.score_batch(["short_ubq"], padded, seed=7)
         gb = torch.autograd.grad(eb.sum(), padded)[0]

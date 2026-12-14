@@ -1187,10 +1187,7 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     TORCH_CHECK(false, "WholePosePlan CUDA requested on CPU-only build");
 #endif
   } else {
-    detail::HostParallelScope hps(
-        tmol::torch_bridge::torch_host_parallel_chunks,
-        nullptr,
-        tmol::native::get_num_threads());
+    tmol::torch_bridge::TorchParallelScope scope;
     execute_whole_pose_plan<Device::CPU>(
         nullptr,
         span,

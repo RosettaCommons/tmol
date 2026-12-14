@@ -60,14 +60,18 @@ def source_identity(root, revision=None):
     return dict(revision=actual, dirty=bool(dirty))
 
 
-def copy_sources(source, destination, *exclude, dirs_exist_ok=False):
-    """Keep hidden filesystem metadata and bytecode out of release inputs."""
-    shutil.copytree(
-        source,
-        destination,
-        dirs_exist_ok=dirs_exist_ok,
-        ignore=shutil.ignore_patterns(".*", "__pycache__", "*.pyc", *exclude),
-    )
+def copy_sources(source, destination, *include):
+    """Stage only the requested file names or suffixes from a developer tree."""
+    for path in source.iterdir():
+        if path.name.startswith(".") or path.name == "__pycache__":
+            continue
+        target = destination / path.name
+        if path.is_dir():
+            if not path.is_symlink():
+                copy_sources(path, target, *include)
+        elif path.name in include or path.suffix in include:
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
 
 
 def stamp_package(root, stage, package, revision, *, sources):
@@ -90,7 +94,9 @@ def build_pure(
     with tempfile.TemporaryDirectory(prefix=f"tmol-{name}-build-") as temporary:
         stage = Path(temporary)
         directory = stage / package
-        copy_sources(ROOT / package, directory, "default")
+        copy_sources(
+            ROOT / package, directory, ".py", "NOTICE", "LICENSE.md", "PYTORCH_LICENSE"
+        )
         prepare_data(directory)
         shutil.copyfile(
             ROOT / "packages" / name / "pyproject.toml", stage / "pyproject.toml"

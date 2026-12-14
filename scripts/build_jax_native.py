@@ -11,50 +11,43 @@ from build_source import ROOT, build_stage, copy_sources, stamp_package
 
 
 def stage_native_headers(root, stage):
-    # Include canonical source headers, never a second scientific implementation.
+    source, include = root / "tmol", stage / "include/tmol"
+    # Grid scoring is only available in the Torch frontend.
+    potentials = (source / "score").glob("[!.]*/potentials")
     for relative in (
-        "score/common",
-        "score/genbonded/potentials",
-        "score/cartbonded/potentials",
-        "score/backbone_torsion/potentials",
-        "score/metal/potentials",
-        "score/disulfide/potentials",
-        "score/hbond/potentials",
-        "score/na_torsion/potentials",
-        "score/constraint/potentials",
-        "score/dunbrack/potentials",
-        "score/ljlk/potentials",
-        "score/elec/potentials",
-        "score/lk_ball/potentials",
+        "io/details/compiled",
         "kernels",
         "kinematics/compiled",
-        "io/details/compiled",
-        "pack/rotamer",
-        "pack/compiled",
-        "utility/portable",
-        "utility/tensor",
         "numeric",
         "optimization",
-        "extern/moderngpu",
-        "extern/Eigen",
+        "pack/compiled",
+        "pack/rotamer",
+        "score/common",
+        "utility/portable",
+        "utility/tensor",
+        *(p.relative_to(source) for p in potentials if p.parent.name != "gridscore"),
     ):
-        copy_sources(
-            root / "tmol" / relative,
-            stage / "include/tmol" / relative,
-            "*.py",
-            "*.cpp",
-            "*.cu",
-        )
+        copy_sources(source / relative, include / relative, ".h", ".hh", ".cuh")
     for relative in (
-        "hbond/identification.hh",
-        "bonded_atom.hh",
-        "unresolved_atom_types.hh",
+        "score/hbond/identification.hh",
+        "score/bonded_atom.hh",
+        "score/unresolved_atom_types.hh",
+        "utility/nvtx.hh",
     ):
-        destination = stage / "include/tmol/score" / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / "tmol/score" / relative, destination)
-    shutil.copyfile(
-        root / "tmol/utility/nvtx.hh", stage / "include/tmol/utility/nvtx.hh"
+        (include / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, include / relative)
+
+    # Eigen also exposes extensionless headers such as <Eigen/Core>.
+    eigen = source / "extern/Eigen"
+    copy_sources(
+        eigen,
+        include / "extern/Eigen",
+        "",
+        ".h",
+        *(p.name for p in eigen.glob("COPYING.*")),
+    )
+    copy_sources(
+        source / "extern/moderngpu", include / "extern/moderngpu", ".hxx", "LICENSE.md"
     )
 
 
@@ -79,16 +72,8 @@ def stage_native(root, stage, source_revision=None):
         shutil.copyfile(package / name, stage / name)
     shutil.copyfile(root / "LICENSE", stage / "LICENSE")
     shutil.copyfile(root / "tmol/backends/README.md", stage / "README.md")
-    copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native")
-    backend = root / "tmol/backends/jax"
-    for name in (
-        "xla_bridge.cpp",
-        "xla_bridge_exact.cuda.cu",
-        "xla_bridge_nonbonded.cuda.cu",
-        "xla_bridge.hh",
-        "dlpack_ffi.hh",
-    ):
-        shutil.copyfile(backend / name, stage / name)
+    copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native", ".py")
+    copy_sources(root / "tmol/backends/jax", stage, ".cpp", ".cu", ".hh")
     stage_native_headers(root, stage)
     stamp_package(root, stage, "tmol_jax_native", source_revision, sources=stage)
     stage_native_licenses(root, stage)

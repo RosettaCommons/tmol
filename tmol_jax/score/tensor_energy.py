@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 import math
 from pathlib import Path
 from typing import Any
@@ -23,29 +23,27 @@ from tmol_core.scoring.plan import (
     PLAN_CARTBONDED,
     PLAN_DUNBRACK,
     PLAN_GENBONDED,
-    PLAN_HAS_ATOM_PATHS,
-    PLAN_HAS_DOWNSTREAM,
-    PLAN_HAS_REF,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
-    PLAN_NON_PAIR_SPECS,
     PLAN_SPEC_BY_CLASSNAME,
-    PLAN_WEIGHT_COUNT,
-    PLAN_WEIGHT_SLOT,
+    assemble_plan_operands,
+    compute_plan_mask_and_reach,
+    plan_weight_slots,
     plan_dunbrack_dihedrals_index,
 )
 from tmol_core.scoring.tensor_leaf import compute_free_ion_displacements_numpy
 from tmol_core.scoring.tensor_store import (
+    BaseEnergyTensorPlan,
+    BaseBoundEnergyTensors,
+    BaseScoringTensorParameters,
     BaseEnergyTensorStore,
-    BaseEnergyTensorStoreWriter,
-    TENSOR_PLAN_SCHEMA,
     TENSOR_SCORE_SCHEMA,
-    array_sha256_key,
     is_zstd_tensor_record,
+    ANNEAL_INPUTS,
+    IG_INPUTS,
     precompute_static_retained_ig,
     read_record_numpy,
-    tensor_runtime_id,
     write_tensor_record,
 )
 from tmol_jax._dlpack import (
@@ -53,25 +51,22 @@ from tmol_jax._dlpack import (
     dlpack_anneal,
     dlpack_build_ig,
     dlpack_call_ffi,
-    dlpack_combine_channels,
     dlpack_gather_rows,
     dlpack_rotamer_candidates,
     dlpack_scatter_rows,
 )
 from tmol_jax._ffi import (
     encode_i64,
-    i32_shape,
-    jitted_stage,
-    read_i64,
     resolve_device,
-    wide_shape,
 )
 from tmol_jax.kinematics._native import _scan_workspace_size
 from tmol_jax.pack._native import copy_conformer_rows
 from tmol_jax.pack.packing import anneal_cpu, cuda_phase_seeds
 from tmol_jax.pack.scoring import (
     RotamerDunbrackState,
-    _eval_entry_raw_eager,
+    _candidate_slots,
+    _connection_candidates,
+    _weighted_entries,
     _reference,
     sparse_bonded_scores,
     sparse_connection_scores,
@@ -182,35 +177,38 @@ def _convert_mode(raw: np.ndarray, mode: str) -> np.ndarray:
     return raw
 
 
-class ScoringTensorParameters:
+class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per JAX device."""
 
     def __init__(self, runtime_id: str | None = None) -> None:
-        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        if not rid:
-            raise ValueError("An explicit qualified runtime identity is required")
-        self.runtime_id = rid
-        self.device = resolve_device("cpu")
-        self._tables: dict[str, np.ndarray] = {}
+        super().__init__(runtime_id)
         self._dev_cache: dict[tuple[str, str], jax.Array] = {}
-        self._sealed = False
 
     @property
     def nbytes(self) -> int:
         src = self._dev_cache.values() if self._dev_cache else self._tables.values()
         return sum(int(a.nbytes) for a in src)
 
-    def _add(self, arr: np.ndarray | jax.Array) -> str:
-        if self._sealed:
-            raise ValueError("A loaded parameter bundle cannot be extended")
-        np_arr = np.ascontiguousarray(np.asarray(arr))
-        key = array_sha256_key(np_arr)
-        if key not in self._tables:
-            self._tables[key] = np_arr.copy()
-        return key
+    _to_numpy = staticmethod(_jax_to_numpy)
 
-    def _host(self, key: str) -> np.ndarray:
-        return self._tables[key]
+    @staticmethod
+    def _local(value):
+        if not isinstance(value, np.ndarray):
+            raise ValueError("Unsupported scoring argument")
+        return np.ascontiguousarray(value)
+
+    @staticmethod
+    def _resolve_device(device):
+        target = resolve_device(device)
+        if target.platform not in ("cpu", "gpu"):
+            raise ValueError("Tensor scoring currently supports CPU and CUDA")
+        return target
+
+    @staticmethod
+    def _table(raw, device):
+        if not isinstance(raw, (np.ndarray, jax.Array)):
+            raise ValueError("Corrupt shared scoring tensor")
+        return np.ascontiguousarray(raw)
 
     def _resolve(self, key: str, mode: str = "raw") -> jax.Array:
         ck = (mode, key)
@@ -222,9 +220,7 @@ class ScoringTensorParameters:
         return dev_arr
 
     def to(self, device: jax.Device | str) -> ScoringTensorParameters:
-        target = resolve_device(device)
-        if target.platform not in ("cpu", "gpu"):
-            raise ValueError("Tensor scoring currently supports CPU and CUDA")
+        target = self._resolve_device(device)
         res = type(self)(self.runtime_id)
         res.device, res._sealed = target, self._sealed
         res._tables = dict(self._tables)
@@ -233,75 +229,18 @@ class ScoringTensorParameters:
         }
         return res
 
-    def save(self, path: str | Path) -> dict[str, Any]:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "schema": TENSOR_SCORE_SCHEMA,
-            "kind": "parameters",
-            "runtime_id": self.runtime_id,
-            "tables": self._tables,
-        }
+    @staticmethod
+    def _write(target, payload):
         return write_tensor_record(target, payload, to_numpy=_jax_to_numpy)
 
-    @classmethod
-    def _from_tables(
-        cls,
-        rid: str,
-        tables: dict[str, Any],
-        device: jax.Device,
-        *,
-        verify_keys: bool = True,
-    ) -> ScoringTensorParameters:
-        if not rid or device.platform not in ("cpu", "gpu"):
-            raise ValueError("Invalid runtime_id or unsupported device")
-        res = cls(rid)
-        res.device = device
-        for k, raw in tables.items():
-            if not isinstance(raw, (np.ndarray, jax.Array)):
-                raise ValueError("Corrupt shared scoring tensor")
-            arr = np.ascontiguousarray(np.asarray(raw))
-            if verify_keys and array_sha256_key(arr) != k:
-                raise ValueError("Corrupt shared scoring tensor")
-            res._tables[k] = arr
-        res._sealed = True
-        return res
-
-    @classmethod
-    def load(
-        cls,
-        path: str | Path,
-        runtime_id: str | None = None,
-        *,
-        max_bytes: int = 512 * 2**20,
-        device: jax.Device | str | None = None,
-        _verify_keys: bool = True,
-    ) -> ScoringTensorParameters:
-        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        resolved = resolve_device(device)
-        if not rid or resolved.platform not in ("cpu", "gpu"):
-            raise ValueError("Invalid runtime_id or unsupported device")
-        p = Path(path)
-        if not is_zstd_tensor_record(p):
+    @staticmethod
+    def _read(path, max_bytes):
+        if not is_zstd_tensor_record(path):
             raise ValueError(
-                f"Legacy PyTorch parameter archive {p.name} cannot be loaded in "
+                f"Legacy PyTorch parameter archive {path.name} cannot be loaded in "
                 "Torch-free JAX; seal or save parameters.bin instead"
             )
-        st, _ = read_record_numpy(p, max_bytes=max_bytes)
-        if (
-            type(st) is not dict
-            or st.get("schema") != TENSOR_SCORE_SCHEMA
-            or st.get("runtime_id") != rid
-            or st.get("kind") != "parameters"
-            or type(st.get("tables")) is not dict
-        ):
-            raise ValueError("Tensor scoring schema, runtime or artifact kind differs")
-        return cls._from_tables(rid, st["tables"], resolved, verify_keys=_verify_keys)
-
-
-# ---------------------------------------------------------------------------
-# Leaf placement, OptH conformers, 1-pass rotamer scoring, & WholePosePlan
-# ---------------------------------------------------------------------------
+        return read_record_numpy(path, max_bytes=max_bytes)[0]
 
 
 def _place_context_frames_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Array:
@@ -382,15 +321,14 @@ class _JaxLeafPlan:
             check_int32(src_np, "heavy atom index exceeds int32"), device
         )
         raw_args = leaf_state["leaf_args"]
-        self.leaf_args = tuple(
-            jax.device_put(
-                np.ascontiguousarray(
-                    check_int32(x) if np.asarray(x).dtype == np.int64 else np.asarray(x)
-                ),
-                device,
+
+        def stage(arrays):
+            # All integer leaf indices use the native int32 layout.
+            return jax.device_put(
+                jax.tree.map(lambda arr: _convert_mode(arr, "raw"), arrays), device
             )
-            for x in raw_args
-        )
+
+        self.leaf_args = stage(raw_args)
         mask_shape = tuple(int(d) for d in np.asarray(raw_args[1]).shape)
         self._nan_template = jax.device_put(
             np.full((*mask_shape, 3), np.nan, dtype=np.float32), device
@@ -399,48 +337,11 @@ class _JaxLeafPlan:
             np.arange(self.n_heavy, dtype=np.int64), src_np, device
         )
         self.terminal_frames = tuple(leaf_state["terminal_frames"])
-        raw_hf = tuple(leaf_state["hydrogen_frames"])
-        self.hydrogen_frames: tuple[Any, ...] = (
-            (
-                jax.device_put(check_int32(raw_hf[0]), device),
-                jax.device_put(check_int32(raw_hf[1]), device),
-                jax.device_put(check_int32(raw_hf[2]), device),
-                jax.device_put(np.ascontiguousarray(raw_hf[3], np.float32), device),
-                tuple(
-                    (
-                        jax.device_put(check_int32(ni), device),
-                        jax.device_put(np.ascontiguousarray(nv, bool), device),
-                    )
-                    for ni, nv in raw_hf[4]
-                ),
-            )
-            if raw_hf
-            else ()
-        )
-        self.metal_frames = tuple(
-            (
-                int(m),
-                tuple(int(x) for x in tg),
-                np.asarray(anc, dtype=np.int64),
-                tuple(int(x) for x in fl),
-                verts,
-                dists,
-            )
-            for (m, tg, anc, fl, verts, dists) in leaf_state.get("metal_frames", ())
-        )
+        self.hydrogen_frames = stage(leaf_state["hydrogen_frames"])
+        self.metal_frames = leaf_state.get("metal_frames", ())
         self.post_leaf_steps = tuple(
-            (
-                (
-                    "icoor",
-                    (
-                        jax.device_put(np.ascontiguousarray(pl[0], bool), device),
-                        jax.device_put(np.ascontiguousarray(pl[1], bool), device),
-                    ),
-                )
-                if kind == "icoor"
-                else (kind, pl)
-            )
-            for kind, pl in leaf_state.get("post_leaf_steps", ())
+            (kind, stage(payload) if kind == "icoor" else payload)
+            for kind, payload in leaf_state.get("post_leaf_steps", ())
         )
 
     def __call__(self, heavy: jax.Array, *, _check_finite: bool = True) -> jax.Array:
@@ -536,22 +437,12 @@ class _JaxOptHConformerPlan:
             np.arange(chi_t_np.size, dtype=np.int64), chi_t_np * 9 + 3, device
         )
 
-        sel = np.asarray(conf_state["correction_valid"], dtype=bool)
-        corr_a = np.asarray(conf_state["correction_atoms"], dtype=np.int64)
-        if corr_a.size > 0 and bool(sel.any()):
-            r2k = np.zeros(self.n_total, dtype=np.int64)
-            r2k[cids_np] = np.arange(1, cids_np.size + 1, dtype=np.int64)
-            self._corr_target = np.asarray(conf_state["correction_target"], np.int64)[
-                sel
-            ]
-            self._corr_kto_atoms = r2k[corr_a[sel]]
-            self._corr_intended = np.asarray(conf_state["chi_intended"], np.float64)[
-                sel
-            ]
-        else:
-            self._corr_target = np.empty(0, dtype=np.int64)
-            self._corr_kto_atoms = np.empty((0, 4), dtype=np.int64)
-            self._corr_intended = np.empty(0, dtype=np.float64)
+        sel = conf_state["correction_valid"]
+        r2k = np.empty(self.n_total, dtype=np.int64)
+        r2k[cids_np] = np.arange(1, cids_np.size + 1)
+        self._corr_target = conf_state["correction_target"][sel]
+        self._corr_kto_atoms = r2k[conf_state["correction_atoms"][sel]]
+        self._corr_intended = conf_state["chi_intended"][sel]
 
         self._row_copy = _compress_row_copy_plan(
             np.asarray(conf_state["copy_source"], np.int64),
@@ -642,7 +533,7 @@ class _RefDecoder:
         if kind == "local":
             return self.local_np[item]
         if kind == "shared":
-            return self.parameters._host(item)
+            return self.parameters._tables[item]
         raise ValueError("Invalid scoring tensor reference")
 
     def __call__(self, ref: tuple[str, Any], mode: str = "raw") -> Any:
@@ -677,89 +568,114 @@ class _RefDecoder:
         arr = check_int32(self.raw(ref))
         return jax.device_put(_pad_axis1_np(arr, width, fill), self.device)
 
-
-def _infer_ports(
-    by_name: Mapping[str, Any],
-    dec: _RefDecoder,
-    *,
-    get_term: Callable[[Any], dict[str, Any]],
-) -> int:
-    for k_c, idx_c in (
-        ("CartBonded", 0),
-        ("GenBonded", 0),
-        ("Dunbrack", 0),
-        ("BackboneTorsion", 1),
-        ("LKBall", 0),
-        ("HBond", 0),
-        ("MetalCoordination", 0),
-        ("Disulfide", 1),
-    ):
-        if k_c in by_name:
-            return int(dec.raw(get_term(by_name[k_c])["arguments"][idx_c]).shape[2])
-    if "LJLK" in by_name:
-        return int(dec.raw(get_term(by_name["LJLK"])["arguments"][1]).shape[3])
-    return 0
-
-
-def _bind_rotamer_connection(
-    cname: str,
-    p: Sequence[Any],
-    c: Sequence[Any],
-    c_refs: Sequence[Any],
-    rot_head: tuple[Any, ...],
-    ports: int,
-    n_rot_atoms: int,
-    dec: _RefDecoder,
-) -> tuple[Any, Any]:
-    is_metal = cname == "MetalCoordination"
-    base_p = (
-        (
-            *rot_head,
-            dec(p[0], "i32"),
-            dec.pad(p[1], ports, -1),
-            *dec.auto(p[2:11]),
-            c[4],
-            c[5],
-            c[6],
-            c[9],
+    # The archive schema is shared with Torch. Convert each term to the
+    # native order once for the pose, rotamer and fused scoring paths.
+    def nonbonded(self, p, ports, *, elec):
+        if elec:
+            return (
+                *self.many(p, (2, 4), "i32"),
+                self.pad(p[5], ports),
+                self(p[8], "i32"),
+                self(p[3], self.fmode),
+                *self.many(p, (6, 7), "i32"),
+                self(p[9], self.fmode),
+            )
+        return (
+            *self.many(p, (2, 6), "i32"),
+            self.pad(p[7], ports),
+            *self.many(p, (9, 5, 8), "i32"),
+            *self.many(p, (10, 11), self.fmode),
         )
-        if is_metal
-        else (
-            *rot_head,
-            dec(p[1], "i32"),
-            dec(p[2]),
-            dec.pad(p[3], ports, -1),
-            dec(p[4], "f32"),
-            c[4],
-            c[5],
-            c[6],
-            c[9],
+
+    def fused_pair(self, lj, el, ports):
+        return (
+            *self.many(lj, (5, 6), "i32"),
+            self.pad(lj[7], ports),
+            *self.many(lj, (8, 9), "i32"),
+            *self.many(lj, (10, 11), self.fmode),
+            self(el[3], self.fmode),
+            *self.many(el, (6, 7), "i32"),
+            self(el[9], self.fmode),
         )
-    )
-    fam = "metal" if is_metal else "disulfide"
-    dummy_xyz = jax.device_put(np.zeros((n_rot_atoms, 3), dtype=np.float32), dec.device)
-    topo_tgt = f"tmol_{fam}_rotamer_topology"
-    n_rots_tot = int(dec.raw(c_refs[0]).shape[0])
-    counts = jitted_stage(
-        (dummy_xyz, *base_p, c[11]),
-        target=topo_tgt,
-        operation=0,
-        outputs=wide_shape(n_rots_tot),
-    )
-    host_c = read_i64(counts).reshape(-1)
-    total_c, largest = int(host_c.sum()), int(host_c.max(initial=0))
-    offs = jax.device_put(
-        encode_i64(np.cumsum(host_c, dtype=np.int64) - host_c), dec.device
-    )
-    indices, identities = jitted_stage(
-        (dummy_xyz, *base_p, counts, offs, c[11]),
-        target=topo_tgt,
-        operation=1,
-        outputs=(i32_shape(3, total_c), i32_shape(3 if is_metal else 2, total_c)),
-        extent=largest,
-        width=n_rots_tot * largest,
-    )
-    return (f"tmol_rotamer_{fam}", 1, (*base_p, identities), 0.0), indices
+
+    def hbond(self, p, ports):
+        return (
+            self(p[4], "i32"),
+            self.pad(p[5], ports),
+            *self.many(p, (6, 7, 8, 17, 9, *range(10, 17)), "i32"),
+            self(p[18], self.fmode),
+            self(p[19], "poly"),
+            self(p[20], self.fmode),
+            self(p[22], "i32"),
+        )
+
+    def flat_float(self, ref):
+        # Reshape on the host to avoid a JAX compilation per input shape.
+        return jax.device_put(
+            _convert_mode(self.raw(ref), self.fmode).reshape(-1), self.device
+        )
+
+    def lk_ball(self, p, ports, *, fused=False):
+        torsions = tuple(
+            self.flat_float(r) if fused else self(r, self.fmode) for r in p[17:20]
+        )
+        return (
+            self(p[2], "i32"),
+            self.pad(p[3], ports),
+            *self.many(p, (4, 5, 6, 15, *range(7, 15)), "i32"),
+            self(p[16], self.fmode),
+            *torsions,
+            *(() if fused else (self(p[20], "i32"), self(p[21]))),
+            *self.many(p, (26, 22, 23, 24), "i32"),
+            *self.many(p, (25, 27), self.fmode),
+        )
+
+    def connection(self, name, p, ports):
+        if name == "MetalCoordination":
+            return self(p[0], "i32"), self.pad(p[1], ports), *self.auto(p[2:11])
+        return (
+            self(p[1], "i32"),
+            self(p[2]),
+            self.pad(p[3], ports),
+            self(p[4], self.fmode),
+        )
+
+    def bonded(self, name, p, ports):
+        if name == "GenBonded":
+            return tuple(
+                self.pad(r, ports, 0) if i in (5, 6) else self.auto((r,))[0]
+                for i, r in enumerate(p[2:15])
+            )
+        return self.auto(p[_BONDED_ARGS[name]])
+
+
+_BONDED_ARGS = {
+    "CartBonded": slice(2, 17),
+    "Dunbrack": slice(2, 32),
+    "BackboneTorsion": slice(3, 13),
+}
+_CONNECTIONS = {
+    "CartBonded": 0,
+    "GenBonded": 0,
+    "Dunbrack": 0,
+    "BackboneTorsion": 1,
+    "LKBall": 0,
+    "HBond": 0,
+    "MetalCoordination": 0,
+    "Disulfide": 1,
+}
+
+
+def _connection_layout(by_name, dec):
+    for name, i in _CONNECTIONS.items():
+        if name in by_name:
+            ref = by_name[name][0]["arguments"][i]
+            return int(dec.raw(ref).shape[2]), ref
+    for name in ("LJLK", "Elec"):
+        if name in by_name:
+            ref = by_name[name][0]["arguments"][1]
+            return int(dec.raw(ref).shape[3]), None
+    return 0, None
 
 
 class _JaxRotamerScorer:
@@ -784,7 +700,6 @@ class _JaxRotamerScorer:
         w_np = np.asarray(dec.raw(st["weights"]), np.float32).ravel()
 
         by_name: dict[str, tuple[dict[str, Any], tuple[float, ...]]] = {}
-        ordered_names: list[str] = []
         row = 0
         for term in st["terms"]:
             n_st = _term_lanes(term)
@@ -792,27 +707,30 @@ class _JaxRotamerScorer:
             row += n_st
             if not term.get("zero") and any(tw):
                 by_name[term["name"]] = (term, tw)
-                ordered_names.append(term["name"])
 
-        self.entries: list[tuple[tuple[int, ...], Callable, Any, bool, float]] = []
-        self._entry_weights: list[tuple[float, ...]] = []
+        self.entries, reaches = [], []
+
+        def add(evaluate, state, weights, reach=None):
+            self.entries.append((tuple(range(len(weights))), evaluate, state, weights))
+            reaches.append(reach)
+
         self._diag_cache: dict[str, jax.Array] = {}
         self._sphere_inputs: tuple[jax.Array, ...] | None = None
         self._pair_static: tuple[jax.Array, ...] | None = None
         self._n_candidates = 0
 
-        if not ordered_names:
+        if not by_name:
             self._reaches: tuple[float, ...] = ()
             self._cand_slots: tuple[int | None, ...] = ()
             return
 
-        c_refs = by_name[ordered_names[0]][0]["common"]
+        c_refs = next(iter(by_name.values()))[0]["common"]
         c = [dec(r, "i32") if i < 12 else dec(r) for i, r in enumerate(c_refs)]
         rot_common = (c[0], c[4], c[5], c[6], c[3], c[10])
         rot_head = (c[0], c[10], c[3])
         poses, blocks = np.asarray(dec.raw(c_refs[3])).shape
         self._n_candidates = int(poses * blocks * (blocks + 1) // 2)
-        ports = _infer_ports(by_name, dec, get_term=lambda v: v[0])
+        ports, _ = _connection_layout(by_name, dec)
 
         for k_na, idx_na in (("LJLK", 2), ("Elec", 2), ("LKBall", 1), ("HBond", 3)):
             if k_na in by_name:
@@ -825,234 +743,135 @@ class _JaxRotamerScorer:
         fused_done = False
         bonded_cand: tuple[jax.Array, jax.Array] | None = None
 
-        for cname in ordered_names:
-            term, tw = by_name[cname]
-            p, sel = term["arguments"], tuple(range(len(tw)))
+        for cname, (term, tw) in by_name.items():
+            p = term["arguments"]
+            precise = "_precise" if self.is_gpu else ""
             if fuse_nb and cname in ("LJLK", "Elec"):
                 if fused_done:
                     continue
                 fused_done = True
-                (lj_t, lj_w), (el_t, el_w) = by_name["LJLK"], by_name["Elec"]
-                lp, ep = lj_t["arguments"], el_t["arguments"]
-                pair_w = jax.device_put(np.asarray([*lj_w, *el_w], np.float32), dev)
+                (lj, lw), (el, ew) = by_name["LJLK"], by_name["Elec"]
+                lp, ep = lj["arguments"], el["arguments"]
+                reach = max(float(lj["cutoff"]), float(el["cutoff"]))
                 params = (
                     *rot_common,
                     dec(lp[0], "i32"),
                     dec(lp[1]),
-                    *dec.many(lp, (2, 5, 6), "i32"),
-                    dec.pad(lp[7], ports, -1),
-                    *dec.many(lp, (8, 9), "i32"),
-                    *dec.many(lp, (10, 11), "f32"),
-                    dec(ep[3], "f32"),
-                    *dec.many(ep, (6, 7), "i32"),
-                    dec(ep[9], "f32"),
-                    pair_w,
+                    dec(lp[2], "i32"),
+                    *dec.fused_pair(lp, ep, ports),
+                    jax.device_put(np.asarray([*lw, *ew], np.float32), dev),
                 )
-                reach = max(float(lj_t["cutoff"]), float(el_t["cutoff"]))
-                tgt = "tmol_rotamer_nonbonded_weighted" + (
-                    "_precise" if self.is_gpu else ""
-                )
-                self.entries.append(
-                    (
-                        (0,),
-                        sparse_nonbonded_values,
-                        (tgt, 1, params, reach),
-                        True,
-                        reach,
-                    )
-                )
-                self._entry_weights.append((1.0,))
-            elif cname in ("LJLK", "Elec"):
-                is_el = cname == "Elec"
+                target = "tmol_rotamer_nonbonded_weighted" + precise
+                add(sparse_nonbonded_values, (target, 1, params, reach), (1.0,), reach)
+            elif cname in ("LJLK", "Elec", "LKBall", "HBond"):
                 reach = float(term["cutoff"])
-                params = (
-                    (
+                if cname == "LKBall":
+                    target, evaluate = "tmol_rotamer_lk_ball", sparse_lk_ball_values
+                    params = (
+                        c[0],
+                        c[5],
+                        c[4],
+                        c[3],
+                        c[10],
+                        *dec.many(p, (0, 1), "i32"),
+                        *dec.lk_ball(p, ports),
+                        c[6],
+                        c[11],
+                    )
+                elif cname == "HBond":
+                    target, evaluate = "tmol_rotamer_hbond", sparse_hbond_values
+                    params = (
+                        *rot_head,
+                        c[4],
+                        c[5],
+                        *dec.many(p, (0, 1), "i32"),
+                        dec(p[2]),
+                        dec(p[3], "i32"),
+                        *dec.hbond(p, ports),
+                        c[6],
+                    )
+                else:
+                    target = (
+                        "tmol_rotamer_elec" + precise
+                        if cname == "Elec"
+                        else "tmol_rotamer_ljlk"
+                    )
+                    evaluate = sparse_nonbonded_values
+                    params = (
                         *rot_common,
                         dec(p[0], "i32"),
                         dec(p[1]),
-                        *dec.many(p, (2, 4), "i32"),
-                        dec.pad(p[5], ports, -1),
-                        dec(p[8], "i32"),
-                        dec(p[3], "f32"),
-                        *dec.many(p, (6, 7), "i32"),
-                        dec(p[9], "f32"),
+                        *dec.nonbonded(p, ports, elec=cname == "Elec"),
                     )
-                    if is_el
-                    else (
-                        *rot_common,
-                        dec(p[0], "i32"),
-                        dec(p[1]),
-                        *dec.many(p, (2, 6), "i32"),
-                        dec.pad(p[7], ports, -1),
-                        *dec.many(p, (9, 5, 8), "i32"),
-                        *dec.many(p, (10, 11), "f32"),
-                    )
-                )
-                tgt = (
-                    ("tmol_rotamer_elec" + ("_precise" if self.is_gpu else ""))
-                    if is_el
-                    else "tmol_rotamer_ljlk"
-                )
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_nonbonded_values,
-                        (tgt, 1 if is_el else 3, params, reach),
-                        True,
-                        reach,
-                    )
-                )
-                self._entry_weights.append(tw)
-            elif cname == "LKBall":
-                reach = float(term["cutoff"])
-                params = (
-                    c[0],
-                    c[5],
-                    c[4],
-                    c[3],
-                    c[10],
-                    *dec.many(p, (0, 1, 2), "i32"),
-                    dec.pad(p[3], ports, -1),
-                    *dec.many(p, (4, 5, 6, 15, *range(7, 15)), "i32"),
-                    *dec.many(p, (16, 17, 18, 19), "f32"),
-                    dec(p[20], "i32"),
-                    dec(p[21]),
-                    *dec.many(p, (26, 22, 23, 24), "i32"),
-                    *dec.many(p, (25, 27), "f32"),
-                    c[6],
-                    c[11],
-                )
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_lk_ball_values,
-                        ("tmol_rotamer_lk_ball", 4, params, reach),
-                        True,
-                        reach,
-                    )
-                )
-                self._entry_weights.append(tw)
-            elif cname == "HBond":
-                reach = float(term["cutoff"])
-                params = (
-                    c[0],
-                    c[10],
-                    c[3],
-                    c[4],
-                    c[5],
-                    *dec.many(p, (0, 1), "i32"),
-                    dec(p[2]),
-                    *dec.many(p, (3, 4), "i32"),
-                    dec.pad(p[5], ports, -1),
-                    *dec.many(p, (6, 7, 8, 17, 9, *range(10, 17)), "i32"),
-                    dec(p[18], "f32"),
-                    dec(p[19], "poly"),
-                    dec(p[20], "f32"),
-                    dec(p[22], "i32"),
-                    c[6],
-                )
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_hbond_values,
-                        ("tmol_rotamer_hbond", 1, params, reach),
-                        True,
-                        reach,
-                    )
-                )
-                self._entry_weights.append(tw)
+                add(evaluate, (target, len(tw), params, reach), tw, reach)
             elif cname in ("CartBonded", "GenBonded"):
-                conns_d = dec(p[0], "i32")
+                conns = dec(p[0], "i32")
                 if bonded_cand is None:
                     bonded_cand = dlpack_rotamer_candidates(
-                        2, (c[4], c[5], c[6], c[9], c[11], conns_d, c[10]), n_outputs=2
+                        2, (c[4], c[5], c[6], c[9], c[11], conns, c[10]), n_outputs=2
                     )
                 owners, indices = bonded_cand
-                is_cart = cname == "CartBonded"
-                tail_b = [
-                    (
-                        dec.pad(r_b, ports, 0)
-                        if (not is_cart and i_b in (5, 6))
-                        else dec.auto((r_b,))[0]
-                    )
-                    for i_b, r_b in enumerate(p[2:])
-                ]
                 params = (
                     c[0],
                     c[4],
                     c[5],
-                    conns_d,
-                    dec.pad(p[1], ports, -1),
-                    *tail_b,
+                    conns,
+                    dec.pad(p[1], ports),
+                    *dec.bonded(cname, p, ports),
                     c[6],
                     owners,
                 )
-                tgt = "tmol_rotamer_cartbonded" if is_cart else "tmol_rotamer_genbonded"
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_bonded_scores,
-                        ((tgt, 5 if is_cart else 1, params, 0.0), indices),
-                        False,
-                        0.0,
-                    )
+                target = (
+                    "tmol_rotamer_cartbonded"
+                    if cname == "CartBonded"
+                    else "tmol_rotamer_genbonded"
                 )
-                self._entry_weights.append(tw)
+                add(sparse_bonded_scores, ((target, len(tw), params, 0.0), indices), tw)
             elif cname == "BackboneTorsion":
-                conns_d = dec(p[1], "i32")
+                conns = dec(p[1], "i32")
                 _, indices = dlpack_rotamer_candidates(
-                    3,
-                    (c[9], c[3], conns_d, dec(p[8], "i32"), c[10], c[11]),
-                    n_outputs=2,
+                    3, (c[9], c[3], conns, dec(p[8], "i32"), c[10], c[11]), n_outputs=2
                 )
                 params = (
                     *rot_head,
-                    conns_d,
-                    dec.pad(p[2], ports, -1),
-                    *dec.auto(p[3:13]),
+                    conns,
+                    dec.pad(p[2], ports),
+                    *dec.bonded(cname, p, ports),
                     c[4],
                     c[6],
                     c[11],
                 )
-                tgt = "tmol_rotamer_backbone" + ("_precise" if self.is_gpu else "")
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_bonded_scores,
-                        ((tgt, 2, params, 0.0), indices),
-                        False,
-                        0.0,
-                    )
-                )
-                self._entry_weights.append(tw)
+                target = "tmol_rotamer_backbone" + precise
+                add(sparse_bonded_scores, ((target, 2, params, 0.0), indices), tw)
             elif cname == "Dunbrack":
                 params = (
                     *rot_head,
                     dec(p[0], "i32"),
-                    dec.pad(p[1], ports, -1),
-                    *dec.auto(p[2:32]),
+                    dec.pad(p[1], ports),
+                    *dec.bonded(cname, p, ports),
                     c[5],
                     c[4],
                     c[6],
                 )
-                self.entries.append(
-                    (
-                        sel,
-                        sparse_dunbrack_scores,
-                        RotamerDunbrackState(params, c[5], self.is_gpu),
-                        False,
-                        0.0,
-                    )
+                add(
+                    sparse_dunbrack_scores,
+                    RotamerDunbrackState(params, c[5], self.is_gpu),
+                    tw,
                 )
-                self._entry_weights.append(tw)
             elif cname in ("Disulfide", "MetalCoordination"):
-                conn_st = _bind_rotamer_connection(
-                    cname, p, c, c_refs, rot_head, ports, n_rot_atoms, dec
+                params = (
+                    *rot_head,
+                    *dec.connection(cname, p, ports),
+                    c[4],
+                    c[5],
+                    c[6],
+                    c[9],
                 )
-                self.entries.append(
-                    (sel, sparse_connection_scores, conn_st, False, 0.0)
+                dummy = jax.device_put(np.zeros((n_rot_atoms, 3), np.float32), dev)
+                state = _connection_candidates(
+                    dummy, params, c[11], cname == "MetalCoordination"
                 )
-                self._entry_weights.append(tw)
+                add(sparse_connection_scores, state, tw)
             elif cname == "NaTorsion":
                 if not bool(dec.raw(p[0])):
                     continue
@@ -1066,43 +885,24 @@ class _JaxRotamerScorer:
                     dec(p[39], "i64_u8"),
                     *dec.many(p, (*range(15, 27), 29, 30, 31), "f32"),
                 )
-                attrs_na = (
+                attrs = (
                     ("pucker_temperature", float(dec(p[27]))),
                     ("bin_blend_sdev", float(dec(p[28]))),
                 )
-                self.entries.append(
-                    (sel, sparse_na_torsion_scores, (na_p, attrs_na, c[5]), False, 0.0)
-                )
-                self._entry_weights.append(tw)
+                add(sparse_na_torsion_scores, (na_p, attrs, c[5]), tw)
             elif cname == "Ref":
                 per_type = np.asarray(dec.raw(p[2]), dtype=np.float32)
                 bti_r = np.asarray(dec.raw(c_refs[6]), dtype=np.int32)
                 pose_r = np.asarray(dec.raw(c_refs[5]), dtype=np.int32)
                 ids = np.arange(bti_r.shape[0], dtype=np.int32)
-                self.entries.append(
-                    (
-                        sel,
-                        _reference,
-                        jax.device_put(
-                            (per_type[bti_r], np.stack((pose_r, ids, ids))), dev
-                        ),
-                        False,
-                        0.0,
-                    )
+                state = jax.device_put(
+                    (per_type[bti_r], np.stack((pose_r, ids, ids))), dev
                 )
-                self._entry_weights.append(tw)
+                add(_reference, state, tw)
             else:
                 raise ValueError(f"Unsupported rotamer term in plan: {cname}")
 
-        raw_reaches = tuple(dict.fromkeys(e[4] for e in self.entries if e[3]))
-        if self.is_gpu and len(raw_reaches) > 1:
-            self._reaches = (max(raw_reaches),)
-            self._cand_slots = tuple(0 if e[3] else None for e in self.entries)
-        else:
-            self._reaches = raw_reaches
-            self._cand_slots = tuple(
-                self._reaches.index(e[4]) if e[3] else None for e in self.entries
-            )
+        self._reaches, self._cand_slots = _candidate_slots(reaches, self.is_gpu)
 
     def forward_sparse_entries(
         self, rot_coords: jax.Array
@@ -1126,33 +926,10 @@ class _JaxRotamerScorer:
         else:
             candidates = ()
 
-        all_values: list[jax.Array] = []
-        all_indices: list[jax.Array] = []
-        merged_slots: dict[int, int] = {}
-        for (selected, evaluate, state, _, _), w_host, cslot in zip(
-            self.entries, self._entry_weights, self._cand_slots, strict=True
-        ):
-            cand = None if cslot is None else candidates[cslot]
-            vals, ids = _eval_entry_raw_eager(
-                rot_coords, evaluate, state, cand, diag_cache=self._diag_cache
-            )
-            if (slot := merged_slots.get(id(ids))) is not None:
-                all_values[slot] = dlpack_combine_channels(
-                    vals, selected, w_host, accum=all_values[slot]
-                )
-            else:
-                merged_slots[id(ids)] = len(all_values)
-                all_values.append(dlpack_combine_channels(vals, selected, w_host))
-                all_indices.append(ids)
-
-        if not all_values:
-            return (
-                jax.device_put(np.zeros((3, 0), dtype=np.int32), self.device),
-                jax.device_put(np.zeros((0,), dtype=np.float32), self.device),
-            )
-        if len(all_values) == 1:
-            return all_indices[0], all_values[0]
-        return jnp.concatenate(all_indices, axis=1), jnp.concatenate(all_values, axis=0)
+        values, indices = _weighted_entries(
+            rot_coords, self.entries, candidates, self._cand_slots, self._diag_cache
+        )
+        return indices, values
 
 
 class _JaxBoundOptH:
@@ -1168,31 +945,14 @@ class _JaxBoundOptH:
         )
 
         rot_idx, topo = pk_state["conformers"]["rotamer_indices"], pk_state["topology"]
-        self._rot_np = {
-            k: np.asarray(rot_idx[k])
-            for k in (
-                "n_rots_for_pose",
-                "rot_offset_for_pose",
-                "n_rots_for_block",
-                "rot_offset_for_block",
-                "pose_for_rot",
-                "block_ind_for_rot",
-                "coord_offset_for_rot",
-            )
-        }
-        ret = precompute_static_retained_ig(
-            self._rot_np["n_rots_for_block"],
-            self._rot_np["rot_offset_for_block"],
-            self._rot_np["rot_offset_for_pose"],
-            self._rot_np["pose_for_rot"],
-            self._rot_np["block_ind_for_rot"],
-            np.asarray(topo["block_types"], dtype=np.int64),
+        self._rot_np = {k: np.asarray(rot_idx[k]) for k in IG_INPUTS}
+        self._ret_np = ret = precompute_static_retained_ig(
+            self._rot_np, np.asarray(topo["block_types"])
         )
-        self._ret_np = ret
         self._has_molten_blocks = bool(ret["has_molten"])
         self._max_n_rots = int(ret["max_n_rotamers_per_pose"])
 
-        self._coord_off_np = self._rot_np["coord_offset_for_rot"].astype(np.int64)
+        self._coord_off_np = np.asarray(rot_idx["coord_offset_for_rot"], np.int64)
         self._p_atom_np = np.asarray(topo["pose_for_atom"], dtype=np.int64)
         self._b_atom_np = np.asarray(topo["block_for_atom"], dtype=np.int64)
         self._a_in_b_np = np.asarray(topo["atom_in_block"], dtype=np.int64)
@@ -1207,42 +967,8 @@ class _JaxBoundOptH:
         self._ig_static_tail: tuple[jax.Array, ...] = ()
         self._anneal_prefix: tuple[jax.Array, ...] = ()
         if self._has_molten_blocks:
-            self._ig_prefix = jax.device_put(
-                tuple(
-                    self._rot_np[k].astype(np.int32)
-                    for k in (
-                        "n_rots_for_pose",
-                        "rot_offset_for_pose",
-                        "n_rots_for_block",
-                        "rot_offset_for_block",
-                        "pose_for_rot",
-                        "block_ind_for_rot",
-                    )
-                ),
-                dev,
-            )
-            self._ig_static_tail = jax.device_put(
-                (
-                    ret["block_rotamer_counts"].astype(np.int32),
-                    ret["block_rotamer_offsets"].astype(np.int32),
-                    ret["block_for_rotamer"].astype(np.int32),
-                    encode_i64(ret["fixed"]),
-                    encode_i64(ret["old_to_new_rot"]),
-                    encode_i64(ret["keep_rotamer"]),
-                    encode_i64(ret["keep_block"]),
-                ),
-                dev,
-            )
-            self._anneal_prefix = jax.device_put(
-                tuple(
-                    ret[k].astype(np.int32)
-                    for k in (
-                        "block_pose_counts",
-                        "rotamer_pose_counts",
-                        "rotamer_pose_offsets",
-                    )
-                ),
-                dev,
+            self._ig_prefix, self._ig_static_tail, self._anneal_prefix = _ig_tensors(
+                self._rot_np, ret, dev
             )
 
     @property
@@ -1254,6 +980,14 @@ class _JaxBoundOptH:
             for grp in (self._ig_prefix, self._ig_static_tail, self._anneal_prefix)
             for t in grp
         )
+
+    def _anneal_inputs(self, prefix, indices, values, tail, counts):
+        _, e1b, *neighbors, e2b = dlpack_build_ig(
+            (*prefix, indices, values, *tail),
+            bump_check=False,
+            chunk_size=self.chunk_size,
+        )
+        return (*counts, *neighbors, e1b, e2b)
 
     def _scatter_chosen(
         self, rot_coords: jax.Array, top_assign_np: np.ndarray
@@ -1293,20 +1027,12 @@ class _JaxBoundOptH:
         u64_seed = int(seed) & ((1 << 64) - 1)
         rot_coords = self.conformers.build_coords(coords)
         inds, vals = self.scorer.forward_sparse_entries(rot_coords)
-        _, e1b, nb_row, nb_blk, nb_ch_off, ch_off, e2b = dlpack_build_ig(
-            (*self._ig_prefix, inds, vals, *self._ig_static_tail),
-            bump_check=False,
-            chunk_size=self.chunk_size,
-        )
-        anneal_args = (
-            *self._anneal_prefix,
-            *self._ig_static_tail[:3],
-            nb_row,
-            nb_blk,
-            nb_ch_off,
-            ch_off,
-            e1b,
-            e2b,
+        anneal_args = self._anneal_inputs(
+            self._ig_prefix,
+            inds,
+            vals,
+            self._ig_static_tail,
+            (*self._anneal_prefix, *self._ig_static_tail[:3]),
         )
         if self.plat == "cpu":
             words = np.random.RandomState(u64_seed & 0xFFFFFFFF).randint(
@@ -1330,84 +1056,47 @@ class _JaxBoundOptH:
         return self._scatter_chosen(rot_coords, np.asarray(assign[:, 0, :], np.int64))
 
 
-def _batch_static_pack_jax(m: dict[str, Any], device: jax.Device) -> tuple[Any, ...]:
-    ig_prefix = jax.device_put(
-        tuple(
-            m[k].astype(np.int32)
-            for k in (
-                "n_rots_pose",
-                "rot_off_pose",
-                "n_rots_blk",
-                "rot_off_blk",
-                "pose_for_rot",
-                "blk_for_rot",
-            )
-        ),
-        device,
-    )
-    ig_static_tail = jax.device_put(
-        (
-            m["n_bc_mb"].astype(np.int32),
-            m["bc_off_mb"].astype(np.int32),
-            m["mb_for_rot"].astype(np.int32),
-            encode_i64(m["fixed"]),
-            encode_i64(m["o2n"]),
-            encode_i64(m["keep_rot"]),
-            encode_i64(m["keep_blk"]),
-        ),
-        device,
-    )
-    counts = jax.device_put(
-        tuple(m[k].astype(np.int32) for k in ("n_mb_pose", "n_bc_pose", "bc_off_pose")),
-        device,
-    )
-    anneal_prefix = (*counts, *ig_static_tail[:3])
-    shifts = jax.device_put(tuple(m["ind_shifts"]), device)
+def _ig_tensors(rot, retained, device):
+    """JAX native layout uses compact int32 counts and byte-packed int64 maps."""
+    prefix = tuple(np.asarray(rot[k], np.int32) for k in IG_INPUTS)
+    counts = tuple(np.asarray(retained[k], np.int32) for k in ANNEAL_INPUTS)
+    maps = ("fixed", "old_to_new_rot", "keep_rotamer", "keep_block")
+    tail = (*counts[3:], *(encode_i64(retained[k]) for k in maps))
+    return jax.device_put((prefix, tail, counts[:3]), device)
+
+
+def _batch_static_pack_jax(data, device):
+    rot, retained, shifts = data
+    prefix, tail, counts = _ig_tensors(rot, retained, device)
     return (
-        ig_prefix,
-        ig_static_tail,
-        anneal_prefix,
-        shifts,
-        int(m["max_rots_pose"]),
-        m["mb_widths"],
+        prefix,
+        tail,
+        (*counts, *tail[:3]),
+        jax.device_put(tuple(shifts), device),
+        retained["max_n_rotamers_per_pose"],
+        retained["block_pose_counts"].tolist(),
     )
 
 
-def _run_batch_opth_jax(
-    opths: Sequence[_JaxBoundOptH | None],
-    coords_list: list[jax.Array],
-    h_copies: Sequence[tuple[jax.Array, jax.Array, jax.Array, int] | None],
-    seeds: Sequence[int],
-    n_anneal_trajectories: int,
-    pack_batch: Callable,
-) -> None:
+def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch):
     molten_idx = [
-        i for i, o in enumerate(opths) if o is not None and o._has_molten_blocks
+        i
+        for i, b in enumerate(bounds)
+        if b._opth is not None and b._opth._has_molten_blocks
     ]
     if not molten_idx:
         return
-    first_o = opths[molten_idx[0]]
-    assert first_o is not None
-    if len(molten_idx) == 1 or first_o.plat != "cuda":
+    active = [bounds[i]._opth for i in molten_idx]
+    first_o = active[0]
+    if len(active) == 1 or first_o.plat != "cuda":
         for idx in molten_idx:
-            o = opths[idx]
-            assert o is not None
-            pk = o(
-                coords_list[idx],
-                seed=seeds[idx],
-                n_anneal_trajectories=n_anneal_trajectories,
+            coords_list[idx] = bounds[idx]._optimize_unchecked(
+                coords_list[idx], seeds[idx]
             )
-            if (hc := h_copies[idx]) is not None:
-                s_off, d_off, p_off, n_rows = hc
-                coords_list[idx] = copy_conformer_rows(
-                    coords_list[idx][0], pk[0], s_off, d_off, p_off, n_rows=n_rows
-                )[None, :, :]
         return
 
-    active = [opths[i] for i in molten_idx]  # type: ignore[misc]
     rot_coords_list, inds_list, vals_list = [], [], []
     for o, idx in zip(active, molten_idx, strict=True):
-        assert o is not None
         rc = o.conformers.build_coords(coords_list[idx])
         ii, vv = o.scorer.forward_sparse_entries(rc)
         rot_coords_list.append(rc)
@@ -1421,12 +1110,8 @@ def _run_batch_opth_jax(
         [ii + shifts[m] if m > 0 else ii for m, ii in enumerate(inds_list)], axis=1
     )
     all_vals = jnp.concatenate(vals_list, axis=0)
-    n_traj = validate_anneal_trajectories(n_anneal_trajectories)
-
-    _, e1b, nb_row, nb_blk, nb_ch_off, ch_off, e2b = dlpack_build_ig(
-        (*ig_prefix, all_inds, all_vals, *ig_tail),
-        bump_check=False,
-        chunk_size=first_o.chunk_size,
+    anneal_args = first_o._anneal_inputs(
+        ig_prefix, all_inds, all_vals, ig_tail, anneal_prefix
     )
     seed_rows = np.stack(
         [cuda_phase_seeds(int(seeds[i]) & ((1 << 64) - 1), 0) for i in molten_idx],
@@ -1434,22 +1119,26 @@ def _run_batch_opth_jax(
     )
     p_seeds = jax.device_put(np.ascontiguousarray(seed_rows), first_o.device)
     _, assign = dlpack_anneal(
-        (*anneal_prefix, nb_row, nb_blk, nb_ch_off, ch_off, e1b, e2b, p_seeds),
+        (*anneal_args, p_seeds),
         platform="cuda",
         chunk_size=first_o.chunk_size,
         max_rotamers=max_rots_pose,
-        n_trajectories=n_traj,
+        n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
     )
     assign_np = np.asarray(assign[:, 0, :], dtype=np.int64)
     for m, idx in enumerate(molten_idx):
-        o = active[m]
-        assert o is not None
-        pk = o._scatter_chosen(rot_coords_list[m], assign_np[m : m + 1, : mb_widths[m]])
-        if (hc := h_copies[idx]) is not None:
-            s_off, d_off, p_off, n_rows = hc
-            coords_list[idx] = copy_conformer_rows(
-                coords_list[idx][0], pk[0], s_off, d_off, p_off, n_rows=n_rows
-            )[None, :, :]
+        pk = active[m]._scatter_chosen(
+            rot_coords_list[m], assign_np[m : m + 1, : mb_widths[m]]
+        )
+        coords_list[idx] = bounds[idx]._copy_hydrogens(coords_list[idx], pk)
+
+
+_BONDED_TERMS = {
+    "CartBonded": CartBondedEnergyTerm,
+    "Dunbrack": DunbrackEnergyTerm,
+    "GenBonded": GenBondedEnergyTerm,
+    "BackboneTorsion": BackboneTorsionEnergyTerm,
+}
 
 
 _POSE_FFI_TARGET = {
@@ -1483,38 +1172,17 @@ def _eval_single_pose_term_jax(  # noqa: C901
     if cname in _POSE_FFI_TARGET:
         register(_POSE_FFI_TARGET[cname])
     pose_args = dec.many(cp, (0, 2, 3), "i32")
-    ports = (
-        int(dec.raw(p[1]).shape[3])
-        if cname in ("LJLK", "Elec")
-        else (
-            int(dec.raw(p[1]).shape[2])
-            if cname in ("BackboneTorsion", "Disulfide")
-            else (
-                int(dec.raw(p[0]).shape[2]) if cname not in ("Ref", "NaTorsion") else 0
-            )
-        )
-    )
+    if cname in ("LJLK", "Elec"):
+        ports = dec.raw(p[1]).shape[3]
+    elif cname in _CONNECTIONS:
+        ports = dec.raw(p[_CONNECTIONS[cname]]).shape[2]
+    else:
+        ports = 0
     fm = dec.fmode
     if cname in ("LJLK", "Elec"):
         is_el = cname == "Elec"
         topo_nb = (*dec.many(cp, (0, 2, 4, 5, 3), "i32"), dec(p[0], "i32"), dec(p[1]))
-        chem = (
-            (
-                *dec.many(p, (2, 4), "i32"),
-                dec.pad(p[5], ports, -1),
-                dec(p[8], "i32"),
-                dec(p[3], fm),
-                *dec.many(p, (6, 7), "i32"),
-                dec(p[9], fm),
-            )
-            if is_el
-            else (
-                *dec.many(p, (2, 6), "i32"),
-                dec.pad(p[7], ports, -1),
-                *dec.many(p, (9, 5, 8), "i32"),
-                *dec.many(p, (10, 11), fm),
-            )
-        )
+        chem = dec.nonbonded(p, ports, elec=is_el)
         cls_nb = ElecEnergyTerm if is_el else LJLKEnergyTerm
         st_i = IndependentNonbondedState(
             "tmol_elec" if is_el else "tmol_ljlk",
@@ -1527,14 +1195,8 @@ def _eval_single_pose_term_jax(  # noqa: C901
     if cname == "LKBall":
         lk_p = (
             *dec.many(cp, (0, 5, 4, 3, 2), "i32"),
-            *dec.many(p, (0, 1, 2), "i32"),
-            dec.pad(p[3], ports, -1),
-            *dec.many(p, (4, 5, 6, 15, *range(7, 15)), "i32"),
-            *dec.many(p, (16, 17, 18, 19), fm),
-            dec(p[20], "i32"),
-            dec(p[21]),
-            *dec.many(p, (26, 22, 23, 24), "i32"),
-            *dec.many(p, (25, 27), fm),
+            *dec.many(p, (0, 1), "i32"),
+            *dec.lk_ball(p, ports),
         )
         return list(
             LKBallEnergyTerm.evaluate(
@@ -1546,69 +1208,36 @@ def _eval_single_pose_term_jax(  # noqa: C901
             *dec.many(cp, (0, 2, 3, 4, 5), "i32"),
             *dec.many(p, (0, 1), "i32"),
             dec(p[2]),
-            *dec.many(p, (3, 4), "i32"),
-            dec.pad(p[5], ports, -1),
-            *dec.many(p, (6, 7, 8, 17, 9, *range(10, 17)), "i32"),
-            dec(p[18], fm),
-            dec(p[19], "poly"),
-            dec(p[20], fm),
-            dec(p[22], "i32"),
+            dec(p[3], "i32"),
+            *dec.hbond(p, ports),
         )
         return list(
             HBondEnergyTerm.evaluate(
                 PreciseTermState(hb_p, is_gpu), coords, neighbors=shared_nb
             ).values()
         )
-    if cname in ("CartBonded", "Dunbrack"):
-        end_i = 17 if cname == "CartBonded" else 32
-        cls_b = CartBondedEnergyTerm if cname == "CartBonded" else DunbrackEnergyTerm
-        bp = (
+    if cname in _BONDED_TERMS:
+        i = _CONNECTIONS[cname]
+        args = (
             *pose_args,
-            dec(p[0], "i32"),
-            dec.pad(p[1], ports, -1),
-            *dec.auto(p[2:end_i]),
-        )
-        return list(cls_b.evaluate(PreciseTermState(bp, is_gpu), coords).values())
-    if cname == "GenBonded":
-        gb_t = [
-            dec.pad(r, ports, 0) if i_g in (5, 6) else dec.auto((r,))[0]
-            for i_g, r in enumerate(p[2:15])
-        ]
-        gb_p = (*pose_args, dec(p[0], "i32"), dec.pad(p[1], ports, -1), *gb_t)
-        return list(
-            GenBondedEnergyTerm.evaluate(
-                PreciseTermState(gb_p, is_gpu), coords
-            ).values()
-        )
-    if cname == "BackboneTorsion":
-        bb_p = (
-            *pose_args,
-            dec(p[1], "i32"),
-            dec.pad(p[2], ports, -1),
-            *dec.auto(p[3:13]),
+            dec(p[i], "i32"),
+            dec.pad(p[i + 1], ports),
+            *dec.bonded(cname, p, ports),
         )
         return list(
-            BackboneTorsionEnergyTerm.evaluate(
-                PreciseTermState(bb_p, is_gpu), coords
+            _BONDED_TERMS[cname]
+            .evaluate(PreciseTermState(args, is_gpu), coords)
+            .values()
+        )
+    if cname in ("Disulfide", "MetalCoordination"):
+        cls = (
+            DisulfideEnergyTerm if cname == "Disulfide" else MetalCoordinationEnergyTerm
+        )
+        return list(
+            cls.evaluate(
+                (*pose_args, *dec.connection(cname, p, ports)), coords
             ).values()
         )
-    if cname == "Disulfide":
-        ds_p = (
-            *pose_args,
-            dec(p[1], "i32"),
-            dec(p[2]),
-            dec.pad(p[3], ports, -1),
-            dec(p[4], fm),
-        )
-        return list(DisulfideEnergyTerm.evaluate(ds_p, coords).values())
-    if cname == "MetalCoordination":
-        mt_p = (
-            *pose_args,
-            dec(p[0], "i32"),
-            dec.pad(p[1], ports, -1),
-            *dec.auto(p[2:11]),
-        )
-        return list(MetalCoordinationEnergyTerm.evaluate(mt_p, coords).values())
     if cname == "NaTorsion":
         if not bool(dec.raw(p[0])):
             z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
@@ -1631,7 +1260,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
         )
         return list(NaTorsionEnergyTerm.evaluate(na_s, coords).values())
     if cname == "Ref":
-        return [dec(p[1], fm).reshape(coords.shape[0])]
+        return [dec.flat_float(p[1])]
     raise ValueError(f"Unsupported whole-pose term {cname}")
 
 
@@ -1646,23 +1275,14 @@ def _build_jax_plan_operands(
     anchor = next(iter(by_name.values()))[0]
     cp = anchor["common"]
     poses, blocks = coordinate_shape[0], int(dec.raw(cp[3]).shape[1])
-    ports = _infer_ports(by_name, dec, get_term=lambda v: v[0])
-    conns: jax.Array | None = None
-    for k_c, idx_c in (
-        ("CartBonded", 0),
-        ("Dunbrack", 0),
-        ("GenBonded", 0),
-        ("BackboneTorsion", 1),
-        ("LKBall", 0),
-        ("HBond", 0),
-    ):
-        if k_c in by_name:
-            conns = dec(by_name[k_c][0]["arguments"][idx_c], "i32")
-            break
-    if conns is None:
-        conns = jax.device_put(
+    ports, conn_ref = _connection_layout(by_name, dec)
+    conns = (
+        dec(conn_ref, "i32")
+        if conn_ref is not None
+        else jax.device_put(
             np.full((poses, blocks, ports, 2), -1, np.int32), dec.device
         )
+    )
 
     if term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND):
         k_sp, (i_nb, i_bs, i_na) = (
@@ -1685,96 +1305,48 @@ def _build_jax_plan_operands(
         )
         type_na = dec(anchor["n_atoms"], "i32")
 
-    coord_off, blk_off, blk_type, blk_ind, pose_ind = dec.many(
-        cp, (0, 2, 3, 4, 5), "i32"
-    )
-    header = [
-        coord_off,
-        blk_off,
-        blk_type,
+    header = (
+        *dec.many(cp, (0, 2, 3), "i32"),
         conns,
-        blk_ind,
-        pose_ind,
+        *dec.many(cp, (4, 5), "i32"),
         near_b,
         bsep,
         type_na,
-    ]
-    flags, tail, fm = 0, [], dec.fmode
-    if has_ref:
-        flags |= PLAN_HAS_REF
-        ref_arr = np.asarray(
-            dec.raw(by_name["Ref"][0]["arguments"][1]), dtype=score_dtype
-        ).reshape(poses)
-        header.append(jax.device_put(ref_arr, dec.device))
-    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
-        flags |= PLAN_HAS_ATOM_PATHS
-        sk = "CartBonded" if (term_mask & PLAN_CARTBONDED) else "GenBonded"
-        tail.append(dec.pad(by_name[sk][0]["arguments"][1], ports, -1))
-    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
-        flags |= PLAN_HAS_DOWNSTREAM
-        sd, id_d = (
-            ("Dunbrack", 1) if (term_mask & PLAN_DUNBRACK) else ("BackboneTorsion", 2)
-        )
-        tail.append(dec.pad(by_name[sd][0]["arguments"][id_d], ports, -1))
+    )
+    args = {name: term["arguments"] for name, (term, _) in by_name.items()}
+    payloads = {}
     if term_mask & PLAN_LJLK_ELEC:
-        lj_a, el_a = by_name["LJLK"][0]["arguments"], by_name["Elec"][0]["arguments"]
-        tail.extend(
-            (
-                *dec.many(lj_a, (5, 6), "i32"),
-                dec.pad(lj_a[7], ports, -1),
-                *dec.many(lj_a, (8, 9), "i32"),
-                *dec.many(lj_a, (10, 11), fm),
-                dec(el_a[3], fm),
-                *dec.many(el_a, (6, 7), "i32"),
-                dec(el_a[9], fm),
-            )
-        )
+        payloads[PLAN_LJLK_ELEC] = dec.fused_pair(args["LJLK"], args["Elec"], ports)
     if term_mask & PLAN_LK_BALL:
-        lk_a = by_name["LKBall"][0]["arguments"]
-        tors_1d = [
-            jax.device_put(
-                np.asarray(dec.raw(lk_a[i]), dtype=score_dtype).reshape(-1), dec.device
-            )
-            for i in (17, 18, 19)
-        ]
-        tail.extend(
-            (
-                dec(lk_a[2], "i32"),
-                dec.pad(lk_a[3], ports, -1),
-                *dec.many(lk_a, (4, 5, 6, 15, *range(7, 15)), "i32"),
-                dec(lk_a[16], fm),
-                *tors_1d,
-                *dec.many(lk_a, (26, 22, 23, 24), "i32"),
-                *dec.many(lk_a, (25, 27), fm),
-            )
-        )
+        payloads[PLAN_LK_BALL] = dec.lk_ball(args["LKBall"], ports, fused=True)
     if term_mask & PLAN_HBOND:
-        hb_a = by_name["HBond"][0]["arguments"]
-        tail.extend(
-            (
-                dec(hb_a[4], "i32"),
-                dec.pad(hb_a[5], ports, -1),
-                *dec.many(hb_a, (6, 7, 8, 17, 9, *range(10, 17)), "i32"),
-                dec(hb_a[18], fm),
-                dec(hb_a[19], "poly"),
-                dec(hb_a[20], fm),
-                dec(hb_a[22], "i32"),
+        payloads[PLAN_HBOND] = dec.hbond(args["HBond"], ports)
+    for name in _BONDED_TERMS:
+        if name in args:
+            payloads[PLAN_SPEC_BY_CLASSNAME[name].bit] = dec.bonded(
+                name, args[name], ports
             )
-        )
-    for bit, key_t, sl in (
-        (PLAN_CARTBONDED, "CartBonded", slice(2, 17)),
-        (PLAN_DUNBRACK, "Dunbrack", slice(2, 32)),
-        (PLAN_BACKBONE, "BackboneTorsion", slice(3, 13)),
-    ):
-        if term_mask & bit:
-            tail.extend(dec.auto(by_name[key_t][0]["arguments"][sl]))
-    if term_mask & PLAN_GENBONDED:
-        tail.extend(
-            dec.pad(r_g, ports, 0) if i_g in (5, 6) else dec.auto((r_g,))[0]
-            for i_g, r_g in enumerate(by_name["GenBonded"][0]["arguments"][2:15])
-        )
 
-    plan_params = (*header, *tail)
+    atom_paths = downstream = ref = None
+    if has_ref:
+        ref = dec.flat_float(args["Ref"][1])
+    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
+        name = "CartBonded" if term_mask & PLAN_CARTBONDED else "GenBonded"
+        atom_paths = dec.pad(args[name][1], ports)
+    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
+        name, i = (
+            ("Dunbrack", 1) if term_mask & PLAN_DUNBRACK else ("BackboneTorsion", 2)
+        )
+        downstream = dec.pad(args[name][i], ports)
+    head, tail, flags = assemble_plan_operands(
+        header=header,
+        term_mask=term_mask,
+        ref=ref,
+        atom_paths=atom_paths,
+        atom_downstream=downstream,
+        payloads=payloads,
+    )
+    plan_params = (*head, *tail)
     dun_dih = (
         int(plan_params[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])
         if (term_mask & PLAN_DUNBRACK)
@@ -1838,30 +1410,19 @@ class _JaxWholePoseScorer:
                     t_s, r_s = by_name.pop(solo)
                     self._extra_specs.append((t_s, r_s, r_s + _term_lanes(t_s)))
 
-        term_mask, reaches = 0, []
-        if "LJLK" in by_name and "Elec" in by_name:
-            term_mask |= PLAN_LJLK_ELEC
-            reaches.extend(
-                (
-                    float(by_name["LJLK"][0]["cutoff"]),
-                    float(by_name["Elec"][0]["cutoff"]),
-                )
-            )
-        for spec in PLAN_NON_PAIR_SPECS:
-            if spec.torch_classname in by_name:
-                term_mask |= spec.bit
-                if spec.has_reach:
-                    reaches.append(float(by_name[spec.torch_classname][0]["cutoff"]))
-
-        self._has_plan = bin(term_mask).count("1") > 0
+        by_key = {
+            PLAN_SPEC_BY_CLASSNAME[name].key: data for name, data in by_name.items()
+        }
+        term_mask, self._shared_reach, count = compute_plan_mask_and_reach(
+            by_key, lambda key: by_key[key][0]["cutoff"]
+        )
+        self._has_plan = count > 0
         self._term_mask = term_mask
-        self._shared_reach = max(reaches) if reaches else 0.0
         if self._has_plan:
-            pw_np = np.zeros(PLAN_WEIGHT_COUNT, dtype=np.float32)
-            for cname, (_, r0) in by_name.items():
-                for off, st_name in enumerate(PLAN_SPEC_BY_CLASSNAME[cname].channels):
-                    pw_np[PLAN_WEIGHT_SLOT[st_name]] = w_np[r0 + off]
-            self._plan_weights = jax.device_put(pw_np.astype(score_dtype), dev)
+            src, mask = plan_weight_slots({k: r for k, (_, r) in by_key.items()})
+            self._plan_weights = jax.device_put(
+                np.where(mask, w_np[src], 0).astype(score_dtype), dev
+            )
             self._base_flags, self._plan_params, self._plan_ws = (
                 _build_jax_plan_operands(
                     by_name,
@@ -2006,44 +1567,17 @@ class _JaxWholePoseScorer:
 # ---------------------------------------------------------------------------
 
 
-class EnergyTensorPlan:
+class EnergyTensorPlan(BaseEnergyTensorPlan):
     """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
 
-    def __init__(
-        self,
-        state: dict[str, Any],
-        *,
-        _decoded_bytes: int | None = None,
-        _default_device: jax.Device | None = None,
-    ) -> None:
-        self._state = state
-        self._decoded_bytes = _decoded_bytes
-        self._default_device = _default_device
+    _param_cls = ScoringTensorParameters
 
-    @classmethod
-    def from_file(
-        cls,
-        path: str | Path,
-        parameters: ScoringTensorParameters | None = None,
-        source_heavy_to_packed: jax.Array | np.ndarray | None = None,
-        scorer: Any = None,
-        orientation_score: Any = None,
-        *,
-        optimize_hydrogens: bool = True,
-        device: jax.Device | str | None = None,
-    ) -> EnergyTensorPlan:
+    @staticmethod
+    def _pose_from_file(path, device):
         from tmol_jax.io import pose_stack_from_file
 
-        pose = pose_stack_from_file(
+        return pose_stack_from_file(
             path, optimize_hydrogens=False, device=resolve_device(device)
-        )
-        return cls.from_pose(
-            pose,
-            parameters,
-            source_heavy_to_packed,
-            scorer,
-            orientation_score,
-            optimize_hydrogens=optimize_hydrogens,
         )
 
     @classmethod
@@ -2076,21 +1610,6 @@ class EnergyTensorPlan:
             _default_device=resolve_device(device),
         )
 
-    def save(self, path: str | Path) -> dict[str, Any]:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return write_tensor_record(target, self._state, to_numpy=_jax_to_numpy)
-
-    @staticmethod
-    def _verify_header(d: Any, runtime_id: str | None) -> None:
-        exp = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        if (
-            type(d) is not dict
-            or d.get("schema") != TENSOR_PLAN_SCHEMA
-            or d.get("runtime_id") != exp
-        ):
-            raise ValueError("Energy tensor schema or runtime differs")
-
     @classmethod
     def _load_plan(
         cls,
@@ -2105,27 +1624,6 @@ class EnergyTensorPlan:
         cls._verify_header(state, runtime_id)
         return cls(state, _decoded_bytes=dec_b, _default_device=resolve_device(device))
 
-    @classmethod
-    def load(
-        cls,
-        path: str | Path,
-        parameters: ScoringTensorParameters | None = None,
-        *,
-        max_bytes: int = 256 * 2**20,
-        dtype: Any = None,
-        device: jax.Device | str | None = None,
-    ) -> BoundEnergyTensors:
-        target = (
-            resolve_device(device)
-            if device is not None
-            else (parameters.device if parameters is not None else resolve_device(None))
-        )
-        exp = parameters.runtime_id if parameters is not None else tensor_runtime_id()
-        plan = cls._load_plan(path, None, exp, max_bytes=max_bytes, device=target)
-        if parameters is not None and parameters.device != target:
-            parameters = parameters.to(target)
-        return plan.bind(parameters, dtype=dtype, device=target)
-
     def bind(
         self,
         parameters: ScoringTensorParameters | None = None,
@@ -2137,21 +1635,7 @@ class EnergyTensorPlan:
         del max_cached_opth_entry_bytes
         score_dtype = _resolve_jax_score_dtype(dtype)
         st = self._state
-        if parameters is None:
-            if (inline := st.get("inline_tables")) is None:
-                raise ValueError("Plan requires shared ScoringTensorParameters")
-            target = (
-                resolve_device(device)
-                if device is not None
-                else (self._default_device or resolve_device(None))
-            )
-            parameters = ScoringTensorParameters._from_tables(
-                st["runtime_id"], inline, target, verify_keys=True
-            )
-        elif device is not None and parameters.device != resolve_device(device):
-            parameters = parameters.to(resolve_device(device))
-
-        self._verify_header(st, parameters.runtime_id)
+        parameters = self._parameters(parameters, device)
         target = parameters.device
         leaf = _JaxLeafPlan(st["leaf"], target)
         scorer = _JaxWholePoseScorer(st["scoring"], parameters, score_dtype)
@@ -2173,7 +1657,7 @@ class EnergyTensorPlan:
         )
 
 
-class BoundEnergyTensors:
+class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable JAX scorer."""
 
     def __init__(
@@ -2199,33 +1683,8 @@ class BoundEnergyTensors:
         h_host = np.asarray(hydrogen, np.int64) if h_np is None else h_np
         self._h_copy = _compress_row_copy_plan(h_host, h_host, leaf.device)
 
-    @property
-    def n_heavy(self) -> int:
-        return self._leaf.n_heavy
-
-    def heavy_coords(self, pose_stack: PoseStack | jax.Array) -> jax.Array:
-        if isinstance(pose_stack, PoseStack):
-            if pose_stack.coords.shape[:2] != self.coordinate_shape[:2]:
-                raise ValueError("PoseStack layout differs from the prepared plan")
-            raw = pose_stack.coords[0, self.source_heavy_to_packed]
-        else:
-            raw = pose_stack
-        h = jnp.squeeze(raw, axis=0) if raw.ndim == 3 and raw.shape[0] == 1 else raw
-        if (
-            h.ndim != 2
-            or h.shape != (self.n_heavy, 3)
-            or (
-                not isinstance(h, jax.core.Tracer)
-                and h.device != self.source_heavy_to_packed.device
-            )
-            or h.dtype not in (jnp.float32, jnp.float64)
-        ):
-            raise ValueError(
-                "heavy_coords must have shape [n_heavy, 3] on the bound device"
-            )
-        return h
-
-    _normalize_heavy = heavy_coords
+    _float_dtypes = (jnp.float32, jnp.float64)
+    _tracers = (jax.core.Tracer,)
 
     def _owned_gpu_bytes(self) -> int:
         if self.source_heavy_to_packed.device.platform != "gpu":
@@ -2271,6 +1730,11 @@ class BoundEnergyTensors:
         packed = self._opth(
             coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
         )
+        return self._copy_hydrogens(coords, packed)
+
+    def _copy_hydrogens(self, coords, packed):
+        if self._h_copy is None:
+            return coords
         return copy_conformer_rows(
             coords[0], packed[0], *self._h_copy[:3], n_rows=self._h_copy[3]
         )[None, :, :]
@@ -2310,67 +1774,20 @@ class BoundEnergyTensors:
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
-        h = self.heavy_coords(heavy_coords)
-        if isinstance(jax.lax.stop_gradient(h), jax.core.Tracer):
-            raise TypeError(
-                "EnergyTensorPlan.score requires eager coordinates (jax.grad and "
-                "jax.value_and_grad work eagerly without jax.jit)"
-            )
-
-        def evaluate(x: jax.Array, *, needs_grad: bool):
-            if not dlpack_all_finite(x):
-                raise ValueError("Nonfinite coordinates in tensor score")
-            coords = self._leaf(x.astype(jnp.float32), _check_finite=False)
-            e, g = self._score_completed(
-                x,
-                self._optimize_unchecked(coords, int(seed)),
-                needs_grad=needs_grad,
-                sum_terms=sum_terms,
-                apply_weights=apply_weights,
-            )
-            if not dlpack_all_finite(e.reshape(-1, 1)):
-                raise ValueError("Nonfinite energy in tensor score")
-            if g is not None and not dlpack_all_finite(g):
-                raise ValueError("Nonfinite gradient in tensor score")
-            return e, g
-
-        if not sum_terms:
-            return evaluate(h, needs_grad=False)[0]
-
-        in_dt = h.dtype
-
-        @jax.custom_vjp
-        def _eval(x: jax.Array) -> jax.Array:
-            return evaluate(x, needs_grad=False)[0]
-
-        def _fwd(x: jax.Array):
-            return evaluate(x, needs_grad=True)
-
-        def _bwd(g: jax.Array, g_out: jax.Array):
-            return ((g * g_out.astype(g.dtype).reshape(())).astype(in_dt),)
-
-        _eval.defvjp(_fwd, _bwd)
-        return _eval(h)
+        return _score_heavies(
+            (self,),
+            (self.heavy_coords(heavy_coords),),
+            (int(seed),),
+            sum_terms,
+            apply_weights,
+        )
 
     __call__ = score
-
-
-class _EnergyTensorStoreWriter(BaseEnergyTensorStoreWriter):
-    _plan_cls = EnergyTensorPlan
-    _param_cls = ScoringTensorParameters
-
-    def _pose_from_file(self, path: str | Path, device: Any) -> Any:
-        from tmol_jax.io import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
 
 
 class EnergyTensorStore(BaseEnergyTensorStore):
     """Dataset-scale precompiled energy store with JAX device LRU and async prefetch."""
 
-    _writer_cls = _EnergyTensorStoreWriter
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
@@ -2402,78 +1819,66 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             seed,
             is_padded_array=isinstance(heavy_coords, (jax.Array, jax.core.Tracer)),
         )
-        heavies = tuple(coords)
-        if any(isinstance(jax.lax.stop_gradient(h), jax.core.Tracer) for h in heavies):
-            raise TypeError(
-                "score_batch requires eager coordinates (jax.grad and "
-                "jax.value_and_grad work eagerly without jax.jit)"
-            )
-
-        def _exec_batch(
-            xs: tuple[jax.Array, ...], *, needs_grad: bool
-        ) -> tuple[jax.Array, tuple[jax.Array, ...] | None]:
-            for h in xs:
-                if not dlpack_all_finite(h):
-                    raise ValueError("Nonfinite coordinates in score_batch")
-            comps = [
-                b._leaf(h.astype(jnp.float32), _check_finite=False)
-                for b, h in zip(bounds, xs, strict=True)
-            ]
-            _run_batch_opth_jax(
-                [b._opth for b in bounds],
-                comps,
-                [b._h_copy for b in bounds],
-                seeds,
-                DEFAULT_ANNEAL_TRAJECTORIES,
-                self._pack_batch,
-            )
-            energies: list[jax.Array] = []
-            grads: list[jax.Array] = []
-            for b, h, comp in zip(bounds, xs, comps, strict=True):
-                e, g = b._score_completed(
-                    h,
-                    comp,
-                    needs_grad=needs_grad,
-                    sum_terms=sum_terms,
-                    apply_weights=apply_weights,
-                )
-                energies.append(e)
-                if g is not None:
-                    if not dlpack_all_finite(g):
-                        raise ValueError("Nonfinite gradient in score_batch")
-                    grads.append(g)
-            # Each pose has a trailing singleton axis, including per-term scores.
-            out = jnp.stack(energies, axis=0).squeeze(axis=-1)
-            if not dlpack_all_finite(out.reshape(-1, 1)):
-                raise ValueError("Nonfinite energy in score_batch")
-            return out, (tuple(grads) if needs_grad else None)
-
-        if not sum_terms:
-            return _exec_batch(heavies, needs_grad=False)[0]
-
-        in_dtypes = tuple(h.dtype for h in heavies)
-
-        @jax.custom_vjp
-        def _eval_batch(xs: tuple[jax.Array, ...]) -> jax.Array:
-            return _exec_batch(xs, needs_grad=False)[0]
-
-        def _fwd_batch(xs: tuple[jax.Array, ...]):
-            e_vec, grads = _exec_batch(xs, needs_grad=True)
-            assert grads is not None
-            return e_vec, grads
-
-        def _bwd_batch(grads: tuple[jax.Array, ...], g_out: jax.Array):
-            return (
-                tuple(
-                    (g * g_out[i].astype(g.dtype)).astype(dt)
-                    for i, (g, dt) in enumerate(zip(grads, in_dtypes, strict=True))
-                ),
-            )
-
-        _eval_batch.defvjp(_fwd_batch, _bwd_batch)
-        return _eval_batch(heavies)
+        return _score_heavies(
+            bounds, tuple(coords), seeds, sum_terms, apply_weights, self._pack_batch
+        )
 
     __call__ = score_batch
 
 
-_EnergyTensorStoreWriter._store_cls = EnergyTensorStore
+def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=None):
+    """One eager forward and VJP for a bound pose or a ragged store batch."""
+    if any(isinstance(jax.lax.stop_gradient(h), jax.core.Tracer) for h in heavies):
+        raise TypeError(
+            "Tensor scoring requires eager coordinates (use jax.grad or jax.value_and_grad without jax.jit)"
+        )
+
+    def evaluate(xs, needs_grad):
+        if not all(dlpack_all_finite(x) for x in xs):
+            raise ValueError("Nonfinite coordinates in tensor score")
+        completed = [
+            b._leaf(h.astype(jnp.float32), _check_finite=False)
+            for b, h in zip(bounds, xs, strict=True)
+        ]
+        _run_batch_opth_jax(bounds, completed, seeds, pack_batch)
+        energies, gradients = [], []
+        for b, h, comp in zip(bounds, xs, completed, strict=True):
+            e, g = b._score_completed(
+                h,
+                comp,
+                needs_grad=needs_grad,
+                sum_terms=sum_terms,
+                apply_weights=apply_weights,
+            )
+            energies.append(e)
+            if needs_grad:
+                if not dlpack_all_finite(g):
+                    raise ValueError("Nonfinite gradient in tensor score")
+                gradients.append(g)
+        # Each bound pose retains a trailing singleton axis, including per-term scores.
+        result = (
+            energies[0] if pack_batch is None else jnp.stack(energies).squeeze(axis=-1)
+        )
+        if not dlpack_all_finite(result.reshape(-1, 1)):
+            raise ValueError("Nonfinite energy in tensor score")
+        return result, tuple(gradients)
+
+    def forward(xs):
+        return evaluate(xs, False)[0]
+
+    if not sum_terms:
+        return forward(heavies)
+
+    dtypes = tuple(h.dtype for h in heavies)
+
+    def backward(grads, cotangent):
+        return (
+            tuple(
+                (g * cotangent[i].astype(g.dtype)).astype(dtype)
+                for i, (g, dtype) in enumerate(zip(grads, dtypes, strict=True))
+            ),
+        )
+
+    score = jax.custom_vjp(forward)
+    score.defvjp(lambda xs: evaluate(xs, True), backward)
+    return score(heavies)

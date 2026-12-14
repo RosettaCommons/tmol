@@ -8,7 +8,6 @@ The resulting wheel and standalone sdist have no Torch dependency.
 
 from pathlib import Path
 import inspect
-import shutil
 
 from build_core import build_core
 from build_source import ROOT, build_pure, copy_sources, pure_parser
@@ -38,12 +37,9 @@ def export_parameters(source, destination):
     copy_sources(
         source.parent / "score_functions",
         destination / "score_functions",
-        dirs_exist_ok=True,
+        ".sfxn",
     )
-    for path in source.rglob("[!.]*.yaml"):
-        target = destination / path.relative_to(source)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
+    copy_sources(source, destination, ".yaml")
     for name, cls, field, values in (
         ("rama", RamaDatabase, "rama_tables", ("table",)),
         ("omega_bbdep", OmegaBBDepDatabase, "bbdep_omega_tables", ("mu", "sigma")),

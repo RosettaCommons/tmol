@@ -1,7 +1,8 @@
+#pragma once
+
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/tensor/native.hh>
-#pragma once
 
 #include <algorithm>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include <tmol/utility/tensor/TensorAccessor.h>
+#include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/counting.hh>
 
