@@ -378,6 +378,8 @@ if(TMOL_HAS_CUDA)
   )
 endif()
 
+pybind11_add_module(_C MODULE ${_C_SOURCES})
+
 # ── Apple Metal (MPS) backend ────────────────────────────────────────────────
 # Defaults on for macOS builds. The shaders are compiled at runtime by torch's
 # MPS shader-library API, so this needs no Metal toolchain at build time --
@@ -391,45 +393,26 @@ if(TMOL_ENABLE_MPS)
   include("${CMAKE_SOURCE_DIR}/cmake/TmolMetalShader.cmake")
   set(_TMOL_GENERATED "${CMAKE_BINARY_DIR}/generated")
 
-  # <dir>/<stem> of each .metal.in, and the symbol its source is embedded as.
-  set(_TMOL_SHADERS
-    "tmol/backends/metal/score/elec/potentials/elec_mps_kernels|kElecMetalShaderSource"
-    "tmol/backends/metal/score/ljlk/potentials/ljlk_mps_kernels|kLJLKMetalShaderSource"
-    "tmol/backends/metal/score/ljlk/potentials/ljlk_elec_mps_kernels|kLJLKElecMetalShaderSource"
-    "tmol/backends/metal/pack/compiled/streaming_interaction_graph_mps_kernels|kStreamingInteractionGraphMetalShaderSource"
-    "tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels|kLKBallMetalShaderSource"
-    "tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels|kWaterGenMetalShaderSource"
-    "tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels|kHBondMetalShaderSource"
-    "tmol/backends/metal/score/hbond/potentials/gen_hbond_bases_mps_kernels|kHBondBasesMetalShaderSource"
-    "tmol/backends/metal/score/common/pose_total_reduce_mps_kernels|kPoseTotalReduceMetalShaderSource"
-    "tmol/backends/metal/pack/compiled/annealer_mps_kernels|kAnnealerMetalShaderSource"
-    "tmol/backends/metal/score/common/sphere_overlap_mps_kernels|kSphereOverlapMetalShaderSource"
-    "tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels|kGridScoreMetalShaderSource"
-  )
-  foreach(_entry IN LISTS _TMOL_SHADERS)
-    string(REPLACE "|" ";" _entry "${_entry}")
-    list(GET _entry 0 _stem)
-    list(GET _entry 1 _symbol)
-    tmol_embed_metal_shader(
-      "${CMAKE_SOURCE_DIR}/${_stem}.metal.in"
-      "${_TMOL_GENERATED}/${_stem}_source.h"
-      ${_symbol}
-    )
-    list(APPEND _C_SOURCES "${_TMOL_GENERATED}/${_stem}_source.h")
-  endforeach()
-
-  list(APPEND _C_SOURCES
+  target_sources(_C PRIVATE
     tmol/backends/metal/score/common/mps_launch.cpp
     tmol/backends/metal/mps_dispatch.cpp
     tmol/backends/metal/score/gridscore/potentials/grid_score.mps.cpp
   )
-endif()
-
-pybind11_add_module(_C MODULE ${_C_SOURCES})
-
-if(TMOL_ENABLE_MPS)
   target_compile_definitions(_C PRIVATE WITH_MPS)
   target_include_directories(_C PRIVATE "${_TMOL_GENERATED}")
+
+  tmol_embed_metal_shader(_C pack/compiled/annealer_mps_kernels kAnnealerMetalShaderSource)
+  tmol_embed_metal_shader(_C pack/compiled/streaming_interaction_graph_mps_kernels kStreamingInteractionGraphMetalShaderSource)
+  tmol_embed_metal_shader(_C score/common/pose_total_reduce_mps_kernels kPoseTotalReduceMetalShaderSource)
+  tmol_embed_metal_shader(_C score/common/sphere_overlap_mps_kernels kSphereOverlapMetalShaderSource)
+  tmol_embed_metal_shader(_C score/elec/potentials/elec_mps_kernels kElecMetalShaderSource)
+  tmol_embed_metal_shader(_C score/gridscore/potentials/grid_score_mps_kernels kGridScoreMetalShaderSource)
+  tmol_embed_metal_shader(_C score/hbond/potentials/gen_hbond_bases_mps_kernels kHBondBasesMetalShaderSource)
+  tmol_embed_metal_shader(_C score/hbond/potentials/hbond_mps_kernels kHBondMetalShaderSource)
+  tmol_embed_metal_shader(_C score/ljlk/potentials/ljlk_elec_mps_kernels kLJLKElecMetalShaderSource)
+  tmol_embed_metal_shader(_C score/ljlk/potentials/ljlk_mps_kernels kLJLKMetalShaderSource)
+  tmol_embed_metal_shader(_C score/lk_ball/potentials/gen_pose_waters_mps_kernels kWaterGenMetalShaderSource)
+  tmol_embed_metal_shader(_C score/lk_ball/potentials/lk_ball_mps_kernels kLKBallMetalShaderSource)
 endif()
 
 # Register native operators through the stable dispatcher ABI.
