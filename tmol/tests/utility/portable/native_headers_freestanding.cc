@@ -1,5 +1,5 @@
-// Compile-time freestanding guard: every shared native kernel header in TMol
-// must compile in standard C++17 without PyTorch or JAX framework headers.
+// Compile shared headers together without framework includes. The standalone
+// checks in test_portable.py also exercise include order for tmol/kernels/.
 
 #include <tmol/io/details/compiled/histidine_kernels.hh>
 #include <tmol/io/details/compiled/hydrogen_completion.hh>

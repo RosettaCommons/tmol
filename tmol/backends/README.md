@@ -1,12 +1,14 @@
-# Native execution backends
+# TMol native execution backends
 
-`cpu/`, `cuda/` and `metal/` contain device instantiations, launch glue and
-Metal shaders, mirroring their module paths. Shared physics, parameters and
-portable types remain under `tmol/score`, `tmol/numeric` and `tmol/utility`.
+`tmol-jax-native` supplies CPU and optional CUDA libraries for the JAX frontend.
+Install the same version of `tmol-core`, `tmol-jax` and `tmol-jax-native`.
+See the [JAX installation guide](https://rosettacommons.github.io/tmol/jax.html)
+for build instructions.
 
-`jax/` contains CPU/CUDA execution policies and XLA FFI adapters for the
-optional `tmol-jax-native` wheel. Both frontends call the common native traversal,
-physics and analytic derivative kernels. Framework bindings own registration,
-stream selection and buffers. The Torch-free Python frontend lives in
-`tmol_jax/`; `scripts/build_jax_native.py` stages the shared headers and thin
-bindings using metadata from `packages/jax-native`.
+The `torch/` and `jax/` adapters bind shared operations from `tmol/kernels/`.
+The `cpu/` and `cuda/` directories hold device implementations for individual
+modules. The `metal/` directory holds MPS dispatch and shaders.
+
+For a new operation, follow the [native kernel guide](https://rosettacommons.github.io/tmol/style_guide.html#native-kernels-and-backend-architecture).
+Keep framework includes in the adapters and check that
+`scripts/build_jax_native.py` stages all headers needed by the standalone build.

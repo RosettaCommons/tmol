@@ -78,6 +78,7 @@ def stage_native(root, stage, source_revision=None):
     for name in ("pyproject.toml", "setup.py", "NOTICE"):
         shutil.copyfile(package / name, stage / name)
     shutil.copyfile(root / "LICENSE", stage / "LICENSE")
+    shutil.copyfile(root / "tmol/backends/README.md", stage / "README.md")
     shutil.copytree(
         package / "tmol_jax_native",
         stage / "tmol_jax_native",
