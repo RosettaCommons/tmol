@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_jax_native import stage_native  # noqa: E402
+from build_source import source_identity  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
 
 
@@ -34,8 +35,27 @@ def test_frontends_require_matching_core_and_own_separate_namespaces():
     )
 
 
+def test_archive_requires_verified_revision(tmp_path):
+    with pytest.raises(ValueError, match="--source-revision"):
+        source_identity(tmp_path)
+    with pytest.raises(ValueError, match="full Git commit SHA"):
+        source_identity(tmp_path, "abcdef")
+    revision = "a" * 40
+    assert source_identity(tmp_path, revision) == dict(revision=revision, dirty=None)
+
+
 def test_native_license_files_and_metadata(tmp_path):
     stage_native(ROOT, tmp_path)
+    sources = json.loads((tmp_path / "tmol_jax_native/source.json").read_text())[
+        "sha256"
+    ]
+    for name in (
+        "tmol_jax_native/__init__.py",
+        "xla_bridge.cpp",
+        "include/tmol/utility/nvtx.hh",
+    ):
+        assert sources[name] == release.digest((tmp_path / name).read_bytes())
+    assert not any("__pycache__" in name for name in sources)
     proj = tomllib.loads((ROOT / "packages/jax-native/pyproject.toml").read_text())[
         "project"
     ]
