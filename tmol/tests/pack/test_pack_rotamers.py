@@ -604,6 +604,29 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
     fused_group = scorer._fused_ljlk_elec
     weight_begin = scorer._fused_ljlk_elec_weight_offset
     fused_weights = scorer.weights[weight_begin : weight_begin + 4, 0, 0, 0]
+
+    # A padded column has no contribution in either direction. Exercise both
+    # positions because neither negative index may be used to look up a block.
+    padded = torch.tensor(
+        [[0, 0], [-1, 0], [0, -1]], dtype=torch.int32, device=torch_device
+    )
+    coords = rotamer_set.coords.detach().requires_grad_(True)
+
+    def check_padding(scores, indices):
+        torch.testing.assert_close(indices, padded)
+        assert torch.count_nonzero(scores) == 0
+        (grad,) = torch.autograd.grad(scores.sum(), coords)
+        assert torch.count_nonzero(grad) == 0
+
+    check_padding(
+        *_score_function._FusedLJLKAndElecRotamerFunction.apply(
+            *fused_group._native_arguments(coords), fused_weights, padded
+        )
+    )
+    for term in scorer.term_modules:
+        if getattr(term, "accepts_shared_dispatch", False):
+            check_padding(*term.forward(coords, padded))
+
     with torch.no_grad():
         full_values, full_indices = fused_group(rotamer_set.coords, fused_weights)
         monkeypatch.setattr(_score_function, "_PACK_ROTAMER_BLOCK_PAIR_WINDOW", 11)

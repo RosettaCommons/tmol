@@ -78,5 +78,5 @@ TMOL_LK_BALL_POSE_ENTRY(lk_ball_eval_derivs_f32, lk_ball_eval_derivs)
 
 TMOL_LK_BALL_ENTRY(
     lk_ball_eval_rotamer_energies_by_block_f32,
-    lk_ball_eval_rotamer_energies_by_block,
+    lk_ball_eval_energies_by_block,
     RotCtx)

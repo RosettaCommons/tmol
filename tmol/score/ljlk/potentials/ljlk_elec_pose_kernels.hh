@@ -433,8 +433,6 @@ auto ljlk_elec_native_forward(
       pose_ind = rotamer_dispatch_indices[0][candidate];
       rot_ind1 = rotamer_dispatch_indices[1][candidate];
       rot_ind2 = rotamer_dispatch_indices[2][candidate];
-      block_ind1 = block_ind_for_rot[rot_ind1];
-      block_ind2 = block_ind_for_rot[rot_ind2];
     } else if (pair_mode == common::TilePairMode::Intra) {
       pose_ind = candidate / max_n_blocks;
       block_ind1 = candidate % max_n_blocks;
@@ -450,18 +448,28 @@ auto ljlk_elec_native_forward(
       rot_ind1 = rot_offset_for_block[pose_ind][block_ind1];
       rot_ind2 = rot_offset_for_block[pose_ind][block_ind2];
     }
-    if constexpr (pair_mode == common::TilePairMode::Inter) {
-      if (block_ind1 == block_ind2) return;
-    }
-    if (rot_ind1 < 0 || rot_ind2 < 0) {
-      if (rotamer_pairs) output[0][0][0][candidate] = 0;
+    if (!rotamer_pairs && pair_mode == common::TilePairMode::Inter
+        && block_ind1 == block_ind2)
       return;
-    }
-    int const block_type1 = block_type_ind_for_rot[rot_ind1];
-    int const block_type2 = block_type_ind_for_rot[rot_ind2];
+
+    int const block_type1 =
+        rot_ind1 < 0 ? -1 : block_type_ind_for_rot[rot_ind1];
+    int const block_type2 =
+        rot_ind2 < 0 ? -1 : block_type_ind_for_rot[rot_ind2];
     if (block_type1 < 0 || block_type2 < 0) {
-      if (rotamer_pairs) output[0][0][0][candidate] = 0;
+      // Sparse forward owns an uninitialized output slot. Backward has no
+      // score storage, and whole-pose output is already zeroed.
+      if (rotamer_pairs && compute_scores) {
+        DeviceOperations<D>::template for_each_in_workgroup<score_nt>(
+            [&](int tid) {
+              if (tid == 0) output[0][0][0][candidate] = 0;
+            });
+      }
       return;
+    }
+    if (rotamer_pairs) {
+      block_ind1 = block_ind_for_rot[rot_ind1];
+      block_ind2 = block_ind_for_rot[rot_ind2];
     }
     int const n_atoms1 = block_type_n_atoms[block_type1];
     int const n_atoms2 = block_type_n_atoms[block_type2];

@@ -1,23 +1,10 @@
 #pragma once
 
-// LK-ball kernel body.
-//
-// Separated from lk_ball_pose_score.impl.hh -- which holds the dispatch entry
-// points and therefore reaches the torch tensor layer -- so that a Metal
-// translation unit can include just the kernel. Everything named here is
-// freestanding: the portable math layer, the view-generic helpers in
-// lk_ball.hh, and the device-templated workgroup machinery.
-//
-// Note the absence of device_operations.hh. The body reaches the workgroup
-// primitives through its DeviceDispatch template parameter, which is only
-// resolved at instantiation, so the interface declaration -- which returns
-// TPack and therefore needs torch -- is the caller's concern, not its own.
-//
-// Only the forward energy kernel lives here. LK-ball computes derivatives in
-// a separate `backward` dispatch rather than inside the forward pass, so
-// unlike elec and ljlk there is one kernel family, not two.
+// The pose and sparse launches share tile traversal and reductions. The
+// context's output rank selects the destination at compile time.
 
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/block_pair.hh>
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -67,11 +54,7 @@ union LKBallSharedMem {
   CTA_REAL_REDUCE_T_VARIABLE;
 };
 
-// Block-pair index for one workgroup.
-//
-// Moved here from lk_ball_pose_score.impl.hh so the Metal entry can reach it
-// without the torch tensor layer. The CPU and CUDA dispatches call it through
-// the same header.
+// LK-ball also supports separate diagonal and off-diagonal launches.
 template <common::TilePairMode Mode>
 TMOL_HOST_DEVICE_FUNC common::tuple<int, int, int> lk_ball_pose_pair_indices(
     int cta, int max_n_blocks, int n_pairs_with_diagonal) {
@@ -92,6 +75,34 @@ TMOL_HOST_DEVICE_FUNC common::tuple<int, int, int> lk_ball_pose_pair_indices(
         cta / n_pairs, common::get<0>(pair), common::get<1>(pair) - 1);
   }
 }
+
+namespace detail {
+
+template <
+    common::TilePairMode PairMode,
+    common::TilePairMode IndexMode,
+    typename Ctx>
+TMOL_HOST_DEVICE_FUNC bool load_lk_ball_pair(
+    TMOL_THREAD Ctx const& ctx, int cta, TMOL_THREAD common::BlockPair& pair) {
+  if constexpr (Ctx::is_rotamer) {
+    return pair.load_sparse(ctx, cta);
+  } else {
+    auto indices = lk_ball_pose_pair_indices<IndexMode>(
+        cta, ctx.max_n_blocks, ctx.n_block_pairs);
+    int const b1 = common::get<1>(indices);
+    int const b2 = common::get<2>(indices);
+    if constexpr (PairMode != IndexMode) {
+      if constexpr (PairMode == common::TilePairMode::Inter) {
+        if (b1 == b2) return false;
+      } else {
+        if (b1 != b2) return false;
+      }
+    }
+    return pair.load_pose(ctx, common::get<0>(indices), b1, b2);
+  }
+}
+
+}  // namespace detail
 
 // TO DO: standardize tiled inter-block count pair
 template <int TILE, typename InterEnergyData>
@@ -213,123 +224,6 @@ TMOL_HOST_DEVICE_FUNC int interres_count_pair_separation(
         lane);                                                    \
   }
 
-#define STORE_POSE_CALCULATED_ENERGIES                                       \
-  TMOL_DEVICE_FUNC(                                                          \
-      TMOL_THREAD LKBallScoringData<Real>& score_dat,                        \
-      TMOL_SHARED_REF(Shared) shared) {                                      \
-    auto reduce_energies = ([&](int tid) {                                   \
-      Real const cta_total_lk_ball_iso =                                     \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(             \
-              score_dat.pair_data.total_lk_ball_iso,                         \
-              shared,                                                        \
-              tmol::portable::plus_t<Real>(),                                \
-              lane);                                                         \
-      Real const cta_total_lk_ball =                                         \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(             \
-              score_dat.pair_data.total_lk_ball,                             \
-              shared,                                                        \
-              tmol::portable::plus_t<Real>(),                                \
-              lane);                                                         \
-      Real const cta_total_lk_bridge =                                       \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(             \
-              score_dat.pair_data.total_lk_bridge,                           \
-              shared,                                                        \
-              tmol::portable::plus_t<Real>(),                                \
-              lane);                                                         \
-      Real const cta_total_lk_bridge_uncpl =                                 \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(             \
-              score_dat.pair_data.total_lk_bridge_uncpl,                     \
-              shared,                                                        \
-              tmol::portable::plus_t<Real>(),                                \
-              lane);                                                         \
-                                                                             \
-      if (tid == 0) {                                                        \
-        if (!ctx.output_block_pair_energies) {                               \
-          accumulate<Dev, typename Ctx::Energy>::add(                        \
-              ctx.output[w_lk_ball_iso][score_dat.pair_data.pose_ind][0][0], \
-              cta_total_lk_ball_iso);                                        \
-          accumulate<Dev, typename Ctx::Energy>::add(                        \
-              ctx.output[w_lk_ball][score_dat.pair_data.pose_ind][0][0],     \
-              cta_total_lk_ball);                                            \
-          accumulate<Dev, typename Ctx::Energy>::add(                        \
-              ctx.output[w_lk_bridge][score_dat.pair_data.pose_ind][0][0],   \
-              cta_total_lk_bridge);                                          \
-          accumulate<Dev, typename Ctx::Energy>::add(                        \
-              ctx.output[w_lk_bridge_uncpl][score_dat.pair_data.pose_ind][0] \
-                        [0],                                                 \
-              cta_total_lk_bridge_uncpl);                                    \
-        } else {                                                             \
-          int const p = score_dat.pair_data.pose_ind;                        \
-          int const b1 = score_dat.r1.block_ind;                             \
-          int const b2 = score_dat.r2.block_ind;                             \
-          ctx.output[w_lk_ball_iso][p][b1][b2] = cta_total_lk_ball_iso;      \
-          ctx.output[w_lk_ball][p][b1][b2] = cta_total_lk_ball;              \
-          ctx.output[w_lk_bridge][p][b1][b2] = cta_total_lk_bridge;          \
-          ctx.output[w_lk_bridge_uncpl][p][b1][b2] =                         \
-              cta_total_lk_bridge_uncpl;                                     \
-        }                                                                    \
-      }                                                                      \
-    });                                                                      \
-    DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(                 \
-        reduce_energies, lane);                                              \
-  }
-
-#define STORE_ROTAMER_CALCULATED_ENERGIES                                  \
-  TMOL_DEVICE_FUNC(                                                        \
-      TMOL_THREAD LKBallScoringData<Real>& score_dat,                      \
-      TMOL_SHARED_REF(Shared) shared) {                                    \
-    auto reduce_energies = ([&](int tid) {                                 \
-      Real const cta_total_lk_ball_iso =                                   \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(           \
-              score_dat.pair_data.total_lk_ball_iso,                       \
-              shared,                                                      \
-              tmol::portable::plus_t<Real>(),                              \
-              lane);                                                       \
-      Real const cta_total_lk_ball =                                       \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(           \
-              score_dat.pair_data.total_lk_ball,                           \
-              shared,                                                      \
-              tmol::portable::plus_t<Real>(),                              \
-              lane);                                                       \
-      Real const cta_total_lk_bridge =                                     \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(           \
-              score_dat.pair_data.total_lk_bridge,                         \
-              shared,                                                      \
-              tmol::portable::plus_t<Real>(),                              \
-              lane);                                                       \
-      Real const cta_total_lk_bridge_uncpl =                               \
-          DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(           \
-              score_dat.pair_data.total_lk_bridge_uncpl,                   \
-              shared,                                                      \
-              tmol::portable::plus_t<Real>(),                              \
-              lane);                                                       \
-                                                                           \
-      if (tid == 0) {                                                      \
-        if (!ctx.output_block_pair_energies) {                             \
-          accumulate<Dev, typename Ctx::Energy>::add(                      \
-              ctx.output[w_lk_ball_iso][score_dat.pair_data.pose_ind],     \
-              cta_total_lk_ball_iso);                                      \
-          accumulate<Dev, typename Ctx::Energy>::add(                      \
-              ctx.output[w_lk_ball][score_dat.pair_data.pose_ind],         \
-              cta_total_lk_ball);                                          \
-          accumulate<Dev, typename Ctx::Energy>::add(                      \
-              ctx.output[w_lk_bridge][score_dat.pair_data.pose_ind],       \
-              cta_total_lk_bridge);                                        \
-          accumulate<Dev, typename Ctx::Energy>::add(                      \
-              ctx.output[w_lk_bridge_uncpl][score_dat.pair_data.pose_ind], \
-              cta_total_lk_bridge_uncpl);                                  \
-        } else {                                                           \
-          ctx.output[w_lk_ball_iso][cta] = cta_total_lk_ball_iso;          \
-          ctx.output[w_lk_ball][cta] = cta_total_lk_ball;                  \
-          ctx.output[w_lk_bridge][cta] = cta_total_lk_bridge;              \
-          ctx.output[w_lk_bridge_uncpl][cta] = cta_total_lk_bridge_uncpl;  \
-        }                                                                  \
-      }                                                                    \
-    });                                                                    \
-    DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(               \
-        reduce_energies, lane);                                            \
-  }
-
 #define LOAD_TILE_INVARIANT_INTRARES_DATA(context)                           \
   TMOL_DEVICE_FUNC(                                                          \
       int pose_ind,                                                          \
@@ -448,8 +342,8 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
     int cta,
     WorkgroupLane<Dev> lane = {}) {
   CTA_LAUNCH_T_PARAMS;
-  constexpr auto pair_mode = PairMode;
-  constexpr auto index_mode = IndexMode;
+  common::BlockPair pair;
+  if (!detail::load_lk_ball_pair<PairMode, IndexMode>(ctx, cta, pair)) return;
   auto score_inter_lk_ball_atom_pair = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
                                             int pol_start,
                                             int occ_start,
@@ -520,35 +414,6 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
 
   int const max_important_bond_separation = 4;
 
-  auto pair_indices = lk_ball_pose_pair_indices<index_mode>(
-      cta, ctx.max_n_blocks, ctx.n_block_pairs);
-  int const pose_ind = common::get<0>(pair_indices);
-  int const block_ind1 = common::get<1>(pair_indices);
-  int const block_ind2 = common::get<2>(pair_indices);
-  if constexpr (pair_mode != index_mode) {
-    if constexpr (pair_mode == common::TilePairMode::Inter) {
-      if (block_ind1 == block_ind2) return;
-    } else {
-      if (block_ind1 != block_ind2) return;
-    }
-  }
-
-  int const rot_ind1 = ctx.rot_offset_for_block[pose_ind][block_ind1];
-  int const rot_ind2 = ctx.rot_offset_for_block[pose_ind][block_ind2];
-
-  if (rot_ind1 < 0 || rot_ind2 < 0) {
-    return;
-  }
-  //   printf("Scoring lk ball pose %d block pair %d %d\n", pose_ind,
-  //   block_ind1, block_ind2);
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-  if (block_type1 < 0 || block_type2 < 0) return;
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
-
   auto load_tile_invariant_interres_data =
       ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTERRES_DATA(ctx));
 
@@ -569,7 +434,45 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
       ([TMOL_CAPTURE_CTX] EVAL_INTERRES_ATOM_PAIR_SCORES);
 
   auto store_calculated_energies =
-      ([TMOL_CAPTURE_CTX] STORE_POSE_CALCULATED_ENERGIES);
+      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
+          TMOL_THREAD LKBallScoringData<Real>& data,
+          TMOL_SHARED_REF(Shared) storage) {
+        // NVCC needs captures outside constexpr branches.
+        (void)ctx;
+        (void)cta;
+        auto reduce_energies = [&](int tid) {
+          (void)ctx;
+          (void)cta;
+          auto reduce = [&](Real value) {
+            return DeviceDispatch<Dev>::template reduce_in_workgroup<nt>(
+                value, storage, tmol::portable::plus_t<Real>(), lane);
+          };
+          Real const totals[] = {
+              reduce(data.pair_data.total_lk_ball_iso),
+              reduce(data.pair_data.total_lk_ball),
+              reduce(data.pair_data.total_lk_bridge),
+              reduce(data.pair_data.total_lk_bridge_uncpl)};
+          if (tid != 0) return;
+          int const p = data.pair_data.pose_ind;
+          for (int term = 0; term < n_lk_ball_score_types; ++term) {
+            if constexpr (Ctx::is_rotamer) {
+              if (ctx.output_block_pair_energies)
+                ctx.output[term][cta] = totals[term];
+              else
+                accumulate<Dev, typename Ctx::Energy>::add(
+                    ctx.output[term][p], totals[term]);
+            } else if (ctx.output_block_pair_energies) {
+              ctx.output[term][p][data.r1.block_ind][data.r2.block_ind] =
+                  totals[term];
+            } else {
+              accumulate<Dev, typename Ctx::Energy>::add(
+                  ctx.output[term][p][0][0], totals[term]);
+            }
+          }
+        };
+        DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+            reduce_energies, lane);
+      };
 
   auto load_tile_invariant_intrares_data =
       ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTRARES_DATA(ctx));
@@ -593,17 +496,17 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_energies_by_block(
       LKBallScoringData<Real>,
       Real,
       lk_tile_size,
-      pair_mode>(
+      PairMode>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_interres_data,
       load_interres1_tile_data_to_shared,
       load_interres2_tile_data_to_shared,
@@ -634,7 +537,6 @@ template <
     // way, so it takes the same two modes.
     common::TilePairMode PairMode = common::TilePairMode::InterAndIntra,
     common::TilePairMode IndexMode = PairMode,
-    bool Rotamer = false,
     bool AccumulateEnergy = false>
 TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
     TMOL_THREAD Ctx const& ctx,
@@ -642,52 +544,20 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
     int cta,
     WorkgroupLane<Dev> lane = {}) {
   CTA_LAUNCH_T_PARAMS;
-  constexpr auto pair_mode = PairMode;
-  constexpr auto index_mode = IndexMode;
-  // Reject absent pairs before loading weights and creating pair callbacks.
+  common::BlockPair pair;
+  if (!detail::load_lk_ball_pair<PairMode, IndexMode>(ctx, cta, pair)) return;
   int const max_important_bond_separation = 4;
-
-  int pose_ind, block_ind1, block_ind2, rot_ind1, rot_ind2;
-  if constexpr (Rotamer) {
-    pose_ind = ctx.dispatch_indices[0][cta];
-    rot_ind1 = ctx.dispatch_indices[1][cta];
-    rot_ind2 = ctx.dispatch_indices[2][cta];
-    block_ind1 = ctx.block_ind_for_rot[rot_ind1];
-    block_ind2 = ctx.block_ind_for_rot[rot_ind2];
-  } else {
-    auto pair_indices = lk_ball_pose_pair_indices<index_mode>(
-        cta, ctx.max_n_blocks, ctx.n_block_pairs);
-    pose_ind = common::get<0>(pair_indices);
-    block_ind1 = common::get<1>(pair_indices);
-    block_ind2 = common::get<2>(pair_indices);
-    if constexpr (pair_mode != index_mode) {
-      if constexpr (pair_mode == common::TilePairMode::Inter) {
-        if (block_ind1 == block_ind2) return;
-      } else {
-        if (block_ind1 != block_ind2) return;
-      }
-    }
-    rot_ind1 = ctx.rot_offset_for_block[pose_ind][block_ind1];
-    rot_ind2 = ctx.rot_offset_for_block[pose_ind][block_ind2];
-    if (rot_ind1 < 0 || rot_ind2 < 0) return;
-  }
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-  if (block_type1 < 0 || block_type2 < 0) return;
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
+  int const pose_ind = pair.pose;
 
   // The upstream weights are invariant for every atom pair this workgroup
   // handles. Load them once rather than per pair.
   tmol::portable::Vec<Real, 4> local_dTdV;
-  if constexpr (Rotamer) {
+  if constexpr (Ctx::is_rotamer) {
     // Rank-2 sparse weights are bound as [4, n_pairs, 1, 1], without copying.
     for (int i = 0; i < 4; ++i) local_dTdV[i] = ctx.dTdV[i][cta][0][0];
   } else {
-    int const b1 = ctx.block_pair_scoring ? block_ind1 : 0;
-    int const b2 = ctx.block_pair_scoring ? block_ind2 : 0;
+    int const b1 = ctx.block_pair_scoring ? pair.block1 : 0;
+    int const b2 = ctx.block_pair_scoring ? pair.block2 : 0;
     for (int i = 0; i < 4; ++i) local_dTdV[i] = ctx.dTdV[i][pose_ind][b1][b2];
     if (ctx.block_pair_scoring && local_dTdV[0] == 0 && local_dTdV[1] == 0
         && local_dTdV[2] == 0 && local_dTdV[3] == 0)
@@ -717,7 +587,7 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
             lk_max_n_water,
             Real,
             Dev,
-            (!Rotamer && Dev == tmol::Device::CUDA),
+            (!Ctx::is_rotamer && Dev == tmol::Device::CUDA),
             typename Ctx::Gradient>(
             pol_ind,
             occ_ind,
@@ -869,193 +739,17 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_derivs(
       LKBallScoringData<Real>,
       Real,
       lk_tile_size,
-      pair_mode>(
+      PairMode>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
-      load_tile_invariant_interres_data,
-      load_interres1_tile_data_to_shared,
-      load_interres2_tile_data_to_shared,
-      load_interres_data_from_shared,
-      eval_interres_atom_pair_scores,
-      store_calculated_energies,
-      load_tile_invariant_intrares_data,
-      load_intrares1_tile_data_to_shared,
-      load_intrares2_tile_data_to_shared,
-      load_intrares_data_from_shared,
-      eval_intrares_atom_pair_scores,
-      store_calculated_energies,
-      lane);
-}
-
-// The rotamer-pair variant: identical atom-pair work, but the block pair
-// comes from the dispatch list the sphere-overlap kernels built, and every
-// workgroup writes its own output cell.
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename launch_t,
-    typename Ctx,
-    typename Shared>
-TMOL_HOST_DEVICE_FUNC void lk_ball_eval_rotamer_energies_by_block(
-    TMOL_THREAD Ctx const& ctx,
-    TMOL_SHARED_REF(Shared) shared,
-    int cta,
-    WorkgroupLane<Dev> lane = {}) {
-  CTA_LAUNCH_T_PARAMS;
-  auto score_inter_lk_ball_atom_pair = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                            int pol_start,
-                                            int occ_start,
-                                            int pol_ind,
-                                            int occ_ind,
-                                            TMOL_THREAD LKBallScoringData<Real>&
-                                                inter_dat,
-                                            bool polar_first) {
-    int pol_tile_ind =
-        (polar_first ? inter_dat.r1 : inter_dat.r2).pol_occ_tile_inds[pol_ind];
-    int occ_tile_ind =
-        (polar_first ? inter_dat.r2 : inter_dat.r1).pol_occ_tile_inds[occ_ind];
-    int separation = interres_count_pair_separation<lk_tile_size>(
-        inter_dat,
-        (polar_first ? pol_tile_ind : occ_tile_ind),
-        (polar_first ? occ_tile_ind : pol_tile_ind));
-    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<lk_max_n_water>(
-        pol_ind,
-        occ_ind,
-        pol_tile_ind,
-        occ_tile_ind,
-        pol_start,
-        occ_start,
-        polar_first ? inter_dat.r1 : inter_dat.r2,
-        polar_first ? inter_dat.r2 : inter_dat.r1,
-        inter_dat.pair_data,
-        separation);
-    inter_dat.pair_data.total_lk_ball_iso += E.lkball_iso;
-    inter_dat.pair_data.total_lk_ball += E.lkball;
-    inter_dat.pair_data.total_lk_bridge += E.lkbridge;
-    inter_dat.pair_data.total_lk_bridge_uncpl += E.lkbridge_uncpl;
-  });
-
-  auto score_intra_lk_ball_atom_pair = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                            int pol_start,
-                                            int occ_start,
-                                            int pol_ind,
-                                            int occ_ind,
-                                            TMOL_THREAD LKBallScoringData<Real>&
-                                                intra_dat,
-                                            bool polar_first) {
-    int pol_tile_ind =
-        (polar_first ? intra_dat.r1 : intra_dat.r2).pol_occ_tile_inds[pol_ind];
-    int occ_tile_ind =
-        (polar_first ? intra_dat.r2 : intra_dat.r1).pol_occ_tile_inds[occ_ind];
-    int const pol_atom_ind = pol_start + pol_tile_ind;
-    int const occ_atom_ind = occ_start + occ_tile_ind;
-
-    int const separation =
-        ctx.block_type_path_distance[intra_dat.r1.block_type][pol_atom_ind]
-                                    [occ_atom_ind];
-    lk_ball_Vt<Real> E = lk_ball_atom_energy_full<lk_max_n_water>(
-        pol_ind,
-        occ_ind,
-        pol_tile_ind,
-        occ_tile_ind,
-        pol_start,
-        occ_start,
-        polar_first ? intra_dat.r1 : intra_dat.r2,
-        polar_first ? intra_dat.r2 : intra_dat.r1,
-        intra_dat.pair_data,
-        separation);
-    intra_dat.pair_data.total_lk_ball_iso += E.lkball_iso;
-    intra_dat.pair_data.total_lk_ball += E.lkball;
-    intra_dat.pair_data.total_lk_bridge += E.lkbridge;
-    intra_dat.pair_data.total_lk_bridge_uncpl += E.lkbridge_uncpl;
-  });
-
-  int const max_important_bond_separation = 4;
-
-  // The block pair comes from the dispatch list rather than the upper
-  // triangle; the sphere-overlap kernels already dropped the pairs that
-  // cannot interact, so there is nothing further to reject here.
-  int const pose_ind = ctx.dispatch_indices[0][cta];
-  int const rot_ind1 = ctx.dispatch_indices[1][cta];
-  int const rot_ind2 = ctx.dispatch_indices[2][cta];
-
-  int const block_ind1 = ctx.block_ind_for_rot[rot_ind1];
-  int const block_ind2 = ctx.block_ind_for_rot[rot_ind2];
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-
-  if (block_type1 < 0 || block_type2 < 0) {
-    return;
-  }
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
-
-  auto load_tile_invariant_interres_data =
-      ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTERRES_DATA(ctx));
-
-  auto load_interres1_tile_data_to_shared =
-      ([TMOL_CAPTURE_CTX] LOAD_INTERRES1_TILE_DATA_TO_SHARED(ctx));
-
-  auto load_interres2_tile_data_to_shared =
-      ([TMOL_CAPTURE_CTX] LOAD_INTERRES2_TILE_DATA_TO_SHARED(ctx));
-
-  auto load_interres_data_from_shared =
-      ([TMOL_CAPTURE_CTX](
-           int,
-           int,
-           TMOL_SHARED_REF(Shared),
-           TMOL_THREAD LKBallScoringData<Real>&) {});
-
-  auto eval_interres_atom_pair_scores =
-      ([TMOL_CAPTURE_CTX] EVAL_INTERRES_ATOM_PAIR_SCORES);
-
-  auto store_calculated_energies =
-      ([TMOL_CAPTURE_CTX] STORE_ROTAMER_CALCULATED_ENERGIES);
-
-  auto load_tile_invariant_intrares_data =
-      ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTRARES_DATA(ctx));
-
-  auto load_intrares1_tile_data_to_shared =
-      ([TMOL_CAPTURE_CTX] LOAD_INTRARES1_TILE_DATA_TO_SHARED(ctx));
-
-  auto load_intrares2_tile_data_to_shared =
-      ([TMOL_CAPTURE_CTX] LOAD_INTRARES2_TILE_DATA_TO_SHARED(ctx));
-
-  auto load_intrares_data_from_shared =
-      ([TMOL_CAPTURE_CTX] LOAD_INTRARES_DATA_FROM_SHARED);
-
-  auto eval_intrares_atom_pair_scores =
-      ([TMOL_CAPTURE_CTX] EVAL_INTRARES_ATOM_PAIR_SCORES);
-
-  tmol::score::common::tile_evaluate_rot_pair<
-      DeviceDispatch,
-      Dev,
-      LKBallScoringData<Real>,
-      LKBallScoringData<Real>,
-      Real,
-      lk_tile_size>(
-      shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_interres_data,
       load_interres1_tile_data_to_shared,
       load_interres2_tile_data_to_shared,
@@ -1076,17 +770,11 @@ TMOL_HOST_DEVICE_FUNC void lk_ball_eval_rotamer_energies_by_block(
 }  // namespace score
 }  // namespace tmol
 
-// The kernel body above is the only user of these. lk_ball_pose_score.impl.hh
-// keeps its own copies for the rotamer and derivative paths, which capture
-// local state rather than a context struct; without this they would be
-// redefinitions.
 #undef LOAD_TILE_INVARIANT_INTERRES_DATA
 #undef LOAD_INTERRES1_TILE_DATA_TO_SHARED
 #undef LOAD_INTERRES2_TILE_DATA_TO_SHARED
 #undef LOAD_INTERRES_DATA_FROM_SHARED
 #undef EVAL_INTERRES_ATOM_PAIR_SCORES
-#undef STORE_POSE_CALCULATED_ENERGIES
-#undef STORE_ROTAMER_CALCULATED_ENERGIES
 #undef LOAD_TILE_INVARIANT_INTRARES_DATA
 #undef LOAD_INTRARES1_TILE_DATA_TO_SHARED
 #undef LOAD_INTRARES2_TILE_DATA_TO_SHARED
