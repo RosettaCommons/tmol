@@ -1180,7 +1180,10 @@ def plan_metal_redetection(
     otherwise ``(geometries, rows, cf_coords)`` with updated site rows and
     canonical coordinates (site virtuals cleared to NaN on re-coordinated metals).
     """
-    from tmol_core.io.canonical import _create_bt_to_canonical_atom_mapping
+    from tmol_core.io.canonical import (
+        _create_bt_to_canonical_atom_mapping,
+        declared_metal_connections,
+    )
     from tmol_core.runtime import to_numpy
 
     pbt = pose_stack.packed_block_types
@@ -1221,18 +1224,13 @@ def plan_metal_redetection(
         cf_coords[p, b, slots[valid]] = coords_np[p, off : off + na][valid]
 
     irc = to_numpy(pose_stack.inter_residue_connections, numpy.int64)
-    held = []
-    for p, m in present_metals:
-        mbt = pbt.active_block_types[int(bti[p, m])]
-        for k, name in enumerate(sorted({s.conn for s in mbt.metal_sites})):
-            partner, pconn = irc[p, m, mbt.connection_to_cidx[name]]
-            if partner >= 0:
-                other = pbt.active_block_types[int(bti[p, partner])]
-                atom_name = other.atoms[other.connections[int(pconn)].atom_index].name
-                can_idx = co.restypes_atom_index_mapping[other.io_equiv_class][
-                    atom_name
-                ]
-                held.append((p, m, k, int(partner), int(can_idx)))
+    held = [
+        row
+        for p, m in present_metals
+        for row in declared_metal_connections(
+            co, pbt.active_block_types, bti, irc, p, m
+        )
+    ]
 
     droppable = (
         None

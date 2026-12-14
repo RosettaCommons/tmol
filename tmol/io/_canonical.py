@@ -11,7 +11,7 @@ import torch
 
 from tmol.chemical import ResidueTypeSet
 from tmol.database import ParameterDatabase
-from tmol.database.chemical import GEOMETRY_NAMES, _site_connections
+from tmol.database.chemical import GEOMETRY_NAMES
 from tmol.io._alternates import _records_with_one_alternate
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol.pose._pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
@@ -20,6 +20,7 @@ from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
+from tmol_core.io.canonical import declared_metal_connections
 from tmol_core.io.canonical_ordering import (  # noqa: F401
     CanonicalOrdering as CoreCanonicalOrdering,
     CysSpecialCaseIndices,
@@ -423,40 +424,33 @@ def _declared_connections(co: CanonicalOrdering, pose_stack: PoseStack):
             bt.connections[conn].atom
         ]
 
-    per_type = {
-        idx: (
-            {
-                bt.up_connection_ind,
-                bt.down_connection_ind,
-                bt.connection_to_cidx.get("dslf", -1),
-            },
-            tuple(_site_connections(bt)) if bt.metal_sites else (),
-            GEOMETRY_NAMES.index(bt.metal_sites[0].geometry) if bt.metal_sites else -1,
-        )
-        for idx, bt in enumerate(pbt.active_block_types)
-    }
+    block_types = pbt.active_block_types
+    structural = [
+        {
+            bt.up_connection_ind,
+            bt.down_connection_ind,
+            bt.connection_to_cidx.get("dslf", -1),
+        }
+        for bt in block_types
+    ]
     sites, coordination, bonds = [], [], []
     for pose, res in zip(*numpy.nonzero(bt_inds >= 0)):
         pose, res = int(pose), int(res)
-        bt = pbt.active_block_types[bt_inds[pose, res]]
-        structural, site_names, geom_idx = per_type[int(bt_inds[pose, res])]
+        type_index = bt_inds[pose, res]
+        bt = block_types[type_index]
         if bt.metal_sites:
-            sites.append((pose, res, geom_idx))
-            for k, name in enumerate(site_names):
-                partner, conn = irc[pose, res, bt.connection_to_cidx[name]]
-                if partner >= 0:
-                    other = pbt.active_block_types[bt_inds[pose, partner]]
-                    coordination.append(
-                        (pose, res, k, int(partner), can_atom(other, conn))
-                    )
+            sites.append((pose, res, GEOMETRY_NAMES.index(bt.metal_sites[0].geometry)))
+            coordination.extend(
+                declared_metal_connections(co, block_types, bt_inds, irc, pose, res)
+            )
             continue
         if bt.is_ligand_fragment:
             continue
         for conn in range(len(bt.connections)):
             partner, p_conn = irc[pose, res, conn]
-            if conn in structural or partner <= res:
+            if conn in structural[type_index] or partner <= res:
                 continue
-            other = pbt.active_block_types[bt_inds[pose, partner]]
+            other = block_types[bt_inds[pose, partner]]
             if other.metal_sites or other.is_ligand_fragment:
                 continue
             bonds.append(

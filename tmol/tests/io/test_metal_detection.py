@@ -575,3 +575,28 @@ def test_site_virtuals_point_at_the_donors_that_took_their_vertices(
     (open_vertex,) = set(range(4)) - set(got.vertex_for_donor)
     expected = vertices("tetrahedral")[3] @ turn.T
     assert cosine(fan[open_vertex], expected) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_declared_connections_preserve_site_order_and_gaps():
+    from tmol_core.io.canonical import declared_metal_connections
+
+    record = types.SimpleNamespace
+    metal = record(
+        metal_sites=[
+            record(site_connections=("site2", "site1")),
+            record(site_connections=("site0",)),
+        ],
+        connection_to_cidx={"site0": 0, "site1": 1, "site2": 2},
+    )
+    partner = record(
+        io_equiv_class="X", connections=[record(atom="A"), record(atom="B")]
+    )
+    ordering = record(restypes_atom_index_mapping={"X": {"A": 7, "B": 3}})
+    connections = numpy.full((1, 2, 3, 2), -1, dtype=numpy.int32)
+    connections[0, 0, 0] = (1, 0)
+    connections[0, 0, 2] = (1, 1)
+
+    rows = declared_metal_connections(
+        ordering, [metal, partner], numpy.array([[0, 1]]), connections, 0, 0
+    )
+    assert list(rows) == [(0, 0, 0, 1, 3), (0, 0, 2, 1, 7)]
