@@ -690,7 +690,7 @@ def extract_loader_keys(
             (
                 x
                 for x in fields
-                if (isinstance(batch, Mapping) and x in batch) or hasattr(batch, x)
+                if (x in batch if isinstance(batch, Mapping) else hasattr(batch, x))
             ),
             None,
         )
@@ -698,8 +698,9 @@ def extract_loader_keys(
             raise TypeError(
                 "Pass batch_keys='<field>' or a callable to prefetch_loader"
             )
-        v = batch[name] if isinstance(batch, Mapping) else getattr(batch, name)
-        seq = (v,) if isinstance(v, str) else v
+        seq = batch[name] if isinstance(batch, Mapping) else getattr(batch, name)
+    if isinstance(seq, str):
+        seq = (seq,)
     if not by_id:
         return tuple(str(x) for x in seq)
     return tuple(m[0] for x in seq if len(m := keys_for_id(str(x))) == 1)
@@ -1556,54 +1557,64 @@ class BaseEnergyTensorStore:
         self._gpu_cache[key] = (ebytes, bound, self._bound_version(bound))
         self._cached_gpu_bytes += ebytes
 
+    def _batch_sizes(self, keys: Sequence[str]) -> dict[str, int]:
+        sizes = {}
+        total = 0
+        for key in dict.fromkeys(map(str, keys)):
+            try:
+                row = self.rows[key]
+            except KeyError:
+                raise KeyError(
+                    f"Structure key {key!r} not found in EnergyTensorStore"
+                ) from None
+            size = int(row["record"]["decoded_bytes"])
+            total += size
+            if size < 0 or total > self.max_batch_bytes:
+                raise ValueError(
+                    "Batch exceeds EnergyTensorStore max_batch_bytes budget"
+                )
+            sizes[key] = size
+        return sizes
+
     def prefetch(self, keys: Sequence[str]) -> None:
         if self._executor is None or isinstance(keys, str):
             return
-        if not (unique := list(dict.fromkeys(str(k) for k in keys))) or any(
-            k not in self.rows for k in unique
-        ):
+        try:
+            sizes = self._batch_sizes(keys)
+        except (KeyError, ValueError):
+            # Speculation is optional. acquire_batch reports errors to the caller.
             return
-        sizes = [int(self.rows[k]["record"]["decoded_bytes"]) for k in unique]
-        if any(s < 0 for s in sizes) or sum(sizes) > self.max_batch_bytes:
+        needed = {k: n for k, n in sizes.items() if k not in self._gpu_cache}
+        if not needed:
             return
-        if not (needed := [k for k in unique if k not in self._gpu_cache]):
-            return
-        keep, need_b = set(needed), sum(
-            int(self.rows[k]["record"]["decoded_bytes"]) for k in needed
-        )
         evicted: list[Future] = []
         with self._prefetch_lock:
-            while (
-                self._prefetched
-                and self._prefetched_bytes + need_b > self.max_batch_bytes
-            ):
-                if (
-                    stale := next((k for k in self._prefetched if k not in keep), None)
-                ) is None:
-                    break
-                sb, sf = self._prefetched.pop(stale)
-                self._prefetched_bytes -= sb
-                evicted.append(sf)
+            # Count overlapping futures only once. All requested rows together
+            # fit, so evicting older, unrequested keys always makes enough room.
+            extra = sum(n for k, n in needed.items() if k not in self._prefetched)
+            if self._prefetched_bytes + extra > self.max_batch_bytes:
+                for key in tuple(self._prefetched):
+                    if key in needed:
+                        continue
+                    size, future = self._prefetched.pop(key)
+                    self._prefetched_bytes -= size
+                    evicted.append(future)
+                    if self._prefetched_bytes + extra <= self.max_batch_bytes:
+                        break
             submitted = False
-            for key in needed:
+            for key, size in needed.items():
                 if key in self._prefetched:
                     self._prefetched.move_to_end(key)
-                    continue
-                if (
-                    self._prefetched_bytes
-                    + (kb := int(self.rows[key]["record"]["decoded_bytes"]))
-                    > self.max_batch_bytes
-                ):
-                    break
-                self._prefetched[key] = (
-                    kb,
-                    self._executor.submit(self._load_plan_worker, key),
-                )
-                self._prefetched_bytes += kb
-                submitted = True
+                else:
+                    self._prefetched[key] = (
+                        size,
+                        self._executor.submit(self._load_plan_worker, key),
+                    )
+                    self._prefetched_bytes += size
+                    submitted = True
             self._prefetch_batches += int(submitted)
-        for sf in evicted:
-            sf.cancel()
+        for future in evicted:
+            future.cancel()
 
     def prefetch_loader(
         self,
@@ -1626,14 +1637,16 @@ class BaseEnergyTensorStore:
         self.prefetch(extract(current))
         for upcoming in it:
             up_keys = extract(upcoming)
-            if not self.has_inflight_prefetch():
-                self._deferred_keys = None
-                self.prefetch(up_keys)
-            else:
-                self._deferred_keys = up_keys
-            yield current
-            if self._deferred_keys is up_keys:
-                self._deferred_keys = None
+            # Even a completed future occupies the budget until acquired.
+            # Let acquisition claim this batch before scheduling the next one.
+            self._deferred_keys = up_keys
+            try:
+                yield current
+            finally:
+                pending = self._deferred_keys is up_keys
+                if pending:
+                    self._deferred_keys = None
+            if pending:
                 self.prefetch(up_keys)
             current = upcoming
         self._deferred_keys = None
@@ -1641,11 +1654,13 @@ class BaseEnergyTensorStore:
 
     def _acquire_missing_plans(self, unique: tuple[str, ...]) -> dict[str, Any]:
         staged: dict[str, Any] = {}
-        missing = [
-            k
-            for k in unique
-            if (c := self._cache_lookup(k)) is None or staged.setdefault(k, c) is None
-        ]
+        missing = []
+        for key in unique:
+            bound = self._cache_lookup(key)
+            if bound is None:
+                missing.append(key)
+            else:
+                staged[key] = bound
         if not missing:
             if (deferred := self._deferred_keys) is not None:
                 self._deferred_keys = None
@@ -1692,16 +1707,8 @@ class BaseEnergyTensorStore:
     def acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
         if isinstance(keys, str):
             raise TypeError("Pass a sequence of keys to acquire_batch")
-        if not (unique := tuple(dict.fromkeys(str(k) for k in keys))):
-            return {}
-        if missing_k := next((k for k in unique if k not in self.rows), None):
-            raise KeyError(
-                f"Structure key {missing_k!r} not found in EnergyTensorStore"
-            )
-        sizes = [int(self.rows[k]["record"]["decoded_bytes"]) for k in unique]
-        if any(s < 0 for s in sizes) or sum(sizes) > self.max_batch_bytes:
-            raise ValueError("Batch exceeds EnergyTensorStore max_batch_bytes budget")
-        return self._acquire_missing_plans(unique)
+        sizes = self._batch_sizes(keys)
+        return self._acquire_missing_plans(tuple(sizes)) if sizes else {}
 
     def __getitem__(self, key: str) -> Any:
         staged = self.acquire_batch((str(key),))[str(key)]
