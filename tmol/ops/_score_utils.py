@@ -4,12 +4,12 @@ import numpy
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
 from tmol.score._score_types import ScoreType
 from tmol.score import beta2016_score_function
 from tmol.pack._pack_rotamers import pack_rotamers
-from tmol.pack._packer_task import PackerTask, PackerPalette
+from tmol_core.pack.task import PackerTask, PackerPalette
 from tmol.pack import ConjugatedSCSampler, IncludeCurrentSampler, SidechainSampler
 from tmol.optimization._minimizers import run_cart_min
 from tmol.types._torch import Tensor

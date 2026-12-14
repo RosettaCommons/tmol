@@ -7,7 +7,7 @@ import pandas
 import torch
 import numpy
 
-from tmol.database.chemical import ChemicalDatabase
+from tmol_core.chemical import ChemicalDatabase
 from tmol.utility import resolve_device
 
 from tmol.types._torch import Tensor

@@ -10,15 +10,15 @@ import torch
 
 from tmol.chemical import RefinedResidueType
 from tmol.database import ParameterDatabase
-from tmol.database._patched_chemdb import PatchedChemicalDatabase
-from tmol.kinematics._datatypes import KinForest
-from tmol.pose._conjugated_groups import (  # noqa: F401
+from tmol_core.chemical.patching import PatchedChemicalDatabase
+from tmol.kinematics._kinematics import KinForest
+from tmol_core.pose.builder import (  # noqa: F401
     ConjugatedGroup,
     _find_conjugated_groups,
     _lockstep_group_for_block,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._annotation_cache import (
     AnnotationKey,
     _get_or_store_annotation,
@@ -558,7 +558,7 @@ class DunbrackChiSampler(ChiSampler):
         assert self.device == pose_stack.coords.device
         pbt = pose_stack.packed_block_types
         self.annotate_packed_block_types(pbt)
-        from tmol.pose._util import _measure_torsion_indices
+        from tmol_core.pose.query import _measure_torsion_indices
 
         def _measure_frozen(indices):
             with torch.no_grad():

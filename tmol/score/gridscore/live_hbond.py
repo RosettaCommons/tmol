@@ -9,8 +9,8 @@ import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
-from tmol.score.hbond._hbond_energy_term import HBondEnergyTerm
+from tmol_core.pose.pose_stack import PoseStack
+from tmol.score._standard_terms import HBondEnergyTerm
 
 from ._common import (
     LiveData,

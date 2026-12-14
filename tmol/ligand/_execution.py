@@ -1,7 +1,7 @@
 """Torch defaults and result conversion for the shared ligand pipeline."""
 
 from tmol.database import ParameterDatabase
-from tmol.io._canonical_ordering import CanonicalOrdering
+from tmol.io._canonical import CanonicalOrdering
 from tmol_core.ligand.execution import make_frontend_execution_decorator
 
 

@@ -18,7 +18,7 @@ from tmol.utility.weak_identity_cache import (
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 
 if TYPE_CHECKING:
-    from tmol.pose._pose_stack import PoseStack
+    from tmol_core.pose.pose_stack import PoseStack
 
 
 def _is_seq(val: Any) -> bool:

@@ -9,7 +9,7 @@ from typing import NamedTuple
 import attr
 import torch
 
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import select_blocks
 
 

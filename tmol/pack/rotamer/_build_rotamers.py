@@ -9,8 +9,8 @@ import numpy
 import torch
 
 from tmol.chemical import RefinedResidueType
-from tmol.database.chemical import ChemicalDatabase
-from tmol.kinematics._datatypes import KinForest
+from tmol_core.chemical import ChemicalDatabase
+from tmol.kinematics._kinematics import KinForest
 from tmol.pack.rotamer._samplers import (
     ChiSampler,
     _annotate_residue_type_with_sampler_fingerprints,
@@ -20,7 +20,7 @@ from tmol.pack.rotamer._samplers import (
     _find_unique_fingerprints,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device

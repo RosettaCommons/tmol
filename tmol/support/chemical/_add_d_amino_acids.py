@@ -22,7 +22,7 @@ import cattr
 import yaml
 from yaml import safe_load
 
-from tmol.database.chemical import ChemicalDatabase
+from tmol_core.chemical import ChemicalDatabase
 from tmol.database.scoring import CartBondedDatabase, ElecDatabase
 
 # three-letter code the PDB uses for each D-amino acid; these are the codes a

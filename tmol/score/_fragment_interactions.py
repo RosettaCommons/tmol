@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from tmol.pose._split_block_mapping import SplitBlockMapping
+from tmol_core.io.split_block_mapping import SplitBlockMapping
 from tmol.types._torch import Tensor
 from tmol_core.scoring.fragment_interactions import (  # noqa: F401
     FragmentInteractionScores,
@@ -19,7 +19,7 @@ from tmol_core.scoring.fragment_interactions import (  # noqa: F401
 )
 
 if TYPE_CHECKING:
-    from tmol.pose._pose_stack import PoseStack
+    from tmol_core.pose.pose_stack import PoseStack
     from tmol.score._score_function import ScoreFunction
 
 _FRAGMENT_REDUCTION_WORKSPACE_BYTES = 256 * 1024 * 1024

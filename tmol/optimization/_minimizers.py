@@ -20,7 +20,7 @@ from tmol.kinematics._kinematics import (
 )
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._score_function import ScoreFunction
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device

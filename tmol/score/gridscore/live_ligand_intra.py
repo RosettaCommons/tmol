@@ -8,7 +8,7 @@ import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score import beta2016_score_function
 from tmol.score import ScoreFunction

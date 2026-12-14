@@ -8,7 +8,7 @@ from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._functional import _validate_args
 from tmol.database.scoring import ElecDatabase
-from tmol.database._patched_chemdb import PatchedChemicalDatabase
+from tmol_core.chemical.patching import PatchedChemicalDatabase
 
 from tmol.chemical import RefinedResidueType
 from tmol_core.scoring.elec import (

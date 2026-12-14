@@ -14,7 +14,7 @@ import warnings
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol.pose._pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._energy_term import EnergyTerm
 from tmol.score._mps_offload import (
     ROTAMER_SCORE_TYPES as _MPS_ROTAMER_SCORE_TYPES,
@@ -31,7 +31,7 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _scoring_weights,
 )
-from tmol.score.hbond._hbond_energy_term import HBondEnergyTerm
+from tmol.score._standard_terms import HBondEnergyTerm
 from tmol.score.terms import ScoreTermFactory
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
