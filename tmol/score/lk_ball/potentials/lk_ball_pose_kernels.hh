@@ -35,9 +35,6 @@ struct TilePairModeTag : std::integral_constant<common::TilePairMode, Mode> {
   static constexpr auto index_mode = IndexMode;
 };
 
-// interres_count_pair_separation and lk_ball_pose_pair_indices moved to
-// lk_ball_kernels.hh, which a Metal translation unit can include.
-
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
@@ -161,7 +158,6 @@ struct LKBallPoseEvaluator {
           Shared,
           pair_mode,
           index_mode,
-          false,
           AccumulateEnergy>(ctx, shared, cta);
     } else {
       lk_ball_eval_energies_by_block<
@@ -294,19 +290,9 @@ void lk_ball_rotamer_native(
         launch_t>;
     SHARED_MEMORY Shared shared;
     if constexpr (Backward)
-      lk_ball_eval_derivs<
-          Ops,
-          D,
-          Real,
-          Int,
-          launch_t,
-          decltype(ctx),
-          Shared,
-          common::TilePairMode::InterAndIntra,
-          common::TilePairMode::InterAndIntra,
-          true>(ctx, shared, cta);
+      lk_ball_eval_derivs<Ops, D, Real, Int, launch_t>(ctx, shared, cta);
     else
-      lk_ball_eval_rotamer_energies_by_block<Ops, D, Real, Int, launch_t>(
+      lk_ball_eval_energies_by_block<Ops, D, Real, Int, launch_t>(
           ctx, shared, cta);
   };
   if constexpr (Backward)

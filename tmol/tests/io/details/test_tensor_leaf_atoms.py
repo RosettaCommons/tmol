@@ -37,8 +37,7 @@ def test_tensor_leaf_placement(request, fixture, torch_device):
     )
     pbt = pose.packed_block_types
     types = pose.block_type_ind64
-    atom = torch.arange(pbt.max_n_atoms, device=pose.device)
-    real = (types >= 0)[..., None] & (atom < pbt.n_atoms[types][..., None])
+    _, real = pose.expand_coords()
     missing = pbt.atom_is_hydrogen[types].bool() & real
     if fixture == "rna_pdb":
         residue = pbt.active_block_types[int(types[0, 1])]
@@ -156,31 +155,22 @@ def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
         ([7.250, 2.650, 0.850], "C", 3, "OH", "HO", "H", 0, True),
     ]
     arr = struc.AtomArray(len(specs))
-    arr.coord = np.array([s[0] for s in specs], dtype=np.float32)
-    arr.chain_id = np.array([s[1] for s in specs])
-    arr.res_id = np.array([s[2] for s in specs], dtype=int)
-    arr.res_name = np.array([s[3] for s in specs])
-    arr.atom_name = np.array([s[4] for s in specs])
-    arr.element = np.array([s[5] for s in specs])
-    arr.hetero = np.array([s[7] for s in specs], dtype=bool)
-    arr.set_annotation("charge", np.array([s[6] for s in specs], dtype=int))
+    coords, chains, ids, residues, atoms, elements, charges, hetero = zip(*specs)
+    arr.coord = np.asarray(coords, dtype=np.float32)
+    arr.chain_id, arr.res_id, arr.res_name = map(np.asarray, (chains, ids, residues))
+    arr.atom_name, arr.element, arr.hetero = map(np.asarray, (atoms, elements, hetero))
+    arr.set_annotation("charge", np.asarray(charges))
     bonds = struc.BondList(len(arr))
-    for i, j in [
-        (0, 1),
-        (1, 2),
-        (2, 3),
-        (2, 4),
-        (1, 5),
-        (0, 6),
-        (0, 7),
-        (0, 8),
-        (1, 9),
-        (5, 10),
-        (5, 11),
-        (5, 12),
-        (14, 15),
+    # Backbone, side chain, then hydrogens on N, CA, CB and hydroxide.
+    for parent, children in [
+        (0, (1, 6, 7, 8)),
+        (1, (2, 5, 9)),
+        (2, (3, 4)),
+        (5, (10, 11, 12)),
+        (14, (15,)),
     ]:
-        bonds.add_bond(i, j, struc.BondType.SINGLE)
+        for child in children:
+            bonds.add_bond(parent, child, struc.BondType.SINGLE)
     bonds.add_bond(4, 13, struc.BondType.COORDINATION)
     bonds.add_bond(14, 13, struc.BondType.COORDINATION)
     arr.bonds = bonds
@@ -200,8 +190,7 @@ def test_tensor_leaf_plan_lone_heavy_hydrogen_and_rebuilt_leaf_metal_donor(
         find_additional_metal_coordination=False,
     )
     pbt, types = pose.packed_block_types, pose.block_type_ind64
-    atom_idx = torch.arange(pbt.max_n_atoms, device=pose.device)
-    real = (types >= 0)[..., None] & (atom_idx < pbt.n_atoms[types][..., None])
+    _, real = pose.expand_coords()
     missing = pbt.atom_is_hydrogen[types].bool() & real
     virtual_packed = torch.zeros_like(pose.real_atoms)
     for b, t in enumerate(types[0].tolist()):

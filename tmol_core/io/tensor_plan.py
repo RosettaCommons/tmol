@@ -13,6 +13,43 @@ from tmol_core.pack.conformer_merge import (
 )
 
 
+def pose_score_inputs(pose):
+    """Common native scorer operands in archive order."""
+    return (
+        pose.rot_coord_offset,
+        pose.pose_ind_for_atom,
+        pose.first_rot_for_block,
+        pose.block_type_ind,
+        pose.block_ind_for_rot,
+        pose.pose_ind_for_rot,
+        pose.block_type_ind_for_rot,
+        pose.n_rots_for_pose,
+        pose.rot_offset_for_pose,
+        pose.n_rots_for_block,
+        pose.rot_offset_for_block,
+        pose.max_n_rots_per_pose,
+    )
+
+
+def rotamer_score_inputs(rot, groups):
+    """For a rotamer set each block starts at its global rotamer offset."""
+    return (
+        rot.coord_offset_for_rot,
+        rot.pose_ind_for_atom,
+        rot.rot_offset_for_block,
+        rot.first_rot_block_type,
+        rot.block_ind_for_rot,
+        rot.pose_for_rot,
+        rot.block_type_ind_for_rot,
+        rot.n_rots_for_pose,
+        rot.rot_offset_for_pose,
+        rot.n_rots_for_block,
+        rot.rot_offset_for_block,
+        groups,
+        rot.max_n_rots_per_pose,
+    )
+
+
 def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None):
     """Serialize sampler destinations and both forests once during preparation."""
     pbt = pose_stack.packed_block_types
@@ -141,6 +178,20 @@ def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None
         },
         "coordinate_shape": tuple(int(d) for d in pose_stack.coords.shape),
     }
+
+
+def flat_chi_correction(target, points, n_atoms, zero, columns):
+    """Address the native chi kernel directly in the prepared forest.
+
+    All indices are already global. Use one zero-offset conformer with one
+    column per torsion. The kernel adds one for the forest root at the target.
+    """
+    if points.shape != (len(target), 4) or not bool(
+        ((target > 0) & (target <= n_atoms)).all()
+        & ((points > 0) & (points <= n_atoms)).all()
+    ):
+        raise ValueError("Invalid OptH chi correction layout")
+    return zero, zero, zero, columns[None], points[None], (target - 1)[None]
 
 
 def packing_topology(pose_stack):

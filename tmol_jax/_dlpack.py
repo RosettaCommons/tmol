@@ -379,6 +379,10 @@ def dlpack_scatter_rows(src, dst_idx, out_rows: int, *, src_offset: int = 0):
     return _index_rows(1, (src, dst_idx), out_rows, src_offset)
 
 
-def dlpack_all_finite(src) -> bool:
-    """Zero-compile finiteness check on a 2D float32/float64 array."""
-    return bool(int(np.asarray(_index_rows(2, (src,)))[0]))
+def dlpack_all_finite(src, *others) -> bool:
+    """Enqueue each ragged reduction before waiting on the host for its flag."""
+    first = _index_rows(2, (src,))
+    if not others:
+        return bool(np.asarray(first)[0])
+    flags = (first, *(_index_rows(2, (x,)) for x in others))
+    return all(flag[0] for flag in jax.device_get(flags))

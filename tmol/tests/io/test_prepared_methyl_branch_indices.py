@@ -120,41 +120,20 @@ def test_batched_methyl_normalization_matches_per_pose_values_and_gradients():
         MethylBranch("VAL", (0, 1, 2, 3), -1),
         MethylBranch("LEU", (4, 5, 6, 7), 1),
     )
-    map_a = torch.arange(5)
-    map_b = torch.arange(3)
-    map_c = torch.arange(8)
-    prep_a = prepare_methyl_branch_indices(map_a, plan_a)
-    prep_b = prepare_methyl_branch_indices(map_b, plan_b)
-    prep_c = prepare_methyl_branch_indices(map_c, plan_c)
-
-    xyz_a = torch.tensor(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            [2.0, 2.0, 2.0],
-        ]
-    )
-    xyz_b = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
-    xyz_c = torch.tensor(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [5.0, 0.0, 0.0],
-            [6.0, 0.0, 0.0],
-            [5.0, 0.0, 1.0],
-            [5.0, 1.0, 0.0],
-        ]
-    )
-
-    live_single = [t.clone().requires_grad_(True) for t in (xyz_a, xyz_b, xyz_c)]
-    live_batch = [t.clone().requires_grad_(True) for t in (xyz_a, xyz_b, xyz_c)]
+    # Opposite handedness, an untouched pose, and two independent centers.
+    center = torch.cat((torch.zeros(1, 3), torch.eye(3)))
+    swapped = center[[0, 1, 3, 2]]
+    xyz_a = torch.cat((swapped, torch.full((1, 3), 2.0)))
+    xyz_b = torch.arange(1.0, 10.0).reshape(3, 3)
+    xyz_c = torch.cat((center, swapped + torch.tensor([5.0, 0.0, 0.0])))
+    xyz = (xyz_a, xyz_b, xyz_c)
+    live_single = [t.clone().requires_grad_() for t in xyz]
+    live_batch = [t.clone().requires_grad_() for t in xyz]
     plans = (plan_a, plan_b, plan_c)
-    maps = (map_a, map_b, map_c)
-    preps = (prep_a, prep_b, prep_c)
+    maps = tuple(torch.arange(len(t)) for t in xyz)
+    preps = tuple(
+        prepare_methyl_branch_indices(m, p) for m, p in zip(maps, plans, strict=True)
+    )
 
     single_outs, single_perms = [], []
     for h, m, p, pr in zip(live_single, maps, plans, preps, strict=True):
@@ -190,7 +169,7 @@ def test_batched_methyl_normalization_matches_per_pose_values_and_gradients():
     with pytest.raises(ValueError, match="coincident"):
         normalize_methyl_branches_batch(
             [torch.zeros_like(xyz_a), xyz_b],
-            (map_a, map_b),
-            (plan_a, plan_b),
-            prepared=(prep_a, prep_b),
+            maps[:2],
+            plans[:2],
+            prepared=preps[:2],
         )

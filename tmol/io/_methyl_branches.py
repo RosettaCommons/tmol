@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-import itertools
 import weakref
 
 import torch
@@ -133,19 +132,41 @@ def _validate_prepared_indices(
             )
 
 
-def _normalized_methyl_volume(x: torch.Tensor) -> torch.Tensor:
+def _normalized_methyl_volume(
+    x: torch.Tensor, *, require_resolved=False
+) -> torch.Tensor:
     vectors = x[..., 1:, :] - x[..., :1, :]
     lengths = torch.linalg.vector_norm(vectors, dim=-1)
-    if not bool(torch.isfinite(vectors).all()) or bool(
-        (lengths < _MIN_BOND_LENGTH_A).any()
-    ):
-        raise ValueError(
-            "Cannot canonically name a nonfinite or coincident methyl-branch center"
-        )
     unit = vectors / lengths[..., None]
-    return (
+    volume = (
         torch.linalg.cross(unit[..., 0, :], unit[..., 1, :], dim=-1) * unit[..., 2, :]
     ).sum(-1)
+    valid = torch.isfinite(vectors).all() & (lengths >= _MIN_BOND_LENGTH_A).all()
+    resolved = (
+        (volume.abs() > _ORIENTATION_ROUNDOFF_BOUND).all() if require_resolved else True
+    )
+    if not bool(valid & resolved):
+        if not bool(valid):
+            raise ValueError(
+                "Cannot canonically name a nonfinite or coincident methyl-branch center"
+            )
+        raise ValueError(
+            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
+        )
+    return volume
+
+
+def _methyl_permutation(heavy, rows, signs):
+    volume = _normalized_methyl_volume(
+        heavy.detach()[rows].double(), require_resolved=True
+    )
+    # A fixed-size scatter avoids synchronizing CUDA to count selected rows.
+    branches = rows[:, 2:4]
+    permutation = torch.arange(len(heavy), device=heavy.device)
+    permutation[branches] = torch.where(
+        (volume * signs < 0)[:, None], branches.flip(1), branches
+    )
+    return permutation
 
 
 def normalize_methyl_branches(
@@ -158,11 +179,10 @@ def normalize_methyl_branches(
     """Return a pure coordinate permutation and an auditable source-row map."""
     if heavy.ndim != 2 or heavy.shape[-1] != 3:
         raise ValueError("Expected [n_heavy,3] angstrom coordinates")
-    permutation = torch.arange(len(heavy), device=heavy.device)
     if prepared is not None:
         _validate_prepared_indices(prepared, source_heavy_to_packed, plan, len(heavy))
     if not plan:
-        return heavy, permutation
+        return heavy, torch.arange(len(heavy), device=heavy.device)
     if prepared is None:
         prepared = prepare_methyl_branch_indices(
             source_heavy_to_packed, plan, device=heavy.device
@@ -170,15 +190,7 @@ def normalize_methyl_branches(
     rows = prepared.rows
     if rows.device != heavy.device or prepared.desired_sign.device != heavy.device:
         raise ValueError("Prepared branch indices must be on the coordinate device")
-    volume = _normalized_methyl_volume(heavy[rows].detach().to(torch.float64))
-    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-        raise ValueError(
-            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-        )
-    swap = volume.detach() * prepared.desired_sign < 0
-    left, right = rows[swap, 2], rows[swap, 3]
-    permutation[left] = right
-    permutation[right] = left
+    permutation = _methyl_permutation(heavy, rows, prepared.desired_sign)
     return heavy[permutation], permutation
 
 
@@ -202,87 +214,47 @@ def normalize_methyl_branches_batch(
         return [], ([] if return_permutations else None)
 
     device = heavies[0].device
-    heavy_counts: list[int] = []
-    shifted_rows: list[torch.Tensor] = []
-    signs_list: list[torch.Tensor] = []
+    counts, starts, rows, signs = [], [], [], []
     offset = 0
-    for i, heavy in enumerate(heavies):
+    for i, (heavy, mapping, plan) in enumerate(
+        zip(heavies, source_heavy_to_packed, plans, strict=True)
+    ):
         if heavy.ndim != 2 or heavy.shape[-1] != 3:
             raise ValueError("Expected [n_heavy,3] angstrom coordinates")
         if heavy.device != device:
             raise ValueError("All batch heavy coordinate tensors must share a device")
-        n_h = len(heavy)
-        plan_i = plans[i]
-        prep_i = None if prepared is None else prepared[i]
-        if prep_i is not None:
-            _validate_prepared_indices(prep_i, source_heavy_to_packed[i], plan_i, n_h)
-        if plan_i:
-            if prep_i is None:
-                prep_i = prepare_methyl_branch_indices(
-                    source_heavy_to_packed[i], plan_i, device=device
-                )
-            if prep_i.rows.device != device or prep_i.desired_sign.device != device:
+        indices = None if prepared is None else prepared[i]
+        if indices is not None:
+            _validate_prepared_indices(indices, mapping, plan, len(heavy))
+        if plan:
+            if indices is None:
+                indices = prepare_methyl_branch_indices(mapping, plan, device=device)
+            if indices.rows.device != device or indices.desired_sign.device != device:
                 raise ValueError(
                     "Prepared branch indices must be on the coordinate device"
                 )
-            shifted_rows.append(prep_i.rows + offset)
-            signs_list.append(prep_i.desired_sign)
-        heavy_counts.append(n_h)
-        offset += n_h
+            rows.append(indices.rows + offset)
+            signs.append(indices.desired_sign)
+        counts.append(len(heavy))
+        starts.append(offset)
+        offset += len(heavy)
 
-    if not shifted_rows:
+    if not rows:
         perms = (
-            [torch.arange(n_h, device=device) for n_h in heavy_counts]
+            [torch.arange(n, device=device) for n in counts]
             if return_permutations
             else None
         )
         return list(heavies), perms
 
-    all_heavy = torch.cat(list(heavies), dim=0)
-    global_rows = torch.cat(shifted_rows, dim=0)
-    all_signs = torch.cat(signs_list, dim=0)
-    x = all_heavy.detach()[global_rows].to(torch.float64)
-    vectors = x[:, 1:, :] - x[:, :1, :]
-    lengths = torch.linalg.vector_norm(vectors, dim=-1)
-    unit = vectors / lengths[..., None]
-    volume = (
-        torch.linalg.cross(unit[:, 0, :], unit[:, 1, :], dim=-1) * unit[:, 2, :]
-    ).sum(-1)
-    valid = (
-        torch.isfinite(vectors).all()
-        & ~(lengths < _MIN_BOND_LENGTH_A).any()
-        & ~(volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()
-    )
-    if not bool(valid):
-        out_heavies: list[torch.Tensor] = []
-        out_perms: list[torch.Tensor] | None = [] if return_permutations else None
-        for i, heavy in enumerate(heavies):
-            ch, perm = normalize_methyl_branches(
-                heavy,
-                source_heavy_to_packed[i],
-                plans[i],
-                prepared=None if prepared is None else prepared[i],
-            )
-            out_heavies.append(ch)
-            if out_perms is not None:
-                out_perms.append(perm)
-        return out_heavies, out_perms
-
-    global_perm = torch.arange(len(all_heavy), device=device)
-    swap = (volume * all_signs) < 0
-    left, right = global_rows[swap, 2], global_rows[swap, 3]
-    global_perm[left] = right
-    global_perm[right] = left
-    canonical_heavies = list(all_heavy[global_perm].split(heavy_counts, dim=0))
+    coords = torch.cat(tuple(heavies))
+    permutation = _methyl_permutation(coords, torch.cat(rows), torch.cat(signs))
+    result = list(coords[permutation].split(counts))
     if not return_permutations:
-        return canonical_heavies, None
-
-    counts_t = torch.tensor(heavy_counts, device=device, dtype=torch.long)
-    starts_t = torch.tensor(
-        [0, *itertools.accumulate(heavy_counts[:-1])],
-        device=device,
-        dtype=global_perm.dtype,
+        return result, None
+    offsets = torch.repeat_interleave(
+        torch.tensor(starts, device=device),
+        torch.tensor(counts, device=device),
+        output_size=len(coords),
     )
-    base_offsets = torch.repeat_interleave(starts_t, counts_t)
-    local_perms = list((global_perm - base_offsets).split(heavy_counts, dim=0))
-    return canonical_heavies, local_perms
+    return result, list((permutation - offsets).split(counts))

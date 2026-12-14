@@ -1,28 +1,12 @@
 #pragma once
 
-// hbond kernel bodies.
-//
-// Separated from hbond_pose_score.impl.hh -- which holds the dispatch entry
-// points and therefore reaches the torch tensor layer -- so that a Metal
-// translation unit can include just the kernels. Everything named here is
-// freestanding: the portable math layer, the view-generic helpers in hbond.hh,
-// and the device-templated workgroup machinery.
-//
-// Note the absence of device_operations.hh. The bodies reach the workgroup
-// primitives through their DeviceDispatch template parameter, which is only
-// resolved at instantiation, so the interface declaration -- which returns
-// TPack and therefore needs torch -- is the caller's concern, not theirs.
-//
-// The bodies are templated on their context and shared-memory types, so the
-// CPU and CUDA builds pass TView-backed state while a `.metal` entry passes
-// MetalView-backed state and runs the same code. The whole-pose dispatch
-// bodies still live in hbond_pose_score.impl.hh, but they expand the same
-// macros against the same context, so the tile machinery below is written
-// once for both families.
+// CPU, CUDA and Metal share the hydrogen-bond tile callbacks. The caller
+// supplies view-backed state and allocates the workgroup's shared storage.
 
 #include <tmol/utility/portable/array.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/block_pair.hh>
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -549,18 +533,8 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_energies(
     }
   }
 
-  int const rot_ind1 = ctx.rot_offset_for_block[pose_ind][block_ind1];
-  int const rot_ind2 = ctx.rot_offset_for_block[pose_ind][block_ind2];
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-
-  if (block_type1 < 0 || block_type2 < 0) {
-    return;
-  }
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
+  common::BlockPair pair;
+  if (!pair.load_pose(ctx, pose_ind, block_ind1, block_ind2)) return;
 
   auto load_tile_invariant_interres_data =
       ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTERRES_DATA);
@@ -604,15 +578,15 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_energies(
       TILE_SIZE,
       PairMode>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_interres_data,
       load_interres1_tile_data_to_shared,
       load_interres2_tile_data_to_shared,
@@ -662,22 +636,9 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_derivs(
   int const block_ind1 = common::get<0>(upper_triangle_ind);
   int const block_ind2 = common::get<1>(upper_triangle_ind) - 1;
 
-  int const rot_ind1 = ctx.rot_offset_for_block[pose_ind][block_ind1];
-  int const rot_ind2 = ctx.rot_offset_for_block[pose_ind][block_ind2];
-
-  if (ctx.dTdV[0][pose_ind][block_ind1][block_ind2] == 0) {
-    return;
-  }
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-
-  if (block_type1 < 0 || block_type2 < 0) {
-    return;
-  }
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
+  if (ctx.dTdV[0][pose_ind][block_ind1][block_ind2] == 0) return;
+  common::BlockPair pair;
+  if (!pair.load_pose(ctx, pose_ind, block_ind1, block_ind2)) return;
 
   auto hbond_atom_energy =
       ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
@@ -769,15 +730,15 @@ TMOL_HOST_DEVICE_FUNC void hbond_pose_eval_derivs(
       Real,
       TILE_SIZE>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_interres_data,
       load_interres1_tile_data_to_shared,
       load_interres2_tile_data_to_shared,
@@ -828,23 +789,8 @@ TMOL_HOST_DEVICE_FUNC void hbond_rotamer_evaluate(
 
   int const max_important_bond_separation = 4;
 
-  int const pose_ind = ctx.dispatch_indices[0][cta];
-
-  int const rot_ind1 = ctx.dispatch_indices[1][cta];
-  int const rot_ind2 = ctx.dispatch_indices[2][cta];
-
-  int const block_ind1 = ctx.block_ind_for_rot[rot_ind1];
-  int const block_ind2 = ctx.block_ind_for_rot[rot_ind2];
-
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-
-  if (block_type1 < 0 || block_type2 < 0) {
-    return;
-  }
-
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
+  common::BlockPair pair;
+  if (!pair.load_sparse(ctx, cta)) return;
 
   auto load_tile_invariant_interres_data =
       ([TMOL_CAPTURE_CTX] LOAD_TILE_INVARIANT_INTERRES_DATA);
@@ -884,15 +830,15 @@ TMOL_HOST_DEVICE_FUNC void hbond_rotamer_evaluate(
       Real,
       TILE_SIZE>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_interres_data,
       load_interres1_tile_data_to_shared,
       load_interres2_tile_data_to_shared,

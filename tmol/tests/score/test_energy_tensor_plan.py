@@ -37,6 +37,18 @@ from tmol.tests.data import data_path
 from tmol.tests.ligand.test_protein_ligand_ddg import PLI_DATA_DIR, _load_complex_cif
 
 
+def _assert_energy_and_grad(actual, expected, coords, reference_coords=None):
+    if reference_coords is None:
+        reference_coords = coords
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), coords)[0],
+        torch.autograd.grad(expected.sum(), reference_coords)[0],
+        rtol=1e-5,
+        atol=1e-8,
+    )
+
+
 def _orientation_score(device: torch.device) -> ScoreFunction:
     score = beta2016_score_function(ParameterDatabase.get_default(), device=device)
     for name in ("disulfide", "omega", "rama", "ref", "na_torsion", "na_torsion_well"):
@@ -56,8 +68,7 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
         device=torch_device,
     )
     pbt, types = pose.packed_block_types, pose.block_type_ind64
-    atom = torch.arange(pbt.max_n_atoms, device=pose.device)
-    real = (types >= 0)[..., None] & (atom < pbt.n_atoms[types][..., None])
+    _, real = pose.expand_coords()
     missing = pbt.atom_is_hydrogen[types].bool() & real
     hydrogen = torch.where(missing[real])[0]
     source = torch.where(~missing[real])[0].flip(0)
@@ -119,13 +130,7 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             want, got = scorer(live), bound.scorer(live)
             other_live = (actual + 0.01 * actual.sin()).double().requires_grad_()
             torch.autograd.grad(other_head.scorer(other_live).sum(), other_live)
-            torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-8)
-            torch.testing.assert_close(
-                torch.autograd.grad(got.sum(), live)[0],
-                torch.autograd.grad(want.sum(), live)[0],
-                rtol=1e-5,
-                atol=1e-8,
-            )
+            _assert_energy_and_grad(got, want, live)
 
 
 def _write_crop(path, pdb, end):
@@ -158,6 +163,13 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
     torch.testing.assert_close(
         cplan.build(pose.coords).coords, initial.coords, rtol=0, atol=0
     )
+    hbond = next(
+        t for t in standalone._opth.scorer.term_modules if t.classname == "HBond"
+    )
+    empty = torch.empty((3, 0), dtype=torch.int32, device=torch_device)
+    scores, pairs = hbond(initial.coords, empty)
+    assert scores.shape == (1, 0) and pairs.shape == (3, 0)
+
     moved = copy.copy(pose)
     moved.coords = pose.coords + 0.025 * pose.coords.sin()
     _, want_rots = build_rotamers(
@@ -193,13 +205,7 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
     h1 = (base_h + 0.015 * base_h.sin()).detach().requires_grad_()
     h2 = h1.detach().clone().requires_grad_()
     e1, e2 = standalone(h1, seed=42), shared_scorer(h2, seed=42)
-    torch.testing.assert_close(e1, e2, rtol=1e-5, atol=1e-8)
-    torch.testing.assert_close(
-        torch.autograd.grad(e1.sum(), h1)[0],
-        torch.autograd.grad(e2.sum(), h2)[0],
-        rtol=1e-5,
-        atol=1e-8,
-    )
+    _assert_energy_and_grad(e1, e2, h1, h2)
 
     # Zero-molten PRO-GLY OptH fast path
     pg_pose = extended_pose_stack_from_sequences("PG", device=torch_device)
@@ -480,13 +486,7 @@ def test_cpu_export_matches_cuda_packing_and_backward(ubq_pdb, tmp_path):
         target
     )(live)
     got = _bind_scorer(final, params, torch.float64)[0](live)
-    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-8)
-    torch.testing.assert_close(
-        torch.autograd.grad(got.sum(), live)[0],
-        torch.autograd.grad(want.sum(), live)[0],
-        rtol=1e-5,
-        atol=1e-8,
-    )
+    _assert_energy_and_grad(got, want, live)
 
 
 def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
@@ -507,12 +507,8 @@ def test_legacy_22_arg_hbond_whole_pose_plan_bind(torch_device):
     legacy_bound = plan.bind(params, device=torch_device)
     heavy = ref_bound.heavy_coords(pose).detach().double().clone().requires_grad_(True)
     e_ref = ref_bound(heavy, seed=7)
-    (g_ref,) = torch.autograd.grad(e_ref.sum(), heavy)
     heavy2 = heavy.detach().clone().requires_grad_(True)
-    e_leg = legacy_bound(heavy2, seed=7)
-    (g_leg,) = torch.autograd.grad(e_leg.sum(), heavy2)
-    torch.testing.assert_close(e_leg, e_ref, rtol=1e-5, atol=1e-8)
-    torch.testing.assert_close(g_leg, g_ref, rtol=1e-5, atol=1e-8)
+    _assert_energy_and_grad(legacy_bound(heavy2, seed=7), e_ref, heavy2, heavy)
 
 
 def test_cpu_plan_export_stays_on_cpu_with_automatic_offload(ubq_pdb, monkeypatch):

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 
 import numpy as np
 import pytest
@@ -63,13 +62,8 @@ def test_rebuild_missing_atoms_preserves_heavy_and_rebuilds_terminal_and_hydroge
     )
     pbt = pose.packed_block_types
     types = pose.block_type_ind64
-    real_blocks = types >= 0
-    counts = pbt.n_atoms[types.clamp_min(0)]
-    block_real = (
-        torch.arange(pbt.max_n_atoms, device=torch_device)[None, None]
-        < counts[..., None]
-    ) & real_blocks[..., None]
-    block_h = pbt.atom_is_hydrogen[types.clamp_min(0)].bool() & block_real
+    _, block_real = pose.expand_coords()
+    block_h = pbt.atom_is_hydrogen[types].bool() & block_real
 
     # Also mask C-terminal OXT heavy leaf atom for reconstruction alongside hydrogens
     last_bt = pbt.active_block_types[int(types[0, -1])]
@@ -81,11 +75,10 @@ def test_rebuild_missing_atoms_preserves_heavy_and_rebuilds_terminal_and_hydroge
     packed_rebuild[pose.real_atoms] = rebuild_mask[block_real]
     live_heavy_mask = pose.real_atoms & ~packed_rebuild
 
-    working = copy.copy(pose)
     shift = torch.tensor([3.25, -1.75, 4.5], device=torch_device)
     poisoned = torch.full_like(pose.coords, 999.0)
     poisoned[live_heavy_mask] = pose.coords[live_heavy_mask] + shift
-    working.coords = poisoned
+    working = pose.replace(coords=poisoned)
 
     rebuilt = rebuild_missing_atoms(working, rebuild_mask)
     assert bool(torch.isfinite(rebuilt.coords[rebuilt.real_atoms]).all())
@@ -101,32 +94,17 @@ def test_rebuild_missing_atoms_preserves_heavy_and_rebuilds_terminal_and_hydroge
     )
 
     # Autograd flows cleanly back to unmasked heavy coordinates
-    live_pose = copy.copy(pose)
-    live_coords = poisoned.detach().clone().requires_grad_(True)
-    live_pose.coords = live_coords
-    rebuilt_live = rebuild_missing_atoms(live_pose, rebuild_mask)
+    live_coords = poisoned.detach().clone().requires_grad_()
+    rebuilt_live = rebuild_missing_atoms(pose.replace(coords=live_coords), rebuild_mask)
     (grad,) = torch.autograd.grad(rebuilt_live.coords.sum(), live_coords)
-    torch.testing.assert_close(
-        grad[live_heavy_mask],
-        torch.ones_like(grad[live_heavy_mask]),
-        rtol=0,
-        atol=0,
-    )
-    torch.testing.assert_close(
-        grad[packed_rebuild],
-        torch.zeros_like(grad[packed_rebuild]),
-        rtol=0,
-        atol=0,
-    )
+    expected = live_heavy_mask[..., None].expand_as(grad).to(grad.dtype)
+    torch.testing.assert_close(grad, expected, rtol=0, atol=0)
 
     # Unmasked nonfinite heavy coordinates must raise ValueError
-    bad = copy.copy(working)
-    bad_coords = working.coords.clone()
-    first_heavy = int(torch.where(live_heavy_mask[0])[0][0])
-    bad_coords[0, first_heavy] = float("nan")
-    bad.coords = bad_coords
+    bad = poisoned.clone()
+    bad[live_heavy_mask] = float("nan")
     with pytest.raises(ValueError, match="nonfinite"):
-        rebuild_missing_atoms(bad, rebuild_mask)
+        rebuild_missing_atoms(pose.replace(coords=bad), rebuild_mask)
 
 
 def test_rebuild_missing_atoms_small_component_water(torch_device):
@@ -145,20 +123,18 @@ def test_rebuild_missing_atoms_small_component_water(torch_device):
     pose = PoseStackBuilder.from_block_type_names(pbt, [[bt.name]], [[1]])
     pose.coords = ideal
     h_mask = pbt.atom_is_hydrogen[0].bool()[None]
-    c1 = pose.coords.clone()
-    c1[h_mask] = 1234.0
-    w1 = copy.copy(pose)
-    w1.coords = c1
-    r1 = rebuild_missing_atoms(w1, h_mask)
-    assert bool(torch.isfinite(r1.coords).all())
 
+    def rebuild(shift, poison):
+        coords = pose.coords + shift
+        coords[h_mask] = poison
+        return rebuild_missing_atoms(pose.replace(coords=coords), h_mask).coords
+
+    first = rebuild(0, 1234.0)
+    assert bool(torch.isfinite(first).all())
     disp = torch.tensor([6.0, -2.5, 1.25], device=torch_device)
-    c2 = torch.full_like(pose.coords, -777.0)
-    c2[~h_mask] = pose.coords[~h_mask] + disp
-    w2 = copy.copy(pose)
-    w2.coords = c2
-    r2 = rebuild_missing_atoms(w2, h_mask)
-    torch.testing.assert_close(r2.coords, r1.coords + disp, rtol=1e-5, atol=2e-5)
+    torch.testing.assert_close(
+        rebuild(disp, -777.0), first + disp, rtol=1e-5, atol=2e-5
+    )
 
 
 def test_rebuild_empty_mask_preserves_gradients_and_independent_storage():
@@ -169,7 +145,9 @@ def test_rebuild_empty_mask_preserves_gradients_and_independent_storage():
         device=torch.device("cpu"),
     )
     pose.coords = pose.coords.double().requires_grad_(True)
+    offsets = pose.block_coord_offset64
     out = rebuild_missing_atoms(pose, torch.zeros_like(pose.real_atoms))
+    assert out.block_coord_offset64 is offsets
     assert out.coords.data_ptr() != pose.coords.data_ptr()
     torch.testing.assert_close(out.coords, pose.coords, rtol=0, atol=0)
     (grad,) = torch.autograd.grad(out.coords.sum(), pose.coords)

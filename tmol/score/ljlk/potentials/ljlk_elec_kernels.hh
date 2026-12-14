@@ -1,22 +1,10 @@
 #pragma once
 
-// Fused LJ/LK + elec rotamer-pair kernel body, for the Metal backend.
-//
-// The CPU and CUDA backends fuse these two terms in ljlk_elec_pose_score
-// .impl.hh, whose kernel is one large lambda capturing TView locals; Metal
-// cannot take it as it stands (see ljlk_elec_ctx.hh). This is the packing
-// variant of that kernel -- rotamer pairs, weighted, energies only -- written
-// against an explicit context so a `.metal` entry can run it. It follows the
-// fused kernel's arithmetic: one distance and one cutoff test per atom pair,
-// then LJ/LK and elec from the same geometry, with their own count-pair
-// separations, combined under the score weights into one value per rotamer
-// pair.
-//
-// The shared tile differs from the CPU/CUDA one in one way: it stages atom
-// type indices rather than LJLKTypeParams records, as the unfused Metal LJ/LK
-// kernel does (see LJLKSingleResData). Threadgroup memory bounds occupancy on
-// Metal, and the records would add 3 KB per workgroup.
+// Metal entry points use an explicit context for weighted pair energies.
+// CPU and CUDA use ljlk_elec_pose_kernels.hh. The Metal tile stores atom
+// type indices to save 3 KB of threadgroup memory per workgroup.
 
+#include <tmol/score/common/block_pair.hh>
 #include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -198,23 +186,11 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
     if (tid == 0) ctx.output[0][0][0][cta] = 0;
   });
 
-  int const pose_ind = ctx.dispatch_indices[0][cta];
-  int const rot_ind1 = ctx.dispatch_indices[1][cta];
-  int const rot_ind2 = ctx.dispatch_indices[2][cta];
-  if (rot_ind1 < 0 || rot_ind2 < 0) {
+  common::BlockPair pair;
+  if (!pair.load_sparse(ctx, cta)) {
     DeviceDispatch<D>::template for_each_in_workgroup<nt>(write_zero, lane);
     return;
   }
-  int const block_ind1 = ctx.block_ind_for_rot[rot_ind1];
-  int const block_ind2 = ctx.block_ind_for_rot[rot_ind2];
-  int const block_type1 = ctx.block_type_ind_for_rot[rot_ind1];
-  int const block_type2 = ctx.block_type_ind_for_rot[rot_ind2];
-  if (block_type1 < 0 || block_type2 < 0) {
-    DeviceDispatch<D>::template for_each_in_workgroup<nt>(write_zero, lane);
-    return;
-  }
-  int const n_atoms1 = ctx.block_type_n_atoms[block_type1];
-  int const n_atoms2 = ctx.block_type_n_atoms[block_type2];
 
   // Everything that does not depend on the tile pair.
   auto initialize_common = ([&](int p,
@@ -508,15 +484,15 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
 
   common::tile_evaluate_rot_pair<DeviceDispatch, D, Data, Data, Real, TILE>(
       shared,
-      pose_ind,
-      rot_ind1,
-      rot_ind2,
-      block_ind1,
-      block_ind2,
-      block_type1,
-      block_type2,
-      n_atoms1,
-      n_atoms2,
+      pair.pose,
+      pair.rot1,
+      pair.rot2,
+      pair.block1,
+      pair.block2,
+      pair.type1,
+      pair.type2,
+      ctx.block_type_n_atoms[pair.type1],
+      ctx.block_type_n_atoms[pair.type2],
       load_tile_invariant_inter,
       load_inter1,
       load_inter2,

@@ -11,29 +11,8 @@ namespace potentials {
 
 using tmol::portable::Vec;
 
-// The state an elec kernel body reads.
-//
-// These fields were previously captured implicitly by `[=]` on a device
-// lambda. A lambda closure has nowhere to live in Metal, whose kernel entry
-// points are `kernel void` functions compiled by a separate toolchain, so the
-// bodies take this struct explicitly instead and can be invoked from any
-// backend.
-//
-// Naming the state also makes its size visible: the dispatch entry points take
-// 94 tensor arguments, but the five kernel bodies read only these, and each
-// body reads a subset -- the struct is their union, so one type serves the
-// scoring and derivative kernels alike. Fields a given body does not read are
-// left default-constructed.
-//
-// Templated on the view so the field list is declared exactly once: the host
-// and CUDA builds instantiate it with TView, and a Metal translation unit --
-// which cannot include the torch tensor layer at all -- instantiates it with
-// tmol::portable::MetalView. The host binds it to TView in the dispatch header.
-//
-// OutRank parameterizes the energy/derivative tensors, which differ between
-// the two kernel families: whole-pose scoring writes
-// [term, pose, block, block] while rotamer scoring writes
-// [term, block_pair]. Everything else they read is identical.
+// TView on CPU/CUDA, MetalView in shaders. Pose outputs and upstream
+// weights use [term, pose, block, block], sparse outputs use [term, pair].
 template <
     template <typename, int> class View,
     typename Real,
@@ -41,7 +20,11 @@ template <
     int OutRank,
     typename GradReal = Real>
 struct ElecCtxT {
+  using Scalar = Real;
+  using Index = Int;
   using GradientReal = GradReal;
+  enum { is_rotamer = OutRank == 2 };
+
   // Coordinates and the rotamer/block indexing that locates them
   View<Vec<Real, 3>, 1> rot_coords;
   View<Int, 1> rot_coord_offset;

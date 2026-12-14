@@ -1205,6 +1205,14 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For tiled block pairs, see `tmol/score/elec/potentials/elec_kernels.hh`.
+Keep one traversal and select energy, energy with derivatives or backward
+work with `PairEvaluationMode`. Use `BlockPair::load` in
+`tmol/score/common/block_pair.hh` for the shared index layout. Check
+padding before accessing dependent tables. In the Torch adapter an
+`int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects
+zero pairs. Test both shapes because they have the same element count.
+
 ### Backend architecture (`ARCH1`–`ARCH6`)
 
 | ID | Rule |

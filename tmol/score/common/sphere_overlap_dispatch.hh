@@ -147,6 +147,50 @@ void launch_precomputed_block_neighbors(
 #endif
 }
 
+// Forward scoring can split a whole-pose sum across workgroups. Block-pair
+// output needs a single writer per pair. Use the caller's launch bounds for
+// partitioned work and its high-occupancy bounds for compact or large grids.
+template <
+    template <tmol::Device> class Ops,
+    tmol::Device D,
+    typename Launch,
+    typename HighOccupancy,
+    typename Int,
+    typename Eval>
+void launch_pose_pairs(
+    ContextManager& mgr,
+    TView<Int, 1, D> neighbors,
+    int n_poses,
+    int max_n_atoms,
+    Eval const& evaluate) {
+  auto const& ctx = evaluate.ctx;
+  if constexpr (D == tmol::Device::CUDA) {
+    if (!ctx.output_block_pair_energies) {
+      bool const implicit = ctx.max_n_blocks == 1 && neighbors.size(0) == 0;
+      int const capacity = implicit ? n_poses : neighbors.size(0) - 1;
+      int const partitions = small_pair_partitions(capacity, max_n_atoms);
+      if ((partitions > 1 || implicit)
+          && launch_partitioned_block_neighbors<Ops, D, Launch>(
+              mgr, neighbors, n_poses, ctx.max_n_blocks, partitions, evaluate))
+        return;
+    }
+  }
+  if (neighbors.size(0) > 0) {
+    launch_precomputed_block_neighbors<Ops, D, HighOccupancy>(
+        mgr, neighbors, n_poses, ctx.max_n_blocks, evaluate);
+    return;
+  }
+  int const pairs = ctx.max_n_upper_triangle_inds;
+  int const candidates =
+      checked_dispatch_product(n_poses, pairs, "pose block-pair dispatch");
+  if (!ctx.output_block_pair_energies && candidates >= (1 << 14))
+    Ops<D>::template foreach_pose_workgroup<HighOccupancy>(
+        mgr, n_poses, pairs, evaluate);
+  else
+    Ops<D>::template foreach_pose_workgroup<Launch>(
+        mgr, n_poses, pairs, evaluate);
+}
+
 }  // namespace sphere_overlap
 }  // namespace common
 }  // namespace score

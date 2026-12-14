@@ -28,14 +28,6 @@ DEFAULT_SQLITE_THRESHOLD = 4096
 ALIGNMENT = 64
 HEADER_LIMIT = 16 * 2**20
 STRUCTURE_SUFFIXES = frozenset({".pdb", ".cif", ".mmcif", ".bcif"})
-OPTH_ZERO_TERMS = (
-    "disulfide",
-    "omega",
-    "rama",
-    "ref",
-    "na_torsion",
-    "na_torsion_well",
-)
 NP_DTYPES: dict[str, np.dtype[Any]] = {
     "bool": np.dtype(np.bool_),
     "uint8": np.dtype(np.uint8),
@@ -276,8 +268,11 @@ def parse_record_header(
     start = aligned_offset(hlen + 8)
     if hlen > HEADER_LIMIT or start > len(data):
         raise ValueError("Invalid tensor record header size")
+
+    def bad_const(value):
+        raise ValueError(value)
+
     try:
-        bad_const = lambda v: (_ for _ in ()).throw(ValueError(v))  # noqa: E731
         header = json.loads(data[8 : 8 + hlen], parse_constant=bad_const)
     except ValueError as error:
         raise ValueError("Invalid tensor record header") from error
@@ -300,13 +295,8 @@ def parse_record_header(
         )
         if not ok:
             raise ValueError("Invalid tensor record layout")
-        off, shape, kind = item[0], item[1], item[2]
-        itemsize = (
-            NP_DTYPES[kind].itemsize
-            if kind in NP_DTYPES
-            else int(dtypes[kind].itemsize)
-        )
-        sz = math.prod(shape) * itemsize
+        off, shape, kind = item
+        sz = math.prod(shape) * dtypes[kind].itemsize
         if off + sz > width or math.prod(max(d, 1) for d in shape) >= 2**63:
             raise ValueError("Tensor extends beyond its record")
         checked.append((off, sz, kind, shape))
@@ -379,6 +369,16 @@ class ScoreRecord:
         self.rotamers = rotamers
         self.share_blocks = share_blocks
         self.local = {}
+
+    @staticmethod
+    def validate(state, parameters, *, rotamers):
+        if (
+            state.get("schema") != TENSOR_SCORE_SCHEMA
+            or state.get("runtime_id") != parameters.runtime_id
+            or state.get("kind") != "plan"
+            or state.get("rotamers") is not rotamers
+        ):
+            raise ValueError("Incompatible tensor scoring schema or runtime")
 
     def encode(self, value, shared=False):
         if type(value) in (int, float, bool, type(None)):
@@ -489,6 +489,10 @@ class BaseScoringTensorParameters:
 class BaseEnergyTensorPlan:
     """Shared single-plan persistence and binding of inline or external tables."""
 
+    @staticmethod
+    def _host_state(state):
+        return state
+
     def __init__(self, state, *, _decoded_bytes=None, _default_device=None):
         self._state = state
         self._decoded_bytes = _decoded_bytes
@@ -515,6 +519,57 @@ class BaseEnergyTensorPlan:
             orientation_score,
             optimize_hydrogens=optimize_hydrogens,
         )
+
+    @classmethod
+    def from_pose(
+        cls,
+        pose_stack,
+        parameters=None,
+        source_heavy_to_packed=None,
+        scorer=None,
+        orientation_score=None,
+        *,
+        optimize_hydrogens: bool = True,
+    ):
+        """Prepare one pose, optionally sharing a parameter table across poses."""
+        from tmol_core.runtime import backend_for_pose
+        from tmol_core.scoring.tensor_leaf import (
+            default_physical_heavy_indices_numpy,
+            pose_atom_masks_numpy,
+        )
+
+        backend = backend_for_pose(pose_stack)
+        device = pose_stack.coords.device
+        active = cls._param_cls() if parameters is None else parameters
+        share_blocks = (
+            parameters is not None
+            and pose_stack.packed_block_types.chem_db
+            is backend.default_param_db().chemical
+        )
+        if source_heavy_to_packed is None:
+            source_heavy_to_packed = cls._param_cls._table(
+                default_physical_heavy_indices_numpy(pose_stack), device
+            )
+        leaf, packing, scoring = cls._export(
+            pose_stack,
+            active,
+            source_heavy_to_packed,
+            scorer,
+            orientation_score,
+            optimize_hydrogens,
+            share_blocks,
+        )
+        real, hydrogen = pose_atom_masks_numpy(pose_stack)
+        state = {
+            "schema": TENSOR_PLAN_SCHEMA,
+            "runtime_id": active.runtime_id,
+            "scoring": scoring,
+            "packing": packing,
+            "leaf": leaf,
+            "hydrogen": np.flatnonzero(hydrogen[real]).astype(np.int64),
+            "inline_tables": dict(active._tables) if parameters is None else None,
+        }
+        return cls(cls._host_state(state), _default_device=device)
 
     def save(self, path: str | Path) -> dict[str, Any]:
         target = Path(path)
@@ -570,6 +625,15 @@ class BaseEnergyTensorPlan:
 
 class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
+
+    def _check_opth_layout(self, coords):
+        if (
+            isinstance(coords, self._tracers)
+            or tuple(coords.shape) != self.coordinate_shape
+            or coords.device != self.source_heavy_to_packed.device
+            or coords.dtype != self._float_dtypes[0]
+        ):
+            raise ValueError("OptH coordinates differ from the prepared layout")
 
     @property
     def n_heavy(self) -> int:

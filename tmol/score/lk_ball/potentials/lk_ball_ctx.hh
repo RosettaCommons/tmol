@@ -1,22 +1,5 @@
 #pragma once
 
-// The state an LK-ball kernel body reads.
-//
-// These fields were previously captured implicitly by `[=]` on a device
-// lambda. A lambda closure has nowhere to live in Metal, whose kernel entry
-// points are `kernel void` functions compiled by a separate toolchain, so the
-// body takes this struct explicitly instead and can be invoked from any
-// backend.
-//
-// Templated on the view so the field list is declared exactly once: the host
-// and CUDA builds instantiate it with TView, and a Metal translation unit --
-// which cannot include the torch tensor layer at all -- instantiates it with
-// tmol::portable::MetalView. The host binds it to TView in the dispatch header.
-//
-// Only the forward energy kernel is covered. LK-ball computes derivatives in
-// a separate `backward` dispatch rather than inside the forward pass, so
-// unlike elec and ljlk there is one kernel family here, not two.
-
 #include <tmol/score/lk_ball/potentials/params_types.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>
@@ -38,6 +21,9 @@ template <
 struct LKBallCtxT {
   using Gradient = GradReal;
   using Energy = EnergyReal;
+  // Pose output is [term, pose, block, block], sparse output is [term, pair].
+  enum { is_rotamer = OutRank == 2 };
+
   // Coordinates, the attached waters, and the block indexing that locates them
   View<Vec<Real, 3>, 1> rot_coords;
   View<Vec<Real, 3>, 2> water_coords;

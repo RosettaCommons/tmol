@@ -12,12 +12,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
+from tmol_core.io.tensor_plan import flat_chi_correction
 from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
 )
 from tmol_core.pack.streaming import interaction_graph_chunk_size
-from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
     PLAN_CARTBONDED,
@@ -38,7 +38,7 @@ from tmol_core.scoring.tensor_store import (
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     BaseEnergyTensorStore,
-    TENSOR_SCORE_SCHEMA,
+    ScoreRecord,
     is_zstd_tensor_record,
     ANNEAL_INPUTS,
     IG_INPUTS,
@@ -60,7 +60,7 @@ from tmol_jax._ffi import (
     resolve_device,
 )
 from tmol_jax.kinematics._native import _scan_workspace_size
-from tmol_jax.pack._native import copy_conformer_rows
+from tmol_jax.pack._native import copy_conformer_rows, correct_conformer_chi
 from tmol_jax.pack.packing import anneal_cpu, cuda_phase_seeds
 from tmol_jax.pack.scoring import (
     RotamerDunbrackState,
@@ -142,11 +142,7 @@ def _compress_row_copy_plan(
     n = int(src.size)
     if n == 0:
         return None
-    breaks = (
-        np.flatnonzero((np.diff(src) != 1) | (np.diff(dst) != 1)) + 1
-        if n > 1
-        else np.empty(0, dtype=np.int64)
-    )
+    breaks = np.flatnonzero((np.diff(src) != 1) | (np.diff(dst) != 1)) + 1
     starts = np.r_[0, breaks]
     s_off, d_off, p_off = jax.device_put(
         (
@@ -382,15 +378,6 @@ class _JaxLeafPlan:
         return result
 
 
-def _dihedral_rad_np(xyz: np.ndarray) -> np.ndarray:
-    p0, p1, p2, p3 = xyz[:, 0], xyz[:, 1], xyz[:, 2], xyz[:, 3]
-    b0, b1, b2 = p0 - p1, p2 - p1, p3 - p2
-    b1_u = b1 / np.maximum(np.linalg.norm(b1, axis=-1, keepdims=True), 1e-12)
-    v = b0 - np.sum(b0 * b1_u, axis=-1, keepdims=True) * b1_u
-    w = b2 - np.sum(b2 * b1_u, axis=-1, keepdims=True) * b1_u
-    return np.arctan2(np.sum(np.cross(b1_u, v) * w, axis=-1), np.sum(v * w, axis=-1))
-
-
 class _JaxOptHConformerPlan:
     def __init__(self, conf_state: dict[str, Any], device: jax.Device) -> None:
         self.device, self.plat = device, _device_platform(device)
@@ -411,22 +398,18 @@ class _JaxOptHConformerPlan:
         self.conformer_forest = jax.device_put(conf_f, device)
         cids_np = conf_f[1:, 0].astype(np.int64)
         self._conformer_ids = jax.device_put(check_int32(cids_np), device)
-        self.nodes = jax.device_put(
-            np.ascontiguousarray(conf_state["nodes"], np.int32), device
+        self.nodes, self.scans = jax.device_put(
+            (conf_state["nodes"], conf_state["scans"]), device
         )
-        self.scans = jax.device_put(
-            np.ascontiguousarray(conf_state["scans"], np.int32), device
-        )
-        gens_flat = tuple(
-            int(x) for x in np.asarray(conf_state["generations"], np.int32).ravel()
-        )
-        self._gen_flat_np = np.asarray(gens_flat, dtype=np.int32)
+        self._gen_flat_np = np.asarray(conf_state["generations"], np.int32).ravel()
 
         dof_src_np = np.asarray(conf_state["dof_source"], np.int64)
         self.n_total = int(dof_src_np.size)
         self._dof_count = self.n_total + 1
         self._ws_fwd = int(
-            _scan_workspace_size(self.plat, self._dof_count, gens_flat, 32, False)
+            _scan_workspace_size(
+                self.plat, self._dof_count, tuple(self._gen_flat_np), 32, False
+            )
         )
         self.dof_source = jax.device_put(check_int32(dof_src_np), device)
 
@@ -438,16 +421,22 @@ class _JaxOptHConformerPlan:
         )
 
         sel = conf_state["correction_valid"]
-        r2k = np.empty(self.n_total, dtype=np.int64)
-        r2k[cids_np] = np.arange(1, cids_np.size + 1)
-        self._corr_target = conf_state["correction_target"][sel]
-        self._corr_kto_atoms = r2k[conf_state["correction_atoms"][sel]]
-        self._corr_intended = conf_state["chi_intended"][sel]
-
+        self._correction = None
+        if sel.any():
+            r2k = np.zeros(self.n_total, dtype=np.int32)
+            r2k[cids_np] = np.arange(1, cids_np.size + 1)
+            target = check_int32(conf_state["correction_target"][sel])
+            layout = flat_chi_correction(
+                target,
+                r2k[conf_state["correction_atoms"][sel]],
+                self.n_total,
+                np.zeros(1, np.int32),
+                np.arange(target.size, dtype=np.int32),
+            )
+            chi = conf_state["chi_intended"][sel].astype(np.float32)
+            self._correction = jax.device_put((chi[None], layout), device)
         self._row_copy = _compress_row_copy_plan(
-            np.asarray(conf_state["copy_source"], np.int64),
-            np.asarray(conf_state["copy_target"], np.int64),
-            device,
+            conf_state["copy_source"], conf_state["copy_target"], device
         )
 
     def _forward_scan(self, dofs: jax.Array) -> jax.Array:
@@ -491,17 +480,9 @@ class _JaxOptHConformerPlan:
                 p_off,
                 n_rows=n_rows,
             ).reshape(self._dof_count, 9)
-        if self._corr_kto_atoms.size > 0:
-            kto_np = np.asarray(self._forward_scan(dofs), dtype=np.float64)
-            # Match coord_dihedrals and the float32 conformer DOFs. The angle
-            # rounds before the float64 subtraction in both Torch paths.
-            measured = _dihedral_rad_np(kto_np[self._corr_kto_atoms]).astype(np.float32)
-            delta = (
-                (self._corr_intended - measured + np.pi) % (2.0 * np.pi) - np.pi
-            ).astype(np.float32)
-            dofs_np = np.asarray(dofs).copy()
-            np.add.at(dofs_np[:, 3], self._corr_target, delta)
-            dofs = jax.device_put(dofs_np, self.device)
+        if self._correction is not None:
+            chi, layout = self._correction
+            dofs = correct_conformer_chi(dofs, chi, self._forward_scan(dofs), *layout)
         kto = self._forward_scan(dofs)
         res = dlpack_scatter_rows(kto, self._conformer_ids, self.n_total, src_offset=1)
         if self._row_copy is not None:
@@ -513,18 +494,16 @@ class _JaxOptHConformerPlan:
 class _RefDecoder:
     """Compact decoder for ('local'|'shared'|'scalar', key) plan operand tables."""
 
-    def __init__(
-        self,
-        local_np: Mapping[str, np.ndarray],
-        parameters: ScoringTensorParameters,
-        device: jax.Device,
-        fmode: str = "f32",
-    ) -> None:
-        self.local_np = local_np
+    def __init__(self, state, parameters, *, rotamers, fmode="f32"):
+        ScoreRecord.validate(state, parameters, rotamers=rotamers)
+        self.local_np = state["tensors"]
         self.parameters = parameters
-        self.device = device
+        self.device = parameters.device
         self.fmode = fmode
         self.lcache: dict[tuple[str, str], jax.Array] = {}
+        self.weights = np.asarray(self.raw(state["weights"]), np.float32)
+        if self.weights.shape != (sum(map(_term_lanes, state["terms"])),):
+            raise ValueError("Incompatible scoring weights")
 
     def raw(self, ref: tuple[str, Any]) -> Any:
         kind, item = ref
@@ -687,23 +666,14 @@ class _JaxRotamerScorer:
         parameters: ScoringTensorParameters,
         n_rot_atoms: int,
     ) -> None:
-        if (
-            st.get("schema") != TENSOR_SCORE_SCHEMA
-            or st.get("runtime_id") != parameters.runtime_id
-            or st.get("kind") != "plan"
-            or not st.get("rotamers")
-        ):
-            raise ValueError("Incompatible rotamer tensor scoring schema")
         self.device = dev = parameters.device
         self.is_gpu = dev.platform == "gpu"
-        dec = _RefDecoder(st["tensors"], parameters, dev, "f32")
-        w_np = np.asarray(dec.raw(st["weights"]), np.float32).ravel()
-
+        dec = _RefDecoder(st, parameters, rotamers=True)
         by_name: dict[str, tuple[dict[str, Any], tuple[float, ...]]] = {}
         row = 0
         for term in st["terms"]:
             n_st = _term_lanes(term)
-            tw = tuple(float(x) for x in w_np[row : row + n_st])
+            tw = tuple(float(x) for x in dec.weights[row : row + n_st])
             row += n_st
             if not term.get("zero") and any(tw):
                 by_name[term["name"]] = (term, tw)
@@ -1373,21 +1343,14 @@ class _JaxWholePoseScorer:
         parameters: ScoringTensorParameters,
         score_dtype: jnp.dtype,
     ) -> None:
-        if (
-            st.get("schema") != TENSOR_SCORE_SCHEMA
-            or st.get("runtime_id") != parameters.runtime_id
-            or st.get("kind") != "plan"
-            or st.get("rotamers")
-        ):
-            raise ValueError("Incompatible whole-pose tensor scoring schema")
         self.device = dev = parameters.device
         self._dtype = score_dtype
         self.is_gpu = dev.platform == "gpu"
         fmode = "f64" if score_dtype == jnp.dtype(jnp.float64) else "f32"
-        self._dec = dec = _RefDecoder(st["tensors"], parameters, dev, fmode)
+        self._dec = dec = _RefDecoder(st, parameters, rotamers=False, fmode=fmode)
         self.coordinate_shape = tuple(int(d) for d in st["coordinate_shape"])
 
-        w_np = np.asarray(dec.raw(st["weights"]), dtype=np.float32).ravel()
+        w_np = dec.weights
         self.weights = jax.device_put(w_np.astype(score_dtype), dev)
         self._raw_terms = list(st["terms"])
 
@@ -1475,22 +1438,17 @@ class _JaxWholePoseScorer:
             shared_nb = pose_block_neighbors(
                 coords, nb_topo, max(float(t["cutoff"]) for t in spatial)
             )
-        rows: list[jax.Array] = []
-        row = 0
+        rows = []
         for term in self._raw_terms:
-            n_st = _term_lanes(term)
-            tw = self.weights[row : row + n_st]
-            row += n_st
-            vals = _eval_single_pose_term_jax(
-                term, coords, self._dec, is_gpu=self.is_gpu, shared_nb=shared_nb
+            rows.extend(
+                _eval_single_pose_term_jax(
+                    term, coords, self._dec, is_gpu=self.is_gpu, shared_nb=shared_nb
+                )
             )
-            for idx, v_c in enumerate(vals):
-                rows.append(v_c * tw[idx] if apply_weights else v_c)
-        return (
-            jnp.stack(rows, axis=0)
-            if rows
-            else jnp.zeros((0, coords.shape[0]), coords.dtype)
-        )
+        if not rows:
+            return jnp.zeros((0, coords.shape[0]), coords.dtype)
+        channels = jnp.stack(rows)
+        return channels * self.weights[:, None] if apply_weights else channels
 
     def _total_traced(
         self, coords: jax.Array, *, sum_terms: bool, apply_weights: bool
@@ -1580,28 +1538,11 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             path, optimize_hydrogens=False, device=resolve_device(device)
         )
 
-    @classmethod
-    def from_pose(
-        cls,
-        pose_stack: PoseStack,
-        parameters: ScoringTensorParameters | None = None,
-        source_heavy_to_packed: jax.Array | np.ndarray | None = None,
-        scorer: Any = None,
-        orientation_score: Any = None,
-        *,
-        optimize_hydrogens: bool = True,
-    ) -> EnergyTensorPlan:
+    @staticmethod
+    def _export(*args):
         from tmol_jax.score._tensor_export import export_jax_pose_plan
 
-        state = export_jax_pose_plan(
-            pose_stack,
-            parameters,
-            source_heavy_to_packed,
-            scorer,
-            orientation_score,
-            optimize_hydrogens=optimize_hydrogens,
-        )
-        return cls(state, _default_device=pose_stack.coords.device)
+        return export_jax_pose_plan(*args)
 
     def to(self, device: jax.Device | str) -> EnergyTensorPlan:
         return type(self)(
@@ -1641,16 +1582,11 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         scorer = _JaxWholePoseScorer(st["scoring"], parameters, score_dtype)
         pk = st["packing"]
         opth = _JaxBoundOptH(pk, parameters) if pk is not None else None
-        h_np = np.asarray(st["hydrogen"], dtype=np.int64)
-        h_dev = jax.device_put(
-            check_int32(h_np, "hydrogen index exceeds int32"), target
-        )
         return BoundEnergyTensors(
             leaf,
             opth,
             scorer,
-            h_dev,
-            h_np=h_np,
+            st["hydrogen"],
             coordinate_shape=scorer.coordinate_shape,
             score_dtype=score_dtype,
             _decoded_bytes=self._decoded_bytes,
@@ -1665,9 +1601,8 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         leaf: _JaxLeafPlan,
         opth: _JaxBoundOptH | None,
         scorer: _JaxWholePoseScorer,
-        hydrogen: jax.Array,
+        hydrogen: np.ndarray,
         *,
-        h_np: np.ndarray | None = None,
         coordinate_shape: tuple[int, int, int] = (1, 0, 3),
         score_dtype: Any = None,
         _decoded_bytes: int | None = None,
@@ -1675,13 +1610,11 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         self._leaf = leaf
         self._opth = opth
         self.scorer = scorer
-        self._hydrogen = hydrogen
         self._score_dtype = _resolve_jax_score_dtype(score_dtype)
         self._decoded_bytes = _decoded_bytes
         self.source_heavy_to_packed = leaf.source
         self.coordinate_shape = coordinate_shape
-        h_host = np.asarray(hydrogen, np.int64) if h_np is None else h_np
-        self._h_copy = _compress_row_copy_plan(h_host, h_host, leaf.device)
+        self._h_copy = _compress_row_copy_plan(hydrogen, hydrogen, leaf.device)
 
     _float_dtypes = (jnp.float32, jnp.float64)
     _tracers = (jax.core.Tracer,)
@@ -1705,22 +1638,10 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         return self._leaf(h.astype(jnp.float32))
 
     def optimize_hydrogens(self, coords: jax.Array, seed: int = 0) -> jax.Array:
-        if (
-            isinstance(coords, jax.core.Tracer)
-            or tuple(coords.shape) != self.coordinate_shape
-            or coords.device != self.source_heavy_to_packed.device
-            or coords.dtype != jnp.float32
-        ):
-            raise ValueError("OptH coordinates differ from the prepared layout")
-        if self._opth is None:
-            if not dlpack_all_finite(coords.reshape(-1, 3)):
-                raise ValueError("OptH coordinates differ from the prepared layout")
-            return coords
+        self._check_opth_layout(coords)
         res = self._optimize_unchecked(coords, seed)
-        if not (
-            dlpack_all_finite(coords.reshape(-1, 3))
-            and dlpack_all_finite(res.reshape(-1, 3))
-        ):
+        checked = () if res is coords else (res.reshape(-1, 3),)
+        if not dlpack_all_finite(coords.reshape(-1, 3), *checked):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
@@ -1826,7 +1747,7 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
         )
 
     def evaluate(xs, needs_grad):
-        if not all(dlpack_all_finite(x) for x in xs):
+        if not dlpack_all_finite(*xs):
             raise ValueError("Nonfinite coordinates in tensor score")
         completed = [
             b._leaf(h.astype(jnp.float32), _check_finite=False)
@@ -1844,15 +1765,13 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
             )
             energies.append(e)
             if needs_grad:
-                if not dlpack_all_finite(g):
-                    raise ValueError("Nonfinite gradient in tensor score")
                 gradients.append(g)
         # Each bound pose retains a trailing singleton axis, including per-term scores.
         result = (
             energies[0] if pack_batch is None else jnp.stack(energies).squeeze(axis=-1)
         )
-        if not dlpack_all_finite(result.reshape(-1, 1)):
-            raise ValueError("Nonfinite energy in tensor score")
+        if not dlpack_all_finite(result.reshape(-1, 1), *gradients):
+            raise ValueError("Nonfinite energy or gradient in tensor score")
         return result, tuple(gradients)
 
     def forward(xs):

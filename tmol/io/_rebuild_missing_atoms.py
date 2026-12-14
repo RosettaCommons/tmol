@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Optional
+from typing import Any
 
 import torch
 
@@ -63,12 +63,9 @@ def _metal_topology_plan(
 
     def _build():
         n_poses, max_atoms = pose_stack.coords.shape[:2]
-        tagged = copy.copy(pose_stack)
-        tagged.coords = (
-            torch.arange(n_poses * max_atoms, device=device, dtype=torch.float32)
-            .reshape(n_poses, max_atoms, 1)
-            .expand(n_poses, max_atoms, 3)
-            .clone()
+        tags = torch.arange(n_poses * max_atoms, device=device, dtype=torch.float32)
+        tagged = pose_stack.replace(
+            coords=tags.reshape(n_poses, max_atoms, 1).expand(-1, -1, 3).contiguous()
         )
         canonical = _canonical_form_from_pose_stack(canonical_ordering, tagged)
         labels = canonical.coords[..., 0].reshape(-1)
@@ -95,9 +92,9 @@ def _metal_topology_plan(
 
 def rebuild_missing_atoms(
     pose_stack: PoseStack,
-    atom_mask: Optional[torch.Tensor] = None,
+    atom_mask: torch.Tensor | None = None,
     *,
-    canonical_ordering: Optional[CanonicalOrdering] = None,
+    canonical_ordering: CanonicalOrdering | None = None,
 ) -> PoseStack:
     """Rebuild missing leaf atoms, small-component hydrogens, and metal virtuals.
 
@@ -110,25 +107,17 @@ def rebuild_missing_atoms(
     pbt = pose_stack.packed_block_types
     types = pose_stack.block_type_ind64
     device = pose_stack.coords.device
-    in_dtype = pose_stack.coords.dtype
-
-    real_blocks = types >= 0
+    coords_in = pose_stack.coords
+    with torch.no_grad():
+        block, block_real = pose_stack.expand_coords()
+        block = block.float()
     clamped = types.clamp_min(0)
-    counts = pbt.n_atoms[clamped]
-    block_real = (
-        torch.arange(pbt.max_n_atoms, device=device)[None, None] < counts[..., None]
-    ) & real_blocks[..., None]
     block_hydrogen = pbt.atom_is_hydrogen[clamped].bool() & block_real
     virtual_bt, small_bt = _block_type_flags(pbt, device)
     block_virtual = virtual_bt[clamped] & block_real
 
-    coords_in = pose_stack.coords
-    coords32 = coords_in.detach().to(torch.float32)
-    block = torch.zeros((*block_real.shape, 3), device=device, dtype=torch.float32)
-    block[block_real] = coords32[pose_stack.real_atoms]
-
     if atom_mask is None:
-        block_mask = block_real & (~torch.isfinite(block).all(dim=-1) | block_virtual)
+        block_mask = block_real & ~torch.isfinite(block).all(dim=-1)
     else:
         mask = atom_mask.to(device=device, dtype=torch.bool)
         if mask.shape == pose_stack.real_atoms.shape:
@@ -141,13 +130,14 @@ def rebuild_missing_atoms(
                 f"atom_mask shape {tuple(mask.shape)} does not match pose_stack"
             )
 
-    fixed = block_real & ~block_mask & ~block_virtual
+    rebuild = block_mask | block_virtual
+    fixed = block_real & ~rebuild
     if not bool(torch.isfinite(block[fixed]).all()):
         raise ValueError("nonfinite coordinates in unmasked pose atoms")
 
-    rebuild = block_mask | block_virtual
+    # Prepared OptH tasks retain the identity of cached topology tensors.
+    out = copy.copy(pose_stack)
     if not bool(rebuild.any()):
-        out = copy.copy(pose_stack)
         out.coords = coords_in.clone()
         return out
 
@@ -215,19 +205,13 @@ def rebuild_missing_atoms(
             required_donors=required,
             find_additional=False,
         )
-        block, pending = _place_site_virtuals(
-            pbt, types, block, pending | block_virtual, assignments
-        )
+        block, pending = _place_site_virtuals(pbt, types, block, pending, assignments)
 
     # Build declared hydrogens on 3-atom connection-free non-polymer components.
-    small_targets = (
-        pending & block_hydrogen & small_bt[clamped][..., None] & real_blocks[..., None]
-    )
+    small_targets = pending & block_hydrogen & small_bt[clamped][..., None]
     if bool(small_targets.any()):
-        packed_now, packed_missing, packed_targets = (
-            pack(block),
-            pack(pending),
-            pack(small_targets),
+        packed_now, packed_missing, packed_targets = map(
+            pack, (block, pending, small_targets)
         )
         completed, built = _build_missing_by_context(
             pbt,
@@ -257,12 +241,7 @@ def rebuild_missing_atoms(
     if not bool(torch.isfinite(coords_out[pose_stack.real_atoms]).all()):
         raise ValueError("missing-atom construction left unresolved or nonfinite atoms")
 
-    final_coords = coords_out.to(in_dtype)
-    packed_fixed = pack(fixed)
-    if coords_in.requires_grad:
-        final_coords = torch.where(packed_fixed[..., None], coords_in, final_coords)
-    else:
-        final_coords[packed_fixed] = coords_in[packed_fixed]
-    out = copy.copy(pose_stack)
-    out.coords = final_coords
+    out.coords = torch.where(
+        pack(fixed)[..., None], coords_in, coords_out.to(coords_in.dtype)
+    )
     return out

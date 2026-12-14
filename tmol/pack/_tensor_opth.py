@@ -8,13 +8,15 @@ from dataclasses import dataclass, fields, replace
 import threading
 from typing import Any
 
-import numpy as np
 import torch
 
-from tmol.numeric import coord_dihedrals
 from tmol.io.details._tensor_leaf_atoms import _move_tensor_state
 from tmol.pack._prepared_opth import PreparedOptHTask
-from tmol_core.io.tensor_plan import conformer_record, packing_topology
+from tmol_core.io.tensor_plan import (
+    conformer_record,
+    flat_chi_correction,
+    packing_topology,
+)
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score._energy_tensor_plan import (
     ScoringTensorParameters,
@@ -84,21 +86,20 @@ class _OptHConformerPlan:
         object.__setattr__(self, "_original_ids_long", self.original_forest[0].long())
         object.__setattr__(self, "_conformer_ids_long", cids)
         dev, sel = cids.device, self.correction_valid
-        if self.correction_atoms.numel() > 0 and bool(sel.any()):
+        target = self.correction_target[sel]
+        correction = None
+        if target.numel():
             r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=dev)
-            r2k[cids] = torch.arange(1, cids.numel() + 1, dtype=torch.long, device=dev)
-            ct, ca, ci = (
-                self.correction_target[sel],
+            r2k[cids] = torch.arange(1, cids.numel() + 1, device=dev)
+            layout = flat_chi_correction(
+                target,
                 r2k[self.correction_atoms[sel]],
-                self.chi_intended[sel],
+                len(r2k),
+                target.new_zeros(1),
+                torch.arange(len(target), device=dev, dtype=torch.int32),
             )
-        else:
-            empty = torch.empty(0, dtype=torch.long, device=dev)
-            ct, ca = empty, empty.reshape(0, 4)
-            ci = torch.empty(0, dtype=torch.float64, device=dev)
-        object.__setattr__(self, "_corr_target", ct)
-        object.__setattr__(self, "_corr_kto_atoms", ca)
-        object.__setattr__(self, "_corr_intended", ci)
+            correction = (self.chi_intended[sel].float()[None], layout)
+        object.__setattr__(self, "_correction", correction)
 
     def tensor_state(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -178,19 +179,14 @@ class _OptHConformerPlan:
         dofs[1:] = _inverse_kin(orig, parent, x, y, z, doftype)[self.dof_source]
         dofs[self.chi_target, 3] = self.chi_initial
 
-        corr_kto: torch.Tensor = self._corr_kto_atoms  # type: ignore[attr-defined]
-        if corr_kto.numel() > 0:
-            kto = _forward_only_op(
+        if self._correction is not None:
+            from tmol.pack.rotamer._conformer_compiled import correct_chi_dofs
+
+            chi, layout = self._correction
+            trial = _forward_only_op(
                 dofs, self.nodes, self.scans, self.generations, self.conformer_forest
             )
-            xyz = kto[corr_kto].double()
-            measured = coord_dihedrals(xyz[:, 0], xyz[:, 1], xyz[:, 2], xyz[:, 3])
-            delta = (
-                self._corr_intended - measured + np.pi  # type: ignore[attr-defined]
-            ) % (2 * np.pi) - np.pi
-            dofs[:, 3].index_add_(
-                0, self._corr_target, delta.float()  # type: ignore[attr-defined]
-            )
+            correct_chi_dofs(*layout[:4], chi, trial, *layout[4:], dofs)
         res = torch.zeros(
             (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
         )
