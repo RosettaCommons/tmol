@@ -119,12 +119,9 @@ class ConformerGeometry:
             return dlpack_call_ffi(
                 "tmol_inverse_kinematics",
                 (gathered, *self.inverse_indices),
-                (
-                    jax.ShapeDtypeStruct((count, 9), gathered.dtype),
-                    jax.ShapeDtypeStruct((int(ws),), np.uint8),
-                ),
-                keep_outputs=(True, False),
-            )[0]
+                jax.ShapeDtypeStruct((count, 9), gathered.dtype),
+                scratch=(jax.ShapeDtypeStruct((ws,), np.uint8),),
+            )
         with jax.default_device(self.device):
             gathered = jnp.concatenate(
                 (
@@ -146,15 +143,14 @@ class ConformerGeometry:
             coords = dlpack_call_ffi(
                 "tmol_forward_kinematics",
                 (dofs, self.forest, nodes, scans),
-                (
-                    jax.ShapeDtypeStruct((count, 3), dofs.dtype),
+                jax.ShapeDtypeStruct((count, 3), dofs.dtype),
+                scratch=(
                     jax.ShapeDtypeStruct((count, 16), dofs.dtype),
                     jax.ShapeDtypeStruct((int(ws),), np.uint8),
                 ),
                 attrs={"generations": np.asarray(gen_flat, np.int32)},
-                keep_outputs=(True, False, False),
                 platform=plat,
-            )[0]
+            )
             return dlpack_scatter_rows(coords, self.ids[1:], self.total, src_offset=1)
         coords = forward_coordinates(dofs, self.forest, *self.plans)
         with jax.default_device(self.device):

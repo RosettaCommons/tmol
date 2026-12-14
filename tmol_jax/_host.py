@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_jax.score._native import cfunc
 
 
@@ -74,16 +75,7 @@ def _prepare_array(argument, allow_real, preserve_int64=False):
     elif preserve_int64 and array.dtype == np.dtype("int64"):
         scalar_type = 5
     elif array.dtype.kind in "iu":
-        needs_check = array.dtype.itemsize > 4 or (
-            array.dtype.kind == "u" and array.dtype.itemsize == 4
-        )
-        if (
-            needs_check
-            and array.size
-            and (array.min() < -(1 << 31) or array.max() >= (1 << 31))
-        ):
-            raise OverflowError("native host indices exceed int32")
-        array, scalar_type = array.astype(np.int32, copy=False), 1
+        array, scalar_type = check_int32(array, "native host indices exceed int32"), 1
     else:
         raise TypeError("native host arrays require int32, bool, float32 or float64")
     if not 1 <= array.ndim <= 5:

@@ -41,19 +41,24 @@ def libraries():
     return loaded
 
 
-def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
-    """Look up and bind a ctypes function on a loaded native adapter."""
+def native_symbol(platform, symbol, *, missing_message=None):
+    """Report missing libraries and symbols consistently across native callers."""
     library = libraries().get(platform)
     if library is None:
         raise RuntimeError(
             missing_message or f"{symbol} requires tmol-jax-native {platform} support"
         )
     try:
-        fn = getattr(library, symbol)
+        return getattr(library, symbol)
     except AttributeError as error:
         raise RuntimeError(
             missing_message or f"tmol-jax-native lacks {symbol}; rebuild it"
         ) from error
+
+
+def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
+    """Look up and bind a ctypes function on a loaded native adapter."""
+    fn = native_symbol(platform, symbol, missing_message=missing_message)
     fn.argtypes, fn.restype = list(argtypes), restype
     return fn
 
@@ -61,17 +66,11 @@ def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
 @lru_cache(maxsize=None)
 def register(target, *, platform=None):
     loaded = libraries()
-    platforms = (
-        ((platform, loaded[platform]),)
-        if platform is not None and platform in loaded
-        else (() if platform is not None else loaded.items())
-    )
     registered = []
-    for plat, library in platforms:
-        try:
-            symbol = getattr(library, target)
-        except AttributeError as error:
-            raise RuntimeError(f"tmol-jax-native lacks {target}; rebuild it") from error
+    for plat in loaded:
+        if platform is not None and platform != plat:
+            continue
+        symbol = native_symbol(plat, target)
         jax.ffi.register_ffi_target(
             target,
             jax.ffi.pycapsule(symbol),

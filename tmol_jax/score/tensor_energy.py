@@ -563,15 +563,14 @@ class _JaxOptHConformerPlan:
         return dlpack_call_ffi(
             "tmol_forward_kinematics",
             (dofs, self.conformer_forest, self.nodes, self.scans),
-            (
-                jax.ShapeDtypeStruct((self._dof_count, 3), jnp.float32),
+            jax.ShapeDtypeStruct((self._dof_count, 3), jnp.float32),
+            scratch=(
                 jax.ShapeDtypeStruct((self._dof_count, 16), jnp.float32),
                 jax.ShapeDtypeStruct((self._ws_fwd,), np.uint8),
             ),
             attrs={"generations": self._gen_flat_np},
-            keep_outputs=(True, False, False),
             platform=self.plat,
-        )[0]
+        )
 
     def build_coords(self, coords: jax.Array) -> jax.Array:
         if (
@@ -587,12 +586,9 @@ class _JaxOptHConformerPlan:
         orig_dofs = dlpack_call_ffi(
             "tmol_inverse_kinematics",
             (orig, *self._inv_indices),
-            (
-                jax.ShapeDtypeStruct((self._orig_count, 9), jnp.float32),
-                jax.ShapeDtypeStruct((self._ws_inv,), np.uint8),
-            ),
-            keep_outputs=(True, False),
-        )[0]
+            jax.ShapeDtypeStruct((self._orig_count, 9), jnp.float32),
+            scratch=(jax.ShapeDtypeStruct((self._ws_inv,), np.uint8),),
+        )
         dofs = dlpack_gather_rows(orig_dofs, self.dof_source, leading_zero=True)
         if self._chi_copy is not None:
             s_off, d_off, p_off, n_rows = self._chi_copy
@@ -1963,23 +1959,19 @@ class _JaxWholePoseScorer:
         if sum_terms and apply_weights and self._has_plan and not self._extra_specs:
             e_spec = jax.ShapeDtypeStruct((live.shape[0],), live.dtype)
             ws_spec = jax.ShapeDtypeStruct((self._plan_ws[int(needs_grad)],), np.uint8)
-            if needs_grad:
-                g_spec = jax.ShapeDtypeStruct(live.shape, live.dtype)
-                return dlpack_call_ffi(
-                    "tmol_whole_pose_plan",
-                    (live, self._plan_weights, *self._plan_params),
-                    (e_spec, g_spec, ws_spec),
-                    attrs=self._plan_attrs,
-                    keep_outputs=(True, True, False),
-                )
-            e = dlpack_call_ffi(
+            outputs = (
+                (e_spec, jax.ShapeDtypeStruct(live.shape, live.dtype))
+                if needs_grad
+                else e_spec
+            )
+            result = dlpack_call_ffi(
                 "tmol_whole_pose_plan",
                 (live, self._plan_weights, *self._plan_params),
-                (e_spec, ws_spec),
+                outputs,
+                scratch=(ws_spec,),
                 attrs=self._plan_attrs,
-                keep_outputs=(True, False),
-            )[0]
-            return e, None
+            )
+            return result if needs_grad else (result, None)
 
         if needs_grad and sum_terms:
             e, g = jax.value_and_grad(

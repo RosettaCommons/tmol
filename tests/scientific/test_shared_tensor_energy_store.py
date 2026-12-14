@@ -348,14 +348,18 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
                 torch_store_dir, device=j_dev
             ) as j_store:
                 j_xs = tuple(jax.device_put(arr, j_dev) for arr in batch_np)
-                (j_bsum, j_be), j_bgrads = jax.value_and_grad(
-                    lambda xs: (
-                        j_store.score_batch(keys, xs, seed=7).sum(),
-                        j_store.score_batch(keys, xs, seed=7),
-                    ),
-                    has_aux=True,
-                )(j_xs)
-                del j_bsum
+
+                def batch_loss(xs):
+                    energies = j_store.score_batch(keys, xs, seed=7)
+                    return energies.sum(), energies
+
+                (_, j_be), j_bgrads = jax.value_and_grad(batch_loss, has_aux=True)(j_xs)
+                np.testing.assert_allclose(
+                    np.asarray(j_store.score_batch(keys, j_xs, seed=7)),
+                    np.asarray(j_be),
+                    rtol=1e-5,
+                    atol=1e-8,
+                )
                 np.testing.assert_allclose(
                     np.asarray(j_be),
                     t_be.detach().cpu().numpy(),

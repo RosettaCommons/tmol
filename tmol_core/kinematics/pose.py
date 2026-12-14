@@ -3,6 +3,7 @@
 import numpy as np
 import numba
 
+from tmol_core.array import fits_int32
 from .check_fold_forest import validate_fold_forest
 
 
@@ -35,17 +36,7 @@ def validate_pose_kinematics_inputs(
         array = np.asarray(value)
         if array.ndim != rank or array.dtype.kind not in "iu":
             raise ValueError(f"{name} must be a rank-{rank} integer array")
-        needs_bounds_check = array.dtype.itemsize > 4 or (
-            array.dtype.kind == "u" and array.dtype.itemsize == 4
-        )
-        if (
-            needs_bounds_check
-            and array.size
-            and (
-                array.min() < np.iinfo(np.int32).min
-                or array.max() > np.iinfo(np.int32).max
-            )
-        ):
+        if not fits_int32(array):
             raise ValueError(f"{name} exceeds native int32 indexing")
         values.append(array)
     block_type, offsets, connections, edges, n_atoms, n_conn, polymeric = values
