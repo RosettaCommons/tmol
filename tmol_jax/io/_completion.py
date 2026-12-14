@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import fits_int32
 from tmol_core.cache import AnnotationKey
 from tmol_core.io.canonical import (
     _create_bt_to_canonical_atom_mapping,
@@ -282,11 +283,7 @@ def grow_palette(pbt, co, patches, metal_classes):
 def _rows(cf, name, width, shape, endpoints):
     value = cf.get(name)
     source = np.asarray(() if value is None else value)
-    if source.size and (
-        source.dtype.kind not in "iu"
-        or np.any(source > np.iinfo(np.int32).max)
-        or (source.dtype.kind == "i" and np.any(source < np.iinfo(np.int32).min))
-    ):
+    if source.size and (source.dtype.kind not in "iu" or not fits_int32(source)):
         raise ValueError(f"{name} requires integer indices within the int32 range")
     values = source.astype(np.int32).reshape(-1, width)
     if len(values):

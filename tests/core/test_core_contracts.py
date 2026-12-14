@@ -333,6 +333,19 @@ def test_move_map_paired_selections_and_explicit_false():
         moves.set_move_all_sc_tors_for_blocks(np.ones((3, 2), dtype=bool))
 
 
+def test_checked_int32_boundaries():
+    from tmol_core.array import check_int32
+
+    lo, hi = -(1 << 31), (1 << 31) - 1
+    indices = np.array([lo, hi], np.int32)
+    assert check_int32(indices) is indices
+    np.testing.assert_array_equal(check_int32(indices.astype(np.int64)), indices)
+    assert check_int32(np.empty(0, np.uint64)).dtype == np.int32
+    for bad in (lo - 1, hi + 1, np.uint32(hi + 1), np.uint64(2**64 - 1)):
+        with pytest.raises(OverflowError, match="indices exceed int32"):
+            check_int32([bad])
+
+
 def test_segment_scatter_layout():
     from tmol_core.optimization.setup import prepare_segments_host
 

@@ -5,6 +5,8 @@ from enum import IntEnum
 
 import numpy as np
 
+from tmol_core.array import fits_int32
+
 
 class NodeType(IntEnum):
     root = 0
@@ -65,16 +67,7 @@ def _native_int32(value, name, ndim=1):
         raise ValueError(f"{name} must be a rank-{ndim} integer array")
     if array.size > np.iinfo(np.int32).max:
         raise ValueError("kinematic forest exceeds native int32 node count")
-    needs_range_check = array.dtype.itemsize > 4 or (
-        array.dtype.kind == "u" and array.dtype.itemsize == 4
-    )
-    if (
-        array.size
-        and needs_range_check
-        and (
-            array.min() < np.iinfo(np.int32).min or array.max() > np.iinfo(np.int32).max
-        )
-    ):
+    if not fits_int32(array):
         raise ValueError(f"{name} does not fit native int32 indices")
     result = np.array(array, dtype=np.int32, order="C", copy=True)
     result.flags.writeable = False
