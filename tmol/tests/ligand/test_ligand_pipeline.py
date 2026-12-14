@@ -150,6 +150,21 @@ class TestFullPipeline:
         assert "HEM" in by_name
         assert by_name["HEM"].stage == "unsupported"
         assert "metal" in by_name["HEM"].message
+        # heavy atoms as the file gives them; hydrogens are added at the pH
+        assert by_name["HEM"].formula.startswith("C34H")
+        assert by_name["HEM"].formula.endswith("FeN4O4")
+        hem = cif_155c_with_hem[cif_155c_with_hem.res_name == "HEM"]
+        first_hem = next(struc.residue_iter(hem))
+        hydrogens = int(by_name["HEM"].formula[4 : by_name["HEM"].formula.index("Fe")])
+        assert by_name["HEM"].n_atoms == first_hem.array_length() + hydrogens
+        assert by_name["HEM"].smiles
+        assert by_name["HEM"].component_definition == "ccd"
+        assert by_name["HEM"].has_bond_orders
+        assert by_name["HEM"].net_charge == sum(
+            charge for _, charge in by_name["HEM"].formal_charges
+        )
+        assert by_name["HEM"].connections == ()
+        assert by_name["HEM"].step is None  # rejected before preparation ran
         for failure in failures:
             assert failure.stage in {
                 "unsupported",
@@ -158,6 +173,62 @@ class TestFullPipeline:
                 "fragment",
                 "database",
             }
+
+    def test_failure_names_the_step_that_raised(
+        self, cif_1a25_with_pse, param_db, caplog
+    ) -> None:
+        """A ligand without bond orders fails at the bond-order step."""
+        import logging
+
+        from tmol.io._protonation import _database_forms, _with_atomworks_hydrogens
+
+        # protonate as the loaders do first: AtomWorks refuses unstated orders
+        array = _with_atomworks_hydrogens(
+            cif_1a25_with_pse, ph=7.4, forms=_database_forms(param_db.chemical)
+        )
+        bonds = array.bonds.as_array()
+        in_pse = array.res_name[bonds[:, 0]] == "PSE"
+        bonds[in_pse, 2] = struc.BondType.ANY
+        array.bonds = struc.BondList(array.array_length(), bonds)
+
+        with caplog.at_level(logging.WARNING, logger="tmol"):
+            prepare_ligands(array, param_db=param_db, strict_ligands=False)
+
+        (failure,) = [
+            record.ligand_failure
+            for record in caplog.records
+            if getattr(record, "ligand_failure", None) is not None
+            and record.ligand_failure.res_name == "PSE"
+        ]
+        assert failure.stage == "preparation"
+        assert failure.step == "bond_orders"
+        assert failure.has_bond_orders is False
+        assert "bond orders" in failure.message
+
+    def test_failure_lists_bonds_to_other_residues(self) -> None:
+        """Connections name the partner residue and atom of each crossing bond."""
+        from tmol import atom_array_from_file
+        from tmol.ligand._preparation import _failure
+
+        ubiquitin = atom_array_from_file(data_path("cif", "1UBQ.cif"))
+        failure = _failure("MET", "connection", "unprepared", structure=ubiquitin)
+
+        assert failure.connections == (("C", "GLN", "N"),)
+        assert failure.component_definition == "input"
+
+    def test_innermost_step_survives_reraising(self) -> None:
+        """A step tag on the original error is found through ``raise ... from``."""
+        from tmol.ligand._preparation import _failed_step, _step
+
+        with pytest.raises(RuntimeError) as raised:
+            try:
+                with _step("residue_build"):
+                    with _step("atom_typing"):
+                        raise ValueError("no type for atom C1")
+            except ValueError as err:
+                raise RuntimeError("wrapped") from err
+
+        assert _failed_step(raised.value) == "atom_typing"
 
     def test_failure_survives_pickling(self) -> None:
         """Failures cross process boundaries, as in multiprocessing pipelines."""

@@ -247,11 +247,20 @@ part of the intended scoring convention.
 `LigandPreparationError` rather than silently disappearing. Pass
 `strict_ligands=False` only when dropping unprepared ligands is acceptable.
 
-Each failed residue is described by a `tmol.ligand.LigandPreparationFailure`
-with its residue name, the stage that failed (`"unsupported"`,
-`"preparation"`, `"connection"`, `"fragment"` or `"database"`), a message, the
-declared component type and the underlying exception. Strict loads put these
-in the error's `failures`:
+Each failed residue is described by a `tmol.ligand.LigandPreparationFailure`.
+It records:
+
+- The residue name, the stage that failed (`"unsupported"`, `"preparation"`,
+  `"connection"`, `"fragment"` or `"database"`), and for preparation failures
+  the step that raised, such as `"smiles"`, `"conformer"` or `"atom_typing"`.
+- A message, the declared component type and the underlying exception.
+- The residue's chemistry as preparation saw it: SMILES, formula, atom count,
+  formal charges and net charge.
+- Its covalent bonds to other residues and its metal-coordinating atoms.
+- Whether the input or the Chemical Component Dictionary defines the
+  component, and whether the input gives bond orders.
+
+Strict loads put these in the error's `failures`:
 
 ```python
 from tmol.ligand import LigandPreparationError
