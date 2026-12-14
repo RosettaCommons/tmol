@@ -35,6 +35,7 @@ from tmol.score._score_types import ScoreType
 from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     TermWholePoseScoringModule,
+    _scoring_weights,
 )
 from tmol.score._standard_terms import HBondEnergyTerm
 from tmol.score._mps_offload import (
@@ -503,6 +504,19 @@ def _weighted_score_sum(weights: torch.Tensor, scores: torch.Tensor) -> torch.Te
     return torch.matmul(weights.to(dtype=scores.dtype, device=scores.device), scores)
 
 
+def _reusable_setup(fn):
+    """Keep cached parameters and annotations usable by later autograd calls."""
+
+    @functools.wraps(fn)
+    def setup(*args, **kwargs):
+        if not torch.is_inference_mode_enabled():
+            return fn(*args, **kwargs)
+        with torch.inference_mode(False), torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return setup
+
+
 class ScoreFunction(ScoreTermLifecycle):
     """Weighted collection of energy terms rendered for a pose topology.
 
@@ -512,6 +526,7 @@ class ScoreFunction(ScoreTermLifecycle):
             unindexed CUDA device resolves to the current CUDA device.
     """
 
+    @_reusable_setup
     def __init__(
         self,
         param_db: ParameterDatabase,
@@ -572,6 +587,7 @@ class ScoreFunction(ScoreTermLifecycle):
         score_type = coerce_score_type(score_type, ScoreType)
         return self._weights[score_type.value]
 
+    @_reusable_setup
     def _create_term_for_score_type(self, st):
         return ScoreTermFactory.create_term_for_score_type(
             st, self._param_db, device=self._device
@@ -815,6 +831,7 @@ class ScoreFunction(ScoreTermLifecycle):
         )
         return twin
 
+    @_reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
         """Prepare active energy terms for a pose topology.
 
@@ -1250,7 +1267,9 @@ class FrozenContextScoringModule:
     @property
     def offset(self):
         weights = self.weights
-        if torch.is_grad_enabled() and weights.requires_grad:
+        if (torch.is_grad_enabled() and weights.requires_grad) or (
+            weights.is_cuda and torch.cuda.is_current_stream_capturing()
+        ):
             return (weights * self._term_offsets).sum(dim=0)
         ver = weights._version
         cached = self._cached_weights_key
@@ -1327,7 +1346,7 @@ class WholePoseScoringModule:
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
     ):
-        self.weights = torch.nn.Parameter(weights.unsqueeze(1), requires_grad=False)
+        self.weights = _scoring_weights(weights.unsqueeze(1))
         self.term_modules = tuple(term_modules)
         self.movable_blocks = movable_blocks
         self._execution_modules = _whole_pose_execution_modules(self.term_modules)
@@ -2185,9 +2204,7 @@ class BlockPairScoringModule:
         term_modules: Sequence[torch.nn.Module],
         movable_blocks: torch.Tensor | None = None,
     ):
-        self.weights = torch.nn.Parameter(
-            weights.unsqueeze(1).unsqueeze(1).unsqueeze(1), requires_grad=False
-        )
+        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
         self.term_modules = tuple(term_modules)
         self.movable_blocks = movable_blocks
         self._interaction_lanes = None
@@ -2612,9 +2629,7 @@ class RotamerScoringModule:
         weights: Tensor[torch.float32][:],
         term_modules: Sequence[torch.nn.Module],
     ):
-        self.weights = torch.nn.Parameter(
-            weights.view(-1, 1, 1, 1), requires_grad=False
-        )
+        self.weights = _scoring_weights(weights.view(-1, 1, 1, 1))
         self.term_modules = tuple(term_modules)
         fused = _fused_ljlk_elec_rotamer_module(self.term_modules)
         self._fused_ljlk_elec = fused[0] if fused is not None else None

@@ -170,7 +170,7 @@ class WholePosePlan:
         pw = weights.view(-1)[self._slot_src] * self._slot_mask
         pw = (pw.to(dtype) if pw.dtype != dtype else pw).contiguous()
         if not capturing:
-            self._pw_cache = (weights, weights._version, dtype, pw)
+            self._pw_cache = (weights, ver, dtype, pw)
         return pw
 
     def value_and_grad(
@@ -187,7 +187,11 @@ class WholePosePlan:
         self._validate_inputs(coords, weights, frozen_offset)
         dtype = coords.dtype
         head, tail = self._tensors_for_dtype(dtype)
-        if use_graph and coords.is_cuda:
+        if (
+            use_graph
+            and coords.is_cuda
+            and (frozen_offset is None or not frozen_offset.is_inference())
+        ):
             has_off = frozen_offset is not None
             key = (coords.shape, dtype, has_off)
             entry = self._vg_graphs.get(key)

@@ -31,6 +31,7 @@ import attr
 import torch
 
 from tmol.score._score_types import ScoreType
+from tmol.score.common._scoring_module import _scoring_weights
 
 WHOLE_POSE_SCORE_TYPES = frozenset(
     (ScoreType.fa_ljatr, ScoreType.fa_ljrep, ScoreType.fa_lk, ScoreType.fa_elec)
@@ -152,7 +153,7 @@ class OffloadedWholePoseScoringModule:
 
     def __init__(self, plan, weights, host_module, gpu_module, render_host_twin):
         self.plan = plan
-        self.weights = torch.nn.Parameter(weights.unsqueeze(1), requires_grad=False)
+        self.weights = _scoring_weights(weights.unsqueeze(1))
         self.host = host_module
         self.gpu = gpu_module
         self._render_host_twin = render_host_twin

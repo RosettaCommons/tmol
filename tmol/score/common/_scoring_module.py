@@ -1,8 +1,13 @@
 from collections.abc import Callable, Sequence
 import torch
 
-# from tmol.score.hbond.potentials import hbond_pose_scores
 from tmol.score.common._convert_float64 import _convert_float64
+
+
+@torch.inference_mode(False)
+def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
+    """Own a versioned copy so in-place updates cannot change sibling scorers."""
+    return torch.nn.Parameter(weights.detach().clone(), requires_grad=False)
 
 
 def _precompute_connected_rotamer_dispatch(
