@@ -220,12 +220,30 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
         if failure == "missing":
             assert native_runtime.libraries() == {}
             with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
+                native_runtime.native_symbol("cpu", "test_missing_native")
+            with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
                 native_runtime.register("test_missing_native")
         else:
             with pytest.raises(RuntimeError, match="ABI mismatch"):
                 native_runtime.libraries()
     finally:
         native_runtime.libraries.cache_clear()
+
+
+def test_eager_output_layouts_and_channel_weights(native_runtime):
+    import jax
+    from tmol_jax._dlpack import _output_metadata, dlpack_combine_channels
+
+    value = jax.ShapeDtypeStruct((3, 5), np.float32)
+    work = jax.ShapeDtypeStruct((12,), np.uint8)
+    shared = _output_metadata((value,), (work,), ((0, 0),))
+    separate = _output_metadata((value, work), (), ())
+    assert list(shared[3]) == [0, -1]
+    assert list(shared[4]) == [1, 0]
+    assert list(separate[3]) == [-1, -1]
+    assert list(separate[4]) == [1, 1]
+    with pytest.raises(ValueError, match="one weight"):
+        dlpack_combine_channels(np.ones((3, 5), np.float32), (0, 2), (1.0,))
 
 
 def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):

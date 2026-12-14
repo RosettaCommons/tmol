@@ -44,41 +44,14 @@ def _conformer_dofs(
     attrs = {} if sampler is None else {"sampler": np.int64(sampler)}
     if n_rows is not None:
         attrs.update(n_rows=np.int64(n_rows), root_shift=np.int64(root_shift))
+    output = jax.ShapeDtypeStruct(dofs.shape, dofs.dtype)
+    inputs = (dofs, *arguments)
     if not isinstance(dofs, jax.core.Tracer):
-        return dlpack_call_ffi(
-            target,
-            (dofs, *arguments),
-            jax.ShapeDtypeStruct(dofs.shape, dofs.dtype),
-            attrs=attrs,
-            copy_aliases={0: 0},
-        )
-    return _conformer_dofs_jit(
-        dofs,
-        arguments,
-        target=target,
-        sampler=sampler,
-        n_rows=n_rows,
-        root_shift=root_shift,
-    )
-
-
-@partial(
-    jit_without_autotuning,
-    static_argnames=("target", "sampler", "n_rows", "root_shift"),
-)
-def _conformer_dofs_jit(
-    dofs, arguments, *, target, sampler=None, n_rows=None, root_shift=0
-):
+        return dlpack_call_ffi(target, inputs, output, attrs=attrs, copy_aliases={0: 0})
     register(target)
-    attrs = {} if sampler is None else {"sampler": np.int64(sampler)}
-    if n_rows is not None:
-        attrs.update(n_rows=np.int64(n_rows), root_shift=np.int64(root_shift))
     return jax.ffi.ffi_call(
-        target,
-        jax.ShapeDtypeStruct(dofs.shape, dofs.dtype),
-        input_output_aliases={0: 0},
-        vmap_method="sequential",
-    )(dofs, *arguments, **attrs)
+        target, output, input_output_aliases={0: 0}, vmap_method="sequential"
+    )(*inputs, **attrs)
 
 
 def copy_conformer_dofs(dofs, source, *metadata, sampler):
@@ -295,10 +268,9 @@ def _sampling_plan_cuda(inputs, extra, *, possible, ntypes, nblocks, width, ws_b
             shape((ntypes,), np.int32),
             shape((ntypes, width), np.int32),
             shape((ntypes,), np.int32),
-            shape((ws_bytes,), np.uint8),
         ),
+        scratch=(shape((ws_bytes,), np.uint8),),
         attrs={"count": np.int64(possible)},
-        keep_outputs=(True, True, True, True, False),
         platform="cuda",
     )
 
@@ -313,9 +285,8 @@ def _sampling_emit_cuda(inputs, plan, device_offsets, *, count, width, ws_bytes)
         (
             shape((count,), np.int32),
             shape((count, width), dtype),
-            shape((ws_bytes,), np.uint8),
         ),
+        scratch=(shape((ws_bytes,), np.uint8),),
         attrs={"count": np.int64(count)},
-        keep_outputs=(True, True, False),
         platform="cuda",
     )

@@ -699,17 +699,13 @@ def _eval_sparse_ffi_eager(
     if ws is not None:
         ws_bytes = ws[0]
     operands = (coords, *_cast_float_params(params, coords.dtype), indices)
-    out0 = _S((channels, indices.shape[1]), coords.dtype)
-    attrs = _ffi_attrs(0, reach=reach)
-    if ws_bytes is None:
-        return dlpack_call_ffi(target, operands, out0, attrs=attrs)
     return dlpack_call_ffi(
         target,
         operands,
-        (out0, _S((int(ws_bytes),), np.uint8)),
-        attrs=attrs,
-        keep_outputs=(True, False),
-    )[0]
+        _S((channels, indices.shape[1]), coords.dtype),
+        scratch=() if ws_bytes is None else (_S((int(ws_bytes),), np.uint8),),
+        attrs=_ffi_attrs(0, reach=reach),
+    )
 
 
 def _cached_diag(poses, diag_cache):
@@ -749,10 +745,10 @@ def _eval_entry_raw_eager(
             vals = dlpack_call_ffi(
                 target,
                 (coords, *_cast_float_params(params, coords.dtype), cand, lk_waters),
-                (_S((channels, cand.shape[1]), coords.dtype), _S((0,), np.uint8)),
+                _S((channels, cand.shape[1]), coords.dtype),
+                scratch=(_S((0,), np.uint8),),
                 attrs=_ffi_attrs(3, reach=reach),
-                keep_outputs=(True, False),
-            )[0]
+            )
             return vals, cand
         ws = None
         if evaluate is not sparse_nonbonded_values:
@@ -789,14 +785,10 @@ def _eval_entry_raw_eager(
         vals = dlpack_call_ffi(
             target,
             (coords, *_cast_float_params(params, coords.dtype)),
-            (
-                _S((3, rots), coords.dtype),
-                _S((int(ws[0]),), np.uint8),
-                _S((3, rots), np.int32),
-            ),
+            _S((3, rots), coords.dtype),
+            scratch=(_S((int(ws[0]),), np.uint8), _S((3, rots), np.int32)),
             attrs=_ffi_attrs(0),
-            keep_outputs=(True, False, False),
-        )[0]
+        )
         return vals, indices
     if evaluate is sparse_na_torsion_scores:
         params, attrs_items, poses = state
@@ -1050,10 +1042,10 @@ class RotamerScorer:
                     return dlpack_call_ffi(
                         target,
                         (coords, *_cast_float_params(params, coords.dtype), empty_cand),
-                        (_S((coords.shape[0], 4, 3), coords.dtype), _S((0,), np.uint8)),
+                        _S((coords.shape[0], 4, 3), coords.dtype),
+                        scratch=(_S((0,), np.uint8),),
                         attrs=_ffi_attrs(2, reach=reach),
-                        keep_outputs=(True, False),
-                    )[0]
+                    )
         return None
 
     def iter_packing_entries(

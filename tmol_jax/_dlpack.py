@@ -8,7 +8,7 @@ from functools import lru_cache
 import jax
 import numpy as np
 
-from tmol_jax.score._native import libraries
+from tmol_jax.score._native import cfunc, native_symbol
 
 _CAPSULE_NAME = b"dltensor"
 _P_VOID = ctypes.POINTER(ctypes.c_void_p)
@@ -136,22 +136,16 @@ def _platform_for(arrays) -> str:
 
 @lru_cache(maxsize=32)
 def _dlpack_fn(platform: str, name: str):
-    fn = getattr(libraries()[platform], name)
-    fn.argtypes = [*_SIGNATURES[name], _C_CHARP, _C_SIZE]
-    fn.restype = _C_I32
-    return fn
+    return cfunc(platform, name, (*_SIGNATURES[name], _C_CHARP, _C_SIZE), _C_I32)
 
 
 @lru_cache(maxsize=128)
 def _ffi_handler_ptr(platform: str, target: str) -> int:
-    return int(ctypes.cast(getattr(libraries()[platform], target), _C_VOID).value)
+    return int(ctypes.cast(native_symbol(platform, target), _C_VOID).value)
 
 
-def _c_arr(ctype, values=(), *, default=None):
-    n = max(len(values), 1)
-    if not values:
-        return (ctype * n)(*([default] * n)) if default is not None else (ctype * n)()
-    return (ctype * n)(*values)
+def _c_arr(ctype, values):
+    return (ctype * max(1, len(values)))(*values)
 
 
 def _invoke(
@@ -267,36 +261,40 @@ def dlpack_rotamer_candidates(op: int, inputs, *, n_outputs: int, iattrs=(), fat
     )
 
 
+@lru_cache(maxsize=128)
+def _output_metadata(outputs, scratch, aliases):
+    """Cache the native read-only descriptors, never the input or output data."""
+    specs = outputs + scratch
+    copies = [-1] * len(specs)
+    for source, dest in aliases:
+        copies[dest] = int(source)
+    return (
+        _c_arr(_C_I32, [_DTYPE_CODE[np.dtype(s.dtype)] for s in specs]),
+        _c_arr(_C_I32, [len(s.shape) for s in specs]),
+        _c_arr(_C_I64, [int(d) for s in specs for d in s.shape]),
+        _c_arr(_C_I32, copies),
+        _c_arr(_C_I32, (1,) * len(outputs) + (0,) * len(scratch)),
+        len(specs),
+    )
+
+
 def dlpack_call_ffi(
     target: str,
     inputs,
     outputs,
     *,
+    scratch=(),
     attrs=None,
     copy_aliases=None,
-    keep_outputs=None,
     platform: str | None = None,
 ):
-    """Invoke any registered XLA FFI handler eagerly on DLPack buffers (zero compile)."""
+    """Return the requested outputs and let native code release trailing scratch buffers."""
     platform = _platform_for(inputs) if platform is None else platform
     handler_ptr = _ffi_handler_ptr(platform, target)
     single = not isinstance(outputs, (tuple, list))
-    out_specs = (outputs,) if single else tuple(outputs)
-    n_out = len(out_specs)
-    out_dtypes = _c_arr(_C_I32, [_DTYPE_CODE[np.dtype(s.dtype)] for s in out_specs])
-    out_ndims = _c_arr(_C_I32, [len(s.shape) for s in out_specs])
-    out_shapes = _c_arr(_C_I64, [int(d) for s in out_specs for d in s.shape])
-    alias_arr = (
-        _c_arr(_C_I32, default=-1) if not n_out else (_C_I32 * n_out)(*((-1,) * n_out))
-    )
-    for in_idx, out_idx in (copy_aliases or {}).items():
-        alias_arr[out_idx] = int(in_idx)
-    keep_flags = (
-        (1,) * n_out
-        if keep_outputs is None
-        else tuple(int(bool(k)) for k in keep_outputs)
-    )
-    keep_arr, n_kept = _c_arr(_C_I32, keep_flags), sum(keep_flags)
+    outputs = (outputs,) if single else tuple(outputs)
+    aliases = tuple(copy_aliases.items()) if copy_aliases else ()
+    metadata = _output_metadata(outputs, scratch, aliases)
 
     attrs = attrs or {}
     n_attrs = len(attrs)
@@ -324,17 +322,12 @@ def dlpack_call_ffi(
     res = _invoke(
         "tmol_dlpack_call_ffi",
         inputs,
-        n_kept,
+        len(outputs),
         lambda ip, n, op: (
             handler_ptr,
             ip,
             n,
-            out_dtypes,
-            out_ndims,
-            out_shapes,
-            alias_arr,
-            keep_arr,
-            n_out,
+            *metadata,
             op,
             a_names,
             a_kinds,
@@ -346,11 +339,13 @@ def dlpack_call_ffi(
         ),
         platform=platform,
     )
-    return res[0] if (single and n_kept == 1) else res
+    return res[0] if single else res
 
 
 def dlpack_combine_channels(values, sel_idx, weights, accum=None):
     """Fused zero-compile weighted channel sum: out[j] = (accum[j]?) + sum_k w[k]*values[sel[k], j]."""
+    if len(sel_idx) != len(weights):
+        raise ValueError("each selected channel requires one weight")
     sel_c = _c_arr(_C_I32, [int(i) for i in sel_idx])
     w_c = _c_arr(ctypes.c_double, [float(w) for w in weights])
     return _invoke(
