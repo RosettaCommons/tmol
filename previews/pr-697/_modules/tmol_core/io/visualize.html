@@ -547,14 +547,6 @@
     <span class="k">return</span> <span class="n">atom_array_from_pose_stack</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_pose_to_atom_array</span><span class="p">(</span><span class="n">model</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">_default_pose_to_atom_array</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_pose_stack_to_pdb_string</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-    <span class="k">return</span> <span class="n">_biotite_to_pdb_string</span><span class="p">(</span><span class="n">_default_pose_to_atom_array</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">))</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_pdb_text</span><span class="p">(</span><span class="n">model</span><span class="p">:</span> <span class="n">StructureInput</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">_pose_to_atom_array</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">PathLike</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">Path</span><span class="p">(</span><span class="n">model</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span>
@@ -1156,29 +1148,6 @@
 <span class="s2">"""</span>
     <span class="k">return</span> <span class="n">_display_html</span><span class="p">(</span><span class="n">html</span><span class="p">)</span></div>
 
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">bind_frontend_visualizer</span><span class="p">(</span><span class="n">pose_to_atom_array</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Return frontend-bound ``(view, switchable_view, overlay_view)`` callables."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">wraps</span>
-
-    <span class="nd">@wraps</span><span class="p">(</span><span class="n">view</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">bound_view</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">view</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">_pose_to_atom_array</span><span class="o">=</span><span class="n">pose_to_atom_array</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-
-    <span class="nd">@wraps</span><span class="p">(</span><span class="n">switchable_view</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">bound_switchable_view</span><span class="p">(</span><span class="n">structures</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">switchable_view</span><span class="p">(</span>
-            <span class="n">structures</span><span class="p">,</span> <span class="n">_pose_to_atom_array</span><span class="o">=</span><span class="n">pose_to_atom_array</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
-
-    <span class="nd">@wraps</span><span class="p">(</span><span class="n">overlay_view</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">bound_overlay_view</span><span class="p">(</span><span class="n">structures</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">overlay_view</span><span class="p">(</span>
-            <span class="n">structures</span><span class="p">,</span> <span class="n">_pose_to_atom_array</span><span class="o">=</span><span class="n">pose_to_atom_array</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">bound_view</span><span class="p">,</span> <span class="n">bound_switchable_view</span><span class="p">,</span> <span class="n">bound_overlay_view</span>
 </pre></div>
 
                 </article>

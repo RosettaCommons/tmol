@@ -511,6 +511,7 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ParameterDatabase</span><span class="p">(</span><span class="n">_ParameterDatabase</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Immutable parameter context with Torch scoring-table storage."""</span>
 
+    <span class="n">_backend</span> <span class="o">=</span> <span class="s2">"torch"</span>
     <span class="n">__default</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">_load_scoring</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">ScoringDatabase</span><span class="o">.</span><span class="n">from_file</span><span class="p">)</span>
     <span class="n">_with_mirrored_libraries</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_with_mirrored_libraries</span><span class="p">)</span>

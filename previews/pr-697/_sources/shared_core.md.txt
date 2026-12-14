@@ -39,9 +39,10 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 
 ## Building and testing
 
+Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.
+
 ```bash
 python -m pip install build
-python scripts/build_core.py --outdir dist/jax
 python scripts/build_jax.py --outdir dist/jax
 python scripts/build_jax_native.py --outdir dist/jax
 ```

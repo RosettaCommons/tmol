@@ -490,8 +490,8 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">fields</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">cache</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">importlib</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">MethodType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -550,16 +550,6 @@
 <span class="n">_LK_TILE_ATTRS</span> <span class="o">=</span> <span class="p">(</span>
     <span class="s2">"tile_n_polar_atoms tile_n_occluder_atoms tile_pol_occ_inds tile_lk_ball_params"</span>
 <span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">()</span>
-<span class="n">_COMPILED_TERMS</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="s2">"BackboneTorsion:backbone_torsion:_backbone_torsion_pose_score:_backbone_torsion_rotamer_score:1"</span><span class="p">,</span>
-    <span class="s2">"CartBonded:cartbonded:_cartbonded_pose_scores:_cartbonded_rotamer_scores:1"</span><span class="p">,</span>
-    <span class="s2">"Disulfide:disulfide:_disulfide_pose_scores:_disulfide_rotamer_scores:0"</span><span class="p">,</span>
-    <span class="s2">"Dunbrack:dunbrack:_dunbrack_pose_scores:_dunbrack_rotamer_scores:0"</span><span class="p">,</span>
-    <span class="s2">"Elec:elec:_elec_pose_scores:_elec_rotamer_scores_shared:0"</span><span class="p">,</span>
-    <span class="s2">"GenBonded:genbonded:genbonded_pose_scores:genbonded_rotamer_scores:1"</span><span class="p">,</span>
-    <span class="s2">"LJLK:ljlk:_ljlk_pose_scores:_ljlk_rotamer_scores:0"</span><span class="p">,</span>
-    <span class="s2">"MetalCoordination:metal:_metal_coordination_pose_scores:_metal_coordination_rotamer_scores:0"</span><span class="p">,</span>
-<span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_torch_to_numpy</span><span class="p">(</span><span class="n">val</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
@@ -788,6 +778,17 @@
 <span class="nd">@cache</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_term_specs</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="n">Any</span><span class="p">]]:</span>
     <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">_standard_terms</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.elec.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">_elec_pose_scores</span><span class="p">,</span>
+        <span class="n">_elec_rotamer_scores_shared</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">_ljlk_pose_scores</span><span class="p">,</span>
+        <span class="n">_ljlk_rotamer_scores</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">_na_torsion_energy_term</span> <span class="k">as</span> <span class="n">na</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CLASSES</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
         <span class="n">ScoringDunbrackDatabaseView</span><span class="p">,</span>
         <span class="n">_eval_ref_energy_for_pose</span><span class="p">,</span>
@@ -823,13 +824,23 @@
             <span class="n">lk_b</span><span class="p">,</span>
         <span class="p">),</span>
     <span class="p">}</span>
-    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">_COMPILED_TERMS</span><span class="p">:</span>
-        <span class="n">name</span><span class="p">,</span> <span class="n">pkg</span><span class="p">,</span> <span class="n">p_fn</span><span class="p">,</span> <span class="n">r_fn</span><span class="p">,</span> <span class="n">has_it</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">":"</span><span class="p">)</span>
-        <span class="n">mod</span> <span class="o">=</span> <span class="n">importlib</span><span class="o">.</span><span class="n">import_module</span><span class="p">(</span><span class="sa">f</span><span class="s2">"tmol.score.</span><span class="si">{</span><span class="n">pkg</span><span class="si">}</span><span class="s2">.potentials._compiled"</span><span class="p">)</span>
-        <span class="n">it</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">mod</span><span class="p">,</span> <span class="s2">"_iter_packing_rotamer_scores"</span><span class="p">)</span> <span class="k">if</span> <span class="n">has_it</span> <span class="o">==</span> <span class="s2">"1"</span> <span class="k">else</span> <span class="kc">None</span>
-        <span class="n">g_sh</span><span class="p">,</span> <span class="n">b_sh</span> <span class="o">=</span> <span class="n">sh_map</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
-        <span class="n">specs</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">mod</span><span class="p">,</span> <span class="n">p_fn</span><span class="p">),</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">mod</span><span class="p">,</span> <span class="n">r_fn</span><span class="p">),</span> <span class="n">it</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">g_sh</span><span class="p">),</span> <span class="n">b_sh</span><span class="p">)</span>
-    <span class="n">na</span> <span class="o">=</span> <span class="n">importlib</span><span class="o">.</span><span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol.score.na_torsion._na_torsion_energy_term"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">rotamer</span> <span class="ow">in</span> <span class="p">(</span>
+        <span class="p">(</span><span class="s2">"Elec"</span><span class="p">,</span> <span class="n">_elec_pose_scores</span><span class="p">,</span> <span class="n">_elec_rotamer_scores_shared</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"LJLK"</span><span class="p">,</span> <span class="n">_ljlk_pose_scores</span><span class="p">,</span> <span class="n">_ljlk_rotamer_scores</span><span class="p">),</span>
+    <span class="p">):</span>
+        <span class="n">specs</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">rotamer</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="n">sh_map</span><span class="p">[</span><span class="n">name</span><span class="p">])</span>
+    <span class="k">for</span> <span class="n">cls_name</span> <span class="ow">in</span> <span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+        <span class="bp">cls</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">_standard_terms</span><span class="p">,</span> <span class="n">cls_name</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">ops</span> <span class="o">:=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="s2">"_exact_ops"</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">name</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">class_name</span><span class="p">()</span>
+            <span class="n">global_indices</span><span class="p">,</span> <span class="n">block_indices</span> <span class="o">=</span> <span class="n">sh_map</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+            <span class="n">specs</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">ops</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span>
+                <span class="n">ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">,</span>
+                <span class="n">ops</span><span class="o">.</span><span class="n">packing</span> <span class="k">if</span> <span class="n">ops</span><span class="o">.</span><span class="n">lockstep</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+                <span class="nb">tuple</span><span class="p">(</span><span class="n">global_indices</span><span class="p">),</span>
+                <span class="n">block_indices</span><span class="p">,</span>
+            <span class="p">)</span>
     <span class="n">specs</span><span class="p">[</span><span class="s2">"NaTorsion"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">na</span><span class="o">.</span><span class="n">_eval_na_torsion_for_pose</span><span class="p">,</span>
         <span class="n">na</span><span class="o">.</span><span class="n">_eval_na_torsion_for_rotamers</span><span class="p">,</span>
@@ -854,6 +865,16 @@
     <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">spec</span><span class="p">:</span>
         <span class="n">out</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="o">*</span><span class="n">item</span><span class="o">.</span><span class="n">indices</span><span class="p">(</span><span class="n">n</span><span class="p">))</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">item</span><span class="p">,</span> <span class="nb">slice</span><span class="p">)</span> <span class="k">else</span> <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">item</span><span class="p">),))</span>
     <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_same_kernel</span><span class="p">(</span><span class="n">fn</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">expected</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="c1"># Accessing an adapter method produces a fresh bound method each time.</span>
+    <span class="k">return</span> <span class="n">fn</span> <span class="ow">is</span> <span class="n">expected</span> <span class="ow">or</span> <span class="p">(</span>
+        <span class="nb">isinstance</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">MethodType</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">MethodType</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="n">fn</span><span class="o">.</span><span class="vm">__self__</span> <span class="ow">is</span> <span class="n">expected</span><span class="o">.</span><span class="vm">__self__</span>
+        <span class="ow">and</span> <span class="n">fn</span><span class="o">.</span><span class="vm">__func__</span> <span class="ow">is</span> <span class="n">expected</span><span class="o">.</span><span class="vm">__func__</span>
+    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_export_term_arguments</span><span class="p">(</span>
@@ -886,7 +907,7 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unsupported custom score kernel: </span><span class="si">{</span><span class="n">term</span><span class="o">.</span><span class="n">classname</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="n">args</span> <span class="o">=</span> <span class="n">arg_fn</span><span class="p">(</span><span class="n">term</span><span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">term</span><span class="o">.</span><span class="n">term_score_poses</span> <span class="ow">is</span> <span class="ow">not</span> <span class="p">(</span><span class="n">rot_fn</span> <span class="k">if</span> <span class="n">rotamers</span> <span class="k">else</span> <span class="n">pose_fn</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">_same_kernel</span><span class="p">(</span><span class="n">term</span><span class="o">.</span><span class="n">term_score_poses</span><span class="p">,</span> <span class="n">rot_fn</span> <span class="k">if</span> <span class="n">rotamers</span> <span class="k">else</span> <span class="n">pose_fn</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unsupported score kernel: </span><span class="si">{</span><span class="n">term</span><span class="o">.</span><span class="n">classname</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="n">args</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">term</span><span class="o">.</span><span class="n">term_parameters</span><span class="p">)</span>
     <span class="n">shared</span> <span class="o">=</span> <span class="n">g_sh</span> <span class="o">+</span> <span class="n">_expand_shared</span><span class="p">(</span><span class="n">b_spec</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">))</span> <span class="k">if</span> <span class="n">share_block_types</span> <span class="k">else</span> <span class="n">g_sh</span>
@@ -1045,7 +1066,7 @@
                 <span class="ow">is</span> <span class="ow">not</span> <span class="n">HBondEnergyTerm</span><span class="o">.</span><span class="n">iter_packing_rotamer_scores</span>
             <span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Unsupported H-bond packing iterator"</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="n">it</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">it</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">specs</span><span class="p">[</span><span class="n">term</span><span class="o">.</span><span class="n">classname</span><span class="p">][</span><span class="mi">2</span><span class="p">]:</span>
+        <span class="k">elif</span> <span class="n">it</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_same_kernel</span><span class="p">(</span><span class="n">it</span><span class="p">,</span> <span class="n">specs</span><span class="p">[</span><span class="n">term</span><span class="o">.</span><span class="n">classname</span><span class="p">][</span><span class="mi">2</span><span class="p">]):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Unsupported packing iterator"</span><span class="p">)</span>
         <span class="n">entry</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
             <span class="n">accepts_shared_dispatch</span><span class="o">=</span><span class="n">term</span><span class="o">.</span><span class="n">accepts_shared_dispatch</span><span class="p">,</span>

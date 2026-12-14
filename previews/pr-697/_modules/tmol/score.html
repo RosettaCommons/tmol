@@ -488,10 +488,12 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core._exports</span><span class="w"> </span><span class="kn">import</span> <span class="n">lazy_exports</span> <span class="k">as</span> <span class="n">_lazy_exports</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">TYPE_CHECKING</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CLASSES</span>
 
 <span class="c1"># Import in topological order: dependencies before dependents.</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.</span><span class="w"> </span><span class="kn">import</span> <span class="n">_score_types</span>  <span class="c1"># noqa: F401</span>
@@ -502,9 +504,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">.</span><span class="w"> </span><span class="kn">import</span> <span class="n">_bond_dependent_term</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.</span><span class="w"> </span><span class="kn">import</span> <span class="n">_fragment_interactions</span>  <span class="c1"># noqa: F401</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._score_function</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span>  <span class="c1"># noqa: F401</span>
-
-<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
-    <span class="k">pass</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_non_memoized_beta2016</span><span class="p">(</span>
@@ -597,23 +596,7 @@
 <span class="c1"># API names defined in modules this package does not otherwise import; they</span>
 <span class="c1"># load on first access so importing the package stays cheap and acyclic.</span>
 <span class="n">_LAZY_ATTRS</span> <span class="o">=</span> <span class="p">{</span>
-    <span class="o">**</span><span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span>
-        <span class="p">(</span>
-            <span class="s2">"BackboneTorsionEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"CartBondedEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"ConstraintEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"DisulfideEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"DunbrackEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"ElecEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"GenBondedEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"HBondEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"LJLKEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"LKBallEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"MetalCoordinationEnergyTerm"</span><span class="p">,</span>
-            <span class="s2">"RefEnergyTerm"</span><span class="p">,</span>
-        <span class="p">),</span>
-        <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span>
-    <span class="p">),</span>
+    <span class="o">**</span><span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span><span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">),</span>
     <span class="o">**</span><span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span>
         <span class="p">(</span><span class="s2">"BoundEnergyTensors"</span><span class="p">,</span> <span class="s2">"EnergyTensorPlan"</span><span class="p">,</span> <span class="s2">"ScoringTensorParameters"</span><span class="p">),</span>
         <span class="s2">"tmol.score._energy_tensor_plan"</span><span class="p">,</span>
@@ -626,20 +609,7 @@
     <span class="s2">"create_mainchain_coordinate_constraints"</span><span class="p">:</span> <span class="s2">"tmol.score.constraint._utility"</span><span class="p">,</span>
 <span class="p">}</span>
 
-
-<span class="k">def</span><span class="w"> </span><span class="fm">__getattr__</span><span class="p">(</span><span class="n">name</span><span class="p">):</span>
-    <span class="n">module_name</span> <span class="o">=</span> <span class="n">_LAZY_ATTRS</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">module_name</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">AttributeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"module </span><span class="si">{</span><span class="vm">__name__</span><span class="si">!r}</span><span class="s2"> has no attribute </span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">importlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">import_module</span>
-
-    <span class="n">value</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">import_module</span><span class="p">(</span><span class="n">module_name</span><span class="p">),</span> <span class="n">name</span><span class="p">)</span>
-    <span class="nb">globals</span><span class="p">()[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">value</span>
-    <span class="k">return</span> <span class="n">value</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="fm">__dir__</span><span class="p">():</span>
-    <span class="k">return</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="nb">globals</span><span class="p">())</span> <span class="o">|</span> <span class="nb">set</span><span class="p">(</span><span class="n">__all__</span><span class="p">))</span>
+<span class="fm">__getattr__</span><span class="p">,</span> <span class="fm">__dir__</span> <span class="o">=</span> <span class="n">_lazy_exports</span><span class="p">(</span><span class="nb">globals</span><span class="p">(),</span> <span class="n">_LAZY_ATTRS</span><span class="p">)</span>
 </pre></div>
 
                 </article>

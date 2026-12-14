@@ -1182,6 +1182,91 @@ CIF/BCIF and their documented annotations remain valid interoperable sources;
 a Parquet index or lazy sample sequence is an architectural choice for a dataset
 consumer, not a requirement for TMol's molecular representation.
 
+## Native kernels and backend architecture
+
+TMol shares one scientific core and one native C++/CUDA/Metal kernel suite
+across both the PyTorch frontend (`tmol`) and the Torch-free JAX frontend
+(`tmol_jax`). The rules below govern repository layering and native kernel code
+(`tmol/kernels/`, `tmol/score/*/potentials/`, `tmol/kinematics/compiled/`,
+`tmol/pack/*/compiled/`, `tmol/utility/portable/`, `tmol/backends/`). They are
+aligned with practices used across PyTorch/ATen, JAX/XLA FFI, CUTLASS/Thrust,
+and Apple Metal, and are checked in code review together with automated build
+and ABI checks (`native_headers_freestanding.cc`, `scripts/check_native_abi.py`,
+`scripts/check_pure_artifacts.py`, and `FMT3`).
+
+### Backend architecture (`ARCH1`–`ARCH6`)
+
+| ID | Rule | Enforcement |
+|---|---|---|
+| ARCH1 | Keep the four layers separate: pure Python/NumPy scientific logic in `tmol_core`, framework-neutral C++/CUDA/Metal kernels under `tmol/kernels/` and `tmol/*/potentials/`, thin runtime adapters under `tmol/backends/{torch,jax,cuda,metal}/`, and thin Python frontends in `tmol` and `tmol_jax`. `tmol_core` must never import PyTorch or JAX; `tmol_jax` must never import PyTorch at runtime. | Checked (`tests/core/`, `tests/release/`) + Review |
+| ARCH2 | Shared native kernel headers must be framework-neutral: include only C++17 standard headers, `tmol/utility/portable/`, `tmol/utility/tensor/`, and `tmol/extern/` headers — never `torch/*`, `ATen/*`, `c10/*`, `xla/ffi/*`, or `pybind11/*`. Every shared header must compile freestanding with a plain host C++17 compiler. | Checked (`native_headers_freestanding.cc`) |
+| ARCH3 | Keep backend bridges thin. PyTorch (`tmol/backends/torch/`), JAX (`tmol/backends/jax/`), and Metal (`tmol/backends/metal/`) bridges only validate inputs, bind streams/allocators/workspaces, unwrap handles into `TView`/`TensorRef`, and dispatch into shared kernels. Never duplicate scientific formulas or scoring/packing logic inside a backend adapter. | Review |
+| ARCH4 | Every `extern "C"` or XLA FFI boundary must carry an explicit ABI version and catch all C++ exceptions (`catch (const std::exception&)` and `catch (...)`) before crossing into C, returning structured status codes and diagnostic messages. Never let a C++ exception unwind across a C or FFI boundary. | Checked (`scripts/check_native_abi.py`) + Review |
+| ARCH5 | Confine `--use_fast_math` strictly to opt-in nonbonded CUDA translation units. Isolate shared template and `__global__` instantiations across fast-math and IEEE translation units via a TU-specific tag (`detail::TuMathTag`) so linker COMDAT folding cannot merge incompatible math semantics. Build `tmol-jax-native` with `-fvisibility=hidden` so only `tmol_*` C ABI symbols are exported. | Checked (`scripts/check_native_abi.py`, CMake) + Review |
+| ARCH6 | Preserve cross-backend and cross-device parity: Torch (`cpu`, `cuda`, `mps` / macOS MPS offload) and JAX (`cpu`, `gpu`) must expose matching scientific contracts, defaults, and explicit error behaviour, verified by the shared parametrized test suite (`tests/scientific/`). | Checked (`tests/scientific/`) + Review |
+
+<details>
+<summary>Reasoning: ARCH1–ARCH6</summary>
+
+Maintaining separate scientific implementations for PyTorch and JAX causes
+numerical drift, doubles maintenance cost, and slows down performance work.
+Splitting pure host chemistry and orchestration into `tmol_core`, keeping all
+compute kernels framework-neutral, and isolating framework glue inside thin
+bridges ensures every kernel improvement speeds up both frontends at once.
+Strict C ABI hygiene (`catch (...)`, `-fvisibility=hidden`) and `TuMathTag`
+isolation prevent subtle link-time ODR/COMDAT bugs when linking fast-math and
+IEEE CUDA objects or loading `tmol-jax-native` alongside unrelated CUDA/XLA
+libraries in the same process.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch, JAX, CUTLASS and Metal: ARCH1–ARCH6</summary>
+
+- **PyTorch / ATen**: Mirrors ATen's separation of core kernels from Python/dispatcher glue (`TORCH_LIBRARY` schemas with explicit mutability annotations such as `Tensor(a!)`), and PyTorch's `TORCH_CHECK` device/shape guards at dispatch boundaries.
+- **JAX / XLA FFI**: Matches XLA's typed C FFI contract (opaque stream handles, caller-managed buffers, explicit `XLA_FFI_Error` returns with no C++ exceptions crossing the DSO boundary, hidden internal symbols).
+- **CUTLASS / Thrust**: Mirrors header-only, framework-agnostic C++17/CUDA core templates that compile cleanly with both host C++ and `nvcc`.
+- **Apple Metal**: Matches PyTorch MPS's explicit CPU/MPS split and single-precision shader boundary without leaking Metal/Objective-C++ types into portable kernel headers.
+
+</details>
+
+### Native kernel rules (`KER1`–`KER8`)
+
+| ID | Rule | Enforcement |
+|---|---|---|
+| KER1 | **Header self-containment and ODR hygiene.** Start every `.h`/`.hh` header with `#pragma once`, include everything it uses, keep implementation helpers inside `namespace detail`, mark non-template functions defined in headers `inline`, and template header-defined `__global__` kernels on a TU tag (or define them in a `.cu` file) so no duplicate or mismatched symbols occur across TUs. | Checked (`native_headers_freestanding.cc`, linker) + Review |
+| KER2 | **Portable device vocabulary and `if constexpr` CUDA gating.** Use `EIGEN_DEVICE_FUNC`/`TMOL_DEVICE_FUNC` and `tmol::portable::{Mat, Vec}` in device-portable code. Gate CUDA-only execution branches with `if constexpr (D == Device::CUDA)` and guard `__CUDACC__` intrinsics/launches inside that branch so host C++17 compilation type-checks cleanly. | Checked (`native_headers_freestanding.cc`) + Review |
+| KER3 | **Caller-owned workspaces and capture safety.** Hot-path kernels take caller-owned workspaces (`PackedWorkspace`/`ByteWorkspace` or XLA scratch buffers) and an explicit stream; during steady-state execution or CUDA Graph / XLA capture, never issue `cudaDeviceSynchronize()`, dynamic `cudaMalloc`/`cudaFree`, or unsynchronized mutations of global mutable state. | Review + CUDA Graph tests |
+| KER4 | **Explicit boundary validation and empty-tensor safety.** Never use `assert(...)` (compiled out under `NDEBUG`) to validate external arguments, ranks, shapes, devices, or pointers. Guard against negative extents, `int32`/`size_t` multiplication overflow, and null pointers on non-empty tensors, and treat empty tensors (`numel() == 0`, `n_poses == 0`) as clean no-ops. | Review + unit tests |
+| KER5 | **CUDA launch hygiene and RAII cleanup.** Annotate every `__global__` kernel with `__launch_bounds__(...)`. Compute 1D block counts overflow-safely with `(n - 1) / nt + 1` (for `n > 0`) and validate 16-bit `gridDim.y`/`gridDim.z` limits (`<= 65535`). Check CUDA API return codes and `cudaGetLastError()` at dispatch boundaries, and own scratch/host-pinned allocations with RAII destructors. | Review + CUDA tests |
+| KER6 | **Numerical precision and deterministic reduction.** Keep precision-sensitive state (L-BFGS inner products, kinematic/dihedral transforms, whole-pose energy sums) in the documented precision (`double` where required, routing through CPU on `float32`-only devices such as Metal MPS). Multi-threaded CPU kernels must accumulate into disjoint per-thread buffers and reduce in deterministic order rather than racing on shared outputs. | Review + parity tests |
+| KER7 | **Apple Metal (MPS) invariants.** Metal shaders are strictly `float32` (never `double`), mirror the shared C++ potential equations, and guard optional outputs (such as `derived_coords` or gradients) against empty/null bindings. Host callers must never allocate `torch.float64` tensors on `mps` or pass `mps` tensors into CPU-only native dispatch paths; device synchronizers must synchronize `mps` as well as `cuda`. | Checked (macOS MPS tests) + Review |
+| KER8 | **Formatting and layout documentation.** Format all C++ and CUDA sources with `.clang-format` (Google 2-space base, `FMT3`), keep `.metal.in` templates cleanly 2-space indented, and document tensor shapes, memory layouts, padding sentinels (`-1`), and physical units (Å, radians, REU) at kernel entry points (mirroring `REV4`). | Checked (`FMT3`) + Review |
+
+<details>
+<summary>Reasoning: KER1–KER8</summary>
+
+Native kernels are compiled by three distinct toolchains (host Clang/GCC,
+`nvcc`, and the Apple Metal compiler) and invoked from both PyTorch and XLA
+runtimes, including under CUDA Graph capture and multi-threaded CPU execution.
+Header ODR mistakes, unchecked `NDEBUG` asserts, integer overflow in workspace
+sizing, missing `__launch_bounds__`, or leaked pinned buffers manifest as
+hard-to-diagnose memory corruption, silent numerical drift, or GPU deadlocks.
+Documenting these invariants directly in the style guide gives contributors and
+reviewers one concrete checklist across CPU, CUDA, and Metal.
+
+</details>
+
+<details>
+<summary>Comparison with PyTorch, JAX, CUTLASS and Metal: KER1–KER8</summary>
+
+- **PyTorch / ATen**: Matches `TORCH_CHECK` input validation (never `assert`), `C10_CUDA_KERNEL_LAUNCH_CHECK()`, empty-tensor early returns, explicit `Tensor(a!)` mutability in `TORCH_LIBRARY` schemas, and deterministic CPU parallel reductions.
+- **JAX / XLA FFI**: Matches zero-allocation capture-safe execution on caller-provided buffers, stream-ordered execution without host-blocking synchronizes, and explicit error propagation.
+- **CUTLASS / Thrust**: Matches `#pragma once`, `if constexpr` device specialization, `__launch_bounds__`, overflow-safe ceiling division `(n - 1) / nt + 1`, and RAII resource lifetime management.
+- **Apple Metal**: Matches Apple Metal Shading Language's `float32`-only execution model, explicit command-buffer commit/synchronization, and safe optional-buffer handling.
+
+</details>
+
 ## Inconsistencies with PyTorch
 
 TMol is used alongside PyTorch, so where TMol names the same thing differently,

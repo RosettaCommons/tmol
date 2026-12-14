@@ -490,6 +490,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">contextmanager</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextvars</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContextVar</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">cache</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">import_module</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_spec</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
@@ -560,10 +561,15 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">get_backend</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModuleType</span> <span class="o">|</span> <span class="nb">object</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return the frontend namespace for ``name`` (or the active backend)."""</span>
     <span class="n">target</span> <span class="o">=</span> <span class="n">active_backend</span><span class="p">()</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span></div>
+
+
+
+<span class="nd">@cache</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">target</span> <span class="o">==</span> <span class="s2">"jax"</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol_jax"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span><span class="o">.</span><span class="n">_torch_backend_view</span><span class="p">()</span></div>
-
+    <span class="k">return</span> <span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol"</span><span class="p">)</span><span class="o">.</span><span class="n">_torch_backend_view</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="set_backend">
@@ -572,7 +578,7 @@
 <span class="w">    </span><span class="sd">"""Switch the active TMol backend and return the previous backend name."""</span>
     <span class="k">global</span> <span class="n">_ACTIVE</span>
     <span class="n">target</span> <span class="o">=</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-    <span class="n">get_backend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>  <span class="c1"># Leave the current backend intact if loading fails.</span>
+    <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>  <span class="c1"># Leave the current backend intact if loading fails.</span>
     <span class="k">with</span> <span class="n">_LOCK</span><span class="p">:</span>
         <span class="n">previous</span> <span class="o">=</span> <span class="n">active_backend</span><span class="p">()</span>
         <span class="n">_ACTIVE</span> <span class="o">=</span> <span class="n">target</span>
@@ -590,7 +596,7 @@
     <span class="n">target</span> <span class="o">=</span> <span class="n">_normalize</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
     <span class="n">token</span> <span class="o">=</span> <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">yield</span> <span class="n">get_backend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+        <span class="k">yield</span> <span class="n">_frontend</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
     <span class="k">finally</span><span class="p">:</span>
         <span class="n">_CONTEXT_BACKEND</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">token</span><span class="p">)</span></div>
 

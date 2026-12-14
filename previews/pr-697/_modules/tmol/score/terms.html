@@ -490,6 +490,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CLASSES</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.database</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterDatabase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreType</span><span class="p">,</span> <span class="n">_score_types_for_term</span>
 
@@ -533,49 +534,22 @@
 
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_score_term_creator</span><span class="p">(</span><span class="bp">cls</span><span class="p">):</span>
-    <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">factory_register</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span>
-    <span class="k">return</span> <span class="bp">cls</span>
-
-
 <span class="k">class</span><span class="w"> </span><span class="nc">_LazyTermCreator</span><span class="p">(</span><span class="n">TermCreator</span><span class="p">):</span>
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">module_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">cls_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_score_types</span> <span class="o">=</span> <span class="n">_score_types_for_term</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_module_path</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cls_name</span> <span class="o">=</span> <span class="n">module_path</span><span class="p">,</span> <span class="n">cls_name</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">key</span> <span class="o">=</span> <span class="n">key</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">score_types</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_types</span>
+        <span class="k">return</span> <span class="n">_score_types_for_term</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">create_term</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">param_db</span><span class="p">:</span> <span class="n">ParameterDatabase</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">):</span>
-        <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">importlib</span><span class="o">.</span><span class="n">import_module</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_module_path</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cls_name</span><span class="p">)(</span>
-            <span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
-        <span class="p">)</span>
+        <span class="n">term</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">importlib</span><span class="o">.</span><span class="n">import_module</span><span class="p">(</span><span class="s2">"tmol.score"</span><span class="p">),</span> <span class="n">TERM_CLASSES</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">key</span><span class="p">])</span>
+        <span class="k">return</span> <span class="n">term</span><span class="p">(</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 
-<span class="n">_STANDARD_TERMS</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="p">(</span><span class="s2">"backbone_torsion"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"BackboneTorsionEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"cartbonded"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"CartBondedEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"constraint"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"ConstraintEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"disulfide"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"DisulfideEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"dunbrack"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"DunbrackEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"elec"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"ElecEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"genbonded"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"GenBondedEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"hbond"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"HBondEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"ljlk"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"LJLKEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"lk_ball"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"LKBallEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span><span class="s2">"metal"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"MetalCoordinationEnergyTerm"</span><span class="p">),</span>
-    <span class="p">(</span>
-        <span class="s2">"na_torsion"</span><span class="p">,</span>
-        <span class="s2">"tmol.score.na_torsion._na_torsion_energy_term"</span><span class="p">,</span>
-        <span class="s2">"NaTorsionEnergyTerm"</span><span class="p">,</span>
-    <span class="p">),</span>
-    <span class="p">(</span><span class="s2">"ref"</span><span class="p">,</span> <span class="s2">"tmol.score._standard_terms"</span><span class="p">,</span> <span class="s2">"RefEnergyTerm"</span><span class="p">),</span>
-<span class="p">)</span>
-
-<span class="k">for</span> <span class="n">_key</span><span class="p">,</span> <span class="n">_module_path</span><span class="p">,</span> <span class="n">_cls_name</span> <span class="ow">in</span> <span class="n">_STANDARD_TERMS</span><span class="p">:</span>
-    <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">factory_register</span><span class="p">(</span><span class="n">_LazyTermCreator</span><span class="p">(</span><span class="n">_key</span><span class="p">,</span> <span class="n">_module_path</span><span class="p">,</span> <span class="n">_cls_name</span><span class="p">))</span>
+<span class="k">for</span> <span class="n">_key</span> <span class="ow">in</span> <span class="n">TERM_CLASSES</span><span class="p">:</span>
+    <span class="n">ScoreTermFactory</span><span class="o">.</span><span class="n">factory_register</span><span class="p">(</span><span class="n">_LazyTermCreator</span><span class="p">(</span><span class="n">_key</span><span class="p">))</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[]</span>
 </pre></div>
