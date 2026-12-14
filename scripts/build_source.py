@@ -60,6 +60,16 @@ def source_identity(root, revision=None):
     return dict(revision=actual, dirty=bool(dirty))
 
 
+def copy_sources(source, destination, *exclude, dirs_exist_ok=False):
+    """Keep hidden filesystem metadata and bytecode out of release inputs."""
+    shutil.copytree(
+        source,
+        destination,
+        dirs_exist_ok=dirs_exist_ok,
+        ignore=shutil.ignore_patterns(".*", "__pycache__", "*.pyc", *exclude),
+    )
+
+
 def stamp_package(root, stage, package, revision, *, sources):
     """Hash package contents for pure builds and staged inputs for native builds."""
     record = source_identity(root, revision)
@@ -80,11 +90,7 @@ def build_pure(
     with tempfile.TemporaryDirectory(prefix=f"tmol-{name}-build-") as temporary:
         stage = Path(temporary)
         directory = stage / package
-        shutil.copytree(
-            ROOT / package,
-            directory,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "default"),
-        )
+        copy_sources(ROOT / package, directory, "default")
         prepare_data(directory)
         shutil.copyfile(
             ROOT / "packages" / name / "pyproject.toml", stage / "pyproject.toml"

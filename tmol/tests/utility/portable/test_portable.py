@@ -144,7 +144,7 @@ def test_native_gradient_copy_compiles_for_both_torch_abis(tmp_path, stable):
     "header",
     sorted(
         p.name
-        for p in (ROOT / "tmol/kernels").glob("*.hh")
+        for p in (ROOT / "tmol/kernels").glob("[!.]*.hh")
         if not p.name.endswith("_cuda.hh")
     ),
 )

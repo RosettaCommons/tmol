@@ -11,7 +11,7 @@ import inspect
 import shutil
 
 from build_core import build_core
-from build_source import ROOT, build_pure, pure_parser
+from build_source import ROOT, build_pure, copy_sources, pure_parser
 
 
 def export_parameters(source, destination):
@@ -35,12 +35,12 @@ def export_parameters(source, destination):
                 f"Parameter loader {module} does not belong to {loader_root}"
             )
 
-    shutil.copytree(
+    copy_sources(
         source.parent / "score_functions",
         destination / "score_functions",
         dirs_exist_ok=True,
     )
-    for path in source.rglob("*.yaml"):
+    for path in source.rglob("[!.]*.yaml"):
         target = destination / path.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)

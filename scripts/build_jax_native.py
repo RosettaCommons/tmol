@@ -7,7 +7,7 @@ import os
 import shutil
 import tempfile
 
-from build_source import ROOT, build_stage, stamp_package
+from build_source import ROOT, build_stage, copy_sources, stamp_package
 
 
 def stage_native_headers(root, stage):
@@ -38,12 +38,12 @@ def stage_native_headers(root, stage):
         "extern/moderngpu",
         "extern/Eigen",
     ):
-        shutil.copytree(
+        copy_sources(
             root / "tmol" / relative,
             stage / "include/tmol" / relative,
-            ignore=shutil.ignore_patterns(
-                "*.py", "*.pyc", "__pycache__", "*.cpp", "*.cu"
-            ),
+            "*.py",
+            "*.cpp",
+            "*.cu",
         )
     for relative in (
         "hbond/identification.hh",
@@ -79,11 +79,7 @@ def stage_native(root, stage, source_revision=None):
         shutil.copyfile(package / name, stage / name)
     shutil.copyfile(root / "LICENSE", stage / "LICENSE")
     shutil.copyfile(root / "tmol/backends/README.md", stage / "README.md")
-    shutil.copytree(
-        package / "tmol_jax_native",
-        stage / "tmol_jax_native",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+    copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native")
     backend = root / "tmol/backends/jax"
     for name in (
         "xla_bridge.cpp",

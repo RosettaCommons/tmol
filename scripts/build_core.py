@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Build standalone, framework-free tmol-core artifacts from this checkout."""
 
-import shutil
-
-from build_source import ROOT, build_pure, pure_parser
+from build_source import ROOT, build_pure, copy_sources, pure_parser
 
 
 def build_core(outdir, *, no_isolation=False, source_revision=None):
     def prepare_data(directory):
-        shutil.copytree(
+        copy_sources(
             ROOT / "tmol/database/default/chemical", directory / "default/chemical"
         )
 

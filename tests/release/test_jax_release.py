@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_jax_native import stage_native  # noqa: E402
-from build_source import source_identity  # noqa: E402
+from build_source import copy_sources, source_identity  # noqa: E402
 from check_pure_artifacts import check_dependencies  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
 
@@ -55,6 +55,15 @@ def test_archive_requires_verified_revision(tmp_path):
         source_identity(tmp_path, "abcdef")
     revision = "a" * 40
     assert source_identity(tmp_path, revision) == dict(revision=revision, dirty=None)
+
+
+def test_stage_sources_skips_filesystem_metadata(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "nested").mkdir(parents=True)
+    for name in ("kernel.hh", "._kernel.hh", ".DS_Store", "kernel.cu", "cache.pyc"):
+        (src / "nested" / name).touch()
+    copy_sources(src, dst, "*.cu")
+    assert list((dst / "nested").iterdir()) == [dst / "nested/kernel.hh"]
 
 
 def test_native_license_files_and_metadata(tmp_path):
