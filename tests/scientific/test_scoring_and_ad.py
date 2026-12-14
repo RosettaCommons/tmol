@@ -242,6 +242,8 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             ("dunbrack_rot",),
             ("rama",),
             ("ref", "hbond"),
+            ("ref", "cart_lengths"),
+            ("cart_lengths", "rama"),
         ):
             backend.molecule(DOMAIN_CASES["ligand"], terms=subset)
             coords = backend.coords()

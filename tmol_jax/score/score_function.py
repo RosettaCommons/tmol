@@ -238,10 +238,10 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
                 offsets,
                 first,
                 jax.device_put(
-                    np.tile(np.arange(blocks, np.int32), poses), device=device
+                    np.tile(np.arange(blocks, dtype=np.int32), poses), device=device
                 ),
                 jax.device_put(
-                    np.repeat(np.arange(poses, np.int32), blocks), device=device
+                    np.repeat(np.arange(poses, dtype=np.int32), blocks), device=device
                 ),
                 bti,
             )
