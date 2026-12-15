@@ -141,6 +141,13 @@ TMOL_HOST_DEVICE_FUNC Real torsion_angle(
       load_coord(coords, torsion_indices[offset + 3]));
 }
 
+// Rotation r leaves atom (r + 4) % 5 at the apex. The first five
+// parameter slots alternate endo/exo starting at C1'-endo.
+TMOL_HOST_DEVICE_FUNC constexpr int pucker_slot(int rotation, bool exo) {
+  int const apex = (rotation + 4) % 5;
+  return apex + (apex % 2 == exo ? 0 : 5);
+}
+
 template <typename Real, typename Int>
 TMOL_HOST_DEVICE_FUNC void pucker_weights(
     Real const* coords,
@@ -196,25 +203,31 @@ TMOL_HOST_DEVICE_FUNC void pucker_weights(
     weight_sum += rotation_weight[rotation];
   }
 
-  constexpr int slot[10] = {9, 0, 6, 2, 8, 4, 5, 1, 7, 3};
 #pragma unroll
   for (int rotation = 0; rotation < 5; ++rotation) {
     Real weight = rotation_weight[rotation] / weight_sum;
     Real endo = sigmoid(Real(-2) * exxo[rotation] / temperature);
-    pucker[slot[rotation]] = weight * endo;
-    pucker[slot[rotation + 5]] = weight * (Real(1) - endo);
+    pucker[pucker_slot(rotation, false)] = weight * endo;
+    pucker[pucker_slot(rotation, true)] = weight * (Real(1) - endo);
   }
 }
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC void triple_bin_weights(
     Real angle, Real const* means, Real sdev, Real* weights) {
-  Real total = Real(0);
+  // Shift by the nearest bin so even narrow distributions have a unit peak.
+  Real min_sq = Real(180 * 180);
 #pragma unroll
   for (int bin = 0; bin < 3; ++bin) {
     Real dev = wrap_degrees(angle - means[bin]);
-    weights[bin] =
-        tmol::portable::math::exp(-dev * dev / (Real(2) * sdev * sdev));
+    weights[bin] = dev * dev;
+    min_sq = weights[bin] < min_sq ? weights[bin] : min_sq;
+  }
+  Real total = Real(0);
+#pragma unroll
+  for (int bin = 0; bin < 3; ++bin) {
+    weights[bin] = tmol::portable::math::exp(
+        -(weights[bin] - min_sq) / (Real(2) * sdev * sdev));
     total += weights[bin];
   }
 #pragma unroll
@@ -381,7 +394,6 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
     Real const d_energy_dpucker[2][N_PUCKER],
     int n_atoms,
     Real* derivatives) {
-  constexpr int slot[N_PUCKER] = {9, 0, 6, 2, 8, 4, 5, 1, 7, 3};
   Vec3<Real> ring[5];
   bool any_ring_atom = false;
 #pragma unroll
@@ -399,17 +411,10 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
 
   Real mean_coeff[2] = {Real(0), Real(0)};
 #pragma unroll
-  for (int rotation = 0; rotation < 5; ++rotation) {
-    Real endo = pucker[slot[rotation]];
-    Real exo = pucker[slot[rotation + 5]];
-    Real weight = endo + exo;
-    Real p_endo = endo / weight;
+  for (int slot = 0; slot < N_PUCKER; ++slot) {
 #pragma unroll
     for (int score = 0; score < 2; ++score) {
-      Real coeff =
-          p_endo * d_energy_dpucker[score][slot[rotation]]
-          + (Real(1) - p_endo) * d_energy_dpucker[score][slot[rotation + 5]];
-      mean_coeff[score] += weight * coeff;
+      mean_coeff[score] += pucker[slot] * d_energy_dpucker[score][slot];
     }
   }
 
@@ -424,6 +429,12 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
 
 #pragma unroll
   for (int rotation = 0; rotation < 5; ++rotation) {
+    Real endo = pucker[pucker_slot(rotation, false)];
+    Real exo = pucker[pucker_slot(rotation, true)];
+    Real weight = endo + exo;
+    // At low temperature a rotation can underflow to zero in both slots.
+    if (weight == Real(0)) continue;
+
     int i0 = rotation;
     int i1 = (rotation + 1) % 5;
     int i2 = (rotation + 2) % 5;
@@ -439,15 +450,12 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
     Vec3<Real> apex = ring[i4] - (ring[i3] + ring[i0]) * Real(0.5);
     Vec3<Real> h = unit(apex);
     Real exxo = dot(n, h);
-    Real endo = pucker[slot[rotation]];
-    Real exo = pucker[slot[rotation + 5]];
-    Real weight = endo + exo;
     Real p_endo = endo / weight;
 
 #pragma unroll
     for (int score = 0; score < 2; ++score) {
-      Real endo_coeff = d_energy_dpucker[score][slot[rotation]];
-      Real exo_coeff = d_energy_dpucker[score][slot[rotation + 5]];
+      Real endo_coeff = d_energy_dpucker[score][pucker_slot(rotation, false)];
+      Real exo_coeff = d_energy_dpucker[score][pucker_slot(rotation, true)];
       Real coeff = p_endo * endo_coeff + (Real(1) - p_endo) * exo_coeff;
       Real d_plane = -weight * (coeff - mean_coeff[score]) / temperature;
       Real d_exxo = weight * (endo_coeff - exo_coeff) * p_endo

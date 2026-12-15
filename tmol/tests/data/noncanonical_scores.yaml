@@ -59,8 +59,8 @@ dna:
   lk_bridge: 0.0251
   lk_bridge_uncpl: 0.5631
   metal_coordination: 0.0
-  na_torsion: 233.1829
-  na_torsion_well: 38.36
+  na_torsion: 94.4695
+  na_torsion_well: 28.7503
   omega: 0.0
   rama: 0.0
   ref: 0.0
@@ -111,8 +111,8 @@ nonstandard_na:
   lk_bridge: 0.0652
   lk_bridge_uncpl: 1.4338
   metal_coordination: 0.0
-  na_torsion: 31.4765
-  na_torsion_well: 4.7035
+  na_torsion: 30.9731
+  na_torsion_well: 4.6598
   omega: 0.0
   rama: 0.0
   ref: 0.0

@@ -3,7 +3,7 @@
 import math
 import numpy
 from tmol_core.pack.chi import apply_chi_sample_budget, chi_depths
-from tmol_core.scoring.na_torsion import _block_type_params
+from tmol_core.scoring.na_torsion import PUCKER_SLOTS, _block_type_params
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
 # expansion of its fitted chi gaussians
@@ -162,13 +162,15 @@ def na_sampling_pucker(coords, rings, valid, temperature):
     min_plane = plane.min(axis=1, keepdims=True)
     rot_w = numpy.exp(-(plane - min_plane) / temp)
     rot_w = rot_w / rot_w.sum(axis=1, keepdims=True)
-    endo = one / (one + numpy.exp(-(neg_two * exxo / temp)))
+    # Evaluate the sigmoid without overflowing for low temperatures.
+    z = neg_two * exxo / temp
+    exp = numpy.exp(-numpy.abs(z))
+    endo = numpy.where(z >= 0, one, exp) / (one + exp)
 
     weights = numpy.empty((n_rows, 10), dtype=dtype)
-    slots = (9, 0, 6, 2, 8, 4, 5, 1, 7, 3)
     for rot in range(5):
-        weights[:, slots[rot]] = rot_w[:, rot] * endo[:, rot]
-        weights[:, slots[rot + 5]] = rot_w[:, rot] * (one - endo[:, rot])
+        weights[:, PUCKER_SLOTS[rot]] = rot_w[:, rot] * endo[:, rot]
+        weights[:, PUCKER_SLOTS[rot + 5]] = rot_w[:, rot] * (one - endo[:, rot])
 
     best = numpy.argmax(weights, axis=1).astype(numpy.int64)
     return numpy.where(valid.all(axis=1), best, numpy.int64(-1))
