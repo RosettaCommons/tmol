@@ -1,0 +1,272 @@
+#pragma once
+
+#include <cstdint>
+#include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/counting.hh>
+#include <tmol/score/common/diamond_macros.hh>
+#include <tmol/score/common/launch_box_macros.hh>
+#include <tmol/score/common/tuple.hh>
+#include <tmol/utility/portable/matrix.hh>
+#include <tmol/utility/portable/reduce_ops.hh>
+#include <tmol/utility/tensor/TensorAccessor.h>
+#include <tmol/utility/tensor/context_manager.hh>
+
+namespace tmol::score::common {
+
+using portable::Vec;
+
+// A negative connection selects the intra-block subgraphs.
+struct BondedBlock {
+  int type, conn, offset;
+};
+
+namespace detail {
+
+// A workgroup owns one block or connection. Forward adds to zeroed
+// energies. Backward reads the same slot as an upstream weight. Fused
+// scoring combines the channels only after reducing them in Real.
+template <
+    bool Backward,
+    int Channels,
+    Device D,
+    typename Real,
+    typename Energy,
+    typename Grad>
+struct BondedOutput {
+  static constexpr bool backward = Backward;
+  Energy* slot;
+  int64_t stride;
+  TView<Vec<Grad, 3>, 2, D> gradient;
+  TView<Real, 1, D> weights;
+  bool derivatives;
+  Vec<Real, Channels> scores{};
+
+  TMOL_DEVICE_FUNC Real weight(int ch) const {
+    if constexpr (Backward) return Real(slot[ch * stride]);
+    return weights.size(0) ? weights[ch] : Real(1);
+  }
+
+  template <int N, typename Int>
+  TMOL_DEVICE_FUNC void add(
+      int ch,
+      Real w,
+      Vec<Int, N> atoms,
+      common::tuple<Real, Vec<Vec<Real, 3>, N>> const& result) {
+    if constexpr (!Backward) scores[ch] += common::get<0>(result);
+    if (!derivatives) return;
+    auto dst = gradient[weights.size(0) ? 0 : ch];
+    for (int i = 0; i < N; ++i) {
+      auto const derivative = common::get<1>(result)[i] * w;
+      for (int axis = 0; axis < 3; ++axis)
+        common::accumulate<D, Grad>::add(
+            dst[atoms[i]][axis], Grad(derivative[axis]));
+    }
+  }
+
+  template <template <Device> class Ops>
+  TMOL_DEVICE_FUNC void reduce() {
+    LAUNCH_BOX_32;
+    CTA_REAL_REDUCE_T_TYPEDEF;
+    SHARED_MEMORY union shared_mem_union {
+      shared_mem_union() {}
+      int stub;
+      CTA_REAL_REDUCE_T_VARIABLE;
+    } shared;
+    auto write = [&](int tid) {
+      Vec<Real, Channels> sums;
+#pragma unroll
+      for (int ch = 0; ch < Channels; ++ch)
+        sums[ch] = Ops<D>::template reduce_in_workgroup<nt>(
+            scores[ch], shared, portable::plus_t<Real>());
+      if (tid != 0) return;
+      if (weights.size(0)) {
+        Energy total = Energy(sums[0]) * Energy(weights[0]);
+#pragma unroll
+        for (int ch = 1; ch < Channels; ++ch)
+          total += Energy(sums[ch]) * Energy(weights[ch]);
+        if (total != 0) common::accumulate<D, Energy>::add(*slot, total);
+      } else {
+        // Distinct connections can write the same block pair.
+#pragma unroll
+        for (int ch = 0; ch < Channels; ++ch)
+          if (sums[ch] != 0)
+            common::accumulate<D, Energy>::add(
+                slot[ch * stride], Energy(sums[ch]));
+      }
+    };
+    Ops<D>::template for_each_in_workgroup<nt>(write);
+  }
+};
+
+template <
+    bool Backward,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename Tables,
+    typename Energy,
+    typename Grad>
+TMOL_DEVICE_FUNC void score_bonded(
+    Tables const& tables,
+    TView<Vec<Real, 3>, 1, D> const& coords,
+    BondedBlock a,
+    BondedBlock b,
+    Energy& slot,
+    int64_t stride,
+    TView<Vec<Grad, 3>, 2, D> const& gradient,
+    bool derivatives,
+    TView<Real, 1, D> weights = {}) {
+  BondedOutput<Backward, Tables::channels, D, Real, Energy, Grad> out{
+      &slot, stride, gradient, weights, Backward || derivatives};
+  LAUNCH_BOX_32;
+  CTA_LAUNCH_T_PARAMS;
+  auto lane = [&](int tid) {
+    tables.template evaluate<nt>(tid, coords, a, b, out);
+  };
+  Ops<D>::template for_each_in_workgroup<nt>(lane);
+  if constexpr (!Backward) out.template reduce<Ops>();
+}
+
+}  // namespace detail
+
+template <
+    bool Backward,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename Int,
+    typename Tables,
+    typename Energy,
+    typename Grad>
+void bonded_pose(
+    ContextManager& mgr,
+    TView<Vec<Real, 3>, 1, D> coords,
+    TView<Int, 1, D> offsets,
+    TView<Int, 2, D> first_rot,
+    TView<Int, 2, D> first_type,
+    TView<Vec<Int, 2>, 3, D> connections,
+    Tables tables,
+    TView<Int, 2, D> movable,
+    bool block_pairs,
+    bool compute_derivs,
+    TView<Energy, 4, D> values,
+    TView<Vec<Grad, 3>, 2, D> gradient,
+    TView<Real, 1, D> weights = {}) {
+  int const ports = connections.size(2);
+  int const groups = checked_dispatch_product(
+      first_rot.size(1), int64_t(ports) + 1, "bonded per-pose dispatch");
+  if (!groups || !first_rot.size(0)) return;
+  bool const pairs = Backward || block_pairs;
+  if (pairs) weights = {};
+  bool const deriv = compute_derivs && !pairs;
+  auto score = [=] TMOL_DEVICE_FUNC(int cta) {
+    int const pose = cta / groups;
+    int const i = (cta % groups) / (ports + 1);
+    int const conn = (cta % groups) % (ports + 1);
+    int const type = first_type[pose][i];
+    if (type < 0) return;
+    int const j = conn == ports ? i : connections[pose][i][conn][0];
+    // The lower-indexed block owns the pair, skipping missing (-1) partners.
+    if (j < i || first_type[pose][j] < 0) return;
+    if (movable.size(0) && !movable[pose][i] && !movable[pose][j]) {
+      if (!Tables::include_movable_neighbors) return;
+      bool frozen = true;
+      for (int c = 0; c < ports; ++c) {
+        int const nb = connections[pose][i][c][0];
+        if (nb >= 0 && movable[pose][nb]) {
+          frozen = false;
+          break;
+        }
+      }
+      if (frozen) return;
+    }
+    auto& value = values[0][pose][pairs ? i : 0][pairs ? j : 0];
+    if (Backward && Tables::channels == 1 && value == 0) return;
+    BondedBlock a{type, conn == ports ? -1 : conn, offsets[first_rot[pose][i]]};
+    BondedBlock b{};
+    if (conn != ports)
+      b = {
+          first_type[pose][j],
+          connections[pose][i][conn][1],
+          offsets[first_rot[pose][j]]};
+    detail::score_bonded<Backward, Ops>(
+        tables,
+        coords,
+        a,
+        b,
+        value,
+        values.stride(0),
+        gradient,
+        deriv,
+        weights);
+  };
+  // Preserve the Cartesian forward kernel's 64-register budget on Volta+.
+  if constexpr (!Backward && Tables::limit_forward_registers) {
+    LAUNCH_BOX_32_OCC(32);
+    Ops<D>::template foreach_pose_workgroup<launch_t>(
+        mgr, first_rot.size(0), groups, score);
+  } else {
+    LAUNCH_BOX_32;
+    Ops<D>::template foreach_pose_workgroup<launch_t>(
+        mgr, first_rot.size(0), groups, score);
+  }
+}
+
+// Entries are (pose, rotamer, partner). Forward writes per-entry or
+// per-pose energies. Backward reads [channel, entry] upstream weights.
+// A zero channel stride on gradient merges the channels into one VJP.
+template <
+    bool Backward,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename Int,
+    typename Tables>
+void bonded_rotamer(
+    ContextManager& mgr,
+    TView<Vec<Real, 3>, 1, D> coords,
+    TView<Int, 1, D> offsets,
+    TView<Int, 1, D> blocks,
+    TView<Int, 1, D> poses,
+    TView<Int, 1, D> types,
+    TView<Vec<Int, 2>, 3, D> connections,
+    Tables tables,
+    TView<Int, 1, D> owners,
+    TView<Int, 2, D> indices,
+    TView<Real, 2, D> values,
+    TView<Vec<Real, 3>, 2, D> gradient,
+    bool block_pairs,
+    bool compute_derivs) {
+  int const ports = connections.size(2);
+  if (!indices.size(1)) return;
+  auto score = [=] TMOL_DEVICE_FUNC(int entry) {
+    int const owner = owners[entry];
+    int const i = owner / (ports + 1);
+    int const conn = owner % (ports + 1);
+    BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
+    BondedBlock b{};
+    if (conn != ports) {
+      // Respect the selected lockstep partner from sparse dispatch.
+      int const j = indices[2][entry];
+      b = {types[j], connections[poses[i]][blocks[i]][conn][1], offsets[j]};
+    }
+    int const index = Backward || block_pairs ? entry : indices[0][entry];
+    detail::score_bonded<Backward, Ops>(
+        tables,
+        coords,
+        a,
+        b,
+        values[0][index],
+        values.stride(0),
+        gradient,
+        compute_derivs);
+  };
+  LAUNCH_BOX_32;
+  if (!Backward && block_pairs)
+    Ops<D>::template foreach_independent_workgroup<launch_t>(
+        mgr, indices.size(1), score);
+  else
+    Ops<D>::template foreach_workgroup<launch_t>(mgr, indices.size(1), score);
+}
+
+}  // namespace tmol::score::common

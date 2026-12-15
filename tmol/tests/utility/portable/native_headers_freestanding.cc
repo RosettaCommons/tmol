@@ -29,8 +29,8 @@
 #include <tmol/pack/rotamer/dunbrack/host_sampling.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_torsion_pose_kernels.hh>
-#include <tmol/score/cartbonded/potentials/cartbonded_pose_kernels.hh>
-#include <tmol/score/cartbonded/potentials/cartbonded_rotamer_kernels.hh>
+#include <tmol/score/cartbonded/potentials/cartbonded_pair.hh>
+#include <tmol/score/common/bonded.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/load_balance.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
@@ -44,8 +44,7 @@
 #include <tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh>
 #include <tmol/score/elec/potentials/elec.hh>
 #include <tmol/score/elec/potentials/elec_pose_kernels.hh>
-#include <tmol/score/genbonded/potentials/genbonded_pose_kernels.hh>
-#include <tmol/score/genbonded/potentials/genbonded_rotamer_kernels.hh>
+#include <tmol/score/genbonded/potentials/genbonded_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/hbond/potentials/native_hbond_pose.hh>
 #include <tmol/score/ljlk/potentials/lj.hh>

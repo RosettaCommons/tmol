@@ -7,16 +7,14 @@
 #include <tmol/score/backbone_torsion/potentials/backbone_pair.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_torsion_pose_kernels.hh>
-#include <tmol/score/cartbonded/potentials/cartbonded_pose_kernels.hh>
-#include <tmol/score/cartbonded/potentials/cartbonded_rotamer_kernels.hh>
+#include <tmol/score/cartbonded/potentials/cartbonded_pair.hh>
+#include <tmol/score/common/bonded.hh>
+#include <tmol/score/common/connection.hh>
 #include <tmol/score/constraint/potentials/constraint_topology.hh>
 #include <tmol/score/disulfide/potentials/disulfide_pose_kernels.hh>
 #include <tmol/score/disulfide/potentials/disulfide_rotamer_kernels.hh>
 #include <tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh>
-#include <tmol/score/common/connection.hh>
 #include <tmol/score/genbonded/potentials/genbonded_pair.hh>
-#include <tmol/score/genbonded/potentials/genbonded_pose_kernels.hh>
-#include <tmol/score/genbonded/potentials/genbonded_rotamer_kernels.hh>
 #include <tmol/score/metal/potentials/metal_coordination_pose_kernels.hh>
 #include <tmol/score/metal/potentials/metal_rotamer_kernels.hh>
 #include <tmol/score/na_torsion/potentials/na_rotamer_topology.hh>
@@ -76,35 +74,40 @@ auto bind_genbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
       in(12, {-1})};
 }
 
-template <Device D, typename Real, bool Sparse = false>
+template <Device D, typename Real>
 auto bind_cartbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   using I = int32_t;
   auto types = paths.size(0);
   auto atom_ids = in.template v<I, 2>(0, {types, -1});
   auto atoms = atom_ids.size(1);
   auto subgraphs = in.template v<Vec<I, 4>, 1>(10, {-1});
-  auto type_counts = in.template v<Vec<I, 3>, 1>(12, {types});
-  auto type_offsets = in.template v<Vec<I, 3>, 1>(13, {types});
-  auto parameter_indices = in.template v<I, 1>(14, {subgraphs.size(0)});
-  auto common = std::make_tuple(
+  // Keep validating the count and offset slots in the existing ABI.
+  in.template v<Vec<I, 3>, 1>(12, {types});
+  in.template v<Vec<I, 3>, 1>(13, {types});
+  return score::cartbonded::potentials::CartBondedTables<Real, I, D>{
       paths,
       atom_ids,
-      in.template v<I, 2>(1, {types, atoms}),
-      in.template v<I, 2>(2, {types, atoms}),
-      in.template v<I, 1>(3, {types}),
-      in.template v<I, 2>(4, {types, atoms}),
-      in.template v<Vec<I, 5>, 1>(5, {-1}),
-      in.template v<Vec<I, 2>, 1>(6, {-1}),
-      in.template v<Vec<I, 5>, 1>(7, {-1}),
-      in.template v<Vec<I, 5>, 1>(8, {-1}),
-      in.template v<Vec<Real, 7>, 1>(9, {-1}),
+      in(1, {types, atoms}),
+      in(2, {types, atoms}),
+      in(3, {types}),
+      in(4, {types, atoms}),
+      in(5, {-1}),
+      in(6, {-1}),
+      in(7, {-1}),
+      in(8, {-1}),
+      in(9, {-1}),
       subgraphs,
-      in.template v<I, 1>(11, {types}));
-  if constexpr (Sparse)
-    return std::tuple_cat(common, std::make_tuple(parameter_indices));
+      in(11, {types}),
+      in(14, {subgraphs.size(0)})};
+}
+
+template <bool Cartesian, Device D, typename Real>
+auto bind_bonded_tables(Views<D> in, int64_t ports) {
+  auto paths = detail::atom_paths(in, ports);
+  if constexpr (Cartesian)
+    return bind_cartbonded_tables<D, Real>(in.tail(1), paths);
   else
-    return std::tuple_cat(
-        common, std::make_tuple(type_counts, type_offsets, parameter_indices));
+    return bind_genbonded_tables<D, Real>(in.tail(1), paths);
 }
 
 template <bool Cartesian>
@@ -127,47 +130,20 @@ struct BondedKernelT : KernelBase {
       TView<EnergyReal, 4, D> e,
       TView<Vec<GradReal, 3>, 2, D> g,
       TView<Real, 1, D> weights = {}) {
-    if constexpr (Cartesian) {
-      std::apply(
-          [&](auto... t) {
-            score::cartbonded::potentials::cartbonded_pose_forward<
-                Ops,
-                D,
-                Real,
-                int32_t,
-                GradReal,
-                EnergyReal>(
-                ctx,
-                p.xyz,
-                p.coord_offset,
-                p.block_offset,
-                p.block_type,
-                p.conns,
-                t...,
-                p.movable,
-                false,
-                deriv,
-                e,
-                g,
-                weights);
-          },
-          tables);
-    } else {
-      score::genbonded::potentials::genbonded_pose<false, Ops>(
-          ctx,
-          p.xyz,
-          p.coord_offset,
-          p.block_offset,
-          p.block_type,
-          p.conns,
-          tables,
-          p.movable,
-          false,
-          deriv,
-          e,
-          g,
-          weights);
-    }
+    score::common::bonded_pose<false, Ops>(
+        ctx,
+        p.xyz,
+        p.coord_offset,
+        p.block_offset,
+        p.block_type,
+        p.conns,
+        tables,
+        p.movable,
+        false,
+        deriv,
+        e,
+        g,
+        weights);
   }
 
   template <template <Device> class Ops, Device D, typename Real, bool Wide>
@@ -175,13 +151,7 @@ struct BondedKernelT : KernelBase {
     using Accum = std::conditional_t<Wide, double, Real>;
     auto p = bind_whole_pose<D, Real>(k, expected, channels, false, true);
     Views<D> in{k.a};
-    auto paths = detail::atom_paths(in.tail(5), p.ports);
-    auto tables = [&] {
-      if constexpr (Cartesian)
-        return bind_cartbonded_tables<D, Real>(in.tail(6), paths);
-      else
-        return bind_genbonded_tables<D, Real>(in.tail(6), paths);
-    }();
+    auto tables = bind_bonded_tables<Cartesian, D, Real>(in.tail(5), p.ports);
     size_t nenergy = size_t(channels) * p.poses, total = 0;
     if constexpr (Wide) {
       total =
@@ -223,8 +193,8 @@ using CartBondedPreciseKernel = PreciseWholePoseKernel<CartBondedKernel, 5>;
 
 template <bool Cartesian>
 struct RotamerBondedStage : StageBase {
-  static constexpr int channels = Cartesian ? 5 : 1;
-  static constexpr size_t types_slot = Cartesian ? 21 : 19;
+  static constexpr int channels = BondedKernelT<Cartesian>::channels;
+  static constexpr size_t types_slot = BondedKernelT<Cartesian>::expected;
   static constexpr size_t owner_slot = types_slot + 1,
                           index_slot = types_slot + 2,
                           weight_slot = types_slot + 3;
@@ -234,78 +204,42 @@ struct RotamerBondedStage : StageBase {
     using I = int32_t;
     Views<D> in{s.a}, out{s.out};
     auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
-    auto a1 = in.template v<I, 1>(1, {-1});
-    auto atoms = xyz.size(0), rots = a1.size(0);
-    auto a2 = in.template v<I, 1>(2, {rots});
-    auto a3 = in.template v<I, 1>(3, {rots});
-    auto a_types = in.template v<I, 1>(types_slot, {rots});
-    auto a4 = in.template v<Vec<I, 2>, 3>(4, {-1, -1, -1});
+    auto offsets = in.template v<I, 1>(1, {-1});
+    auto atoms = xyz.size(0), rots = offsets.size(0);
+    auto blocks = in.template v<I, 1>(2, {rots});
+    auto poses = in.template v<I, 1>(3, {rots});
+    auto types = in.template v<I, 1>(types_slot, {rots});
+    auto connections = in.template v<Vec<I, 2>, 3>(4, {-1, -1, -1});
     auto owners = in.template v<I, 1>(owner_slot, {-1});
     auto entries = owners.size(0);
     auto indices = in.template v<I, 2>(index_slot, {3, entries});
-    TView<Real, 2, D> weights =
-        Bwd ? in.template v<Real, 2>(weight_slot, {channels, entries})
-            : contiguous_view<Real, 2, D>(nullptr, {channels, 0});
-    if constexpr (Bwd)
-      out.template v<Vec<Real, 3>, 1>(0, {atoms});
-    else
-      out.template v<Real, 2>(0, {channels, entries});
-    auto paths = detail::atom_paths(in.tail(5), a4.size(2));
-    auto tables = [&] {
-      if constexpr (Cartesian)
-        return bind_cartbonded_tables<D, Real, true>(in.tail(6), paths);
-      else
-        return bind_genbonded_tables<D, Real>(in.tail(6), paths);
-    }();
+    auto values = Bwd ? in.template v<Real, 2>(weight_slot, {channels, entries})
+                      : out.template v<Real, 2>(0, {channels, entries});
+    TView<Vec<Real, 3>, 2, D> grad;
+    if constexpr (Bwd) {
+      auto dst = out.template v<Vec<Real, 3>, 1>(0, {atoms});
+      int64_t shape[] = {channels, atoms}, strides[] = {0, 1};
+      grad = {dst.data(), shape, strides};
+    }
+    auto tables =
+        bind_bonded_tables<Cartesian, D, Real>(in.tail(5), connections.size(2));
     s.clear();
     ContextManager ctx;
-    auto energy = contiguous_view<Real, 2, D>(
-        Bwd ? nullptr : s.out[0].data, {channels, Bwd ? 0 : entries});
-    int64_t gshape[] = {channels, Bwd ? atoms : 0}, gstrides[] = {0, 1};
-    TView<Vec<Real, 3>, 2, D> grad(
-        Bwd ? static_cast<Vec<Real, 3>*>(s.out[0].data) : nullptr,
-        gshape,
-        gstrides);
-    if constexpr (Cartesian) {
-      std::apply(
-          [&](auto... t) {
-            score::cartbonded::potentials::
-                cartbonded_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    ctx,
-                    xyz,
-                    a1,
-                    a2,
-                    a3,
-                    a_types,
-                    a4,
-                    t...,
-                    owners,
-                    indices,
-                    energy,
-                    grad,
-                    weights,
-                    true,
-                    Bwd);
-          },
-          tables);
-    } else {
-      score::genbonded::potentials::genbonded_rotamer_score_native<Bwd, Ops>(
-          ctx,
-          xyz,
-          a1,
-          a2,
-          a3,
-          a_types,
-          a4,
-          tables,
-          owners,
-          indices,
-          energy,
-          grad,
-          weights,
-          true,
-          Bwd);
-    }
+    score::common::bonded_rotamer<Bwd, Ops>(
+        ctx,
+        xyz,
+        offsets,
+        blocks,
+        poses,
+        types,
+        connections,
+        tables,
+        owners,
+        indices,
+        values,
+        grad,
+        true,
+        Bwd);
   }
 
   template <template <Device> class Ops, Device D>

@@ -159,13 +159,23 @@ def test_project_header_guards():
         for p in (ROOT / "tmol/kernels").glob("[!.]*.hh")
         if not p.name.endswith("_cuda.hh")
     )
-    + ["tmol/score/common/sphere_overlap.impl.hh", "tmol/score/unresolved_atom.hh"],
+    + [
+        "tmol/score/common/bonded.hh",
+        "tmol/score/cartbonded/potentials/cartbonded_pair.hh",
+        "tmol/score/genbonded/potentials/genbonded_pair.hh",
+        "tmol/score/common/sphere_overlap.impl.hh",
+        "tmol/score/unresolved_atom.hh",
+    ],
 )
 def test_kernel_header_is_self_contained(tmp_path, header):
     """Compile each host header first so a sibling cannot supply missing includes."""
     source = tmp_path / "standalone.cc"
     source.write_text(f"#include <{header}>\n")
-    flags = [] if header.startswith("tmol/kernels/") else _torch_flags()
+    flags = (
+        _torch_flags()
+        if header.endswith(("sphere_overlap.impl.hh", "unresolved_atom.hh"))
+        else []
+    )
     proc = _compile(source, tmp_path / "standalone", defines=flags)
     assert proc.returncode == 0, proc.stderr
 
