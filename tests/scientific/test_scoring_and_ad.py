@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import attr
 import numpy as np
 import pytest
 
@@ -193,6 +194,18 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
             and batched[0].n_poses == 1
             and pose.to(backend.device).device == backend.device
         )
+
+
+def test_bonded_plan_without_neighbor_tables(backend):
+    backend.molecule(
+        DOMAIN_CASES["d_peptide"], terms=("cart_lengths", "dunbrack_rot", "rama", "ref")
+    )
+    pose, score = backend.pose, backend.score_function
+    without_neighbors = attr.evolve(pose, inter_block_bondsep=None)
+    actual = backend.score_and_grad(without_neighbors, score)
+    expected = backend.score_and_grad(pose, score)
+    for a, e in zip(actual, expected):
+        np.testing.assert_allclose(a, e, rtol=3e-5, atol=3e-4)
 
 
 def test_jax_fused_weights_across_reductions(backend):
