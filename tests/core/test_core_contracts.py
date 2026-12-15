@@ -363,3 +363,26 @@ def test_segment_scatter_layout():
         prepare_segments_host([0, 2**32])
     with pytest.raises(ValueError, match="smaller"):
         prepare_segments_host([0, 2], 2)
+
+
+def test_empty_and_mixed_conformer_scans():
+    from types import SimpleNamespace
+    from tmol_core.pack.conformer_layout import construct_conformer_scans
+    from tmol_core.pack.kinematics import pack_rotamer_kinematics
+
+    empty = np.empty(0, np.int32)
+    result = construct_conformer_scans(pack_rotamer_kinematics(()), empty, empty)
+    assert [x.shape for x in result] == [(0,), (0,), (0, 2)]
+
+    # The shorter tree repeats its last boundary and pads unused slots with -1.
+    trees = SimpleNamespace(
+        nodes=np.array([[0, 1, -1, -1], [0, 1, 1, 2]], np.int32),
+        scans=np.array([[0, -1], [0, 0]], np.int32),
+        gens=np.array([[[0, 0], [2, 1], [2, 1]], [[0, 0], [2, 1], [4, 2]]], np.int32),
+    )
+    nodes, scans, gens = construct_conformer_scans(
+        trees, np.array([1, 0, 1], np.int32), np.array([0, 2, 3], np.int64)
+    )
+    np.testing.assert_array_equal(nodes, [0, 1, 0, 3, 0, 4, 1, 2, 4, 5])
+    np.testing.assert_array_equal(scans, [0, 2, 4, 0, 2])
+    np.testing.assert_array_equal(gens, [[0, 0], [6, 3], [10, 5]])
