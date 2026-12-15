@@ -1,0 +1,65 @@
+# Fixed-topology energy batches
+
+Use `EnergyTensorPlan` for one structure or `EnergyTensorStore` for a dataset.
+Prepare one unpadded pose per topology. Reuse it while only coordinates change.
+Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.
+
+## Score one structure
+
+Run these examples in order in a fresh directory. For CUDA, change the PyTorch
+device to `"cuda"` and keep the pose, scorer and coordinates on that device.
+
+```python
+import torch
+from tmol import extended_pose_stack_from_sequences
+from tmol.score import EnergyTensorPlan, EnergyTensorStore
+
+device = torch.device("cpu")
+pose = extended_pose_stack_from_sequences("ASL", device=device)
+plan = EnergyTensorPlan.from_pose(pose)
+scorer = plan.bind()
+heavy = scorer.heavy_coords(pose).detach().requires_grad_()
+energy = scorer(heavy, seed=42)
+energy.sum().backward()
+assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
+```
+
+To save and reuse the plan, call `plan.save("pose.bin")` and then
+`scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
+scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
+
+## Score a batch
+
+Prepare the store once offline. Here two coordinate samples share one plan.
+
+```python
+root = EnergyTensorStore.from_poses("store", {"example": pose})
+with EnergyTensorStore(root, device=device) as store:
+    coords = heavy.detach().repeat(2, 1, 1).requires_grad_()
+    energies = store.score_batch(["example", "example"], coords, seed=[42, 43])
+    energies.mean().backward()
+    assert energies.shape == (2,) and torch.isfinite(coords.grad).all()
+```
+
+- Pass float32 or float64 coordinates in angstroms, in the order returned by
+  `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
+  `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
+- Keys, samples, per-pose seeds and energies follow batch order. A single seed
+  applies to every sample. Differentiate the total score with the selected
+  hydrogens held fixed. Use `sum_terms=False` for per-term diagnostics only.
+- For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
+  Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
+- To normalize VAL/LEU labels in PyTorch, pass `methyl_branches` to `score_batch`.
+  Map each key to a tuple of `tmol.io.MethylBranch` entries, possibly empty.
+
+## Prepare a dataset
+
+`EnergyTensorStore.from_files("store", "structures/")` uses relative paths without
+extensions as keys. Pass a mapping of unique keys to paths if names collide.
+For incremental preparation use `EnergyTensorStore.writer`. For parallel preparation
+pass `shard_index`, `shard_count` and `seal=False` to `from_files` or `from_poses`.
+Call `EnergyTensorStore.seal("store")` after all writers finish.
+
+PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read the
+same binary plans and sealed stores when runtime IDs match. Only PyTorch can
+read legacy `parameters.pt` tables.

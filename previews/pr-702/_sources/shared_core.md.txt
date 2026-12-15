@@ -1,0 +1,54 @@
+# Shared chemistry and execution boundaries
+
+TMol shares framework-independent chemistry, parameter preparation, topology,
+structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
+(`tmol_jax`) frontends via `tmol_core` and shared headers under `tmol/`. Neither
+`tmol-core` nor `tmol-jax` requires PyTorch at runtime.
+
+| Layer | Shared (`tmol_core` + native C++/CUDA headers) | Frontend (`tmol` / `tmol_jax`) |
+| --- | --- | --- |
+| Backend | `tmol_core.backend` registry (`TMOL_BACKEND`, `set_backend`, `use_backend`) | Lazy namespace dispatch |
+| Chemistry | Records, YAML/units, patching, `RefinedResidueType`, `PackedBlockTypesData`, aliases, ideal coordinates | Database defaults and device transfer |
+| Parameters | Scoring records, generated overlays, lookup/validation, `channels.ScoreType` coercion, table preparation | Archive readers, device caches |
+| Topology | Packed metadata, connections, graph distances, canonical construction, pose concatenation | Coordinate storage and device execution |
+| Scoring | Whole-pose and sparse native kernels, scalar physics, coordinate derivatives, `ScoreTermLifecycle` | Allocations, registration, AD rules |
+| Packing | Sampler plans, native interaction graphs, bump bounds, annealing, coordinate imposition | Task APIs and execution scheduling |
+| Optimization | Native segmented Armijo transitions, L-BFGS / strong-Wolfe policies, `tmol_core.relax` FastRelax protocol | Array storage and framework objectives |
+| Structure I/O | Biotite/AtomWorks readers & writers, protonation, ligand prep/fragmentation, Atom37 routing, optH planning, `py3Dmol` view | Tensor assembly and differentiable replay |
+
+## Core invariants
+
+- Shared C++/CUDA kernels accept typed views (`TView`) and caller-owned
+  workspaces. The Torch and JAX adapters live in `tmol/backends/torch/` and
+  `tmol/backends/jax/`. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture)
+  for the directory layout and review checks.
+- **Chemistry & parameter identity**: Parameter lookup, missing-parameter
+  validation, reference-energy float64 accumulation, Dunbrack log-probability
+  prefiltering, and `atan2` torsions are shared so both frontends see the same
+  chemical semantics.
+- **Differentiable optH & Atom37**: `tmol_core.io.optimize_hydrogens` shares
+  proton-chi masks, UAD resolution, missing-heavy-atom diagnostics, and dihedral
+  planning; both frontends rebuild moved hydrogens through the same native
+  `gen_pose_leaf_atoms` + hydrogen-completion kernels.
+- **Torch-free JAX execution**: Plain PDB loading (`pose_stack_from_pdb`),
+  sequence construction, and `TMOL_BACKEND=jax` import neither `torch` nor
+  `atomworks`. Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
+  `atomworks>=3.1.0` without requiring PyTorch when PyTorch is absent.
+- **Bounded host caches**: `PreparationCache(max_entries=8)` retains prepared
+  host metadata under weak source identity without owning device synchronization.
+
+## Building and testing
+
+Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.
+
+```bash
+python -m pip install build
+python scripts/build_jax.py --outdir dist/jax
+python scripts/build_jax_native.py --outdir dist/jax
+```
+
+Run `pytest tests/core` for framework-neutral core contracts, `pytest tests/release`
+for packaging/metadata invariants, and `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu pytest tests/scientific`
+for cross-frontend scientific parity.
+
+Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.
