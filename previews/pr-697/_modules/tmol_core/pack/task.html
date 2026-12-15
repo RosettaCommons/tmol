@@ -635,7 +635,10 @@
 <span class="sd">    """</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">noncanonical_design</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">FallbackSampler</span>
+
         <span class="bp">self</span><span class="o">.</span><span class="n">noncanonical_design</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">noncanonical_design</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_fallback</span> <span class="o">=</span> <span class="n">FallbackSampler</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_prepare</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">,</span> <span class="n">orig</span><span class="p">:</span> <span class="n">Array</span>
@@ -716,9 +719,8 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.pack.PackerPalette.default_conformer_samplers">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">default_conformer_samplers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">ConformerSampler</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Return the default fallback sampler covering uncovered positions."""</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">FallbackSampler</span>
-
-        <span class="k">return</span> <span class="p">[</span><span class="n">FallbackSampler</span><span class="p">()]</span></div>
+        <span class="c1"># Tasks own the list. The stateless, frozen sampler belongs to the palette.</span>
+        <span class="k">return</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_fallback</span><span class="p">]</span></div>
 </div>
 
 

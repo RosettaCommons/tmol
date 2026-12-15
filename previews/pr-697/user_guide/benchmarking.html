@@ -570,6 +570,14 @@ the additional peak allocation of a warmed CUDA call. JAX reports the device
 allocator’s process peak including setup when available. These memory figures
 have different scopes.</p>
 </section>
+<section id="jax-packing-adapter-builds">
+<h2>JAX packing adapter builds<a class="headerlink" href="#jax-packing-adapter-builds" title="Link to this heading">#</a></h2>
+<p>Record the native adapter’s source revision alongside the JAX frontend version.
+Packing requires <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code> ABI 8 for eager sparse table assembly and
+paging. Rebuild the adapter when updating the frontend. This version also
+supports double-precision accumulation buffers larger than 2 GiB, which can
+occur in large FastRelax batches.</p>
+</section>
 <section id="compare-revisions">
 <h2>Compare revisions<a class="headerlink" href="#compare-revisions" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">dev/bin/compare_benchmark</span></code> compares benchmark results across revisions. Put
@@ -756,6 +764,7 @@ is not launched from the development environment, pass its interpreter with
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-benchmarks">Run benchmarks</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-torch-and-jax">Compare Torch and JAX</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#jax-packing-adapter-builds">JAX packing adapter builds</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-revisions">Compare revisions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#profiling">Profiling</a></li>
 </ul>
