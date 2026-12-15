@@ -14,9 +14,6 @@ from tmol.kinematics._kinematics import KinForest
 from tmol.pack.rotamer._samplers import (
     ChiSampler,
     DunbrackChiSampler,
-    FallbackSampler,
-    FixedAAChiSampler,
-    IncludeCurrentSampler,
     NaChiRotamerSampler,
     _annotate_residue_type_with_sampler_fingerprints,
     _check_task_sample_budget,
@@ -25,7 +22,7 @@ from tmol.pack.rotamer._samplers import (
     _find_unique_fingerprints,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol_core.cache import AnnotationKey
+from tmol_core.pack.fingerprint import prepare_sampler_fingerprints
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
@@ -543,57 +540,15 @@ def _annotate_packed_block_types(pbt: PackedBlockTypes) -> None:
     _find_unique_fingerprints(pbt)
 
 
-def _packing_annotation_key(chem_db, samplers):
-    # Only the built-ins below have a complete key. Custom sampler ownership
-    # can change between calls, even when the sampler object is unchanged.
-    settings = []
-    for sampler in samplers:
-        if type(sampler) in (DunbrackChiSampler, NaChiRotamerSampler):
-            settings.append(sampler._annotation_key())
-        elif type(sampler) not in (
-            FallbackSampler,
-            FixedAAChiSampler,
-            IncludeCurrentSampler,
-        ):
-            return None
-    return AnnotationKey.from_sources(chem_db, *samplers, settings=settings)
-
-
 def _annotate_everything(
     chem_db: ChemicalDatabase, samplers: tuple[ChiSampler, ...], pbt: PackedBlockTypes
 ) -> None:
-    key = _packing_annotation_key(chem_db, samplers)
-    previous = getattr(pbt, "_rotamer_annotations", None)
-    if (
-        key is not None
-        and previous is not None
-        and previous[0].matches(key)
-        and getattr(pbt, "mc_fingerprints", None) is previous[1]
-        and all(
-            getattr(rt, "mc_fingerprints", None) is fp
-            for rt, fp in zip(pbt.active_block_types, previous[2], strict=True)
-        )
-    ):
-        for sampler in samplers:
-            sampler.annotate_packed_block_types(pbt)
-        return
-    for sampler in samplers:
-        for rt in pbt.active_block_types:
-            sampler.annotate_residue_type(rt)
-        sampler.annotate_packed_block_types(pbt)
-    for rt in pbt.active_block_types:
-        _annotate_restype(rt, samplers, chem_db)
-    _annotate_packed_block_types(pbt)
-    # Other tasks can replace ownership on either the palette or a shared
-    # residue type. Reuse only while both levels are still current.
-    pbt._rotamer_annotations = (
-        None
-        if key is None
-        else (
-            key,
-            pbt.mc_fingerprints,
-            tuple(rt.mc_fingerprints for rt in pbt.active_block_types),
-        )
+    prepare_sampler_fingerprints(
+        pbt,
+        samplers,
+        chem_db,
+        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        annotate_samplers=True,
     )
 
 

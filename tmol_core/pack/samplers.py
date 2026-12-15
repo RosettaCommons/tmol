@@ -43,17 +43,28 @@ if TYPE_CHECKING:
 ConformerSample = tuple[Array, Array, dict[str, Any]]
 
 
-def _i32_indices(be: Any, selected: Array) -> tuple[Array, Array]:
-    counts = be.cast(selected, be.dtype("int32"))
+def _choice_arrays(be, task, *arrays):
+    # Dynamic JAX samples already use host rows for Dunbrack and merging.
+    # Gather their masks there too, avoiding a compiled gather per task shape.
+    values = (
+        task.cons_bt_pose,
+        task.cons_bt_block,
+        task.per_block_conformer_sampler_allowed,
+        *arrays,
+    )
+    return tuple(map(be.to_numpy, values)) if be.name == "jax" else values
+
+
+def _i32_indices(be, selected, device):
     if be.name == "jax":
-        idx = be.from_numpy(
-            np.flatnonzero(be.to_numpy(selected)).astype(np.int32),
-            device=be.device_of(selected),
-            dtype=be.dtype("int32"),
+        return (
+            be.from_numpy(selected, device=device, dtype=be.dtype("int32")),
+            be.from_numpy(
+                np.flatnonzero(selected), device=device, dtype=be.dtype("int32")
+            ),
         )
-    else:
-        idx = be.cast(be.nonzero_flat(counts), be.dtype("int32"))
-    return counts, idx
+    counts = be.cast(selected, be.dtype("int32"))
+    return counts, be.cast(be.nonzero_flat(counts), be.dtype("int32"))
 
 
 def _sampler_for_task(sampler: Any, task: Any) -> tuple[Any, Any]:
@@ -122,7 +133,7 @@ def _check_task_sample_budget(task: Any, samples: list[Any]) -> None:
 
 def _selection_inputs(
     sampler: Any, pose_stack: PoseStack, task: Any, *, check_database: bool = False
-) -> tuple[Any, Any, tuple[Array, Array, Array], int]:
+) -> tuple[Any, Any, int]:
     from tmol_core.pack.task import PackerTask, SetPackerTask
 
     be = backend_for_pose(pose_stack)
@@ -149,8 +160,7 @@ def _selection_inputs(
             raise ValueError(
                 "sampler database does not match the pose chemistry context"
             )
-    rows = (task.cons_bt_pose, task.cons_bt_block, task.cons_bt_which_block_type)
-    return be, task, rows, task.conformer_sampler_index[id(sampler)]
+    return be, task, task.conformer_sampler_index[id(sampler)]
 
 
 @attr.s(auto_attribs=True)
@@ -304,23 +314,25 @@ class IncludeCurrentSampler(ConformerSampler):
         return (residue_type.default_jump_connection_atom,)
 
     @staticmethod
-    def _result(be: Any, selected: Array) -> ConformerSample:
-        counts, indices = _i32_indices(be, selected)
+    def _result(be: Any, selected: Array, device: Device) -> ConformerSample:
+        counts, indices = _i32_indices(be, selected, device)
         return counts, indices, {"copy_input_coordinates": True}
 
     def create_samples_for_poses(
         self, pose_stack: PoseStack, task: SetPackerTask
     ) -> ConformerSample:
-        be, task, rows, sampler_ind = _selection_inputs(self, pose_stack, task)
-        with be.device_scope(pose_stack.device):
-            selected = include_current_mask(
-                task.per_block_considered_block_types_is_orig[rows],
-                task.per_block_is_block_type_allowed[rows],
-                task.per_block_conformer_sampler_allowed[
-                    task.cons_bt_pose, task.cons_bt_block, sampler_ind
-                ],
-            )
-        return self._result(be, selected)
+        be, task, index = _selection_inputs(self, pose_stack, task)
+        poses, blocks, samplers, slots, original, allowed = _choice_arrays(
+            be,
+            task,
+            task.cons_bt_which_block_type,
+            task.per_block_considered_block_types_is_orig,
+            task.is_cons_bt_allowed,
+        )
+        selected = include_current_mask(
+            original[poses, blocks, slots], allowed, samplers[poses, blocks, index]
+        )
+        return self._result(be, selected, pose_stack.device)
 
     def fill_dofs_for_samples(
         self,
@@ -372,52 +384,42 @@ class FallbackSampler(IncludeCurrentSampler):
         *,
         built_rotamer_counts: Array | None = None,
     ) -> ConformerSample:
-        be, task, rows, sampler_ind = _selection_inputs(self, pose_stack, task)
-        with be.device_scope(pose_stack.device):
-            if built_rotamer_counts is None:
-                other_built = be.zeros(
-                    (task.cons_bt_pose.shape[0],),
-                    dtype=be.dtype("bool"),
-                    device=pose_stack.device,
-                )
+        be, task, index = _selection_inputs(self, pose_stack, task)
+        poses, blocks, samplers, slots, original, allowed = _choice_arrays(
+            be,
+            task,
+            task.cons_bt_which_block_type,
+            task.per_block_considered_block_types_is_orig,
+            task.per_block_is_block_type_allowed,
+        )
+        shape = allowed.shape[:2]
+        covered = (
+            np.zeros(shape, dtype=bool)
+            if be.name == "jax"
+            else be.zeros(shape, dtype=be.dtype("int32"), device=pose_stack.device)
+        )
+        if built_rotamer_counts is not None:
+            counts = built_rotamer_counts
+            if be.name == "jax":
+                counts = be.to_numpy(counts)
+            elif not be.is_array(counts):
+                counts = be.from_numpy(counts, device=pose_stack.device)
+            if counts.shape != poses.shape:
+                raise ValueError("built counts must have one row per considered choice")
+            if be.name == "jax":
+                np.logical_or.at(covered, (poses, blocks), counts > 0)
             else:
-                if not be.is_array(built_rotamer_counts):
-                    built_rotamer_counts = be.from_numpy(
-                        built_rotamer_counts, device=pose_stack.device
-                    )
-                if built_rotamer_counts.shape != task.cons_bt_pose.shape:
-                    raise ValueError(
-                        "built counts must have one row per considered choice"
-                    )
                 covered = be.scatter_add(
-                    be.zeros(
-                        task.per_block_n_considered_block_types.shape[:2],
-                        dtype=be.dtype("int32"),
-                        device=pose_stack.device,
-                    ),
-                    (task.cons_bt_pose, task.cons_bt_block),
-                    be.cast(built_rotamer_counts > 0, be.dtype("int32")),
+                    covered, (poses, blocks), be.cast(counts > 0, be.dtype("int32"))
                 )
-                other_built = covered[task.cons_bt_pose, task.cons_bt_block] > 0
-            no_allowed = ~be.any(task.per_block_is_block_type_allowed, axis=-1)[
-                task.cons_bt_pose, task.cons_bt_block
-            ]
-            all_disabled = ~be.any(
-                task.per_block_conformer_sampler_allowed[
-                    task.cons_bt_pose, task.cons_bt_block
-                ],
-                axis=-1,
-            )
-            selected = fallback_mask(
-                task.per_block_considered_block_types_is_orig[rows],
-                no_allowed,
-                all_disabled,
-                other_built,
-                task.per_block_conformer_sampler_allowed[
-                    task.cons_bt_pose, task.cons_bt_block, sampler_ind
-                ],
-            )
-        return self._result(be, selected)
+        selected = fallback_mask(
+            original[poses, blocks, slots],
+            ~allowed.any(-1)[poses, blocks],
+            ~samplers.any(-1)[poses, blocks],
+            covered[poses, blocks] > 0,
+            samplers[poses, blocks, index],
+        )
+        return self._result(be, selected, pose_stack.device)
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -477,25 +479,26 @@ class FixedAAChiSampler(ChiSampler):
     def sample_chi_for_poses(
         self, pose_stack: PoseStack, task: SetPackerTask
     ) -> tuple[Array, Array, Array, Array]:
-        be, task, rows, sampler_ind = _selection_inputs(self, pose_stack, task)
+        be, task, index = _selection_inputs(self, pose_stack, task)
         pbt = pose_stack.packed_block_types
         self.annotate_packed_block_types(pbt)
-        with be.device_scope(pose_stack.device):
-            selected = (
-                task.per_block_conformer_sampler_allowed[
-                    task.cons_bt_pose, task.cons_bt_block, sampler_ind
-                ]
-                & pbt.fixed_aa_chi_sampler_builds_bt[task.cons_bt_block_type]
-                & task.per_block_is_block_type_allowed[rows]
-            )
-            counts, gbt = _i32_indices(be, selected)
-            n = int(gbt.shape[0])
-            return (
-                counts,
-                gbt,
-                be.full((n, 1), -1, dtype=be.dtype("int32"), device=pose_stack.device),
-                be.zeros((n, 1), dtype=be.dtype("float32"), device=pose_stack.device),
-            )
+        poses, blocks, samplers, types, supported, allowed = _choice_arrays(
+            be,
+            task,
+            task.cons_bt_block_type,
+            pbt.fixed_aa_chi_sampler_builds_bt,
+            task.is_cons_bt_allowed,
+        )
+        selected = samplers[poses, blocks, index] & supported[types] & allowed
+        device = pose_stack.device
+        counts, gbt = _i32_indices(be, selected, device)
+        shape = (gbt.shape[0], 1)
+        return (
+            counts,
+            gbt,
+            be.full(shape, -1, dtype=be.dtype("int32"), device=device),
+            be.zeros(shape, dtype=be.dtype("float32"), device=device),
+        )
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -741,7 +744,7 @@ class OptHSamplerBase(IncludeCurrentSampler):
     ) -> ConformerSample:
         from tmol_core.pack.opth import opth_sampling_counts
 
-        be, task, _, sampler_idx = _selection_inputs(self, pose_stack, task)
+        be, task, sampler_idx = _selection_inputs(self, pose_stack, task)
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
             return configured.create_samples_for_poses(pose_stack, task)
@@ -999,7 +1002,7 @@ class NaChiSamplerBase(ChiSampler):
         from tmol_core.pack.na_sampling import CHI_STEPS, MAX_SYN_WELL, na_chi_counts
         from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER
 
-        be, task, _, sampler_idx = _selection_inputs(
+        be, task, sampler_idx = _selection_inputs(
             self, pose_stack, task, check_database=True
         )
         configured, task = _sampler_for_task(self, task)
@@ -1212,7 +1215,7 @@ class ConjugatedChiSamplerBase(ChiSampler):
     def _plan_group_samples(self, pose_stack: PoseStack, task: Any):
         from tmol_core.pack.conjugated import group_sample_layout, group_task_rows
 
-        be, task, _, index = _selection_inputs(self, pose_stack, task)
+        be, task, index = _selection_inputs(self, pose_stack, task)
         types = be.to_numpy(pose_stack.block_type_ind)
         allowed = group_task_rows(
             be.to_numpy(task.cons_bt_pose),

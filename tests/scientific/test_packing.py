@@ -263,6 +263,78 @@ def test_repack_metal_and_fragment_complexes(backend):
         )
 
 
+def test_fallback_covers_physical_blocks_across_design_choices(backend):
+    from tmol_core.pack.samplers import IncludeCurrentSampler
+    from tmol_core.pack.task import PackerTask, SetPackerTask
+
+    with backend.device_ctx():
+        pose = backend.api().pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"),
+            residue_end=6,
+            optimize_hydrogens=False,
+            device=backend.device,
+        )
+        task = PackerTask(pose)
+        (fallback,) = task.conformer_samplers
+        current = IncludeCurrentSampler()
+        task.add_conformer_sampler(current)
+        sites = np.arange(6)[None, :]
+        task.disable_packing_by_block_mask(sites == 1)
+        task.disable_sampler_by_block_mask(current, sites == 2)
+        task.disable_sampler_by_block_mask(fallback, (sites == 2) | (sites == 3))
+        snap = SetPackerTask.from_packer_task(task)
+        blocks = backend.numpy(snap.cons_bt_block)
+        original = (
+            backend.numpy(snap.cons_bt_block_type)
+            == backend.numpy(pose.block_type_ind)[0, blocks]
+        )
+        counts, rows, _ = current.create_samples_for_poses(pose, snap)
+        np.testing.assert_array_equal(blocks[backend.numpy(rows)], [0, 3, 4, 5])
+
+        # A different identity already covers block 0. Blocks 1 and 2 are
+        # fixed, 3 disables fallback only, and 4 has no successful samples.
+        built = np.zeros(counts.shape, dtype=np.int32)
+        built[np.flatnonzero((blocks == 0) & ~original)[0]] = 2
+        built[(blocks == 5) & original] = 1
+        counts, rows, _ = fallback.create_samples_for_poses(
+            pose, snap, built_rotamer_counts=built
+        )
+        expected = original & np.isin(blocks, [1, 2, 4])
+        np.testing.assert_array_equal(backend.numpy(counts), expected)
+        np.testing.assert_array_equal(backend.numpy(rows), np.flatnonzero(expected))
+        with pytest.raises(ValueError, match="one row"):
+            fallback.create_samples_for_poses(
+                pose, snap, built_rotamer_counts=built[1:]
+            )
+
+
+def test_jax_copy_plan_refreshes_changed_sampler_metadata(backend):
+    if backend.framework != "jax":
+        pytest.skip("JAX sampler metadata contract")
+    import attr
+    from tmol_jax.pack import DunbrackChiSampler, prepare_atom_copy_plan
+
+    api = backend.api()
+    with backend.device_ctx():
+        pose = api.pose_stack_from_file(
+            str(DATA / "pdb/1ubq.pdb"),
+            residue_end=6,
+            optimize_hydrogens=False,
+            device=backend.device,
+        )
+        sampler = DunbrackChiSampler.from_database(api.ParameterDatabase.get_default())
+        pbt = pose.packed_block_types
+        original = prepare_atom_copy_plan(pbt, [sampler])
+        residue = pbt.active_block_types[0]
+        annotation = residue.mc_fingerprints
+        assert prepare_atom_copy_plan(pbt, [sampler]) is original
+        assert residue.mc_fingerprints is annotation
+        sampler.metadata = attr.evolve(sampler.metadata, library_indices={})
+        updated = prepare_atom_copy_plan(pbt, [sampler])
+        assert residue.mc_fingerprints is not annotation
+        assert updated is not original
+
+
 def test_packer_task_mutation_isolation(backend):
     """Mutating a PackerTask after building rotamers must not corrupt prior snapshots."""
     mod = backend.api()
