@@ -496,9 +496,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._samplers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ChiSampler</span><span class="p">,</span>
     <span class="n">DunbrackChiSampler</span><span class="p">,</span>
-    <span class="n">FallbackSampler</span><span class="p">,</span>
-    <span class="n">FixedAAChiSampler</span><span class="p">,</span>
-    <span class="n">IncludeCurrentSampler</span><span class="p">,</span>
     <span class="n">NaChiRotamerSampler</span><span class="p">,</span>
     <span class="n">_annotate_residue_type_with_sampler_fingerprints</span><span class="p">,</span>
     <span class="n">_check_task_sample_budget</span><span class="p">,</span>
@@ -507,7 +504,7 @@
     <span class="n">_find_unique_fingerprints</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pose._packed_block_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypes</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">AnnotationKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.fingerprint</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_sampler_fingerprints</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
@@ -1025,57 +1022,15 @@
     <span class="n">_find_unique_fingerprints</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_packing_annotation_key</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">samplers</span><span class="p">):</span>
-    <span class="c1"># Only the built-ins below have a complete key. Custom sampler ownership</span>
-    <span class="c1"># can change between calls, even when the sampler object is unchanged.</span>
-    <span class="n">settings</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="n">DunbrackChiSampler</span><span class="p">,</span> <span class="n">NaChiRotamerSampler</span><span class="p">):</span>
-            <span class="n">settings</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">sampler</span><span class="o">.</span><span class="n">_annotation_key</span><span class="p">())</span>
-        <span class="k">elif</span> <span class="nb">type</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span>
-            <span class="n">FallbackSampler</span><span class="p">,</span>
-            <span class="n">FixedAAChiSampler</span><span class="p">,</span>
-            <span class="n">IncludeCurrentSampler</span><span class="p">,</span>
-        <span class="p">):</span>
-            <span class="k">return</span> <span class="kc">None</span>
-    <span class="k">return</span> <span class="n">AnnotationKey</span><span class="o">.</span><span class="n">from_sources</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="o">*</span><span class="n">samplers</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="n">settings</span><span class="p">)</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_everything</span><span class="p">(</span>
     <span class="n">chem_db</span><span class="p">:</span> <span class="n">ChemicalDatabase</span><span class="p">,</span> <span class="n">samplers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ChiSampler</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">key</span> <span class="o">=</span> <span class="n">_packing_annotation_key</span><span class="p">(</span><span class="n">chem_db</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span>
-    <span class="n">previous</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"_rotamer_annotations"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="n">key</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="ow">and</span> <span class="n">previous</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="ow">and</span> <span class="n">previous</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"mc_fingerprints"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="n">previous</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
-        <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
-            <span class="nb">getattr</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="s2">"mc_fingerprints"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="n">fp</span>
-            <span class="k">for</span> <span class="n">rt</span><span class="p">,</span> <span class="n">fp</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">previous</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="p">):</span>
-        <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-            <span class="n">sampler</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-        <span class="k">return</span>
-    <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-        <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">:</span>
-            <span class="n">sampler</span><span class="o">.</span><span class="n">annotate_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-        <span class="n">sampler</span><span class="o">.</span><span class="n">annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">:</span>
-        <span class="n">_annotate_restype</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">chem_db</span><span class="p">)</span>
-    <span class="n">_annotate_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-    <span class="c1"># Other tasks can replace ownership on either the palette or a shared</span>
-    <span class="c1"># residue type. Reuse only while both levels are still current.</span>
-    <span class="n">pbt</span><span class="o">.</span><span class="n">_rotamer_annotations</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">key</span> <span class="ow">is</span> <span class="kc">None</span>
-        <span class="k">else</span> <span class="p">(</span>
-            <span class="n">key</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">mc_fingerprints</span><span class="p">,</span>
-            <span class="nb">tuple</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">mc_fingerprints</span> <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">),</span>
-        <span class="p">)</span>
+    <span class="n">prepare_sampler_fingerprints</span><span class="p">(</span>
+        <span class="n">pbt</span><span class="p">,</span>
+        <span class="n">samplers</span><span class="p">,</span>
+        <span class="n">chem_db</span><span class="p">,</span>
+        <span class="n">keyed_types</span><span class="o">=</span><span class="p">(</span><span class="n">DunbrackChiSampler</span><span class="p">,</span> <span class="n">NaChiRotamerSampler</span><span class="p">),</span>
+        <span class="n">annotate_samplers</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span>
 
 
