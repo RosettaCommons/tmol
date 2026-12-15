@@ -22,7 +22,7 @@ from tmol.ligand._detect import (
     _residue_names_with_cross_residue_bonds,
     _detect_nonstandard_residues,
 )
-from tmol.ligand import prepare_ligands
+from tmol.ligand import FAILURE_LOGGER_NAME, prepare_ligands
 from tmol.ligand._preparation import _prepare_ligand_via_smiles
 from tmol.ligand._registry import _inject_ligand_preparations
 
@@ -122,14 +122,14 @@ class TestFullPipeline:
     ) -> None:
         """The strict error names the failed residue and stage, not just a message.
 
-        The same record is logged before the error is raised, so a logging
-        handler sees strict failures as well as lenient skips.
+        The same record is logged on the failure logger before the error is
+        raised, so a handler there sees strict failures as well as lenient skips.
         """
         import logging
 
         from tmol.ligand import LigandPreparationError, LigandPreparationFailure
 
-        with caplog.at_level(logging.INFO, logger="tmol"):
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
             with pytest.raises(LigandPreparationError) as raised:
                 prepare_ligands(cif_155c_with_hem, param_db=param_db)
 
@@ -142,7 +142,7 @@ class TestFullPipeline:
             raised.value.failures
         )
         assert logged[0].ligand_failure is raised.value.failures[0]
-        assert logged[0].levelno == logging.INFO
+        assert logged[0].levelno == logging.DEBUG
 
         (failure,) = raised.value.failures
         assert isinstance(failure, LigandPreparationFailure)
@@ -153,10 +153,10 @@ class TestFullPipeline:
     def test_lenient_skips_attach_failures_to_log_records(
         self, cif_155c_with_hem, param_db, caplog
     ) -> None:
-        """Each lenient skip's warning carries its failure for logging handlers."""
+        """Each lenient skip is recorded on the failure logger for handlers."""
         import logging
 
-        with caplog.at_level(logging.WARNING, logger="tmol"):
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
             prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
 
         failures = [
@@ -209,7 +209,7 @@ class TestFullPipeline:
         bonds[in_pse, 2] = struc.BondType.ANY
         array.bonds = struc.BondList(array.array_length(), bonds)
 
-        with caplog.at_level(logging.WARNING, logger="tmol"):
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
             prepare_ligands(array, param_db=param_db, strict_ligands=False)
 
         (failure,) = [
@@ -247,6 +247,29 @@ class TestFullPipeline:
                 raise RuntimeError("wrapped") from err
 
         assert _failed_step(raised.value) == "atom_typing"
+
+    def test_failures_are_silent_and_free_by_default(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch
+    ) -> None:
+        """With the failure logger disabled, lenient loads neither log nor build records.
+
+        Users see only the usual skip warnings, without the chemistry lookups
+        a record costs.
+        """
+        import logging
+
+        from tmol.ligand import _preparation
+
+        def no_records(*args, **kwargs):
+            raise AssertionError("built a failure record nobody listens for")
+
+        monkeypatch.setattr(_preparation, "_failure", no_records)
+        with caplog.at_level(logging.WARNING):
+            prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+        assert not logging.getLogger(FAILURE_LOGGER_NAME).isEnabledFor(logging.DEBUG)
+        assert not any(hasattr(record, "ligand_failure") for record in caplog.records)
+        assert any("Skipping HEM" in record.getMessage() for record in caplog.records)
 
     def test_failure_survives_pickling(self) -> None:
         """Failures cross process boundaries, as in multiprocessing pipelines."""

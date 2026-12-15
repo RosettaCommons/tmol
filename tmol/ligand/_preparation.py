@@ -5,6 +5,7 @@ This module contains the concrete preparation pipeline implementation.
 """
 
 import contextlib
+import functools
 import hashlib
 import itertools
 import logging
@@ -83,16 +84,19 @@ class LigandPreparationFailure:
 
     A failure describes a residue *name*: preparation builds one type for
     every copy of a name, so a failure applies to all copies with that name.
-    Every failure is logged, with the record as the log record's
-    ``ligand_failure`` attribute, so a :class:`logging.Handler` on the
-    ``"tmol"`` logger sees all of them without parsing messages:
+    Every failure is logged at DEBUG on the ``"tmol.ligand.failures"`` logger
+    (:data:`FAILURE_LOGGER_NAME`), with the record as the log record's
+    ``ligand_failure`` attribute. This covers skipped residues
+    (``strict_ligands=False``) and failures that raise
+    :class:`LigandPreparationError`, which carries the same records in
+    ``failures``. The logger is silent until enabled, so recording failures
+    changes nothing users see. To receive them without affecting other
+    output, enable only that logger and stop it propagating::
 
-    - A residue that is skipped (``strict_ligands=False``) is logged at
-      WARNING.
-    - A failure that raises :class:`LigandPreparationError` (any failure with
-      ``strict_ligands=True``, and fragment or database conflicts either way)
-      is logged at INFO just before the error is raised, and the error carries
-      the same record in ``failures``.
+        failure_logger = logging.getLogger("tmol.ligand.failures")
+        failure_logger.setLevel(logging.DEBUG)
+        failure_logger.propagate = False
+        failure_logger.addHandler(handler)
 
     Fields describing the residue's atoms are read from its first copy, as
     preparation saw it: an input without hydrogens has them added at the
@@ -392,27 +396,50 @@ def _polymer_preparation_error(atom_array, message: str) -> LigandPreparationErr
     )
 
 
-def _warn_skipped(failure: LigandPreparationFailure, message: str, *args) -> None:
-    """Log a lenient-mode skip with its failure attached to the log record."""
-    logger.warning(message, *args, extra={"ligand_failure": failure})
+# Failure records go only to this logger, at DEBUG. It is silent until enabled,
+# so recording failures never changes what users see; see LigandPreparationFailure.
+FAILURE_LOGGER_NAME = "tmol.ligand.failures"
+_failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+
+
+def _recording_failures() -> bool:
+    """Whether anything listens for failure records."""
+    return _failure_logger.isEnabledFor(logging.DEBUG)
+
+
+def _record_failure(failure: LigandPreparationFailure) -> None:
+    """Log ``failure`` on the failure logger, as the record's ``ligand_failure``."""
+    _failure_logger.debug(
+        "%s: %s failure: %s",
+        failure.res_name,
+        failure.stage,
+        failure.message,
+        extra={"ligand_failure": failure},
+    )
+
+
+def _skip(build_failure, message: str, *args) -> None:
+    """Warn that a residue is skipped, and record its failure if anyone listens.
+
+    ``build_failure`` makes the record. It is only called when the failure
+    logger is enabled: reading the residue's chemistry costs a SMILES
+    derivation and a component lookup that nobody would see.
+    """
+    logger.warning(message, *args)
+    if _recording_failures():
+        _record_failure(build_failure())
 
 
 def _failure_error(
     message: str, failures: tuple[LigandPreparationFailure, ...]
 ) -> LigandPreparationError:
-    """The error to raise for ``failures``, each first logged at INFO.
+    """The error to raise for ``failures``, each recorded first.
 
-    A raised failure is logged too, so a logging handler sees every failure
-    whether or not preparation is strict. INFO keeps it off stderr for
-    callers who have not configured logging and will see the error anyway.
+    The error carries the same records, so a listener and a caller catching
+    the error see identical objects.
     """
     for failure in failures:
-        logger.info(
-            "Cannot prepare %s: %s",
-            failure.res_name,
-            failure.message,
-            extra={"ligand_failure": failure},
-        )
+        _record_failure(failure)
     return LigandPreparationError(message, failures=failures)
 
 
@@ -431,7 +458,8 @@ def _skip_or_raise(
     :func:`prepare_ligands` cannot register. The lenient branch appends a hint
     so the warning matches the strict error's guidance.
     """
-    failure = _failure(
+    build_failure = functools.partial(
+        _failure,
         res_name,
         "unsupported",
         message,
@@ -443,9 +471,9 @@ def _skip_or_raise(
         raise _failure_error(
             f"{message}. Pass strict_ligands=False to skip it with a warning, "
             "or supply prebuilt params via ligand_params_files.",
-            (failure,),
+            (build_failure(),),
         )
-    _warn_skipped(failure, "Skipping %s", message)
+    _skip(build_failure, "Skipping %s", message)
 
 
 def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
@@ -473,28 +501,25 @@ def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
         "covalently bonded but not prepared, so the connection cannot be "
         "parameterized"
     )
-    failures = tuple(
-        _failure(
-            name,
-            "connection",
-            message,
-            structure=atom_array,
+    builders = {
+        name: functools.partial(
+            _failure, name, "connection", message, structure=atom_array
         )
         for name in sorted(unprepared)
-    )
+    }
     if strict_ligands:
         raise _failure_error(
             f"{listed}: {message}. Pass strict_ligands=False to cut the bond "
             "and skip it with a warning, or supply prebuilt params via "
             "ligand_params_files",
-            failures,
+            tuple(build() for build in builders.values()),
         )
-    for failure in failures:
-        _warn_skipped(
-            failure,
+    for name, build_failure in builders.items():
+        _skip(
+            build_failure,
             "Cutting covalent bonds to unprepared residue %s; its connections "
             "are not parameterized",
-            failure.res_name,
+            name,
         )
     return _without_cross_bonds_to(atom_array, unprepared), frozenset(unprepared)
 
@@ -2602,7 +2627,8 @@ def prepare_ligands(  # noqa: C901
         except Exception as err:  # noqa: BLE001  SMILES/typing/build failure
             kind = "polymer residue" if is_polymer else "ligand"
             known = isinstance(err, LigandPreparationError) and err.failures
-            failure = _failure(
+            build_failure = functools.partial(
+                _failure,
                 lig.res_name,
                 "preparation",
                 (
@@ -2622,15 +2648,15 @@ def prepare_ligands(  # noqa: C901
             # flag turned a skip into a crash.
             if strict_ligands:
                 if isinstance(err, LigandPreparationError):
-                    raise _failure_error(str(err), (failure,)) from err
+                    raise _failure_error(str(err), (build_failure(),)) from err
                 raise _failure_error(
                     f"{lig.res_name}: failed to prepare {kind} ({err}). Pass "
                     "strict_ligands=False to skip it with a warning, or supply "
                     "prebuilt params via ligand_params_files.",
-                    (failure,),
+                    (build_failure(),),
                 ) from err
-            _warn_skipped(
-                failure,
+            _skip(
+                build_failure,
                 "Skipping %s: %s preparation failed (%s)",
                 lig.res_name,
                 kind,

@@ -25,6 +25,7 @@ from ._params_file import (  # noqa: F401
 )
 from ._params_io import write_params_file, write_params_from_mol2  # noqa: F401
 from ._preparation import (  # noqa: F401
+    FAILURE_LOGGER_NAME,
     LigandPreparationError,
     LigandPreparationFailure,
     prepare_ligand_from_cif,
@@ -39,6 +40,7 @@ from . import _residue_builder  # noqa: F401
 from ._structure_to_smiles import ligand_smiles_from_atom_array  # noqa: F401
 
 __all__ = [
+    "FAILURE_LOGGER_NAME",
     "FRAGMENT_ID_ANNOTATION",
     "LigandPreparationError",
     "LigandPreparationFailure",

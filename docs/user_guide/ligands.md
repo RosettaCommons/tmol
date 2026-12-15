@@ -275,26 +275,29 @@ except LigandPreparationError as error:
     raise
 ```
 
-Every failure is also logged with the same object as the log record's
-`ligand_failure` attribute, in strict and lenient loads alike. Skipped residues
-are logged at WARNING; failures that raise are logged at INFO just before the
-error. A logging handler on the `tmol` logger set to INFO therefore sees every
-failure without parsing messages:
+Every failure, in strict and lenient loads alike, is also logged at DEBUG on
+the `tmol.ligand.failures` logger (`tmol.ligand.FAILURE_LOGGER_NAME`), with the
+same object as the log record's `ligand_failure` attribute. That logger is
+silent until enabled, so this changes nothing users see. To collect failures in
+the background, enable only that logger and keep its records out of other
+output:
 
 ```python
 import logging
 
+from tmol.ligand import FAILURE_LOGGER_NAME
+
 
 class LigandFailureHandler(logging.Handler):
     def emit(self, record):
-        failure = getattr(record, "ligand_failure", None)
-        if failure is not None:
-            print(failure.res_name, failure.stage, failure.message)
+        failure = record.ligand_failure
+        print(failure.res_name, failure.stage, failure.step, failure.smiles)
 
 
-tmol_logger = logging.getLogger("tmol")
-tmol_logger.setLevel(logging.INFO)  # raised failures are logged at INFO
-tmol_logger.addHandler(LigandFailureHandler())
+failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+failure_logger.setLevel(logging.DEBUG)
+failure_logger.propagate = False  # keep failure records off the console
+failure_logger.addHandler(LigandFailureHandler())
 ```
 
 If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in
