@@ -162,7 +162,10 @@ def na_sampling_pucker(coords, rings, valid, temperature):
     min_plane = plane.min(axis=1, keepdims=True)
     rot_w = numpy.exp(-(plane - min_plane) / temp)
     rot_w = rot_w / rot_w.sum(axis=1, keepdims=True)
-    endo = one / (one + numpy.exp(-(neg_two * exxo / temp)))
+    # Evaluate the sigmoid without overflowing for low temperatures.
+    z = neg_two * exxo / temp
+    exp = numpy.exp(-numpy.abs(z))
+    endo = numpy.where(z >= 0, one, exp) / (one + exp)
 
     weights = numpy.empty((n_rows, 10), dtype=dtype)
     for rot in range(5):

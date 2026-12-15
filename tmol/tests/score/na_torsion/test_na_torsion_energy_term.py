@@ -1,3 +1,4 @@
+import attr
 import numpy
 import pytest
 import torch
@@ -53,6 +54,12 @@ def test_pucker_slots_match_parameter_import(amplitude, torch_device):
         xyz.reshape(-1, 3), rings, rings >= 0, PUCKER_TEMPERATURE
     )
     numpy.testing.assert_array_equal(sampled, expected)
+
+    # Narrow distributions can put numerically zero mass on some rotations.
+    cold = pucker_weights(torch.tensor(xyz, device=torch_device), 0.001)
+    with numpy.errstate(over="raise", invalid="raise"):
+        sampled = na_sampling_pucker(xyz.reshape(-1, 3), rings, rings >= 0, 0.001)
+    numpy.testing.assert_array_equal(sampled, cold.argmax(-1).cpu().numpy())
 
 
 def test_smoke(default_database, torch_device):
@@ -232,6 +239,20 @@ def test_native_pose_gradients_match_reference(n_poses, fixture, request, torch_
     ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
     term.setup_packed_block_types(ps.packed_block_types)
     term.setup_poses(ps)
+    _assert_native_gradients(term, ps)
+
+
+@pytest.mark.parametrize(
+    "settings", [{"pucker_temperature": 0.001}, {"bin_blend_sdev": 1.0}]
+)
+def test_narrow_bins_match_reference(dna_pdb, torch_device, settings):
+    term, ps = _term_and_pose(dna_pdb, torch_device)
+    term.params = attr.evolve(term.params, **settings)
+    _assert_native_gradients(term, ps)
+
+
+def _assert_native_gradients(term, ps):
+    n_poses = ps.n_poses
     reference_coords = ps.coords.detach().clone().requires_grad_(True)
     native_coords = ps.coords.detach().clone().requires_grad_(True)
     reference = _reference_pose_scores(term, ps, reference_coords)
@@ -241,7 +262,7 @@ def test_native_pose_gradients_match_reference(n_poses, fixture, request, torch_
         0.7,
         2 * n_poses,
         dtype=ps.coords.dtype,
-        device=torch_device,
+        device=ps.coords.device,
     ).reshape(2, n_poses)
     (reference_grad,) = torch.autograd.grad(
         torch.sum(reference * output_weights), reference_coords
@@ -254,10 +275,7 @@ def test_native_pose_gradients_match_reference(n_poses, fixture, request, torch_
     torch.testing.assert_close(native_grad, reference_grad, rtol=5e-4, atol=5e-2)
 
 
-def test_native_cuda_degenerate_dihedral_has_finite_subgradient(dna_pdb, torch_device):
-    if torch_device.type != "cuda":
-        pytest.skip("native NA torsion scoring is CUDA-only")
-
+def test_native_degenerate_dihedral_has_finite_subgradient(dna_pdb, torch_device):
     term, pose = _term_and_pose(dna_pdb, torch_device)
     coords = pose.coords.detach().clone()
     _, _, torsion_indices, torsion_ok, *_ = pose.na_torsion_pose_params
