@@ -23,12 +23,12 @@ struct PlanWorkspace {
   ByteWorkspace storage;
 
   double* accum_energy = nullptr;
-  double* accum_grad = nullptr;
+  AccumReal* accum_grad = nullptr;
   Real* spheres = nullptr;
   int32_t* neighbors = nullptr;
   size_t neighbor_capacity = 0;
 
-  // Stream 0: LKBall scratch
+  // LK-ball scratch
   Real* lk_waters = nullptr;
   AccumReal* lk_water_grad = nullptr;
   Real* lk_weights = nullptr;
@@ -56,7 +56,7 @@ struct PlanWorkspace {
         (term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND)) != 0;
 
     accum_energy = storage.take<double>(size_t(poses));
-    accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
+    accum_grad = storage.take<AccumReal>(Precise && deriv ? count * 3 : 0);
     if (has_spatial) {
       neighbor_capacity =
           pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
@@ -88,22 +88,18 @@ inline uint64_t whole_pose_plan_workspace_bytes(
     int bits,
     bool deriv,
     bool precise) {
-  uint64_t base = 0;
-  if (bits == 32) {
-    if (precise)
-      base = PlanWorkspace<float, true>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-    else
-      base = PlanWorkspace<float, false>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-  } else {
-    base = PlanWorkspace<double, false>(
-               term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-               .storage.size_bytes();
-  }
-  return base + 64;
+  return dispatch_real_bool(
+      bits == 32 ? DType::F32 : DType::F64, precise, [&](auto real, auto wide) {
+        using Real = decltype(real);
+        PlanWorkspace<
+            Real,
+            decltype(wide)::value && std::is_same_v<Real, float>>
+            sizing(term_mask, poses, blocks, atoms, dun_dihedrals, deriv);
+        size_t const bytes = sizing.storage.size_bytes();
+        check(bytes <= INT64_MAX - 64, "WholePosePlan workspace size overflow");
+        // Reserve alignment slack once for both Torch and XLA buffers.
+        return bytes + 64;
+      });
 }
 
 namespace detail {
@@ -297,15 +293,15 @@ void execute_whole_pose_plan_typed(
     check(
         std::isfinite(shared_reach) && shared_reach > 0.0,
         "WholePosePlan shared_reach must be finite and positive");
-  int64_t dun_dih =
-      (term_mask & PLAN_DUNBRACK) ? a[h.dun_off + 19].shape[1] : 0;
+  int64_t const dun_dih = h.layout.dun_dihedrals;
   PlanWorkspace<Real, Precise> sizing(
       term_mask, h.poses, h.blocks, h.atoms, dun_dih, deriv);
   uintptr_t raw_ws = reinterpret_cast<uintptr_t>(workspace_ref.data);
-  uintptr_t aligned_ws = (raw_ws + 63) & ~uintptr_t(63);
+  uintptr_t aligned_ws = align_bytes<64>(raw_ws);
   size_t pad = size_t(aligned_ws - raw_ws);
   check(
-      workspace_ref.size_bytes() >= sizing.storage.size_bytes() + pad,
+      workspace_ref.size_bytes() >= pad
+          && workspace_ref.size_bytes() - pad >= sizing.storage.size_bytes(),
       "WholePosePlan workspace buffer too small");
   PlanWorkspace<Real, Precise> work(
       term_mask,
@@ -355,10 +351,9 @@ void execute_whole_pose_plan_typed(
       "WholePosePlan init");
 
   double* acc_e = work.accum_energy;
-  AccumReal* acc_g_ptr = !deriv ? nullptr
-                         : Precise
-                             ? reinterpret_cast<AccumReal*>(work.accum_grad)
-                             : static_cast<AccumReal*>(grad_out->data);
+  AccumReal* acc_g_ptr = !deriv    ? nullptr
+                         : Precise ? work.accum_grad
+                                   : static_cast<AccumReal*>(grad_out->data);
   Real* lk_w = work.lk_waters;
   AccumReal* lk_wg = work.lk_water_grad;
   Real* lk_wt = work.lk_weights;
@@ -392,7 +387,7 @@ void execute_whole_pose_plan_typed(
       CartBondedKernel::launch<KernelOps, D, Real>(
           mgr,
           h,
-          bind_cartbonded_tables<D, Real>(in.tail(h.cb_off), h.atom_paths),
+          bind_cartbonded_tables<D, Real>(in.tail(h.layout.cart), h.atom_paths),
           deriv,
           e,
           grad_2d,
@@ -401,7 +396,8 @@ void execute_whole_pose_plan_typed(
       DunbrackKernel::launch<KernelOps, D, Real>(
           mgr,
           h,
-          bind_dunbrack_tables<D, Real>(in.tail(h.dun_off), h.atom_downstream),
+          bind_dunbrack_tables<D, Real>(
+              in.tail(h.layout.dun), h.atom_downstream),
           deriv,
           e,
           grad_2d,
@@ -412,7 +408,7 @@ void execute_whole_pose_plan_typed(
           mgr,
           h,
           bind_backbone_tables<false, D, Real>(
-              in.tail(h.bb_off), h.atom_downstream),
+              in.tail(h.layout.backbone), h.atom_downstream),
           deriv,
           e,
           grad_2d,
@@ -421,7 +417,7 @@ void execute_whole_pose_plan_typed(
       GenBondedKernel::launch<KernelOps, D, Real>(
           mgr,
           h,
-          bind_genbonded_tables<D, Real>(in.tail(h.gb_off), h.atom_paths),
+          bind_genbonded_tables<D, Real>(in.tail(h.layout.gen), h.atom_paths),
           deriv,
           e,
           grad_2d,
@@ -605,7 +601,7 @@ void execute_whole_pose_plan_typed(
   Real* out_e = static_cast<Real*>(energy_out.data);
   Real* out_g =
       (Precise && deriv) ? static_cast<Real*>(grad_out->data) : nullptr;
-  const double* src_g = (Precise && deriv) ? work.accum_grad : nullptr;
+  const AccumReal* src_g = (Precise && deriv) ? work.accum_grad : nullptr;
   const Real* ref_e = (flags & PLAN_HAS_REF) ? h.ref_energies.data() : nullptr;
   const Real* off_e =
       (flags & PLAN_HAS_OFFSET) ? h.frozen_offset.data() : nullptr;
@@ -638,23 +634,12 @@ void execute_whole_pose_plan(
     double shared_reach,
     bool precise) {
   check(!a.empty(), "WholePosePlan requires operands");
-  dispatch_real(a[0].dtype, [&](auto real) {
+  dispatch_real_bool(a[0].dtype, precise, [&](auto real, auto wide) {
     using Real = decltype(real);
-    if constexpr (std::is_same_v<Real, float>) {
-      if (precise) {
-        execute_whole_pose_plan_typed<D, float, true>(
-            stream_ptr,
-            a,
-            energy_out,
-            grad_out,
-            workspace_ref,
-            term_mask,
-            flags,
-            shared_reach);
-        return;
-      }
-    }
-    execute_whole_pose_plan_typed<D, Real, false>(
+    execute_whole_pose_plan_typed<
+        D,
+        Real,
+        decltype(wide)::value && std::is_same_v<Real, float>>(
         stream_ptr,
         a,
         energy_out,

@@ -2,10 +2,9 @@
 // Compiled in nonbonded_cuda.cu (--use_fast_math) on CUDA and directly on CPU.
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <type_traits>
+#include <utility>
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/registry.hh>
@@ -61,6 +60,42 @@ enum PlanFlagBit : uint64_t {
 // [20]    ref
 inline constexpr int kPlanWeightCount = 21;
 
+// Keep operand offsets identical for workspace queries and execution.
+// Slots 0 through 10 are mandatory. Zero denotes an absent optional group.
+struct PlanLayout {
+  size_t movable, ref, offset, paths, downstream;
+  size_t ljlk, lk, hb, cart, dun, backbone, gen;
+  int64_t dun_dihedrals;
+};
+
+inline PlanLayout plan_layout(TensorSpan a, uint64_t terms, uint64_t flags) {
+  size_t cursor = 11;
+  auto take = [&](uint64_t enabled, size_t count = 1) -> size_t {
+    return enabled ? std::exchange(cursor, cursor + count) : 0;
+  };
+  PlanLayout layout{
+      take(flags & PLAN_HAS_MOVABLE),
+      take(flags & PLAN_HAS_REF),
+      take(flags & PLAN_HAS_OFFSET),
+      take(flags & PLAN_HAS_ATOM_PATHS),
+      take(flags & PLAN_HAS_DOWNSTREAM),
+      take(terms & PLAN_LJLK_ELEC, 11),
+      take(terms & PLAN_LK_BALL, 24),
+      take(terms & PLAN_HBOND, 18),
+      take(terms & PLAN_CARTBONDED, 15),
+      take(terms & PLAN_DUNBRACK, 30),
+      take(terms & PLAN_BACKBONE, 10),
+      take(terms & PLAN_GENBONDED, 13),
+      0};
+  check(a.size() == cursor, "WholePosePlan operand count mismatch");
+  if (layout.dun) {
+    auto const& table = a[layout.dun + 19];
+    check(table.ndim >= 2, "WholePosePlan Dunbrack table rank");
+    layout.dun_dihedrals = table.shape[1];
+  }
+  return layout;
+}
+
 template <Device D, typename Real>
 struct PlanHeader : WholePoseViews<D, Real> {
   using I = int32_t;
@@ -72,8 +107,7 @@ struct PlanHeader : WholePoseViews<D, Real> {
   TView<Real, 1, D> ref_energies, frozen_offset;
   TView<Vec<I, 3>, 3, D> atom_paths;
   TView<I, 3, D> atom_downstream;
-  size_t ljlk_off = 0, lk_off = 0, hb_off = 0, cb_off = 0, dun_off = 0,
-         bb_off = 0, gb_off = 0;
+  PlanLayout layout;
 };
 
 template <Device D, typename Real>
@@ -83,6 +117,7 @@ PlanHeader<D, Real> bind_plan_header(
   check(a.size() >= 11, "WholePosePlan requires at least 11 header operands");
   Views<D> in{a};
   PlanHeader<D, Real> h{};
+  h.layout = plan_layout(a, term_mask, flags);
   auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
   h.poses = coords.size(0);
   h.atoms = coords.size(1);
@@ -108,17 +143,19 @@ PlanHeader<D, Real> bind_plan_header(
   h.type_n_atoms = in.template v<I, 1>(10, {-1});
   h.types = h.type_n_atoms.size(0);
 
-  size_t cur = 11;
-  if (flags & PLAN_HAS_MOVABLE)
-    h.movable = in.template v<I, 2>(cur++, {h.poses, h.blocks});
-  if (flags & PLAN_HAS_REF)
-    h.ref_energies = in.template v<Real, 1>(cur++, {h.poses});
-  if (flags & PLAN_HAS_OFFSET)
-    h.frozen_offset = in.template v<Real, 1>(cur++, {h.poses});
-  if (flags & PLAN_HAS_ATOM_PATHS)
-    h.atom_paths = in.template v<Vec<I, 3>, 3>(cur++, {h.types, h.ports, 13});
-  if (flags & PLAN_HAS_DOWNSTREAM)
-    h.atom_downstream = in.template v<I, 3>(cur++, {h.types, h.ports, -1});
+  auto const& layout = h.layout;
+  if (layout.movable)
+    h.movable = in.template v<I, 2>(layout.movable, {h.poses, h.blocks});
+  if (layout.ref)
+    h.ref_energies = in.template v<Real, 1>(layout.ref, {h.poses});
+  if (layout.offset)
+    h.frozen_offset = in.template v<Real, 1>(layout.offset, {h.poses});
+  if (layout.paths)
+    h.atom_paths =
+        in.template v<Vec<I, 3>, 3>(layout.paths, {h.types, h.ports, 13});
+  if (layout.downstream)
+    h.atom_downstream =
+        in.template v<I, 3>(layout.downstream, {h.types, h.ports, -1});
 
   if (term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED))
     check(
@@ -128,35 +165,6 @@ PlanHeader<D, Real> bind_plan_header(
     check(
         (flags & PLAN_HAS_DOWNSTREAM) != 0,
         "WholePosePlan requires PLAN_HAS_DOWNSTREAM for dunbrack/backbone");
-  if (term_mask & PLAN_LJLK_ELEC) {
-    h.ljlk_off = cur;
-    cur += 11;
-  }
-  if (term_mask & PLAN_LK_BALL) {
-    h.lk_off = cur;
-    cur += 24;
-  }
-  if (term_mask & PLAN_HBOND) {
-    h.hb_off = cur;
-    cur += 18;
-  }
-  if (term_mask & PLAN_CARTBONDED) {
-    h.cb_off = cur;
-    cur += 15;
-  }
-  if (term_mask & PLAN_DUNBRACK) {
-    h.dun_off = cur;
-    cur += 30;
-  }
-  if (term_mask & PLAN_BACKBONE) {
-    h.bb_off = cur;
-    cur += 10;
-  }
-  if (term_mask & PLAN_GENBONDED) {
-    h.gb_off = cur;
-    cur += 13;
-  }
-  check(a.size() == cur, "WholePosePlan operand count mismatch");
   return h;
 }
 
@@ -178,7 +186,7 @@ void plan_run_ljlk_elec_impl(
   using LJGlobal = score::ljlk::potentials::LJGlobalParams<Real>;
   using ElecGlobal = score::elec::potentials::ElecGlobalParams<Real>;
   Views<D> in{a};
-  size_t t0 = h.ljlk_off;
+  size_t t0 = h.layout.ljlk;
   auto atom_types = in.template v<I, 2>(t0, {h.types, -1});
   auto w = atom_types.size(1);
   auto n_ib = in.template v<I, 1>(t0 + 1, {h.types});
@@ -258,7 +266,7 @@ plan_bind_lk_ball_water_ctx(
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
-  size_t t0 = h.lk_off;
+  size_t t0 = h.layout.lk;
   WaterGenCtx<Real, I, D> water{};
   water.rot_coords = h.xyz;
   water.rot_coord_offset = h.coord_offset;
@@ -370,7 +378,7 @@ void plan_run_lk_ball_score_impl(
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
-  size_t t0 = h.lk_off;
+  size_t t0 = h.layout.lk;
   int64_t ta = 0, tiles = 0;
   auto water = plan_bind_lk_ball_water_ctx<D, Real>(
       h, a, lk_waters, lk_lockstep, ta, tiles);
@@ -470,7 +478,7 @@ void plan_run_hbond_impl(
   using I = int32_t;
   using namespace score::hbond::potentials;
   Views<D> in{a};
-  size_t t0 = h.hb_off;
+  size_t t0 = h.layout.hb;
   auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
   auto ta = bond_ranges.size(1);
   auto tile_n_donH = in.template v<I, 2>(t0 + 7, {h.types, -1});
