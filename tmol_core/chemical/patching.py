@@ -694,6 +694,11 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     # twice or replace a connection already supplied by another patch.
     if {c.name for c in variant.add_connections} & {c.name for c in res.connections}:
         return [], []
+    # Source atom names are resolved across all variants of one name3.
+    # A patch cannot reclaim an alias as a different physical atom (e.g.
+    # an internal nucleotide mapping OP3 to OP2 and a terminal OP3).
+    if {a.name for a in variant.add_atoms} & {a.alt_name for a in res.atom_aliases}:
+        return [], []
     assert len(modded) + len(deleted) > 0, (
         "Patch " + variant.name + " does not modify any atoms!"
     )

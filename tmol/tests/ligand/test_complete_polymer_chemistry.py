@@ -51,3 +51,39 @@ def test_phosphate_completion_preserves_one_double_bond(missing):
     assert sorted(orders) == [1, 1, 2]
     capped, _ = _cap_residue(completed, profile)
     assert ligand_smiles_from_atom_array(capped, res_name="8OG")
+
+
+@pytest.mark.parametrize("replaced", ["OP1", "OP2"])
+def test_phosphorothioate_does_not_receive_a_fifth_substituent(replaced):
+    db = ParameterDatabase.get_default()
+    array = info.residue("8OG")
+    array = array[~np.isin(array.atom_name, ["OP3", "HOP3", "HO3'"])]
+    sulfur = array.atom_name == replaced
+    array.atom_name[sulfur] = "SP"
+    array.element[sulfur] = "S"
+    profile = _profile_for_atom_array(array, {"P", "O3'"}, db.chemical)
+    assert profile.down == ("down", "P")
+    completed = _complete_backbone_from_reference(array, profile, db)
+    assert replaced not in completed.atom_name
+    capped, _ = _cap_residue(completed, profile)
+    p = int(np.flatnonzero(capped.atom_name == "P")[0])
+    neighbors, _ = capped.bonds.get_bonds(p)
+    assert sorted(capped.element[neighbors]) == ["O", "O", "O", "S"]
+
+
+def test_patch_cannot_reassign_a_source_phosphate_oxygen():
+    import attr
+    from tmol_core.chemical import AtomAlias
+
+    chem = ParameterDatabase.get_default().chemical
+    base = next(r for r in chem.residues if r.name == "RA")
+    modified = attr.evolve(
+        base,
+        name="X_RA",
+        atom_aliases=(*base.atom_aliases, AtomAlias(name="OP2", alt_name="OP3")),
+    )
+    patched = chem.with_added_residues([modified])
+    variants = [r for r in patched.residues if r.name.startswith("X_RA")]
+    assert any("na3prime" in rt.name for rt in variants)
+    assert all("OP3" not in {a.name for a in rt.atoms} for rt in variants)
+    assert any(r.name == "RA:na5primephos" for r in patched.residues)

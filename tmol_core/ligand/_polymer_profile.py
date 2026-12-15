@@ -1235,6 +1235,20 @@ def _na_profile_for_structure(atom_array, connection_atoms, profile):
             if atom not in elements:
                 profile = _without_atom(profile, atom)
         return profile
+    # An internal phosphorothioate already has both non-bridging atoms.
+    # Donating the "missing" OP oxygen would overfill P and make ordinary
+    # 5-prime phosphate patches match a chemically different group.
+    if elements.get(path[0]) == "P":
+        free = adjacency[path[0]] - {path[1]}
+        missing = {"OP1", "OP2"} - elements.keys()
+        if (
+            len(missing) == 1
+            and len(free) == 2
+            and any(n in free and elements[n] == "O" for n in ("OP1", "OP2"))
+            and any(elements[n] == "S" for n in free)
+            and all(len(adjacency[n]) == 1 for n in free)
+        ):
+            profile = _without_atom(profile, missing.pop())
     if (
         profile.down is None
         or elements.get(path[0]) != "P"
