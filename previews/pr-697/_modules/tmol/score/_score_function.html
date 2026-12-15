@@ -1544,22 +1544,17 @@
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
         <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span><span class="p">:</span>
-            <span class="n">needs_grad</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_needs_autograd</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-            <span class="n">has_graph</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span><span class="p">)</span>
-                <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_cuda_graphed_autograd</span><span class="o">.</span><span class="n">matches_trainable</span><span class="p">()</span>
-                <span class="k">if</span> <span class="n">needs_grad</span>
-                <span class="k">else</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">,</span> <span class="s2">"_cuda_graphed_forward"</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">has_graph</span><span class="p">:</span>
-                <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_get_whole_pose_plan</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="k">return</span> <span class="n">plan</span><span class="p">(</span>
-                        <span class="n">coords</span><span class="p">,</span>
-                        <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
-                        <span class="n">frozen_offset</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">offset</span><span class="p">,</span>
-                        <span class="n">shared_block_neighbors_fn</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">,</span>
-                    <span class="p">)</span>
+            <span class="n">captured</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_score_with_cuda_graph</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">captured</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">captured</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span>
+            <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_get_whole_pose_plan</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">plan</span><span class="p">(</span>
+                    <span class="n">coords</span><span class="p">,</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span>
+                    <span class="n">frozen_offset</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">offset</span><span class="p">,</span>
+                    <span class="n">shared_block_neighbors_fn</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="o">.</span><span class="n">_build_shared_block_neighbors</span><span class="p">,</span>
+                <span class="p">)</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_masked</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">offset</span>
         <span class="n">scores</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">unweighted_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">apply_weights</span><span class="p">:</span>
@@ -1768,13 +1763,21 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan_checked</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_whole_pose_plan</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_needs_autograd</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="p">(</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_with_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">forward</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_forward"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">autograd</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">forward</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">autograd</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="p">(</span>
             <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">requires_grad</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_trainable_term_parameters</span>
             <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_parameters</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">autograd</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">autograd</span><span class="o">.</span><span class="n">matches_trainable</span><span class="p">():</span>
+                <span class="k">return</span> <span class="n">autograd</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="n">forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">forward</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">enable_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">example_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_whole_pose_plan</span><span class="p">(</span><span class="n">example_coords</span><span class="p">)</span>
@@ -1815,15 +1818,9 @@
         <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span><span class="p">:</span>
-            <span class="n">needs_grad</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_needs_autograd</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">needs_grad</span>
-                <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_autograd"</span><span class="p">)</span>
-                <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphed_autograd</span><span class="o">.</span><span class="n">matches_trainable</span><span class="p">()</span>
-            <span class="p">):</span>
-                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphed_autograd</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">needs_grad</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_cuda_graphed_forward"</span><span class="p">):</span>
-                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphed_forward</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="n">captured</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_with_cuda_graph</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">captured</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">captured</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
             <span class="n">coords</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span><span class="p">:</span>
