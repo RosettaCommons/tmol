@@ -118,13 +118,31 @@ class TestFullPipeline:
             prepare_ligands(cif_155c_with_hem, param_db=param_db)
 
     def test_strict_error_describes_failed_residue(
-        self, cif_155c_with_hem, param_db
+        self, cif_155c_with_hem, param_db, caplog
     ) -> None:
-        """The strict error names the failed residue and stage, not just a message."""
+        """The strict error names the failed residue and stage, not just a message.
+
+        The same record is logged before the error is raised, so a logging
+        handler sees strict failures as well as lenient skips.
+        """
+        import logging
+
         from tmol.ligand import LigandPreparationError, LigandPreparationFailure
 
-        with pytest.raises(LigandPreparationError) as raised:
-            prepare_ligands(cif_155c_with_hem, param_db=param_db)
+        with caplog.at_level(logging.INFO, logger="tmol"):
+            with pytest.raises(LigandPreparationError) as raised:
+                prepare_ligands(cif_155c_with_hem, param_db=param_db)
+
+        logged = [
+            record
+            for record in caplog.records
+            if getattr(record, "ligand_failure", None) is not None
+        ]
+        assert [record.ligand_failure for record in logged] == list(
+            raised.value.failures
+        )
+        assert logged[0].ligand_failure is raised.value.failures[0]
+        assert logged[0].levelno == logging.INFO
 
         (failure,) = raised.value.failures
         assert isinstance(failure, LigandPreparationFailure)

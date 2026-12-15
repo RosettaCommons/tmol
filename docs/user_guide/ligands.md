@@ -275,9 +275,11 @@ except LigandPreparationError as error:
     raise
 ```
 
-Lenient loads log a warning for each skipped residue, and the log record carries
-the same object as its `ligand_failure` attribute. A logging handler can record
-skips without parsing messages:
+Every failure is also logged with the same object as the log record's
+`ligand_failure` attribute, in strict and lenient loads alike. Skipped residues
+are logged at WARNING; failures that raise are logged at INFO just before the
+error. A logging handler on the `tmol` logger set to INFO therefore sees every
+failure without parsing messages:
 
 ```python
 import logging
@@ -290,7 +292,9 @@ class LigandFailureHandler(logging.Handler):
             print(failure.res_name, failure.stage, failure.message)
 
 
-logging.getLogger("tmol").addHandler(LigandFailureHandler())
+tmol_logger = logging.getLogger("tmol")
+tmol_logger.setLevel(logging.INFO)  # raised failures are logged at INFO
+tmol_logger.addHandler(LigandFailureHandler())
 ```
 
 If pose construction says `Unrecognized 3lc <NAME>`, the residue code was not in

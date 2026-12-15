@@ -83,13 +83,16 @@ class LigandPreparationFailure:
 
     A failure describes a residue *name*: preparation builds one type for
     every copy of a name, so a failure applies to all copies with that name.
-    It is reported in two ways:
+    Every failure is logged, with the record as the log record's
+    ``ligand_failure`` attribute, so a :class:`logging.Handler` on the
+    ``"tmol"`` logger sees all of them without parsing messages:
 
-    - With ``strict_ligands=True``, :class:`LigandPreparationError` carries
-      it in ``failures``.
-    - With ``strict_ligands=False``, the warning logged when the residue is
-      skipped carries it as the log record's ``ligand_failure`` attribute, so a
-      :class:`logging.Handler` can record it without parsing the message.
+    - A residue that is skipped (``strict_ligands=False``) is logged at
+      WARNING.
+    - A failure that raises :class:`LigandPreparationError` (any failure with
+      ``strict_ligands=True``, and fragment or database conflicts either way)
+      is logged at INFO just before the error is raised, and the error carries
+      the same record in ``failures``.
 
     Fields describing the residue's atoms are read from its first copy, as
     preparation saw it: an input without hydrogens has them added at the
@@ -394,6 +397,25 @@ def _warn_skipped(failure: LigandPreparationFailure, message: str, *args) -> Non
     logger.warning(message, *args, extra={"ligand_failure": failure})
 
 
+def _failure_error(
+    message: str, failures: tuple[LigandPreparationFailure, ...]
+) -> LigandPreparationError:
+    """The error to raise for ``failures``, each first logged at INFO.
+
+    A raised failure is logged too, so a logging handler sees every failure
+    whether or not preparation is strict. INFO keeps it off stderr for
+    callers who have not configured logging and will see the error anyway.
+    """
+    for failure in failures:
+        logger.info(
+            "Cannot prepare %s: %s",
+            failure.res_name,
+            failure.message,
+            extra={"ligand_failure": failure},
+        )
+    return LigandPreparationError(message, failures=failures)
+
+
 def _skip_or_raise(
     strict_ligands: bool,
     message: str,
@@ -418,10 +440,10 @@ def _skip_or_raise(
         component_type=component_type,
     )
     if strict_ligands:
-        raise LigandPreparationError(
+        raise _failure_error(
             f"{message}. Pass strict_ligands=False to skip it with a warning, "
             "or supply prebuilt params via ligand_params_files.",
-            failures=(failure,),
+            (failure,),
         )
     _warn_skipped(failure, "Skipping %s", message)
 
@@ -461,11 +483,11 @@ def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
         for name in sorted(unprepared)
     )
     if strict_ligands:
-        raise LigandPreparationError(
+        raise _failure_error(
             f"{listed}: {message}. Pass strict_ligands=False to cut the bond "
             "and skip it with a warning, or supply prebuilt params via "
             "ligand_params_files",
-            failures=failures,
+            failures,
         )
     for failure in failures:
         _warn_skipped(
@@ -580,9 +602,9 @@ def _assert_fragment_names_available(param_db, fragment_preparations) -> None:
             or previous_cartbonded != prep.cartbonded_params
         ):
             message = "generated fragment name already exists with different chemistry"
-            raise LigandPreparationError(
+            raise _failure_error(
                 f"{prep.residue_type.name}: {message}",
-                failures=(_failure(prep.residue_type.name, "fragment", message),),
+                (_failure(prep.residue_type.name, "fragment", message),),
             )
 
 
@@ -612,12 +634,12 @@ def _assert_prepared_names_cover(atom_array, param_db) -> None:
             uncovered.setdefault(name, set()).update(names - set(known[name]))
     if uncovered:
         listing = "; ".join(f"{n}: {sorted(a)}" for n, a in sorted(uncovered.items()))
-        raise LigandPreparationError(
+        raise _failure_error(
             "The parameter database already prepared residue types that lack heavy "
             f"atoms this input has ({listing}); a prepared name is not prepared "
             "again. Build this structure's context from a database that does not "
             "define them.",
-            failures=tuple(
+            tuple(
                 _failure(
                     name,
                     "database",
@@ -2362,11 +2384,9 @@ def prepare_ligands(  # noqa: C901
                 "all residues with the same name must use the same "
                 f"{FRAGMENT_ID_ANNOTATION} annotation"
             )
-            raise LigandPreparationError(
+            raise _failure_error(
                 f"{ligand_name}: {message}",
-                failures=(
-                    _failure(ligand_name, "fragment", message, structure=atom_array),
-                ),
+                (_failure(ligand_name, "fragment", message, structure=atom_array),),
             )
         fragment_layouts_by_name[ligand_name] = layout
         first_residue_by_name.setdefault(ligand_name, residue)
@@ -2422,9 +2442,9 @@ def prepare_ligands(  # noqa: C901
                 definition = _build_ligand_fragment_definition(prep, source)
             except Exception as err:
                 message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
-                raise LigandPreparationError(
+                raise _failure_error(
                     f"{prep.residue_type.name}: {message}",
-                    failures=(
+                    (
                         _failure(
                             prep.residue_type.name,
                             "fragment",
@@ -2602,12 +2622,12 @@ def prepare_ligands(  # noqa: C901
             # flag turned a skip into a crash.
             if strict_ligands:
                 if isinstance(err, LigandPreparationError):
-                    raise LigandPreparationError(str(err), failures=(failure,)) from err
-                raise LigandPreparationError(
+                    raise _failure_error(str(err), (failure,)) from err
+                raise _failure_error(
                     f"{lig.res_name}: failed to prepare {kind} ({err}). Pass "
                     "strict_ligands=False to skip it with a warning, or supply "
                     "prebuilt params via ligand_params_files.",
-                    failures=(failure,),
+                    (failure,),
                 ) from err
             _warn_skipped(
                 failure,
@@ -2692,9 +2712,9 @@ def prepare_ligands(  # noqa: C901
                 definition = _build_ligand_fragment_definition(prep, lig.atom_array)
             except Exception as err:
                 message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
-                raise LigandPreparationError(
+                raise _failure_error(
                     f"{lig.res_name}: {message}",
-                    failures=(
+                    (
                         _failure(
                             lig.res_name,
                             "fragment",
