@@ -1,11 +1,10 @@
-// Shared WholePosePlan metadata, workspace layout, and nonbonded runners.
+// Shared WholePosePlan metadata and nonbonded runners.
 // Compiled in nonbonded_cuda.cu (--use_fast_math) on CUDA and directly on CPU.
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <type_traits>
+#include <utility>
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/registry.hh>
@@ -61,126 +60,54 @@ enum PlanFlagBit : uint64_t {
 // [20]    ref
 inline constexpr int kPlanWeightCount = 21;
 
-template <typename Real, bool Precise>
-struct PlanWorkspace {
-  using AccumReal = std::conditional_t<Precise, double, Real>;
-  using DunDeriv = tmol::portable::Mat<Real, 4, 3>;
-  ByteWorkspace storage;
-
-  double* accum_energy = nullptr;
-  double* accum_grad = nullptr;
-  Real* spheres = nullptr;
-  int32_t* neighbors = nullptr;
-  size_t neighbor_capacity = 0;
-
-  // Stream 0: LKBall scratch
-  Real* lk_waters = nullptr;
-  AccumReal* lk_water_grad = nullptr;
-  Real* lk_weights = nullptr;
-  double* lk_channel_energy = nullptr;
-  int32_t* lk_lockstep = nullptr;
-
-  // Stream 3: Dunbrack scratch
-  Vec<int32_t, 4>* dun_atoms = nullptr;
-  Real* dun_values = nullptr;
-  DunDeriv* dun_dih_derivs = nullptr;
-  DunDeriv* dun_term_derivs = nullptr;
-  int32_t* dun_rot_assign = nullptr;
-  int32_t* dun_semi_assign = nullptr;
-
-  PlanWorkspace(
-      uint64_t term_mask,
-      int64_t poses,
-      int64_t blocks,
-      int64_t atoms,
-      int64_t dun_dihedrals,
-      bool deriv,
-      void* data = nullptr)
-      : storage(data) {
-    size_t count = size_t(
-        score::common::checked_dispatch_product(
-            poses, atoms, "WholePosePlan atoms"));
-    size_t rots = size_t(
-        score::common::checked_dispatch_product(
-            poses, blocks, "WholePosePlan blocks"));
-    bool has_spatial =
-        (term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND)) != 0;
-
-    accum_energy = storage.take<double>(size_t(poses));
-    accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
-    if (has_spatial) {
-      neighbor_capacity =
-          pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
-      spheres = storage.take<Real>(rots * 4);
-      neighbors = storage.take<int32_t>(neighbor_capacity);
-    }
-    if (term_mask & PLAN_LK_BALL) {
-      lk_waters = storage.take<Real>(count * 4 * 3);
-      lk_water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
-      lk_weights = storage.take<Real>(deriv ? size_t(poses) * 4 : 0);
-      lk_channel_energy = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
-      lk_lockstep = storage.take<int32_t>(1);
-    }
-    if (term_mask & PLAN_DUNBRACK) {
-      check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
-      size_t drots = deriv ? rots : 0;
-      size_t rd = size_t(
-          score::common::checked_dispatch_product(
-              int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack"));
-      size_t drd = deriv ? rd : 0;
-      dun_atoms = storage.take<Vec<int32_t, 4>>(rd);
-      dun_values = storage.take<Real>(rd);
-      dun_dih_derivs = storage.take<DunDeriv>(drd);
-      dun_term_derivs = storage.take<DunDeriv>(drots * 3);
-      dun_rot_assign = storage.take<int32_t>(rots);
-      dun_semi_assign = storage.take<int32_t>(rots);
-    }
-  }
+// Keep operand offsets identical for workspace queries and execution.
+// Slots 0 through 10 are mandatory. Zero denotes an absent optional group.
+struct PlanLayout {
+  size_t movable, ref, offset, paths, downstream;
+  size_t ljlk, lk, hb, cart, dun, backbone, gen;
+  int64_t dun_dihedrals;
 };
 
-inline uint64_t whole_pose_plan_workspace_bytes(
-    uint64_t term_mask,
-    int64_t poses,
-    int64_t blocks,
-    int64_t atoms,
-    int64_t dun_dihedrals,
-    int bits,
-    bool deriv,
-    bool precise) {
-  uint64_t base = 0;
-  if (bits == 32) {
-    if (precise)
-      base = PlanWorkspace<float, true>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-    else
-      base = PlanWorkspace<float, false>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-  } else {
-    base = PlanWorkspace<double, false>(
-               term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-               .storage.size_bytes();
+inline PlanLayout plan_layout(TensorSpan a, uint64_t terms, uint64_t flags) {
+  size_t cursor = 11;
+  auto take = [&](uint64_t enabled, size_t count = 1) -> size_t {
+    return enabled ? std::exchange(cursor, cursor + count) : 0;
+  };
+  PlanLayout layout{
+      take(flags & PLAN_HAS_MOVABLE),
+      take(flags & PLAN_HAS_REF),
+      take(flags & PLAN_HAS_OFFSET),
+      take(flags & PLAN_HAS_ATOM_PATHS),
+      take(flags & PLAN_HAS_DOWNSTREAM),
+      take(terms & PLAN_LJLK_ELEC, 11),
+      take(terms & PLAN_LK_BALL, 24),
+      take(terms & PLAN_HBOND, 18),
+      take(terms & PLAN_CARTBONDED, 15),
+      take(terms & PLAN_DUNBRACK, 30),
+      take(terms & PLAN_BACKBONE, 10),
+      take(terms & PLAN_GENBONDED, 13),
+      0};
+  check(a.size() == cursor, "WholePosePlan operand count mismatch");
+  if (layout.dun) {
+    auto const& table = a[layout.dun + 19];
+    check(table.ndim >= 2, "WholePosePlan Dunbrack table rank");
+    layout.dun_dihedrals = table.shape[1];
   }
-  return base + 64;
+  return layout;
 }
 
 template <Device D, typename Real>
-struct PlanHeader {
+struct PlanHeader : WholePoseViews<D, Real> {
   using I = int32_t;
-  int64_t poses, atoms, blocks, rots, natoms, ports, types, slots;
-  TView<Vec<Real, 3>, 1, D> xyz;
+  int64_t rots, natoms, types, slots;
   TView<Real, 1, D> weights;
-  TView<I, 1, D> coord_offset, block_ind, pose_ind, type_ind, type_n_atoms;
-  TView<I, 2, D> block_offset, block_type, movable;
-  TView<Vec<I, 2>, 3, D> conns;
+  TView<I, 1, D> block_ind, pose_ind, type_ind, type_n_atoms;
   TView<I, 4, D> near_blocks;
   TView<int8_t, 5, D> bondsep;
   TView<Real, 1, D> ref_energies, frozen_offset;
   TView<Vec<I, 3>, 3, D> atom_paths;
   TView<I, 3, D> atom_downstream;
-  size_t ljlk_off = 0, lk_off = 0, hb_off = 0, cb_off = 0, dun_off = 0,
-         bb_off = 0, gb_off = 0;
+  PlanLayout layout;
 };
 
 template <Device D, typename Real>
@@ -190,6 +117,7 @@ PlanHeader<D, Real> bind_plan_header(
   check(a.size() >= 11, "WholePosePlan requires at least 11 header operands");
   Views<D> in{a};
   PlanHeader<D, Real> h{};
+  h.layout = plan_layout(a, term_mask, flags);
   auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
   h.poses = coords.size(0);
   h.atoms = coords.size(1);
@@ -215,17 +143,19 @@ PlanHeader<D, Real> bind_plan_header(
   h.type_n_atoms = in.template v<I, 1>(10, {-1});
   h.types = h.type_n_atoms.size(0);
 
-  size_t cur = 11;
-  if (flags & PLAN_HAS_MOVABLE)
-    h.movable = in.template v<I, 2>(cur++, {h.poses, h.blocks});
-  if (flags & PLAN_HAS_REF)
-    h.ref_energies = in.template v<Real, 1>(cur++, {h.poses});
-  if (flags & PLAN_HAS_OFFSET)
-    h.frozen_offset = in.template v<Real, 1>(cur++, {h.poses});
-  if (flags & PLAN_HAS_ATOM_PATHS)
-    h.atom_paths = in.template v<Vec<I, 3>, 3>(cur++, {h.types, h.ports, 13});
-  if (flags & PLAN_HAS_DOWNSTREAM)
-    h.atom_downstream = in.template v<I, 3>(cur++, {h.types, h.ports, -1});
+  auto const& layout = h.layout;
+  if (layout.movable)
+    h.movable = in.template v<I, 2>(layout.movable, {h.poses, h.blocks});
+  if (layout.ref)
+    h.ref_energies = in.template v<Real, 1>(layout.ref, {h.poses});
+  if (layout.offset)
+    h.frozen_offset = in.template v<Real, 1>(layout.offset, {h.poses});
+  if (layout.paths)
+    h.atom_paths =
+        in.template v<Vec<I, 3>, 3>(layout.paths, {h.types, h.ports, 13});
+  if (layout.downstream)
+    h.atom_downstream =
+        in.template v<I, 3>(layout.downstream, {h.types, h.ports, -1});
 
   if (term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED))
     check(
@@ -235,35 +165,6 @@ PlanHeader<D, Real> bind_plan_header(
     check(
         (flags & PLAN_HAS_DOWNSTREAM) != 0,
         "WholePosePlan requires PLAN_HAS_DOWNSTREAM for dunbrack/backbone");
-  if (term_mask & PLAN_LJLK_ELEC) {
-    h.ljlk_off = cur;
-    cur += 11;
-  }
-  if (term_mask & PLAN_LK_BALL) {
-    h.lk_off = cur;
-    cur += 24;
-  }
-  if (term_mask & PLAN_HBOND) {
-    h.hb_off = cur;
-    cur += 18;
-  }
-  if (term_mask & PLAN_CARTBONDED) {
-    h.cb_off = cur;
-    cur += 15;
-  }
-  if (term_mask & PLAN_DUNBRACK) {
-    h.dun_off = cur;
-    cur += 30;
-  }
-  if (term_mask & PLAN_BACKBONE) {
-    h.bb_off = cur;
-    cur += 10;
-  }
-  if (term_mask & PLAN_GENBONDED) {
-    h.gb_off = cur;
-    cur += 13;
-  }
-  check(a.size() == cur, "WholePosePlan operand count mismatch");
   return h;
 }
 
@@ -278,13 +179,14 @@ void plan_run_ljlk_elec_impl(
     TView<int32_t, 1, D> neighbors,
     double* accum_energy,
     TView<Vec<GradReal, 3>, 2, D> accum_grad,
-    bool deriv) {
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using LJType = score::ljlk::potentials::LJLKTypeParams<Real>;
   using LJGlobal = score::ljlk::potentials::LJGlobalParams<Real>;
   using ElecGlobal = score::elec::potentials::ElecGlobalParams<Real>;
   Views<D> in{a};
-  size_t t0 = h.ljlk_off;
+  size_t t0 = h.layout.ljlk;
   auto atom_types = in.template v<I, 2>(t0, {h.types, -1});
   auto w = atom_types.size(1);
   auto n_ib = in.template v<I, 1>(t0 + 1, {h.types});
@@ -304,73 +206,52 @@ void plan_run_ljlk_elec_impl(
   auto empty_ew = contiguous_view<Real, 1, D>(nullptr, {0});
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  if (deriv) {
-    score::ljlk::potentials::
-        ljlk_elec_native_forward<true, true, false, Ops, D, Real, I, GradReal>(
-            ctx,
-            h.xyz,
-            h.coord_offset,
-            h.block_offset,
-            h.block_ind,
-            h.type_ind,
-            h.block_offset,
-            h.near_blocks,
-            h.bondsep,
-            h.type_n_atoms,
-            atom_types,
-            n_ib,
-            conn_at,
-            path_d,
-            is_rep,
-            lj_tp,
-            lj_gp,
-            q,
-            sep_a,
-            sep_b,
-            el_gp,
-            neighbors,
-            empty_idx,
-            w4,
-            empty_ew,
-            I(h.rots),
-            empty_e,
-            accum_grad,
-            accum_energy,
-            allow_split);
-  } else {
-    score::ljlk::potentials::
-        ljlk_elec_native_forward<false, true, false, Ops, D, Real, I, GradReal>(
-            ctx,
-            h.xyz,
-            h.coord_offset,
-            h.block_offset,
-            h.block_ind,
-            h.type_ind,
-            h.block_offset,
-            h.near_blocks,
-            h.bondsep,
-            h.type_n_atoms,
-            atom_types,
-            n_ib,
-            conn_at,
-            path_d,
-            is_rep,
-            lj_tp,
-            lj_gp,
-            q,
-            sep_a,
-            sep_b,
-            el_gp,
-            neighbors,
-            empty_idx,
-            w4,
-            empty_ew,
-            I(h.rots),
-            empty_e,
-            accum_grad,
-            accum_energy,
-            allow_split);
-  }
+  auto launch = [&](auto gradient) {
+    score::ljlk::potentials::ljlk_elec_native_forward<
+        decltype(gradient)::value,
+        true,
+        false,
+        Ops,
+        D,
+        Real,
+        I,
+        GradReal>(
+        ctx,
+        h.xyz,
+        h.coord_offset,
+        h.block_offset,
+        h.block_ind,
+        h.type_ind,
+        h.block_offset,
+        h.near_blocks,
+        h.bondsep,
+        h.type_n_atoms,
+        atom_types,
+        n_ib,
+        conn_at,
+        path_d,
+        is_rep,
+        lj_tp,
+        lj_gp,
+        q,
+        sep_a,
+        sep_b,
+        el_gp,
+        neighbors,
+        empty_idx,
+        w4,
+        empty_ew,
+        I(h.rots),
+        empty_e,
+        accum_grad,
+        accum_energy,
+        allow_split,
+        shard);
+  };
+  if (deriv)
+    launch(std::true_type{});
+  else
+    launch(std::false_type{});
 }
 
 template <Device D, typename Real>
@@ -385,7 +266,7 @@ plan_bind_lk_ball_water_ctx(
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
-  size_t t0 = h.lk_off;
+  size_t t0 = h.layout.lk;
   WaterGenCtx<Real, I, D> water{};
   water.rot_coords = h.xyz;
   water.rot_coord_offset = h.coord_offset;
@@ -493,11 +374,11 @@ void plan_run_lk_ball_score_impl(
     TView<Vec<AccumReal, 3>, 1, D> accum_grad,
     bool deriv,
     bool run_water_gen = true,
-    bool run_water_bwd = true) {
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
-  size_t t0 = h.lk_off;
+  size_t t0 = h.layout.lk;
   int64_t ta = 0, tiles = 0;
   auto water = plan_bind_lk_ball_water_ctx<D, Real>(
       h, a, lk_waters, lk_lockstep, ta, tiles);
@@ -544,7 +425,7 @@ void plan_run_lk_ball_score_impl(
     score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         lk_water_grad, {h.natoms, lk_max_n_water});
     score.dV_d_pose_coords = accum_grad;
-    if (run_water_bwd) {
+    if (shard.count == 1) {
       lk_ball_score_water_backward<
           false,
           Ops,
@@ -557,7 +438,7 @@ void plan_run_lk_ball_score_impl(
           true>(ctx, score, water, neighbors, I(h.poses), allow_split);
     } else {
       lk_ball_pose_native<true, Ops, D, Real, I, AccumReal, double, true>(
-          ctx, score, neighbors, I(h.poses), allow_split);
+          ctx, score, neighbors, I(h.poses), allow_split, shard);
     }
     return;
   }
@@ -565,7 +446,7 @@ void plan_run_lk_ball_score_impl(
   score.output =
       contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
   lk_ball_pose_native<false, Ops, D, Real, I>(
-      ctx, score, neighbors, I(h.poses), allow_split);
+      ctx, score, neighbors, I(h.poses), allow_split, shard);
 
   // Fold 4 LKBall energy channels into shared accum_energy.
   auto w_ptr = h.weights.data() + 5;
@@ -592,11 +473,12 @@ void plan_run_hbond_impl(
     TView<int32_t, 1, D> neighbors,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using namespace score::hbond::potentials;
   Views<D> in{a};
-  size_t t0 = h.hb_off;
+  size_t t0 = h.layout.hb;
   auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
   auto ta = bond_ranges.size(1);
   auto tile_n_donH = in.template v<I, 2>(t0 + 7, {h.types, -1});
@@ -657,7 +539,7 @@ void plan_run_hbond_impl(
       [&](auto eval) {
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
-                ctx, neighbors, I(h.poses), I(h.blocks), eval);
+                ctx, neighbors, I(h.poses), I(h.blocks), eval, shard);
       });
 }
 

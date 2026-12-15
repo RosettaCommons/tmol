@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <stdexcept>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
@@ -63,6 +64,13 @@ bool launch_partitioned_block_neighbors(
   return true;
 }
 
+// A single-pose CPU worker visits a contiguous part of the same compact
+// list. The first remainder workers take one extra pair, in list order.
+struct CpuNeighborShard {
+  int index = 0;
+  int count = 1;
+};
+
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
@@ -74,7 +82,8 @@ void launch_precomputed_block_neighbors(
     TView<Int, 1, D> neighbor_indices,
     int n_poses,
     int max_n_blocks,
-    Eval eval) {
+    Eval eval,
+    CpuNeighborShard shard = {}) {
   if constexpr (D == tmol::Device::MPS) {
     // Metal cannot launch a device lambda. Terms with a Metal path launch a
     // named entry through mps_launch_block_neighbors instead of calling this.
@@ -138,11 +147,14 @@ void launch_precomputed_block_neighbors(
     DeviceDispatch<D>::template foreach_pose_workgroup<Launch>(
         mgr, n_poses, 1, eval_pose);
   } else {
-    auto eval_compact = ([=] TMOL_DEVICE_FUNC(int index) {
-      eval(neighbor_indices[index + 1]);
-    });
+    int const width = n_neighbors / shard.count;
+    int const extra = n_neighbors % shard.count;
+    int const first = shard.index * width + std::min(shard.index, extra);
+    auto eval_compact = [=](int index) {
+      eval(neighbor_indices[first + index + 1]);
+    };
     DeviceDispatch<D>::template foreach_workgroup<Launch>(
-        mgr, n_neighbors, eval_compact);
+        mgr, width + (shard.index < extra), eval_compact);
   }
 #endif
 }

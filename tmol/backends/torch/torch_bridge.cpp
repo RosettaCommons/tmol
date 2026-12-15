@@ -1110,53 +1110,30 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     refs[i] = tmol::torch_bridge::to_ref(inputs[i]);
   TensorSpan span{refs.data(), inputs.size()};
 
-  int64_t dun_dih = 0;
-  if (term_mask & PLAN_DUNBRACK) {
-    size_t cur = 11;
-    if (flags & PLAN_HAS_MOVABLE) ++cur;
-    if (flags & PLAN_HAS_REF) ++cur;
-    if (flags & PLAN_HAS_OFFSET) ++cur;
-    if (flags & PLAN_HAS_ATOM_PATHS) ++cur;
-    if (flags & PLAN_HAS_DOWNSTREAM) ++cur;
-    if (term_mask & PLAN_LJLK_ELEC) cur += 11;
-    if (term_mask & PLAN_LK_BALL) cur += 24;
-    if (term_mask & PLAN_HBOND) cur += 18;
-    if (term_mask & PLAN_CARTBONDED) cur += 15;
-    TORCH_CHECK(
-        cur + 19 < inputs.size(), "WholePosePlan Dunbrack out of range");
-    TORCH_CHECK(
-        inputs[cur + 19].dim() >= 2, "WholePosePlan Dunbrack table rank");
-    dun_dih = inputs[cur + 19].size(1);
-  }
-
   uint64_t ws_bytes = whole_pose_plan_workspace_bytes(
       term_mask,
       poses,
       blocks,
       atoms,
-      dun_dih,
+      plan_layout(span, term_mask, flags).dun_dihedrals,
       bits,
       compute_grad,
-      precise && bits == 32);
-  TORCH_CHECK(ws_bytes != UINT64_MAX, "WholePosePlan workspace size overflow");
+      precise);
 
   auto opts = coords.options();
   auto energy = tmol::native::empty({poses}, opts);
-  auto ws_opts = opts.dtype(tmol::native::ScalarType::Byte);
   tmol::native::Tensor workspace;
-  void* aligned_ws = nullptr;
-  if (!is_cuda) {
-    // Reuse per-thread host scratch to avoid per-eval malloc/munmap churn.
-    thread_local std::vector<uint8_t> host_ws;
-    if (host_ws.size() < ws_bytes + 64) host_ws.resize(ws_bytes + 64);
-    uintptr_t raw_ws = reinterpret_cast<uintptr_t>(host_ws.data());
-    aligned_ws = reinterpret_cast<void*>((raw_ws + 63) & ~uintptr_t(63));
+  TensorRef ws_ref{nullptr, {int64_t(ws_bytes)}, 1, DType::U8};
+  if (is_cuda) {
+    workspace = tmol::native::empty(
+        {int64_t(ws_bytes)}, opts.dtype(tmol::native::ScalarType::Byte));
+    ws_ref.data = workspace.data_ptr();
   } else {
-    workspace = tmol::native::empty({int64_t(ws_bytes + 64)}, ws_opts);
-    uintptr_t raw_ws = reinterpret_cast<uintptr_t>(workspace.data_ptr());
-    aligned_ws = reinterpret_cast<void*>((raw_ws + 63) & ~uintptr_t(63));
+    // Reuse caller-thread scratch across score evaluations.
+    thread_local std::vector<uint8_t> host_ws;
+    if (host_ws.size() < ws_bytes) host_ws.resize(ws_bytes);
+    ws_ref.data = host_ws.data();
   }
-  TensorRef ws_ref{aligned_ws, {int64_t(ws_bytes)}, 1, DType::U8};
 
   tmol::native::Tensor grad;
   TensorRef grad_ref{};
@@ -1181,7 +1158,7 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
         term_mask,
         flags,
         shared_reach,
-        precise && bits == 32);
+        precise);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 #else
     TORCH_CHECK(false, "WholePosePlan CUDA requested on CPU-only build");
@@ -1197,7 +1174,7 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
         term_mask,
         flags,
         shared_reach,
-        precise && bits == 32);
+        precise);
   }
 
   if (compute_grad) return {energy, grad};

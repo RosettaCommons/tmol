@@ -1180,6 +1180,43 @@ def test_cpu_whole_pose_preserves_trainable_term_gradients(monkeypatch):
         torch.testing.assert_close(term.scale.grad, coords.detach().square().sum())
 
 
+@pytest.mark.parametrize(
+    "end,mode",
+    [(10, "full"), (76, "full"), (76, "frozen"), (76, "bonded")],
+)
+def test_cpu_plan_shards_preserve_scores_and_gradients(
+    ubq_pdb, default_database, request, monkeypatch, end, mode
+):
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    device = torch.device("cpu")
+    pose = pose_stack_from_file(
+        ubq_pdb, device=device, residue_end=end, optimize_hydrogens=False
+    )
+    movable = None
+    if mode == "bonded":
+        score = ScoreFunction(default_database, device=device)
+        for term in (ScoreType.cart_lengths, ScoreType.dunbrack_rot, ScoreType.rama):
+            score.set_weight(term, 1.0)
+    else:
+        score = beta2016_score_function(device=device, param_db=default_database)
+        if mode == "frozen":
+            movable = torch.zeros_like(pose.block_type_ind, dtype=torch.bool)
+    scorer = score.render_whole_pose_scoring_module(pose, movable_blocks=movable)
+    threads = torch.get_num_threads()
+    request.addfinalizer(lambda: torch.set_num_threads(threads))
+
+    def evaluate():
+        return scorer(pose.coords), *scorer.value_and_grad(pose.coords)
+
+    torch.set_num_threads(1)
+    serial = evaluate()
+    torch.set_num_threads(4)
+    parallel = evaluate()
+    # The task order may change, but the reduction order must stay fixed.
+    torch.testing.assert_close(evaluate(), parallel, atol=0, rtol=0)
+    torch.testing.assert_close(parallel, serial, atol=3e-5, rtol=3e-5)
+
+
 def test_cpu_parallel_whole_pose_gradient_matches_serial_order(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):

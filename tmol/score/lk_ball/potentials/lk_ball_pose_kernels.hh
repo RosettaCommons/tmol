@@ -212,7 +212,8 @@ void lk_ball_pose_native(
     LKBallCtx<Real, Int, Dev, 4, GradReal, EnergyReal> ctx,
     TView<Int, 1, Dev> compact_neighbors,
     int n_poses,
-    bool allow_split_pairs = true) {
+    bool allow_split_pairs = true,
+    common::sphere_overlap::CpuNeighborShard shard = {}) {
   LAUNCH_BOX_32_OCC(16);
   auto eval = lk_ball_pose_evaluator<
       Backward,
@@ -258,7 +259,7 @@ void lk_ball_pose_native(
   if (use_compact) {
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, launch_t, Int>(
-            mgr, compact_neighbors, n_poses, ctx.max_n_blocks, eval);
+            mgr, compact_neighbors, n_poses, ctx.max_n_blocks, eval, shard);
   } else {
     launch_lk_ball_pose_pair_workgroups<DeviceDispatch, Dev, launch_t>(
         mgr, n_poses, ctx.max_n_blocks, eval);

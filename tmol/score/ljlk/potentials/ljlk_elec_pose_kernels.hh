@@ -349,7 +349,8 @@ auto ljlk_elec_native_forward(
     TView<Real, 4, D> output,
     TView<tmol::portable::Vec<GradReal, 3>, 2, D> dV_dcoords,
     double* pose_accum,
-    bool allow_split_pairs = false) -> void {
+    bool allow_split_pairs = false,
+    common::sphere_overlap::CpuNeighborShard shard = {}) -> void {
   using namespace ljlk_elec_detail;
   using Real3 = tmol::portable::Vec<Real, 3>;
   // Pair physics stays in Real; callers may widen only the atomic sum.
@@ -981,7 +982,8 @@ auto ljlk_elec_native_forward(
           shared_compact_block_neighbors,
           n_poses,
           max_n_blocks,
-          eval_neighbor);
+          eval_neighbor,
+          shard);
     }
   }
   finalize_pose_scores();

@@ -1053,22 +1053,17 @@ class FrozenContextScoringModule:
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         if sum_terms and apply_weights:
-            needs_grad = self._masked._needs_autograd(coords)
-            has_graph = (
-                hasattr(self._masked, "_cuda_graphed_autograd")
-                and self._masked._cuda_graphed_autograd.matches_trainable()
-                if needs_grad
-                else hasattr(self._masked, "_cuda_graphed_forward")
-            )
-            if not has_graph:
-                plan = self._masked._get_whole_pose_plan(coords)
-                if plan is not None:
-                    return plan(
-                        coords,
-                        self.weights,
-                        frozen_offset=self.offset,
-                        shared_block_neighbors_fn=self._masked._build_shared_block_neighbors,
-                    )
+            captured = self._masked._score_with_cuda_graph(coords)
+            if captured is not None:
+                return captured + self.offset
+            plan = self._masked._get_whole_pose_plan(coords)
+            if plan is not None:
+                return plan(
+                    coords,
+                    self.weights,
+                    frozen_offset=self.offset,
+                    shared_block_neighbors_fn=self._masked._build_shared_block_neighbors,
+                )
             return self._masked(coords) + self.offset
         scores = self.unweighted_scores(coords)
         if apply_weights:
@@ -1277,13 +1272,21 @@ class WholePoseScoringModule:
             self._whole_pose_plan_checked = True
         return self._whole_pose_plan
 
-    def _needs_autograd(self, coords: torch.Tensor) -> bool:
-        return torch.is_grad_enabled() and (
+    def _score_with_cuda_graph(self, coords: torch.Tensor) -> torch.Tensor | None:
+        forward = getattr(self, "_cuda_graphed_forward", None)
+        autograd = getattr(self, "_cuda_graphed_autograd", None)
+        if forward is None and autograd is None:
+            return None
+        if torch.is_grad_enabled() and (
             coords.requires_grad
             or self.weights.requires_grad
             or self._has_trainable_term_parameters
             or any(p.requires_grad for p in self._score_parameters)
-        )
+        ):
+            if autograd is not None and autograd.matches_trainable():
+                return autograd(coords).clone()
+            return None
+        return forward(coords) if forward is not None else None
 
     def enable_plan_cuda_graph(self, example_coords: torch.Tensor) -> bool:
         plan = self._get_whole_pose_plan(example_coords)
@@ -1324,15 +1327,9 @@ class WholePoseScoringModule:
         apply_weights: bool = True,
     ) -> torch.Tensor:
         if sum_terms and apply_weights:
-            needs_grad = self._needs_autograd(coords)
-            if (
-                needs_grad
-                and hasattr(self, "_cuda_graphed_autograd")
-                and self._cuda_graphed_autograd.matches_trainable()
-            ):
-                return self._cuda_graphed_autograd(coords).clone()
-            if not needs_grad and hasattr(self, "_cuda_graphed_forward"):
-                return self._cuda_graphed_forward(coords)
+            captured = self._score_with_cuda_graph(coords)
+            if captured is not None:
+                return captured
         if not torch.is_grad_enabled() and coords.requires_grad:
             coords = coords.detach()
         if sum_terms and apply_weights:

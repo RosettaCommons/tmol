@@ -294,6 +294,11 @@ template <Device D>
 struct Views {
   TensorSpan span;
 
+  Views tail(size_t offset) const {
+    check(offset <= span.size(), "native kernel operand offset out of range");
+    return {{offset ? span.ptr + offset : span.ptr, span.size() - offset}};
+  }
+
   CheckedRef<D> operator()(size_t idx) const {
     return {(*this)[idx], {}, 0, false};
   }
