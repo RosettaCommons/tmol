@@ -29,9 +29,8 @@ GROUPS = [
     ("hxltorsion_parameters", 4),
 ]
 
-# rows naming atoms that no fullatom residue type has (centroid, proline virtual
-# nitrogen, the other His tautomer's proton, CYD's absent HG)
-INERT_ATOMS = {"CEN", "NV", "HG", "HD1", "HE2", "Vrt", "CN"}
+# Centroid, virtual, and connection placeholders.
+INERT_ATOMS = {"CEN", "NV", "Vrt", "CN"}
 
 
 def _rows(cartbonded):
@@ -48,6 +47,19 @@ def _rows(cartbonded):
 
 # groups the kernel resolves by joining one residue's path to the partner's
 PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
+
+
+def test_residue_parameters_name_atoms_in_a_matching_variant(default_database):
+    # Terminal patches add atoms, but distinct His tautomers and disulfide
+    # variants have their own parameters and cannot borrow each other's Hs.
+    variants = {}
+    for rt in default_database.chemical.residues:
+        variants.setdefault(rt.base_name, []).append({a.name for a in rt.atoms})
+    for res, group, atoms in _rows(default_database.scoring.cartbonded):
+        if res not in variants:
+            continue
+        local = {a for a in atoms if not a.startswith(CROSS_RES_PREFIX)} - INERT_ATOMS
+        assert any(local <= names for names in variants[res]), (res, group, atoms)
 
 
 def test_cross_marked_atoms_form_a_trailing_run():
@@ -158,8 +170,23 @@ def test_real_pose_bonds_and_angles_are_parameterized():
     pose_stack, context = pose_stack_from_atom_array(
         structure, device=device, return_context=True, optimize_hydrogens=False
     )
-    term = CartBondedEnergyTerm(param_db=context.parameter_database, device=device)
     pbt = pose_stack.packed_block_types
+    used = {int(i) for i in pose_stack.block_type_ind.flatten() if i >= 0}
+    names = {pbt.active_block_types[i].name for i in used}
+    assert {"DA:na5primephos", "RU:na5primephos"} <= names
+    _assert_bonds_and_angles_parameterized(pbt, used, context.parameter_database)
+
+
+def test_n_terminal_proline_angles(default_database, fresh_default_packed_block_types):
+    pbt = fresh_default_packed_block_types
+    names = {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"}
+    used = {i for i, bt in enumerate(pbt.active_block_types) if bt.name in names}
+    assert len(used) == len(names)
+    _assert_bonds_and_angles_parameterized(pbt, used, default_database)
+
+
+def _assert_bonds_and_angles_parameterized(pbt, used, database):
+    term = CartBondedEnergyTerm(param_db=database, device=pbt.device)
     ann = term.setup_packed_block_types(pbt)
     subgraphs = ann.cartbonded_subgraphs.cpu().numpy()
     offsets = ann.cartbonded_subgraph_offsets.cpu().numpy()
@@ -167,9 +194,6 @@ def test_real_pose_bonds_and_angles_are_parameterized():
     type_offsets = ann.cartbonded_subgraph_type_offsets.cpu().numpy()
     param_indices = ann.cartbonded_subgraph_param_indices.cpu().numpy()
 
-    used = {int(i) for i in pose_stack.block_type_ind.flatten() if i >= 0}
-    names = {pbt.active_block_types[i].name for i in used}
-    assert {"DA:na5primephos", "RU:na5primephos"} <= names
     missing = []
     for i in sorted(used):
         block_type = pbt.active_block_types[i]
