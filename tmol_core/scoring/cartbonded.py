@@ -509,7 +509,6 @@ class CartBondedPreparation(AtomNames):
                 self.cart_database.connection_params,
                 packed_block_types,
                 len(hash_values),
-                self.cart_database.residue_params,
             )
         )
         if len(connection_values):

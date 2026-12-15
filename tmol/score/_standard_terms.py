@@ -1180,13 +1180,16 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
         GenBondedPreparation.__init__(
-            self, param_db.chemical, param_db.scoring.genbonded
+            self, param_db.chemical, param_db.scoring.genbonded, param_db.scoring.dun
         )
         self._block_annotation_key = AnnotationKey.from_sources(
             param_db.chemical, self.gen_database
         )
         self._packed_annotation_key = AnnotationKey.from_sources(
-            param_db.chemical, self.gen_database, settings=(self.device,)
+            param_db.chemical,
+            self.gen_database,
+            param_db.scoring.dun,
+            settings=(self.device,),
         )
 
     def setup_block_type(

@@ -30,6 +30,7 @@ from tmol_core.scoring.dunbrack_topology import (
     prepare_dunbrack_block,
 )
 from tmol_core.scoring.elec import prepare_electrostatic_parameters
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
@@ -908,9 +909,11 @@ class GenBondedEnergyTerm(_NativeEnergyTerm):
         if not include_empty:
             bti = np.asarray(pose_stack.block_type_ind)
             if all(
-                a.atom_type in rosetta
-                for idx in np.unique(bti[bti >= 0])
-                for a in types[int(idx)].atoms
+                all(a.atom_type in rosetta for a in block.atoms)
+                and not any(
+                    c.name.startswith(CONJUGATION_PREFIX) for c in block.connections
+                )
+                for block in (types[int(idx)] for idx in np.unique(bti[bti >= 0]))
             ):
                 return ()
         register(self._target)
@@ -920,7 +923,9 @@ class GenBondedEnergyTerm(_NativeEnergyTerm):
             prep = self._prepared(
                 "resolver",
                 lambda: GenBondedPreparation(
-                    self.param_db.chemical, self.param_db.scoring.genbonded
+                    self.param_db.chemical,
+                    self.param_db.scoring.genbonded,
+                    self.param_db.scoring.dun,
                 ),
             )
             blocks = self._prepared(

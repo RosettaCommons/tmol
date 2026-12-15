@@ -5,11 +5,18 @@ lifetimes; this object owns lookup caches for exactly the supplied databases.
 """
 
 import math
+from functools import cached_property
 from itertools import permutations
 from typing import Any, List
 import numpy
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
-from tmol_core.chemical.constants import MAX_PATHS_FROM_CONNECTION
+from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
+from tmol_core.scoring.dunbrack import (
+    prepare_dunbrack_lookup,
+    _libraries,
+    _library_nchi,
+)
+from tmol_core.scoring.dunbrack_topology import dunbrack_scoring_table_indices
 from tmol_core.database.genbonded import _bond_btidx
 from tmol_core.scoring.hash_util import _make_hashtable_keys_values, _add_to_hashtable
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
@@ -45,7 +52,8 @@ _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
 class GenBondedPreparation:
     """Preparation scoped to one chemical and generic-bonded database pair."""
 
-    def __init__(self, chemical_database, genbonded_database):
+    def __init__(self, chemical_database, genbonded_database, dunbrack_database=None):
+        self._dunbrack_database = dunbrack_database
         self.gen_database = genbonded_database
         self._type_to_idx = self.gen_database.make_type_to_idx()
         self._all_type_names = self.gen_database.all_type_names()
@@ -350,6 +358,26 @@ class GenBondedPreparation:
 
         return intra_subgraphs, intra_params, hier_arr
 
+    @cached_property
+    def _dunbrack_lookup(self):
+        dun = self._dunbrack_database
+        return prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))
+
+    def _claimed_local_bonds(self, block):
+        """Exclude scored rotations, but allow extra chis used only for sampling."""
+        bonds = set(_scored_torsion_bonds(block, self._element_for_atom_type))
+        names = ["phi", "psi"] if block.rama_reference is not None else []
+        if self._dunbrack_database is not None:
+            lookup, counts = self._dunbrack_lookup
+            table, _, _ = dunbrack_scoring_table_indices(block, lookup)
+            if table >= 0:
+                names.extend(f"chi{i}" for i in range(1, counts[table] + 1))
+        for name in names:
+            torsion = block.torsion_to_uaids.get(name)
+            if torsion is not None:
+                bonds.add(frozenset((torsion[1][0], torsion[2][0])))
+        return bonds
+
     def prepare_packed(
         self, block_types: Any, block_values: Any = None
     ) -> dict[str, Any]:
@@ -395,9 +423,7 @@ class GenBondedPreparation:
             n = h.shape[0]
             atom_hier[bt_idx, :n, :] = h
 
-        # Which atoms the Rosetta terms score directly. A torsion whose two
-        # central atoms are both of this kind belongs to them, so the kernel
-        # applies the same rule the intra-block path does.
+        # Physical atom types determine ownership independently of lookup types.
         rosetta_typed = self.gen_database.rosetta_typed
         atom_is_rosetta = numpy.zeros(
             (n_block_types, max(max_atoms, 1)), dtype=numpy.int32
@@ -424,6 +450,10 @@ class GenBondedPreparation:
         for bt_idx, bt in enumerate(block_types):
             n_conns = len(bt.connections)
             for conn, paths in enumerate(bt.atom_paths_from_conn):
+                conjugate = bt.connections[conn].name.startswith(CONJUGATION_PREFIX)
+                if conjugate:
+                    claimed = self._claimed_local_bonds(bt)
+                    linear = _linear_centers(bt)
                 conn_bond_bins[bt_idx, conn, 0] = _bond_btidx(
                     int(bt.connection_bond_types[conn]),
                     bool(bt.connection_bond_in_ring[conn]),
@@ -432,6 +462,18 @@ class GenBondedPreparation:
                     if third < 0:
                         continue
                     bond = (int(first), int(second))
+                    # A local Cartesian row cannot name a conjugate partner.
+                    # Reserve bin zero for paths still owned by another term.
+                    if (
+                        atom_is_rosetta[bt_idx, first]
+                        and atom_is_rosetta[bt_idx, second]
+                    ):
+                        if (
+                            not conjugate
+                            or frozenset(bond) in claimed
+                            or linear.intersection(bond)
+                        ):
+                            continue
                     conn_bond_bins[bt_idx, conn, path + 1] = _bond_btidx(
                         bt.bond_to_type[bond], bt.bond_to_ringness[bond]
                     )

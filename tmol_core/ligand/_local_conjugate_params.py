@@ -147,6 +147,11 @@ def _install_conjugate_parameters(parameter_database, result):
 
 def _correct_bonds(rt, mol, mapping, typing):
     """Localize surviving non-ring bonds after attachment, retaining unmapped caps."""
+    roots = {
+        c.atom
+        for c in getattr(rt, "connections", ())
+        if c.name.startswith(CONNECTION_PREFIX)
+    }
     bonds, bond_changes = [], set()
     for first, second, order, *flags in rt.bonds:
         if first not in mapping or second not in mapping:
@@ -158,8 +163,15 @@ def _correct_bonds(rt, mol, mapping, typing):
         # though RDKit reports a single bond. Recheck the connected chemistry
         # so a genuine change of bond order is still localized.
         if (
-            order == "AROMATIC"
-            and target == "SINGLE"
+            target == "SINGLE"
+            and (
+                order == "AROMATIC"
+                or (
+                    order == "SINGLE"
+                    and (first in roots or second in roots)
+                    and not bond.IsInRing()
+                )
+            )
             and _is_planar_resonance_bond(
                 mol.GetAtomWithIdx(mapping[first]),
                 mol.GetAtomWithIdx(mapping[second]),
@@ -167,7 +179,10 @@ def _correct_bonds(rt, mol, mapping, typing):
                 typing[mapping[second]],
             )
         ):
-            target = order
+            # Canonical templates can declare a single amide bond. Encoding
+            # its resonance for lookup must not retype the physical atoms.
+            bonds.append((first, second, "AROMATIC", *flags))
+            continue
         if target != order:
             bond_changes.update((first, second))
         bonds.append((first, second, target, *flags))
