@@ -197,15 +197,22 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         )
 
 
-def test_cartesian_channel_weights_and_gradients(backend):
+@pytest.mark.parametrize(
+    "weights",
+    [
+        {
+            "cart_lengths": 0.25,
+            "cart_angles": -0.5,
+            "cart_torsions": 1.5,
+            "cart_impropers": 0.75,
+            "cart_hxltorsions": 2.0,
+        },
+        {"dunbrack_rot": 0.25, "dunbrack_rotdev": -0.5, "dunbrack_semirot": 1.5},
+    ],
+    ids=["cartesian", "dunbrack"],
+)
+def test_bonded_channel_weights_and_gradients(backend, weights):
     """The fused reduction must apply each channel weight exactly once."""
-    weights = {
-        "cart_lengths": 0.25,
-        "cart_angles": -0.5,
-        "cart_torsions": 1.5,
-        "cart_impropers": 0.75,
-        "cart_hxltorsions": 2.0,
-    }
     case = MolecularCase((), (("SER", "THR", "TYR"), ("ALA", "SER")), ((3,), (2,)))
     backend.molecule(case, terms=tuple(weights))
     score = backend.score_function

@@ -464,7 +464,6 @@ struct DunbrackScratch {
   Vec<I, 4>* atoms;
   Real* values;
   Derivative *dihedral_derivatives, *term_derivatives;
-  I *rotameric_assignment, *semirotameric_assignment;
 
   template <size_t Alignment>
   void bind(
@@ -480,8 +479,6 @@ struct DunbrackScratch {
         storage.template take<Derivative>(derivatives ? n : 0);
     term_derivatives =
         storage.template take<Derivative>(derivatives ? rots * 3 : 0);
-    rotameric_assignment = storage.template take<I>(rots);
-    semirotameric_assignment = storage.template take<I>(rots);
   }
 };
 
@@ -592,40 +589,32 @@ struct DunbrackKernelT : KernelBase {
     auto drots = deriv ? rots : 0;
     std::apply(
         [&](auto... t) {
-          score::dunbrack::potentials::dunbrack_pose_forward<
-              Ops,
-              D,
-              Real,
-              I,
-              I,
-              4,
-              EnergyReal,
-              GradReal>(
-              ctx,
-              p.xyz,
-              p.coord_offset,
-              p.block_offset,
-              p.block_type,
-              p.conns,
-              t...,
-              p.movable,
-              false,
-              deriv,
-              e,
-              g,
-              contiguous_view<Vec<I, 4>, 2, D>(work.atoms, {rots, dihedrals}),
-              contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
-              contiguous_view<Derivative, 2, D>(
-                  work.dihedral_derivatives, {drots, dihedrals}),
-              contiguous_view<Derivative, 2, D>(
-                  work.term_derivatives, {drots, 3}),
-              contiguous_view<I, 1, D>(work.rotameric_assignment, {rots}),
-              contiguous_view<I, 1, D>(work.semirotameric_assignment, {rots}),
-              {},
-              {},
-              {},
-              {},
-              weights);
+          score::dunbrack::potentials::
+              dunbrack_pose<false, Ops, D, Real, I, I, 4, EnergyReal, GradReal>(
+                  ctx,
+                  p.xyz,
+                  p.coord_offset,
+                  p.block_offset,
+                  p.block_type,
+                  p.conns,
+                  t...,
+                  p.movable,
+                  false,
+                  deriv,
+                  e,
+                  g,
+                  contiguous_view<Vec<I, 4>, 2, D>(
+                      work.atoms, {rots, dihedrals}),
+                  contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
+                  contiguous_view<Derivative, 2, D>(
+                      work.dihedral_derivatives, {drots, dihedrals}),
+                  contiguous_view<Derivative, 2, D>(
+                      work.term_derivatives, {drots, 3}),
+                  {},
+                  {},
+                  {},
+                  {},
+                  weights);
         },
         tables);
   }
@@ -693,12 +682,9 @@ struct RotamerDunbrackStageT : StageBase {
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
     auto dihedrals = std::get<20>(tables).size(1);
-    TView<Real, 2, D> dtdv =
-        Bwd ? in.template v<Real, 2>(39, {3, rots}) : TView<Real, 2, D>{};
-    if constexpr (Bwd)
-      out.template v<Vec<Real, 3>, 2>(0, {3, atoms});
-    else
-      out.template v<Real, 2>(0, {3, rots});
+    auto values = Bwd ? in.template v<Real, 2>(39, {3, rots})
+                      : out.template v<Real, 2>(0, {3, rots});
+    if constexpr (Bwd) out.template v<Vec<Real, 3>, 2>(0, {3, atoms});
     auto assign = out.template v<I, 2>(2, {3, Bwd ? 0 : rots});
     size_t gvals = PreciseGradient && Bwd && std::is_same_v<Real, float>
                        ? DunbrackKernel::gradient_values(atoms)
@@ -722,53 +708,29 @@ struct RotamerDunbrackStageT : StageBase {
         Bwd ? deriv.bind(ctx, &s.out[0], work.gradient_accumulation) : nullptr;
     std::apply(
         [&](auto... t) {
-          if constexpr (Bwd) {
-            score::dunbrack::potentials::
-                dunbrack_pose_backward<Ops, D, Real, I, I, 2, GradReal>(
-                    ctx,
-                    xyz,
-                    off,
-                    a2,
-                    a3,
-                    a4,
-                    t...,
-                    TView<I, 2, D>{},
-                    dtdv,
-                    contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {3, atoms}),
-                    s_atoms,
-                    s_vals,
-                    s_dder,
-                    s_tder,
-                    o0,
-                    o1,
-                    o2);
-          } else {
-            score::dunbrack::potentials::
-                dunbrack_pose_forward<Ops, D, Real, I, I, 2>(
-                    ctx,
-                    xyz,
-                    off,
-                    a2,
-                    a3,
-                    a4,
-                    t...,
-                    TView<I, 2, D>{},
-                    true,
-                    false,
-                    ref_view<Real, 2, D>(s.out[0]),
-                    contiguous_view<Vec<Real, 3>, 2, D>(nullptr, {3, 0}),
-                    s_atoms,
-                    s_vals,
-                    s_dder,
-                    s_tder,
-                    contiguous_view<I, 1, D>(work.rotameric_assignment, {rots}),
-                    contiguous_view<I, 1, D>(
-                        work.semirotameric_assignment, {rots}),
-                    o0,
-                    o1,
-                    o2,
-                    assign);
-          }
+          score::dunbrack::potentials::
+              dunbrack_pose<Bwd, Ops, D, Real, I, I, 2>(
+                  ctx,
+                  xyz,
+                  off,
+                  a2,
+                  a3,
+                  a4,
+                  t...,
+                  TView<I, 2, D>{},
+                  true,
+                  Bwd,
+                  values,
+                  contiguous_view<Vec<GradReal, 3>, 2, D>(
+                      gptr, {3, Bwd ? atoms : 0}),
+                  s_atoms,
+                  s_vals,
+                  s_dder,
+                  s_tder,
+                  o0,
+                  o1,
+                  o2,
+                  assign);
         },
         tables);
     deriv.finish(ctx);
