@@ -489,6 +489,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Iterator</span><span class="p">,</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">attrgetter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 
@@ -569,6 +570,7 @@
     <span class="n">GenBondedPreparation</span><span class="p">,</span>
     <span class="n">_linear_centers</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.hbond</span><span class="w"> </span><span class="kn">import</span> <span class="n">HBOND_TILE_FIELDS</span><span class="p">,</span> <span class="n">LK_BALL_TILE_FIELDS</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.lk_ball</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">LK_BALL_TYPE_FIELDS</span><span class="p">,</span>
     <span class="n">native_lk_ball_global_parameters</span><span class="p">,</span>
@@ -599,6 +601,10 @@
         <span class="p">)</span>
     <span class="n">t</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">ascontiguousarray</span><span class="p">(</span><span class="n">arr</span><span class="p">))</span>
     <span class="k">return</span> <span class="n">t</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span> <span class="ow">or</span> <span class="n">t</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+
+
+<span class="n">_hbond_tiles</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">HBOND_TILE_FIELDS</span><span class="p">)</span>
+<span class="n">_lk_ball_tiles</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">LK_BALL_TILE_FIELDS</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_pbt_bond_args</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
@@ -1137,13 +1143,7 @@
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_block_bondsep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
             <span class="o">*</span><span class="n">_pbt_bond_args</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">bond_separation</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_n_donH</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_n_acc</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_donH_inds</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acc_inds</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_donorH_type</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acceptor_type</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acceptor_hybridization</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_hbond_tiles</span><span class="p">(</span><span class="n">hb</span><span class="p">),</span>
             <span class="n">hb</span><span class="o">.</span><span class="n">is_hydrogen</span><span class="p">,</span>
             <span class="n">pair_param</span><span class="p">,</span>
             <span class="n">pair_poly</span><span class="p">,</span>
@@ -1370,14 +1370,7 @@
             <span class="o">*</span><span class="n">common_args</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="o">*</span><span class="n">_pbt_bond_args</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">),</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_n_donH</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_n_acc</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_donH_inds</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_donH_hvy_inds</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_which_donH_of_donH_hvy</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acc_inds</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acceptor_hybridization</span><span class="p">,</span>
-            <span class="n">hb</span><span class="o">.</span><span class="n">tile_acceptor_n_attached_H</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_lk_ball_tiles</span><span class="p">(</span><span class="n">hb</span><span class="p">),</span>
             <span class="n">hb</span><span class="o">.</span><span class="n">is_hydrogen</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_water_gen_global_params</span><span class="p">,</span>
             <span class="n">gp</span><span class="o">.</span><span class="n">lkb_water_tors_sp2</span><span class="p">,</span>
