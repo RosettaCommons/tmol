@@ -622,19 +622,24 @@ and <code class="docutils literal notranslate"><span class="pre">pack_rotamers</
 </section>
 <section id="shared-pytorch-jax-precompiled-energy-stores">
 <span id="shared-pytorch--jax-precompiled-energy-stores"></span><h2>Shared PyTorch + JAX precompiled energy stores<a class="headerlink" href="#shared-pytorch-jax-precompiled-energy-stores" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code>, <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code>, <code class="docutils literal notranslate"><span class="pre">BoundEnergyTensors</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">ScoringTensorParameters</span></code> are available in both <code class="docutils literal notranslate"><span class="pre">tmol.score</span></code> and Torch-free
-<code class="docutils literal notranslate"><span class="pre">tmol_jax.score</span></code>. One sealed <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> or <code class="docutils literal notranslate"><span class="pre">.bin</span></code> plan is
-framework-neutral and shared across both backends:</p>
+<p>Open the store from the <a class="reference internal" href="workflows/tensor_energy.html#score-a-batch"><span class="std std-ref">PyTorch example</span></a>
+directly in Torch-free JAX. Use eager <code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code> on a scalar loss.
+Enable x64 for float64 scoring. Store calls do not support <code class="docutils literal notranslate"><span class="pre">jax.jit</span></code>.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_jax</span><span class="w"> </span><span class="kn">import</span> <span class="n">extended_pose_stack_from_sequences</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_jax.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
 
-<span class="k">with</span> <span class="n">jax</span><span class="o">.</span><span class="n">enable_x64</span><span class="p">(),</span> <span class="n">EnergyTensorStore</span><span class="p">(</span><span class="s2">"energy_dataset"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"gpu"</span><span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
-    <span class="n">energies</span><span class="p">,</span> <span class="n">grads</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">xs</span><span class="p">:</span> <span class="n">store</span><span class="p">(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">],</span> <span class="n">xs</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
-    <span class="p">)(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"heavy_coords"</span><span class="p">])</span>
+<span class="k">with</span> <span class="n">jax</span><span class="o">.</span><span class="n">enable_x64</span><span class="p">(),</span> <span class="n">EnergyTensorStore</span><span class="p">(</span><span class="s2">"store"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
+    <span class="n">pose</span> <span class="o">=</span> <span class="n">extended_pose_stack_from_sequences</span><span class="p">(</span><span class="s2">"ASL"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">store</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">store</span><span class="p">[</span><span class="s2">"example"</span><span class="p">]</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">pose</span><span class="p">)[</span><span class="kc">None</span><span class="p">]</span>
+    <span class="n">loss</span><span class="p">,</span> <span class="n">grads</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">store</span><span class="o">.</span><span class="n">score_batch</span><span class="p">([</span><span class="s2">"example"</span><span class="p">],</span> <span class="n">x</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+    <span class="p">)(</span><span class="n">coords</span><span class="p">)</span>
 </pre></div>
 </div>
+<p>To prepare the store in JAX instead, call
+<code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.from_poses(&quot;store&quot;,</span> <span class="pre">{&quot;example&quot;:</span> <span class="pre">pose})</span></code> before opening it.
+Both frontends also accept the same <code class="docutils literal notranslate"><span class="pre">.bin</span></code> files via <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.load</span></code>.</p>
 </section>
 <section id="validation-and-known-limits">
 <h2>Validation and known limits<a class="headerlink" href="#validation-and-known-limits" title="Link to this heading">#</a></h2>

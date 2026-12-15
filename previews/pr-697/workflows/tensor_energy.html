@@ -539,48 +539,65 @@
                   
   <section id="fixed-topology-energy-batches">
 <h1>Fixed-topology energy batches<a class="headerlink" href="#fixed-topology-energy-batches" title="Link to this heading">#</a></h1>
-<p>Prepare each unpadded pose once with PyTorch (<code class="docutils literal notranslate"><span class="pre">tmol.score</span></code>) or JAX
-(<code class="docutils literal notranslate"><span class="pre">tmol_jax.score</span></code>). Both backends read the same binary plans and sealed stores
-when their runtime IDs match. Torch also reads legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.
-Regenerate artifacts when the chemistry or force field changes.</p>
-<section id="prepare-and-score-a-dataset">
-<h2>Prepare and score a dataset<a class="headerlink" href="#prepare-and-score-a-dataset" title="Link to this heading">#</a></h2>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorStore</span>
+<p>Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan</span></code> for one structure or <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore</span></code> for a dataset.
+Prepare one unpadded pose per topology. Reuse it while only coordinates change.
+Prepare a new plan if atom order, connectivity, residue types or scoring parameters change.</p>
+<section id="score-one-structure">
+<h2>Score one structure<a class="headerlink" href="#score-one-structure" title="Link to this heading">#</a></h2>
+<p>Run these examples in order in a fresh directory. For CUDA, change the PyTorch
+device to <code class="docutils literal notranslate"><span class="pre">&quot;cuda&quot;</span></code> and keep the pose, scorer and coordinates on that device.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">extended_pose_stack_from_sequences</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span><span class="p">,</span> <span class="n">EnergyTensorStore</span>
 
-<span class="c1"># Offline, from a directory, list of paths or mapping of keys to paths.</span>
-<span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_files</span><span class="p">(</span><span class="s2">"store"</span><span class="p">,</span> <span class="s2">"structures/"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
-
-<span class="c1"># In training, supply source-heavy coordinates in angstroms.</span>
-<span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="p">(</span><span class="s2">"store"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">,</span> <span class="n">cuda_streams</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
-    <span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">store</span><span class="o">.</span><span class="n">prefetch_loader</span><span class="p">(</span><span class="n">dataloader</span><span class="p">,</span> <span class="s2">"ids"</span><span class="p">):</span>
-        <span class="n">energies</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">score_batch</span><span class="p">(</span><span class="n">batch</span><span class="p">[</span><span class="s2">"ids"</span><span class="p">],</span> <span class="n">batch</span><span class="p">[</span><span class="s2">"heavy_coords"</span><span class="p">],</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
-        <span class="p">(</span><span class="n">model_loss</span> <span class="o">+</span> <span class="mf">1e-4</span> <span class="o">*</span> <span class="n">energies</span><span class="o">.</span><span class="n">mean</span><span class="p">())</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+<span class="n">pose</span> <span class="o">=</span> <span class="n">extended_pose_stack_from_sequences</span><span class="p">(</span><span class="s2">"ASL"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+<span class="n">plan</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+<span class="n">scorer</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">bind</span><span class="p">()</span>
+<span class="n">heavy</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
+<span class="n">energy</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>
+<span class="n">energy</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">energy</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">grad</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
 </pre></div>
 </div>
-<p>Use <code class="docutils literal notranslate"><span class="pre">from_poses</span></code> for in-memory poses or <code class="docutils literal notranslate"><span class="pre">writer(...).add_pose</span></code> for custom metadata.
-For parallel preparation, pass <code class="docutils literal notranslate"><span class="pre">shard_index</span></code>, <code class="docutils literal notranslate"><span class="pre">shard_count</span></code> and <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> to
-<code class="docutils literal notranslate"><span class="pre">from_files</span></code> or <code class="docutils literal notranslate"><span class="pre">from_poses</span></code>. After all writers finish, call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code>.
-The store shares parameter tables, indexes large datasets in SQLite and limits
-the device plan cache with <code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code>.</p>
-<p>Pass a list of <code class="docutils literal notranslate"><span class="pre">[n_heavy,</span> <span class="pre">3]</span></code> arrays or one padded <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">max_n_heavy,</span> <span class="pre">3]</span></code> array.
-Repeated keys share a plan. Coordinates and optional per-pose seeds follow batch
-order. In Torch, pass <code class="docutils literal notranslate"><span class="pre">methyl_branches={key:</span> <span class="pre">plan,</span> <span class="pre">...}</span></code> with a tuple of
-<code class="docutils literal notranslate"><span class="pre">tmol.io.MethylBranch</span></code> entries per key, including empty tuples for unaffected poses.</p>
-<p>Scoring completes missing atoms, runs seeded OptH and returns one energy per pose.
-Gradients hold the chosen hydrogens fixed. In JAX, enable x64 for float64 scoring
-and use eager <code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code> on a scalar loss. The store does not support <code class="docutils literal notranslate"><span class="pre">jax.jit</span></code>.</p>
+<p>To save and reuse the plan, call <code class="docutils literal notranslate"><span class="pre">plan.save(&quot;pose.bin&quot;)</span></code> and then
+<code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">EnergyTensorPlan.load(&quot;pose.bin&quot;,</span> <span class="pre">device=device)</span></code>. Loading binds the
+scorer for you. Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_file(path,</span> <span class="pre">device=device)</span></code> to start from a file.</p>
 </section>
-<section id="reuse-a-single-structure">
-<h2>Reuse a single structure<a class="headerlink" href="#reuse-a-single-structure" title="Link to this heading">#</a></h2>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnergyTensorPlan</span>
-
-<span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">from_file</span><span class="p">(</span><span class="s2">"1ubq.pdb"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">)</span>
-<span class="n">scorer</span> <span class="o">=</span> <span class="n">EnergyTensorPlan</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"1ubq.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
-<span class="n">heavy</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
-<span class="n">scorer</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<section id="score-a-batch">
+<h2>Score a batch<a class="headerlink" href="#score-a-batch" title="Link to this heading">#</a></h2>
+<p>Prepare the store once offline. Here two coordinate samples share one plan.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">root</span> <span class="o">=</span> <span class="n">EnergyTensorStore</span><span class="o">.</span><span class="n">from_poses</span><span class="p">(</span><span class="s2">"store"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"example"</span><span class="p">:</span> <span class="n">pose</span><span class="p">})</span>
+<span class="k">with</span> <span class="n">EnergyTensorStore</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">as</span> <span class="n">store</span><span class="p">:</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
+    <span class="n">energies</span> <span class="o">=</span> <span class="n">store</span><span class="o">.</span><span class="n">score_batch</span><span class="p">([</span><span class="s2">"example"</span><span class="p">,</span> <span class="s2">"example"</span><span class="p">],</span> <span class="n">coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="p">[</span><span class="mi">42</span><span class="p">,</span> <span class="mi">43</span><span class="p">])</span>
+    <span class="n">energies</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="n">energies</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="mi">2</span><span class="p">,)</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">grad</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
 </pre></div>
 </div>
-<p>Use the same atom order and topology as the prepared pose.</p>
+<ul class="simple">
+<li><p>Pass float32 or float64 coordinates in angstroms, in the order returned by
+<code class="docutils literal notranslate"><span class="pre">heavy_coords</span></code>. Use a list of <code class="docutils literal notranslate"><span class="pre">[n_heavy,</span> <span class="pre">3]</span></code> arrays or a padded
+<code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">max_n_heavy,</span> <span class="pre">3]</span></code> array. Trailing padding is ignored.</p></li>
+<li><p>Keys, samples, per-pose seeds and energies follow batch order. A single seed
+applies to every sample. Differentiate the total score with the selected
+hydrogens held fixed. Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics only.</p></li>
+<li><p>For training, open the store once and iterate over <code class="docutils literal notranslate"><span class="pre">store.prefetch_loader(loader,</span> <span class="pre">&quot;ids&quot;)</span></code>.
+Group similar sizes and tune <code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code> to fit the device.</p></li>
+<li><p>To normalize VAL/LEU labels in PyTorch, pass <code class="docutils literal notranslate"><span class="pre">methyl_branches</span></code> to <code class="docutils literal notranslate"><span class="pre">score_batch</span></code>.
+Map each key to a tuple of <code class="docutils literal notranslate"><span class="pre">tmol.io.MethylBranch</span></code> entries, possibly empty.</p></li>
+</ul>
+</section>
+<section id="prepare-a-dataset">
+<h2>Prepare a dataset<a class="headerlink" href="#prepare-a-dataset" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.from_files(&quot;store&quot;,</span> <span class="pre">&quot;structures/&quot;)</span></code> uses relative paths without
+extensions as keys. Pass a mapping of unique keys to paths if names collide.
+For incremental preparation use <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.writer</span></code>. For parallel preparation
+pass <code class="docutils literal notranslate"><span class="pre">shard_index</span></code>, <code class="docutils literal notranslate"><span class="pre">shard_count</span></code> and <code class="docutils literal notranslate"><span class="pre">seal=False</span></code> to <code class="docutils literal notranslate"><span class="pre">from_files</span></code> or <code class="docutils literal notranslate"><span class="pre">from_poses</span></code>.
+Call <code class="docutils literal notranslate"><span class="pre">EnergyTensorStore.seal(&quot;store&quot;)</span></code> after all writers finish.</p>
+<p>PyTorch and <a class="reference internal" href="../jax.html#shared-pytorch-jax-precompiled-energy-stores"><span class="std std-ref">JAX</span></a> read the
+same binary plans and sealed stores when runtime IDs match. Only PyTorch can
+read legacy <code class="docutils literal notranslate"><span class="pre">parameters.pt</span></code> tables.</p>
 </section>
 </section>
 
@@ -705,8 +722,9 @@ and use eager <code class="docutils literal notranslate"><span class="pre">jax.v
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-and-score-a-dataset">Prepare and score a dataset</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#reuse-a-single-structure">Reuse a single structure</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-one-structure">Score one structure</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-a-batch">Score a batch</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-a-dataset">Prepare a dataset</a></li>
 </ul>
   </nav></div>
 

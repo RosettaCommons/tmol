@@ -1746,6 +1746,10 @@ work with <code class="docutils literal notranslate"><span class="pre">PairEvalu
 padding before accessing dependent tables. In the Torch adapter an
 <code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects
 zero pairs. Test both shapes because they have the same element count.</p>
+<p>For Metal kernels, put common inputs in a member shared by the forward and
+backward contexts. Metal does not support class inheritance. Count the
+metadata buffer toward the 31-buffer limit and test both shader entries.
+See <code class="docutils literal notranslate"><span class="pre">tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh</span></code> for an example.</p>
 </section>
 <section id="backend-architecture-arch1arch6">
 <h3>Backend architecture (<code class="docutils literal notranslate"><span class="pre">ARCH1</span></code>–<code class="docutils literal notranslate"><span class="pre">ARCH6</span></code>)<a class="headerlink" href="#backend-architecture-arch1arch6" title="Link to this heading">#</a></h3>

@@ -16,6 +16,29 @@ dev/bin/benchmark tmol/tests/score -k cuda-full-lk_ball
 The wrapper enables pytest benchmarks, prints a summary, and writes JSON results
 under `dev/benchmark/`.
 
+## Compare Torch and JAX
+
+From the checkout root, use each frontend's Python environment on the same
+device. The first run saves a single pose's coordinates, energy and gradient.
+The second scores those coordinates and checks every batch member against
+the saved results. The default input is `1ubq` with hydrogen optimization off.
+
+```bash
+python scripts/benchmark_scoring.py torch-cuda --save-reference /tmp/ubq.npz
+JAX_ENABLE_X64=true python scripts/benchmark_scoring.py jax-cuda --reference /tmp/ubq.npz
+```
+
+Use `torch-cpu`, `torch-mps` (CPU with Metal offload), or `jax-cpu` for local
+measurements. Set `OMP_NUM_THREADS` before launching Torch. Choose the input
+with `--pdb` and the batch sizes with `--batches 1 8 32`.
+
+Each row reports median batch latency, interquartile range and poses per
+second over 50 synchronized calls after 10 warmups. Rendering and compilation
+are outside the timer. Torch CUDA graph replay has its own row. Torch reports
+the additional peak allocation of a warmed CUDA call. JAX reports the device
+allocator's process peak including setup when available. These memory figures
+have different scopes.
+
 ## Compare revisions
 
 `dev/bin/compare_benchmark` compares benchmark results across revisions. Put

@@ -499,6 +499,7 @@
     <span class="n">EnergyTensorPlan</span><span class="p">,</span>
     <span class="n">ScoringTensorParameters</span><span class="p">,</span>
     <span class="n">_AttachHeavyGrad</span><span class="p">,</span>
+    <span class="n">_resolve_torch_score_dtype</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseEnergyTensorStore</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.methyl_branches</span><span class="w"> </span><span class="kn">import</span> <span class="n">MethylBranch</span>
@@ -550,12 +551,7 @@
 
     <span class="n">_parameter_suffixes</span> <span class="o">=</span> <span class="p">(</span><span class="s2">".bin"</span><span class="p">,</span> <span class="s2">".pt"</span><span class="p">)</span>
 
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_score_dtype</span><span class="p">(</span><span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
-        <span class="n">score_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span> <span class="k">if</span> <span class="n">dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">dtype</span>
-        <span class="k">if</span> <span class="n">score_dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"dtype must be torch.float32 or torch.float64"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">score_dtype</span>
+    <span class="n">_resolve_score_dtype</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_resolve_torch_score_dtype</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_init_backend_streams</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">prefetch_workers</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
@@ -678,7 +674,12 @@
         <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Score live coordinates, optionally normalizing packed VAL/LEU labels per key."""</span>
+<span class="w">        </span><span class="sd">"""Score a batch in key order, optionally normalizing VAL/LEU labels.</span>
+
+<span class="sd">        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key</span>
+<span class="sd">        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores</span>
+<span class="sd">        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.</span>
+<span class="sd">        """</span>
         <span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">seeds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_batch</span><span class="p">(</span>
             <span class="n">keys</span><span class="p">,</span>
             <span class="n">heavy_coords</span><span class="p">,</span>

@@ -14,14 +14,20 @@ constraint helpers, and :class:`tmol.score.ScoreTermFactory` exported by
 Precompiled Tensor Energy Plans & Stores
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+See :doc:`../workflows/tensor_energy` for runnable examples.
+
 .. autoclass:: tmol.score.EnergyTensorStore
    :members:
+   :inherited-members:
 
 .. autoclass:: tmol.score.EnergyTensorPlan
    :members:
+   :inherited-members:
 
 .. autoclass:: tmol.score.BoundEnergyTensors
    :members:
+   :inherited-members:
 
 .. autoclass:: tmol.score.ScoringTensorParameters
    :members:
+   :inherited-members:
