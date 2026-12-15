@@ -85,6 +85,21 @@ def test_warm_requests_update_recency_and_acquisition_still_checks_budget():
         assert list(store.acquire_batch(["aa", "aa", "cc"])) == ["aa", "cc"]
 
 
+def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
+    from tmol_core.scoring.tensor_store import discover_structure_files
+
+    pdb, cif = tmp_path / "a.pdb", tmp_path / "a.cif"
+    pdb.touch()
+    cif.touch()
+    for files in (tmp_path, [pdb, cif], {1: pdb, "1": cif}):
+        with pytest.raises(ValueError, match="Duplicate"):
+            discover_structure_files(files)
+    assert discover_structure_files({"a": pdb, "b": cif}) == [("a", pdb), ("b", cif)]
+    with pytest.raises(ValueError, match="Duplicate"):
+        _Store.from_poses(tmp_path / "store", [("a", None), ("a", None)])
+    assert not (tmp_path / "store").exists()
+
+
 def test_indexed_rows_for_sparse_and_full_reports(tmp_path):
     from tmol_core.scoring.tensor_store import (
         BaseEnergyTensorStoreWriter,

@@ -9,17 +9,23 @@ from contextlib import closing, contextmanager
 from functools import cache, lru_cache
 import fcntl
 import hashlib
+from itertools import islice
 import json
 import math
 import os
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, Self, TYPE_CHECKING
 from weakref import ref
 
 import numpy as np
 import zstandard
+
+from tmol_core.runtime import Array, Device, DType
+
+if TYPE_CHECKING:
+    from tmol_core.pose.pose_stack import PoseStack
 
 TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
 TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v1"
@@ -451,7 +457,7 @@ class ScoreRecord:
 class BaseScoringTensorParameters:
     """One versioned parameter table shared by every plan in an archive."""
 
-    def __init__(self, runtime_id: str | None = None):
+    def __init__(self, runtime_id: str | None = None) -> None:
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if not self.runtime_id:
             raise ValueError("An explicit qualified runtime identity is required")
@@ -470,7 +476,8 @@ class BaseScoringTensorParameters:
             self._tables[key] = self._table(arr.copy(), self.device)
         return key
 
-    def save(self, path: str | Path):
+    def save(self, path: str | Path) -> dict[str, Any] | None:
+        """Write shared tables once for plans prepared with this object."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         return self._write(
@@ -503,9 +510,10 @@ class BaseScoringTensorParameters:
         runtime_id: str | None = None,
         *,
         max_bytes: int = 512 * 2**20,
-        device=None,
-        _verify_keys=True,
-    ):
+        device: Device = None,
+        _verify_keys: bool = True,
+    ) -> Self:
+        """Load the shared parameter table for plans with the same runtime ID."""
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         target = cls._resolve_device(device)
         st = cls._read(Path(path), max_bytes)
@@ -527,7 +535,13 @@ class BaseEnergyTensorPlan:
     def _host_state(state):
         return state
 
-    def __init__(self, state, *, _decoded_bytes=None, _default_device=None):
+    def __init__(
+        self,
+        state: dict[str, Any],
+        *,
+        _decoded_bytes: int | None = None,
+        _default_device: Device = None,
+    ) -> None:
         self._state = state
         self._decoded_bytes = _decoded_bytes
         self._default_device = _default_device
@@ -536,15 +550,15 @@ class BaseEnergyTensorPlan:
     def from_file(
         cls,
         path: str | Path,
-        parameters=None,
-        source_heavy_to_packed=None,
-        scorer=None,
-        orientation_score=None,
+        parameters: BaseScoringTensorParameters | None = None,
+        source_heavy_to_packed: Array | None = None,
+        scorer: Any = None,
+        orientation_score: Any = None,
         *,
         optimize_hydrogens: bool = True,
-        device=None,
-    ):
-        """Export a PDB, CIF or BCIF file directly into an energy plan."""
+        device: Device = None,
+    ) -> Self:
+        """Prepare one PDB, CIF or BCIF file with the options of ``from_pose``."""
         return cls.from_pose(
             cls._pose_from_file(path, device),
             parameters,
@@ -557,15 +571,20 @@ class BaseEnergyTensorPlan:
     @classmethod
     def from_pose(
         cls,
-        pose_stack,
-        parameters=None,
-        source_heavy_to_packed=None,
-        scorer=None,
-        orientation_score=None,
+        pose_stack: PoseStack,
+        parameters: BaseScoringTensorParameters | None = None,
+        source_heavy_to_packed: Array | None = None,
+        scorer: Any = None,
+        orientation_score: Any = None,
         *,
         optimize_hydrogens: bool = True,
-    ):
-        """Prepare one pose, optionally sharing a parameter table across poses."""
+    ) -> Self:
+        """Prepare one unpadded pose for repeated scoring with new coordinates.
+
+        By default, use beta2016 and all physical heavy atoms in packed order.
+        To set the input order, pass integer indices ``source_heavy_to_packed``
+        of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
+        """
         from tmol_core.runtime import backend_for_pose
         from tmol_core.scoring.tensor_leaf import (
             default_physical_heavy_indices_numpy,
@@ -606,6 +625,7 @@ class BaseEnergyTensorPlan:
         return cls(cls._host_state(state), _default_device=device)
 
     def save(self, path: str | Path) -> dict[str, Any]:
+        """Write the binary plan and return its size and checksum metadata."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         return write_tensor_record(
@@ -626,12 +646,16 @@ class BaseEnergyTensorPlan:
     def load(
         cls,
         path: str | Path,
-        parameters=None,
+        parameters: BaseScoringTensorParameters | None = None,
         *,
         max_bytes: int = 256 * 2**20,
-        dtype=None,
-        device=None,
-    ):
+        dtype: DType = None,
+        device: Device = None,
+    ) -> BaseBoundEnergyTensors:
+        """Read and bind a saved plan, returning a callable scorer.
+
+        Supply the matching parameter table if it was stored separately.
+        """
         target = (
             parameters.device
             if parameters is not None and device is None
@@ -672,29 +696,32 @@ class BaseBoundEnergyTensors:
 
     @property
     def n_heavy(self) -> int:
+        """Number of input atoms, excluding padding."""
         return self.source_heavy_to_packed.shape[0]
 
-    def heavy_coords(self, pose_stack):
-        """Extract or validate [n_heavy, 3] coordinates on the plan's device."""
+    def heavy_coords(self, pose_stack: PoseStack | Array) -> Array:
+        """Return float32 or float64 coordinates [n_heavy, 3] in source order.
+
+        Pass a matching pose or the heavy coordinates in angstroms on the bound device.
+        """
         from tmol_core.pose.pose_stack import PoseStack
 
-        h = pose_stack
-        if isinstance(h, PoseStack):
-            if h.coords.shape[:2] != self.coordinate_shape[:2]:
-                raise ValueError("PoseStack layout differs from the prepared plan")
-            h = h.coords[0, self.source_heavy_to_packed]
-        if h.ndim == 3 and h.shape[0] == 1:
-            h = h[0]
+        is_pose = isinstance(pose_stack, PoseStack)
+        h = pose_stack.coords if is_pose else pose_stack
         if (
-            h.shape != (self.n_heavy, 3)
-            or h.dtype not in self._float_dtypes
-            or (
-                not isinstance(h, self._tracers)
-                and h.device != self.source_heavy_to_packed.device
-            )
+            not isinstance(h, self._tracers)
+            and h.device != self.source_heavy_to_packed.device
         ):
+            raise ValueError("Coordinates and energy plan must share a device")
+        if is_pose:
+            if h.shape != self.coordinate_shape:
+                raise ValueError("PoseStack layout differs from the prepared plan")
+            h = h[0, self.source_heavy_to_packed]
+        elif h.ndim == 3 and h.shape[0] == 1:
+            h = h[0]
+        if h.shape != (self.n_heavy, 3) or h.dtype not in self._float_dtypes:
             raise ValueError(
-                "heavy_coords must have shape [n_heavy, 3] on the bound device"
+                "heavy_coords must be float32 or float64 with shape [n_heavy, 3]"
             )
         return h
 
@@ -901,22 +928,25 @@ def discover_structure_files(
         else:
             raise FileNotFoundError(base)
     elif isinstance(files, Sequence):
-        seen: set[str] = set()
-        items = []
-        for p in map(Path, files):
-            if p.stem in seen:
-                raise ValueError(
-                    f"Duplicate filename stem {p.stem!r}; pass a {{key: path}} mapping"
-                )
-            seen.add(p.stem)
-            items.append((p.stem, p))
+        items = [(p.stem, p) for p in map(Path, files)]
     else:
         raise TypeError(
             "files must be a directory path, sequence of paths, or {key: path} mapping"
         )
     if not items:
         raise ValueError("No structure files found to prepare")
+    _check_structure_keys(items)
     return items
+
+
+def _check_structure_keys(items):
+    seen = set()
+    for key, _ in items:
+        if not key or key in seen:
+            raise ValueError(
+                f"Duplicate or empty structure key {key!r}. Pass a mapping with unique keys."
+            )
+        seen.add(key)
 
 
 class SqliteRowMap(Mapping[str, dict[str, Any]]):
@@ -1002,7 +1032,6 @@ def reusable_sealed_manifest(
     root: Path,
     rid: str,
     nbytes: int,
-    n_rows: int,
     thresh: int,
     extra: Mapping[str, Any],
 ) -> dict[str, Any] | None:
@@ -1014,13 +1043,27 @@ def reusable_sealed_manifest(
     ps = ex.get("parameters", {})
     pfile = str(ps.get("file", "parameters.bin"))
     if (
-        ex.get("runtime_id") != rid
+        ex.get("schema") != TENSOR_STORE_SCHEMA
+        or ex.get("runtime_id") != rid
         or any(ex.get(k) != v for k, v in extra.items())
         or ps.get("nbytes") != nbytes
         or pfile not in ("parameters.bin", "parameters.pt")
         or (root / pfile).resolve().parent != root
         or not matches_file_spec(root / pfile, ps)
     ):
+        return None
+    # Count without building and sorting a Path for every record on a cache hit.
+    n_rows = 0
+    if not (root / "rows").is_dir():
+        return None
+    with os.scandir(root / "rows") as rows:
+        for entry in rows:
+            if entry.is_dir():
+                with os.scandir(entry.path) as shard:
+                    n_rows += sum(_is_row_file(r.name) for r in shard)
+            elif _is_row_file(entry.name):
+                n_rows += 1
+    if not n_rows:
         return None
     if n_rows > thresh:
         rs = ex.get("rows_sqlite", {})
@@ -1032,6 +1075,33 @@ def reusable_sealed_manifest(
             else None
         )
     return ex if len(ex.get("rows", {})) == n_rows else None
+
+
+def _indexed_rows(
+    root: Path, manifest: dict[str, Any], keys: Collection[str] | None = None
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Read selected keys or stream a verified index for a full validation."""
+    if "rows_sqlite" not in manifest:
+        for key, row in manifest["rows"].items():
+            if keys is None or key in keys:
+                yield key, row
+        return
+    spec = manifest["rows_sqlite"]
+    db = root / spec["file"]
+    decoder = zstandard.ZstdDecompressor()
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        if keys is not None and len(keys) * 8 < spec["count"]:
+            # A caller may remove keys as they are returned.
+            for key in tuple(keys):
+                row = conn.execute(
+                    "SELECT payload FROM rows WHERE key = ?", (key,)
+                ).fetchone()
+                if row is not None:
+                    yield key, json.loads(decoder.decompress(row[0]))
+        else:
+            for key, payload in conn.execute("SELECT key, payload FROM rows"):
+                if keys is None or key in keys:
+                    yield key, json.loads(decoder.decompress(payload))
 
 
 def write_sqlite_index(
@@ -1216,7 +1286,7 @@ class BaseEnergyTensorStoreWriter:
                 break
         self._dirty_params = False
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -1285,20 +1355,10 @@ class BaseEnergyTensorStoreWriter:
             self.root / "manifest.json"
         ).is_file():
             return None
-        n_rows = 0
-        if self.rows_dir.is_dir():
-            with os.scandir(self.rows_dir) as rows:
-                for entry in rows:
-                    if entry.is_dir():
-                        with os.scandir(entry.path) as shard:
-                            n_rows += sum(_is_row_file(r.name) for r in shard)
-                    elif _is_row_file(entry.name):
-                        n_rows += 1
         return reusable_sealed_manifest(
             self.root,
             self.runtime_id,
             self.merge_parameters().nbytes,
-            n_rows,
             sqlite_threshold,
             self._manifest_extra,
         )
@@ -1313,27 +1373,7 @@ class BaseEnergyTensorStoreWriter:
         manifest = self.reusable_manifest(sqlite_threshold=sqlite_threshold)
         if manifest is None:
             return None
-        if "rows_sqlite" not in manifest:
-            return ((k, v) for k, v in manifest["rows"].items() if k in keys)
-
-        def read_index() -> Iterator[tuple[str, dict[str, Any]]]:
-            db = self.root / "rows.sqlite"
-            decoder = zstandard.ZstdDecompressor()
-            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
-                # Sparse checks use the primary key. Full reports get a sequential scan.
-                if len(keys) * 8 < manifest["rows_sqlite"]["count"]:
-                    for key in tuple(keys):
-                        row = conn.execute(
-                            "SELECT payload FROM rows WHERE key = ?", (key,)
-                        ).fetchone()
-                        if row is not None:
-                            yield key, json.loads(decoder.decompress(row[0]))
-                else:
-                    for key, payload in conn.execute("SELECT key, payload FROM rows"):
-                        if key in keys:
-                            yield key, json.loads(decoder.decompress(payload))
-
-        return read_index()
+        return _indexed_rows(self.root, manifest, keys)
 
     def merge_parameters(self, *, device: Any = None) -> Any:
         self.flush()
@@ -1461,7 +1501,7 @@ class BaseEnergyTensorStore:
     _param_cls: Any
 
     @classmethod
-    def open(cls, root: str | Path, **kwargs: Any) -> BaseEnergyTensorStore:
+    def open(cls, root: str | Path, **kwargs: Any) -> Self:
         return cls(root, **kwargs)
 
     _parameter_suffixes = (".bin",)
@@ -1506,6 +1546,8 @@ class BaseEnergyTensorStore:
             )
         manifest = json.loads(mf_path.read_text())
         expected_rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
+        if manifest.get("schema") != TENSOR_STORE_SCHEMA:
+            raise ValueError("Unsupported EnergyTensorStore schema")
         if manifest.get("runtime_id") != expected_rid:
             raise ValueError(
                 "EnergyTensorStore runtime_id differs from current runtime"
@@ -1649,7 +1691,7 @@ class BaseEnergyTensorStore:
             merged._tables.update(loaded._tables)
         return merged
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -1661,7 +1703,7 @@ class BaseEnergyTensorStore:
     def __contains__(self, key: object) -> bool:
         return key in self.rows
 
-    def to(self, device: Any) -> BaseEnergyTensorStore:
+    def to(self, device: Device) -> Self:
         if self._resident:
             raise ValueError("Bind in-memory plans on the requested device first")
         return type(self)(  # type: ignore[call-arg]
@@ -1678,6 +1720,7 @@ class BaseEnergyTensorStore:
 
     @classmethod
     def writer(cls, root: str | Path, **kwargs: Any) -> BaseEnergyTensorStoreWriter:
+        """Open a writer for incremental preparation. Call ``seal`` after all writers finish."""
         return BaseEnergyTensorStoreWriter(cls, Path(root), **kwargs)
 
     @classmethod
@@ -1690,6 +1733,7 @@ class BaseEnergyTensorStore:
         manifest_extra: Mapping[str, Any] | None = None,
         row_validator: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
+        """Seal the store and run any supplied row validator even on index reuse."""
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
@@ -1707,6 +1751,15 @@ class BaseEnergyTensorStore:
             **dict(manifest_extra or {}),
         }
         merged = cls._merge_parameter_shards(sroot, rid)
+        reused = reusable_sealed_manifest(
+            sroot, rid, merged.nbytes, sqlite_threshold, extra
+        )
+        if reused is not None:
+            if row_validator is not None:
+                for key, row in _indexed_rows(sroot, reused):
+                    row_validator(key, row)
+            return reused
+
         by_digest = {
             p.stem: p
             for pat in ("*.json", "*/*.json")
@@ -1715,12 +1768,6 @@ class BaseEnergyTensorStore:
         }
         if not (row_files := [by_digest[k] for k in sorted(by_digest)]):
             raise FileNotFoundError(f"No prepared row files found under {rows_dir}")
-        if (
-            reused := reusable_sealed_manifest(
-                sroot, rid, merged.nbytes, len(row_files), sqlite_threshold, extra
-            )
-        ) is not None:
-            return reused
 
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
         merged.save(tmp_p)
@@ -1731,14 +1778,14 @@ class BaseEnergyTensorStore:
         def iter_validated() -> Iterator[tuple[str, dict[str, Any]]]:
             seen: set[str] = set()
             for rf in row_files:
-                row = json.loads(rf.read_text())
+                row = _flat_row(json.loads(rf.read_text()))
                 if (ukey := str(row.get("key", rf.stem))) in seen:
                     raise ValueError(f"Duplicate structure key {ukey!r} while sealing")
                 seen.add(ukey)
                 if row_validator is not None:
                     row_validator(ukey, row)
                 verify_store_record(records_dir, row, rf.stem, check_sha=check_sha)
-                yield ukey, _flat_row(row)
+                yield ukey, row
 
         manifest: dict[str, Any] = {
             **extra,
@@ -1773,11 +1820,12 @@ class BaseEnergyTensorStore:
         seal: bool = True,
         device: Any = None,
     ) -> Path:
+        """Prepare and seal files, using relative paths without extensions as directory keys."""
         items = discover_structure_files(files)
         with cls._prepare_shard(
             root, shard_index, shard_count, runtime_id, seal
         ) as writer:
-            for key, path in items[shard_index::shard_count]:
+            for key, path in islice(items, shard_index, None, shard_count):
                 writer.add_file(
                     key,
                     path,
@@ -1791,7 +1839,7 @@ class BaseEnergyTensorStore:
     def from_poses(
         cls,
         root: str | Path,
-        pose_stacks: Mapping[str, Any] | Sequence[tuple[str, Any]],
+        pose_stacks: Mapping[str, PoseStack] | Sequence[tuple[str, PoseStack]],
         *,
         shard_index: int = 0,
         shard_count: int = 1,
@@ -1800,14 +1848,16 @@ class BaseEnergyTensorStore:
         overwrite: bool = False,
         seal: bool = True,
     ) -> Path:
+        """Prepare and seal uniquely keyed, unpadded singleton poses."""
         raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
         items = [(str(k), pose) for k, pose in raw]
         if not items:
             raise ValueError("pose_stacks must be non-empty")
+        _check_structure_keys(items)
         with cls._prepare_shard(
             root, shard_index, shard_count, runtime_id, seal
         ) as writer:
-            for key, pose in items[shard_index::shard_count]:
+            for key, pose in islice(items, shard_index, None, shard_count):
                 writer.add_pose(
                     key,
                     pose,
@@ -1837,27 +1887,36 @@ class BaseEnergyTensorStore:
     def from_bound(
         cls,
         rows: Mapping[str, dict[str, Any]],
-        bounds: Mapping[str, Any],
+        bounds: Mapping[str, BaseBoundEnergyTensors],
         *,
         runtime_id: str | None = None,
         manifest_extra: Mapping[str, Any] | None = None,
         device: Any = None,
-    ) -> BaseEnergyTensorStore:
+    ) -> Self:
+        """Reuse in-memory scorers that share a device and scoring dtype."""
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        resolved = cls._param_cls._resolve_device(device)
         inst = cls.__new__(cls)
         # Bound plans are the source of truth. There is no backing directory.
         inst._resident = True
         if rows.keys() != bounds.keys():
             raise ValueError("Expected one bound plan per row")
         sample = next(iter(bounds.values()), None)
+        if device is None and sample is not None:
+            device = sample.source_heavy_to_packed.device
+        resolved = cls._param_cls._resolve_device(device)
+        dtype = cls._resolve_score_dtype(getattr(sample, "_score_dtype", None))
+        sizes = {}
+        for key, bound in bounds.items():
+            if (
+                bound.source_heavy_to_packed.device != resolved
+                or bound._score_dtype != dtype
+            ):
+                raise ValueError("Bound plans must share a device and scoring dtype")
+            record = rows[key].get("record", {})
+            sizes[key] = max(int(record.get("decoded_bytes", 1)), 1)
         params = cls._param_cls(rid)
         params.device, params._sealed = resolved, True
         rows_copy = {str(k): dict(v) for k, v in rows.items()}
-        sizes = {
-            k: max(int(rows_copy[k].get("record", {}).get("decoded_bytes", 1)), 1)
-            for k in bounds
-        }
         budget = max(sum(sizes.values()) * 4, 64 * 2**20)
         inst._configure_common(
             {
@@ -1866,7 +1925,7 @@ class BaseEnergyTensorStore:
                 "runtime_id": rid,
             },
             rid,
-            cls._resolve_score_dtype(getattr(sample, "_score_dtype", None)),
+            dtype,
             resolved,
             params,
             rows_copy,
@@ -2014,6 +2073,7 @@ class BaseEnergyTensorStore:
         return sizes
 
     def prefetch(self, keys: Sequence[str]) -> None:
+        """Stage missing plans asynchronously. Call before the model forward pass."""
         if self._executor is None or isinstance(keys, str):
             return
         # A warm request needs no row reads, budget calculation or new futures.
@@ -2070,6 +2130,7 @@ class BaseEnergyTensorStore:
         *,
         by_id: bool = False,
     ) -> Iterator[Any]:
+        """Yield batches unchanged while prefetching plans for the following batch."""
         it = iter(loader)
         try:
             current = next(it)
@@ -2154,12 +2215,13 @@ class BaseEnergyTensorStore:
     def score(
         self,
         key: str,
-        heavy_coords: Any,
+        heavy_coords: Array,
         seed: int = 0,
         *,
         sum_terms: bool = True,
         apply_weights: bool = True,
-    ) -> Any:
+    ) -> Array:
+        """Score one key using its heavy coordinates or a matching pose."""
         return self.acquire_batch((str(key),))[str(key)].score(
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )

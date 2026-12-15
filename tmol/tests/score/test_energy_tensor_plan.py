@@ -428,12 +428,15 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             pdb_dir / "short_ubq.pdb", optimize_hydrogens=False, device=torch_device
         )
         heavy = sc.heavy_coords(real_pose)
-        with EnergyTensorStore.from_bound(
-            {"k": {}}, {"k": sc}, device=torch_device
-        ) as hot:
+        with EnergyTensorStore.from_bound({"k": {}}, {"k": sc}) as hot:
+            assert hot.device == heavy.device
             hot.clear_cache()
             assert hot.acquire_batch(["k", "k"]) == {"k": sc}
             torch.testing.assert_close(hot.score("k", heavy), sc(heavy))
+        other = copy.copy(sc)
+        other._score_dtype = torch.float32
+        with pytest.raises(ValueError, match="scoring dtype"):
+            EnergyTensorStore.from_bound({"a": {}, "b": {}}, {"a": sc, "b": other})
         padded = (
             torch.nn.functional.pad(heavy, (0, 0, 0, 4))[None].detach().requires_grad_()
         )

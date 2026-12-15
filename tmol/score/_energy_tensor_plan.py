@@ -288,7 +288,7 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
 
     @staticmethod
     def _resolve_device(device):
-        target = torch.empty(0, device=resolve_device(device)).device
+        target = resolve_device(device)
         if target.type not in ("cpu", "cuda"):
             raise ValueError("Tensor scoring currently supports CPU and CUDA")
         return target
@@ -527,6 +527,14 @@ def _bind_scorer(
     return wsm, cshape, f64_b
 
 
+def _resolve_torch_score_dtype(dtype: torch.dtype | None) -> torch.dtype:
+    if dtype is None:
+        return torch.float64
+    if dtype not in (torch.float32, torch.float64):
+        raise ValueError("dtype must be torch.float32 or torch.float64")
+    return dtype
+
+
 class EnergyTensorPlan(BaseEnergyTensorPlan):
     """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
 
@@ -595,7 +603,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         return vars(leaf), packing, scoring
 
     def to(self, device: torch.device | str) -> EnergyTensorPlan:
-        target = torch.empty(0, device=device).device
+        target = self._param_cls._resolve_device(device)
         return type(self)(
             _move_tensor_state(self._state, target), _default_device=target
         )
@@ -657,11 +665,10 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> BoundEnergyTensors:
+        """Return a reusable scorer on the requested device. Scoring defaults to float64."""
         from tmol.pack._tensor_opth import _BoundTensorOptH
 
-        score_dtype = torch.float64 if dtype is None else dtype
-        if score_dtype not in (torch.float32, torch.float64):
-            raise ValueError("dtype must be torch.float32 or torch.float64")
+        score_dtype = _resolve_torch_score_dtype(dtype)
         st, buf_b = self._state, self._decoded_bytes
         bound_params = self._parameters(parameters, device)
         if parameters is not bound_params:
@@ -846,6 +853,11 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> torch.Tensor:
+        """Score float32 or float64 heavy coordinates [n_heavy, 3] in angstroms.
+
+        Returns [1] with coordinate gradients for the total score. Use
+        ``sum_terms=False`` for [n_score_types, 1] diagnostics without gradients.
+        """
         h = self.heavy_coords(heavy_coords)
         e, g = self._score_pose_unchecked(
             h,

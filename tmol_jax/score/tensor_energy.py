@@ -1487,6 +1487,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         dtype: Any = None,
         device: jax.Device | str | None = None,
     ) -> BoundEnergyTensors:
+        """Bind once for eager scoring, using float64 if x64 is enabled and float32 otherwise."""
         score_dtype = _resolve_jax_score_dtype(dtype)
         st = self._state
         parameters = self._parameters(parameters, device)
@@ -1608,6 +1609,11 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
+        """Score float32 or float64 heavy coordinates [n_heavy, 3] in angstroms.
+
+        Returns [1] with coordinate gradients for the total score. Use
+        ``sum_terms=False`` for [n_score_types, 1] diagnostics without gradients.
+        """
         return _score_heavies(
             (self,),
             (self.heavy_coords(heavy_coords),),
@@ -1639,6 +1645,12 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
+        """Score a batch in key order using eager JAX.
+
+        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
+        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
+        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
+        """
         _, bounds, coords, seeds = self._prepare_batch(
             keys,
             heavy_coords,

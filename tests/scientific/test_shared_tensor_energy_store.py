@@ -140,13 +140,27 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
         poses = _poses(api, dev, split=True)
         store_cls = api.score.EnergyTensorStore
         store_cls.from_poses(tmp_path, poses, seal=False)
-        manifest = store_cls.seal(tmp_path, sqlite_threshold=1)
+        for threshold in (len(poses), 1):
+            store_cls.seal(tmp_path, sqlite_threshold=threshold)
+            validated = {}
+            manifest = store_cls.seal(
+                tmp_path,
+                sqlite_threshold=threshold,
+                row_validator=validated.__setitem__,
+            )
+            assert validated.keys() == poses.keys()
         assert "rows_sqlite" in manifest
         assert manifest["parameters"]["file"] == "parameters.bin"
 
         with store_cls(
             tmp_path, prefetch_workers=2, cuda_streams=2, device=dev
         ) as store:
+            bound = store["ubq_a"]
+            with pytest.raises(ValueError, match="Invalid heavy-atom mapping"):
+                api.score.EnergyTensorPlan.from_pose(
+                    poses["ubq_a"],
+                    source_heavy_to_packed=bound.source_heavy_to_packed + 0.25,
+                )
             keys, seeds = list(poses), [5, 11, 17, 23]
             rng = np.random.default_rng(19)
             inputs = [_jitter(store[k], poses[k], rng, 0.015) for k in keys]
@@ -204,6 +218,18 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
             _close(backend.numpy(channels).sum(), energies[0])
             _close(backend.numpy(terms)[0], backend.numpy(channels)[:, 0])
             _close(backend.numpy(terms).sum(axis=1), energies[:2])
+
+
+def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
+    if backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+    (tmp_path / "manifest.json").write_text(
+        '{"schema": "future", "runtime_id": "test"}'
+    )
+    with pytest.raises(ValueError, match="schema"):
+        backend.api().score.EnergyTensorStore(
+            tmp_path, runtime_id="test", device=backend.device
+        )
 
 
 def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):

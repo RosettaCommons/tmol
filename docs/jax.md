@@ -128,20 +128,26 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 
 ## Shared PyTorch + JAX precompiled energy stores
 
-`EnergyTensorPlan`, `EnergyTensorStore`, `BoundEnergyTensors`, and
-`ScoringTensorParameters` are available in both `tmol.score` and Torch-free
-`tmol_jax.score`. One sealed `EnergyTensorStore` or `.bin` plan is
-framework-neutral and shared across both backends:
+Open the store from the [PyTorch example](workflows/tensor_energy.md#score-a-batch)
+directly in Torch-free JAX. Use eager `jax.value_and_grad` on a scalar loss.
+Enable x64 for float64 scoring. Store calls do not support `jax.jit`.
 
 ```python
 import jax
+from tmol_jax import extended_pose_stack_from_sequences
 from tmol_jax.score import EnergyTensorStore
 
-with jax.enable_x64(), EnergyTensorStore("energy_dataset", device="gpu") as store:
-    energies, grads = jax.value_and_grad(
-        lambda xs: store(batch["ids"], xs, seed=42).mean()
-    )(batch["heavy_coords"])
+with jax.enable_x64(), EnergyTensorStore("store", device="cpu") as store:
+    pose = extended_pose_stack_from_sequences("ASL", device=store.device)
+    coords = store["example"].heavy_coords(pose)[None]
+    loss, grads = jax.value_and_grad(
+        lambda x: store.score_batch(["example"], x, seed=42).mean()
+    )(coords)
 ```
+
+To prepare the store in JAX instead, call
+`EnergyTensorStore.from_poses("store", {"example": pose})` before opening it.
+Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 
 ## Validation and known limits
 

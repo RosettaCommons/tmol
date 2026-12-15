@@ -14,6 +14,7 @@ from tmol.score._energy_tensor_plan import (
     EnergyTensorPlan,
     ScoringTensorParameters,
     _AttachHeavyGrad,
+    _resolve_torch_score_dtype,
 )
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
 from tmol_core.io.methyl_branches import MethylBranch
@@ -63,12 +64,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
 
     _parameter_suffixes = (".bin", ".pt")
 
-    @staticmethod
-    def _resolve_score_dtype(dtype: torch.dtype | None) -> torch.dtype:
-        score_dtype = torch.float64 if dtype is None else dtype
-        if score_dtype not in (torch.float32, torch.float64):
-            raise ValueError("dtype must be torch.float32 or torch.float64")
-        return score_dtype
+    _resolve_score_dtype = staticmethod(_resolve_torch_score_dtype)
 
     def _init_backend_streams(self) -> None:
         if self.prefetch_workers > 0 and self.device.type == "cuda":
@@ -189,7 +185,12 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> torch.Tensor:
-        """Score live coordinates, optionally normalizing packed VAL/LEU labels per key."""
+        """Score a batch in key order, optionally normalizing VAL/LEU labels.
+
+        Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
+        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
+        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
+        """
         key_list, bounds, heavies, seeds = self._prepare_batch(
             keys,
             heavy_coords,

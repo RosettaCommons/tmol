@@ -416,7 +416,10 @@ def export_jax_pose_plan(
 ):
     from tmol_jax.score import ScoreFunction, beta2016_score_function
 
-    src_np = np.ascontiguousarray(source, dtype=np.int64)
+    src_np = np.asarray(source)
+    if src_np.dtype.kind not in "iu":
+        raise ValueError("Invalid heavy-atom mapping")
+    src_np = src_np.astype(np.int64, copy=False)
     dev = pose_stack.coords.device
     if scorer is None:
         db = orientation_score.param_db if orientation_score is not None else None
