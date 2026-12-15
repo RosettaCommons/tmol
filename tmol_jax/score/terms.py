@@ -1,6 +1,5 @@
 """All 12 native/stock JAX energy terms over shared ``tmol_core.scoring``."""
 
-from functools import partial
 from typing import NamedTuple
 
 import attr
@@ -54,7 +53,7 @@ from tmol_core.scoring.na_torsion_params import (
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from tmol_core.scoring.ref import reference_energies, reference_weight
 from tmol_core.weak_identity_cache import WeakIdentityLRU
-from tmol_jax._compilation import jit_without_autotuning
+from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
 from tmol_jax.score._native import (
     PreciseTermState,
@@ -455,16 +454,13 @@ def prepare_bond_metadata(pbt):
     )
 
 
-@partial(jit_without_autotuning, static_argnames=("op", "n_coords"))
 def _hbond_base_indices(operands, *, op, n_coords):
-    register("tmol_hbond_base_indices")
-    return jax.ffi.ffi_call(
+    return dlpack_call_ffi(
         "tmol_hbond_base_indices",
-        (jax.ShapeDtypeStruct((n_coords, 3), np.int32),),
-        vmap_method="sequential",
-    )(*operands, operation=np.int64(op), extent=np.int64(n_coords), width=np.int64(0))[
-        0
-    ]
+        operands,
+        jax.ShapeDtypeStruct((n_coords, 3), np.int32),
+        attrs={"operation": op, "extent": n_coords, "width": 0},
+    )
 
 
 def prepare_hbond(pose, database, *, rotamers=None):

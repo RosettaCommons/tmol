@@ -247,6 +247,44 @@ void execute_dlpack_build_ig(
   });
 }
 
+// Concatenate weighted sparse pages in term order. Shapes change at each
+// packing step, so keep this eager operation outside XLA compilation.
+namespace detail {
+template <Device D, typename Real>
+void join_sparse_entries(TensorSpan inputs, DLManagedTensor** out_ptrs) {
+  using I = int32_t;
+  Views<D> in{inputs};
+  size_t const pages = inputs.size() / 2;
+  int64_t total = 0;
+  for (size_t k = 0; k < pages; ++k) {
+    auto const values = in.template v<Real, 1>(k, {-1});
+    in.template v<I, 2>(pages + k, {3, values.size(0)});
+    total += values.size(0);
+    score::common::checked_dispatch_size(total, "joined sparse entries");
+  }
+  auto values = OwnedPack<Real, 1, D>::empty({total});
+  auto indices = OwnedPack<I, 2, D>::empty({3, total});
+  auto dst = values.view;
+  auto ids = indices.view;
+  ContextManager mgr;
+  LAUNCH_BOX_128;
+  int offset = 0;
+  for (size_t k = 0; k < pages; ++k) {
+    auto src = in.template v<Real, 1>(k, {-1});
+    auto idx = in.template v<I, 2>(pages + k, {3, src.size(0)});
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, src.size(0), [=] TMOL_DEVICE_FUNC(int i) {
+          dst[offset + i] = src[i];
+          for (int row = 0; row < 3; ++row) ids[row][offset + i] = idx[row][i];
+        });
+    offset += src.size(0);
+  }
+  sync_dlpack_cuda();
+  out_ptrs[0] = std::move(values).release_dlpack(false);
+  out_ptrs[1] = std::move(indices).release_dlpack(false);
+}
+}  // namespace detail
+
 template <Device D>
 void execute_dlpack_stream_ig(
     int64_t op,
@@ -388,7 +426,9 @@ void execute_dlpack_stream_ig(
     if (wide_f64) {
       if (n_2b < 0 || n_kept > INT32_MAX - p || n_2b > INT32_MAX - p - n_kept)
         throw std::overflow_error("graph energy table exceeds int32 dispatch");
-      auto wide = OwnedPack<uint8_t, 1, D>::zeros({(p + n_kept + n_2b) * 8});
+      // Keep the dispatch extent in energy elements: a valid wide table can
+      // exceed INT32_MAX bytes even when each logical dimension fits int32.
+      auto wide = OwnedPack<uint8_t, 2, D>::zeros({p + n_kept + n_2b, 8});
       detail::sync_dlpack_cuda();
       out_ptrs[0] = std::move(ch_off).release_dlpack(i64_as_u8);
       out_ptrs[1] = std::move(wide).release_dlpack(false);
@@ -430,7 +470,7 @@ void execute_dlpack_stream_ig(
               && n2 <= INT32_MAX - np - nk,
           "stream_ig op=6 invalid wide dimensions");
       auto sp_e = in.template v<float, 1>(1, {sp_i.size(1)});
-      auto wbytes = in.template v<uint8_t, 1>(12, {(np + nk + n2) * 8});
+      auto wbytes = in.template v<uint8_t, 2>(12, {np + nk + n2, 8});
       check(
           wbytes.data() == nullptr
               || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double)
@@ -497,7 +537,7 @@ void execute_dlpack_stream_ig(
         np >= 0 && nk >= 0 && n2 >= 0 && nk <= INT32_MAX - np
             && n2 <= INT32_MAX - np - nk,
         "stream_ig op=7 invalid wide dimensions");
-    auto wbytes = in.template v<uint8_t, 1>(0, {(np + nk + n2) * 8});
+    auto wbytes = in.template v<uint8_t, 2>(0, {np + nk + n2, 8});
     check(
         wbytes.data() == nullptr
             || reinterpret_cast<uintptr_t>(wbytes.data()) % alignof(double)
@@ -525,6 +565,13 @@ void execute_dlpack_stream_ig(
     out_ptrs[0] = std::move(bg).release_dlpack(i64_as_u8);
     out_ptrs[1] = std::move(e1).release_dlpack(i64_as_u8);
     out_ptrs[2] = std::move(e2).release_dlpack(i64_as_u8);
+  } else if (op == 8) {
+    check(
+        !in_span.empty() && in_span.size() % 2 == 0,
+        "expected paired sparse values and indices");
+    dispatch_real(in_span[0].dtype, [&](auto real) {
+      detail::join_sparse_entries<D, decltype(real)>(in_span, out_ptrs);
+    });
   } else {
     throw std::invalid_argument("unknown stream_ig op");
   }
@@ -895,6 +942,24 @@ void execute_dlpack_rotamer_candidates(
     out_ptrs[1] = std::move(c_idx).release_dlpack(false);
     out_ptrs[2] = std::move(c_atoms).release_dlpack(false);
     out_ptrs[3] = std::move(indices).release_dlpack(false);
+  } else if (op == 5) {
+    // Dense candidate lists can span multiple score pages. Copy only the
+    // requested columns into one compact [3, count] table.
+    check(in_span.size() == 1 && iattrs, "expected a candidate page");
+    auto src = in.template v<I, 2>(0, {3, -1});
+    int64_t const first = iattrs[0], count = iattrs[1];
+    check(
+        first >= 0 && count >= 0 && first <= src.size(1) - count,
+        "invalid candidate page bounds");
+    auto page = OwnedPack<I, 2, D>::empty({3, count});
+    auto dst = page.view;
+    LAUNCH_BOX_128;
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, int(count), [=] TMOL_DEVICE_FUNC(int i) {
+          for (int row = 0; row < 3; ++row) dst[row][i] = src[row][first + i];
+        });
+    detail::sync_dlpack_cuda();
+    out_ptrs[0] = std::move(page).release_dlpack(false);
   } else {
     throw std::invalid_argument("unknown rotamer_candidates op");
   }

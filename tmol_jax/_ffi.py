@@ -1,11 +1,8 @@
 """Shared static FFI transport and opaque int64 helpers for tmol_jax."""
 
-from functools import partial
-
 import jax
 import numpy as np
 
-from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax.score._native import register
 
 
@@ -74,13 +71,3 @@ def stage(arguments, target, outputs, operation, extent=0, width=0, **attributes
         width=np.int64(width),
         **attributes,
     )
-
-
-@partial(
-    jit_without_autotuning,
-    static_argnames=("target", "operation", "outputs", "extent", "width", "aliases"),
-)
-def jitted_stage(
-    arguments, *, target, operation, outputs, extent=0, width=0, aliases=None
-):
-    return stage(arguments, target, outputs, operation, extent, width, aliases=aliases)

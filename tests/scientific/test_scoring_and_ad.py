@@ -417,3 +417,33 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             sfxn_soft.set_options({"soft_rep": True})
             sc_soft = sc.with_weights(sfxn_soft)
             assert np.isfinite(np.asarray(sc_soft(pose.coords))).all()
+
+
+def test_jax_compact_objective_keyword_bound_operands(backend):
+    """Compact value/gradient must agree with the full scorer after a DOF change."""
+    if backend.framework != "jax":
+        pytest.skip("JAX compact objective adapter regression")
+    import jax
+    import jax.numpy as jnp
+
+    backend.molecule(DOMAIN_CASES["d_peptide"], terms=())
+    backend.use_beta2016()
+    pose, sfxn = backend.pose, backend.score_function
+    with backend.device_ctx():
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        reference = pose.coords
+        selected = jnp.array([0, 4, 9], jnp.int32)
+        active = jnp.arange(pose.n_poses, dtype=jnp.int32)
+        value, derivative = scorer.compact_objective(reference, selected, active)
+        x = reference.reshape(-1)[selected] + jnp.array(
+            [0.01, -0.02, 0.03], dtype=reference.dtype
+        )
+        coords = reference.reshape(-1).at[selected].set(x).reshape(reference.shape)
+        expected_e, expected_g = scorer.value_and_grad()(coords)
+        actual_e, actual_g = derivative(x)
+        jax.block_until_ready((actual_e, actual_g))
+        np.testing.assert_allclose(actual_e, expected_e, atol=5e-3)
+        np.testing.assert_allclose(value(x), expected_e, atol=5e-3)
+        np.testing.assert_allclose(
+            actual_g, expected_g.reshape(-1)[selected], atol=0.05
+        )

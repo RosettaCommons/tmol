@@ -162,12 +162,14 @@ def restore_pytree_operands(tree, slots, template, operands):
 
 
 def _sum_value_and_grad(fn):
-    differentiated = jax.value_and_grad(
-        lambda *args: (lambda e: (e.sum(), e))(fn(*args)), has_aux=True
-    )
+    def total(*args, **kwargs):
+        energies = fn(*args, **kwargs)
+        return energies.sum(), energies
 
-    def vg(*args):
-        (_, energies), gradient = differentiated(*args)
+    differentiated = jax.value_and_grad(total, has_aux=True)
+
+    def vg(*args, **kwargs):
+        (_, energies), gradient = differentiated(*args, **kwargs)
         return energies, gradient
 
     return vg

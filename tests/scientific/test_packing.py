@@ -307,3 +307,129 @@ def test_packer_task_mutation_isolation(backend):
             )
             assert len(snap.conformer_samplers) == n_samplers
             assert int(rotamers.coords.shape[1]) == n_rots
+
+
+def test_jax_wide_graph_energy_buffer_beyond_int32_bytes(backend):
+    """Cast a >2 GiB byte buffer whose energy-element extent fits int32."""
+    if backend.framework != "jax" or backend.requested_device != "cuda":
+        pytest.skip("large native JAX CUDA accumulation buffer regression")
+    import jax
+    import jax.numpy as jnp
+
+    from tmol_jax._dlpack import dlpack_stream_ig
+
+    stats = backend.device.memory_stats() or {}
+    if stats.get("bytes_limit", 0) < 8 * 1024**3:
+        pytest.skip("requires at least 8 GiB of device memory")
+    n_values = np.iinfo(np.int32).max // 8 + 1
+    with backend.device_ctx():
+        wide = jnp.zeros((n_values, 8), dtype=jnp.uint8)
+        values = np.array([1.25, -2.5, 0.75], np.float64).view(np.uint8).reshape(3, 8)
+        wide = wide.at[jnp.array([0, 1, n_values - 1])].set(values)
+        bg, one, two = dlpack_stream_ig(
+            7, (wide,), n_outputs=3, iattrs=(1, 1, n_values - 2)
+        )
+        jax.block_until_ready((bg, one, two))
+        np.testing.assert_array_equal(np.asarray(bg), [1.25])
+        np.testing.assert_array_equal(np.asarray(one), [-2.5])
+        assert two.shape == (n_values - 2,)
+        assert float(two[-1]) == 0.75
+        assert int(jnp.count_nonzero(two)) == 1
+
+
+def test_rotamer_candidate_order_across_pages(backend):
+    """Sparse hits across two full warps, a tail, lockstep and an absent site."""
+    sizes = [3, 65, 35, 0]
+    starts = np.cumsum([0, *sizes[:-1]], dtype=np.int32)
+    sites = np.zeros((1, 4, 4), np.float32)
+    sites[:, :, 3] = 5
+    spheres = np.zeros((sum(sizes), 4), np.float32)
+    spheres[:, 0] = np.arange(len(spheres)) % 5
+    groups = [0, -1, 0, -1]
+    inputs = (
+        sites,
+        np.array([[0, 0, 0, -1]], np.int32),
+        np.array([sizes], np.int32),
+        starts[None, :],
+        spheres,
+        np.array([groups], np.int32),
+    )
+    expected = []
+    for a, b in zip(*np.triu_indices(len(sizes))):
+        for i in range(sizes[a]):
+            for j in range(sizes[b]):
+                x, y = starts[a] + i, starts[b] + j
+                if a == b or groups[a] == groups[b] >= 0:
+                    hit = i == j
+                else:
+                    hit = abs(spheres[x, 0] - spheres[y, 0]) < 2
+                if hit:
+                    expected.append((0, x, y))
+
+    if backend.framework == "torch":
+        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_dispatch_page
+
+        args = [
+            backend.module.as_tensor(x, device=backend.requested_device) for x in inputs
+        ]
+
+        def page(first, stop):
+            return _hbond_rotamer_dispatch_page(
+                args[1], args[0], *args[2:], 2.0, first, stop
+            )
+
+    else:
+        from tmol_jax._dlpack import dlpack_rotamer_candidates
+
+        args = backend.module.device_put(inputs, backend.device)
+
+        def page(first, stop):
+            return dlpack_rotamer_candidates(
+                1, args, n_outputs=1, iattrs=(first, stop - first, 1), fattrs=(2.0,)
+            )[0]
+
+    pages = [backend.numpy(page(i, j)) for i, j in [(0, 2), (2, 7), (7, 10)]]
+    np.testing.assert_array_equal(np.concatenate(pages, axis=1).T, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_jax_sparse_join(backend, dtype):
+    if backend.framework != "jax":
+        pytest.skip("JAX eager sparse table assembly")
+    from tmol_jax._dlpack import dlpack_stream_ig
+
+    if dtype == np.float64 and not backend.module.config.x64_enabled:
+        pytest.skip("JAX x64 disabled")
+    values = np.arange(7, dtype=dtype)
+    indices = np.arange(21, dtype=np.int32).reshape(3, 7)
+    pages = tuple(
+        np.ascontiguousarray(part)
+        for array in (values, indices)
+        for part in np.split(array, [2, 2], axis=-1)
+    )
+    inputs = backend.module.device_put(pages, backend.device)
+    result = dlpack_stream_ig(8, inputs, n_outputs=2)
+    for actual, expected in zip(result, (values, indices), strict=True):
+        np.testing.assert_array_equal(np.asarray(actual), expected)
+        assert actual.dtype == expected.dtype
+    with pytest.raises(ValueError):
+        dlpack_stream_ig(8, (inputs[0], inputs[-1]), n_outputs=2)
+
+
+def test_jax_candidate_page_bounds(backend):
+    if backend.framework != "jax":
+        pytest.skip("JAX eager candidate pages")
+    from tmol_jax._dlpack import dlpack_rotamer_candidates
+
+    ids = np.arange(21, dtype=np.int32).reshape(3, 7)
+    operands = (backend.module.device_put(ids, backend.device),)
+
+    def page(start, count):
+        return dlpack_rotamer_candidates(
+            5, operands, n_outputs=1, iattrs=(start, count)
+        )[0]
+
+    np.testing.assert_array_equal(np.asarray(page(2, 5)), ids[:, 2:])
+    for start, count in [(-1, 3), (1, -1), (5, 3)]:
+        with pytest.raises(ValueError, match="page bounds"):
+            page(start, count)
