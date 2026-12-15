@@ -1740,11 +1740,11 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.</p>
 <p>For bonded terms, bind the table shapes once in <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>.
-Pass the same typed tables to whole-pose and sparse kernels. Resolve the
-pair and output slots in each launcher, then share the calculation as in
-<code class="docutils literal notranslate"><span class="pre">tmol/score/backbone_torsion/potentials/backbone_pair.hh</span></code>. For torsions
-across a connection, use the path table in <code class="docutils literal notranslate"><span class="pre">tmol/score/common/connection.hh</span></code>
-starting at <code class="docutils literal notranslate"><span class="pre">FIRST_TORSION_PATH</span></code>.</p>
+Pass the same typed tables to whole-pose and sparse kernels. Cartesian and
+generic bonded terms use <code class="docutils literal notranslate"><span class="pre">tmol/score/common/bonded.hh</span></code> for dispatch, masks,
+channel weights and reduction. Keep parameter lookup and evaluation in the
+term’s <code class="docutils literal notranslate"><span class="pre">*_pair.hh</span></code>. For torsions across a connection, use the path table in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/common/connection.hh</span></code> starting at <code class="docutils literal notranslate"><span class="pre">FIRST_TORSION_PATH</span></code>.</p>
 <p>For tiled block pairs, see <code class="docutils literal notranslate"><span class="pre">tmol/score/elec/potentials/elec_kernels.hh</span></code>.
 Keep one traversal and select energy, energy with derivatives or backward
 work with <code class="docutils literal notranslate"><span class="pre">PairEvaluationMode</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BlockPair::load</span></code> in
