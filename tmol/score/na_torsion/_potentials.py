@@ -9,6 +9,8 @@ from functools import lru_cache
 
 import torch
 
+from tmol_core.scoring.na_torsion import PUCKER_SLOTS
+
 RAD = torch.pi / 180.0
 
 
@@ -66,9 +68,7 @@ def _pucker_indices(device):
     rot = torch.tensor(
         [[(r + k) % 5 for k in range(5)] for r in range(5)], device=device
     )
-    # rotation r contributes to endo slot ENDO[r] and exo slot EXO[r]
-    slots = (9, 0, 6, 2, 8) + (4, 5, 1, 7, 3)
-    unshuffle = torch.tensor([slots.index(j) for j in range(10)], device=device)
+    unshuffle = torch.tensor([PUCKER_SLOTS.index(j) for j in range(10)], device=device)
     return rot, unshuffle
 
 

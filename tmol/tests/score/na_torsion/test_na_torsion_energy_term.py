@@ -28,6 +28,33 @@ def _term_and_pose(pdb, torch_device):
     return term, ps
 
 
+@pytest.mark.parametrize("amplitude", [0.15, 0.35])
+def test_pucker_slots_match_parameter_import(amplitude, torch_device):
+    from tmol.score.na_torsion import pucker_weights
+    from tmol.support.scoring._na_torsion_param_import import (
+        PUCKER_TEMPERATURE,
+        RING,
+        _sugar_pucker,
+    )
+    from tmol_core.pack.na_sampling import na_sampling_pucker
+
+    # Sweep the pseudorotation cycle, avoiding ties between adjacent apexes.
+    theta = 2 * numpy.pi * numpy.arange(5) / 5
+    phase = numpy.deg2rad(numpy.arange(1, 360, 4))[:, None]
+    z = amplitude * numpy.cos(2 * theta + phase)
+    xyz = numpy.stack(numpy.broadcast_arrays(numpy.cos(theta), numpy.sin(theta), z), -1)
+    expected = [_sugar_pucker(dict(zip(RING, ring))) for ring in xyz]
+    assert set(expected) == set(range(10))
+
+    weights = pucker_weights(torch.tensor(xyz, device=torch_device), PUCKER_TEMPERATURE)
+    numpy.testing.assert_array_equal(weights.argmax(-1).cpu().numpy(), expected)
+    rings = numpy.arange(xyz.size // 3).reshape(-1, 5)
+    sampled = na_sampling_pucker(
+        xyz.reshape(-1, 3), rings, rings >= 0, PUCKER_TEMPERATURE
+    )
+    numpy.testing.assert_array_equal(sampled, expected)
+
+
 def test_smoke(default_database, torch_device):
     term = NaTorsionEnergyTerm(param_db=default_database, device=torch_device)
     assert term.device == torch_device
@@ -183,12 +210,7 @@ def _reference_pose_scores(term, ps, coords):
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
 @pytest.mark.parametrize("n_poses", [1, 3])
-def test_native_cuda_pose_scores_match_reference(
-    n_poses, fixture, request, torch_device
-):
-    if torch_device.type != "cuda":
-        pytest.skip("native NA torsion scoring is CUDA-only")
-
+def test_native_pose_scores_match_reference(n_poses, fixture, request, torch_device):
     from tmol import PoseStackBuilder
 
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
@@ -203,12 +225,7 @@ def test_native_cuda_pose_scores_match_reference(
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
 @pytest.mark.parametrize("n_poses", [1, 3])
-def test_native_cuda_pose_gradients_match_reference(
-    n_poses, fixture, request, torch_device
-):
-    if torch_device.type != "cuda":
-        pytest.skip("native NA torsion scoring is CUDA-only")
-
+def test_native_pose_gradients_match_reference(n_poses, fixture, request, torch_device):
     from tmol import PoseStackBuilder
 
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
