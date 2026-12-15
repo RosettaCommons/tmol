@@ -99,24 +99,26 @@ auto bb_views(const std::vector<Tensor>& a, size_t start) {
   });
 }
 
-constexpr size_t cart_table_count = 17, genbonded_table_count = 15;
-
-template <Device D, typename Real, bool Sparse = false>
-auto cart_views(const std::vector<Tensor>& a, size_t start) {
-  return term_views<D, cart_table_count>(a, start, [](auto in, auto ports) {
-    auto paths = kernels::detail::atom_paths(in, ports);
-    return kernels::bind_cartbonded_tables<D, Real, Sparse>(in.tail(1), paths);
-  });
+constexpr size_t bonded_table_count(bool cartesian) {
+  return cartesian ? 17 : 15;
 }
 
-template <Device D, typename Real>
-auto genbonded_views(const std::vector<Tensor>& a, size_t start) {
-  return term_views<D, genbonded_table_count>(
+template <bool Cartesian, Device D, typename Real>
+auto bonded_views(const std::vector<Tensor>& a, size_t start) {
+  return term_views<D, bonded_table_count(Cartesian)>(
       a, start, [](auto in, auto ports) {
-        auto paths = kernels::detail::atom_paths(in, ports);
         return std::make_tuple(
-            kernels::bind_genbonded_tables<D, Real>(in.tail(1), paths));
+            kernels::bind_bonded_tables<Cartesian, D, Real>(in, ports));
       });
+}
+
+template <Device D, typename Real, typename Launch>
+void run_sparse_bonded(
+    int64_t op_id, const std::vector<Tensor>& a, Launch launch) {
+  if (op_id == OP_CARTBONDED)
+    std::apply(launch, bonded_views<true, D, Real>(a, 12));
+  else
+    std::apply(launch, bonded_views<false, D, Real>(a, 12));
 }
 
 template <Device D, typename Real>
@@ -226,41 +228,29 @@ auto exact_pose_typed(
                 p..., output_block_pair, compute_derivs, energy, grad);
           });
     }
-    case OP_CARTBONDED: {
-      using namespace score::cartbonded::potentials;
-      auto views = std::tuple_cat(
-          detail::cart_views<D, Real>(a, 11),
-          std::make_tuple(tv<I, 2, D>(a.at(11 + detail::cart_table_count))));
-      return run(
-          5,
-          GradReal{},
-          GradReal{},
-          views,
-          [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              cartbonded_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              cartbonded_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, compute_derivs, energy, grad);
-            }
-          });
-    }
+    case OP_CARTBONDED:
     case OP_GENBONDED: {
-      using namespace score::genbonded::potentials;
-      auto views = std::tuple_cat(
-          detail::genbonded_views<D, Real>(a, 11),
-          std::make_tuple(
-              tv<I, 2, D>(a.at(11 + detail::genbonded_table_count))));
+      auto launch = [&](auto energy, auto grad, auto&... p) {
+        score::common::bonded_pose<Backward, KernelOps>(
+            p..., output_block_pair, compute_derivs, energy, grad);
+      };
+      auto with_mask = [&](auto views, size_t index) {
+        return std::tuple_cat(views, std::make_tuple(tv<I, 2, D>(a.at(index))));
+      };
+      // Cartesian uses the wider CUDA gradient type for both outputs.
+      if (op_id == OP_CARTBONDED)
+        return run(
+            5,
+            GradReal{},
+            GradReal{},
+            with_mask(detail::bonded_views<true, D, Real>(a, 11), 28),
+            launch);
       return run(
           1,
           EnergyReal{},
           EnergyReal{},
-          views,
-          [&](auto energy, auto grad, auto&... p) {
-            genbonded_pose<Backward, KernelOps>(
-                p..., output_block_pair, compute_derivs, energy, grad);
-          });
+          with_mask(detail::bonded_views<false, D, Real>(a, 11), 26),
+          launch);
     }
     case OP_DUNBRACK: {
       using namespace score::dunbrack::potentials;
@@ -464,9 +454,7 @@ std::vector<Tensor> exact_rotamer_forward_typed(
     case OP_CARTBONDED:
     case OP_GENBONDED: {
       size_t const base_n =
-          12
-          + (op_id == OP_CARTBONDED ? detail::cart_table_count
-                                    : detail::genbonded_table_count);
+          12 + detail::bonded_table_count(op_id == OP_CARTBONDED);
       TPack<I, 1, D> rotconn;
       TPack<I, 2, D> disp;
       int total;
@@ -516,57 +504,24 @@ std::vector<Tensor> exact_rotamer_forward_typed(
       bool const acc = !topology_only && compute_derivs && !output_block_pair;
       auto dV = make_buf<R3, 2, D>({ch, acc ? n_atoms : 0}, acc);
       if (!topology_only) {
-        if (op_id == OP_CARTBONDED) {
-          std::apply(
-              [&](auto&&... p) {
-                score::cartbonded::potentials::cartbonded_rotamer_score_native<
-                    false,
-                    KernelOps,
-                    D,
-                    Real,
-                    I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    block_ind_for_rot,
-                    pose_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    rotconn.view,
-                    disp.view,
-                    V.view,
-                    dV.view,
-                    {},
-                    output_block_pair,
-                    acc);
-              },
-              detail::cart_views<D, Real, true>(a, 12));
-        } else {
-          std::apply(
-              [&](auto&&... p) {
-                score::genbonded::potentials::genbonded_rotamer_score_native<
-                    false,
-                    KernelOps,
-                    D,
-                    Real,
-                    I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    block_ind_for_rot,
-                    pose_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    rotconn.view,
-                    disp.view,
-                    V.view,
-                    dV.view,
-                    {},
-                    output_block_pair,
-                    acc);
-              },
-              detail::genbonded_views<D, Real>(a, 12));
-        }
+        detail::run_sparse_bonded<D, Real>(
+            op_id, a, [&](const auto& connections, const auto& tables) {
+              score::common::bonded_rotamer<false, KernelOps>(
+                  mgr,
+                  rot_coords,
+                  rot_coord_offset,
+                  block_ind_for_rot,
+                  pose_ind_for_rot,
+                  block_type_ind_for_rot,
+                  connections,
+                  tables,
+                  rotconn.view,
+                  disp.view,
+                  V.view,
+                  dV.view,
+                  output_block_pair,
+                  acc);
+            });
       }
       return {V.tensor, dV.tensor, disp.tensor, rotconn.tensor};
     }
@@ -812,52 +767,28 @@ Tensor exact_rotamer_backward_typed(
           detail::bb_views<D, Real>(a, 13));
       return cast_to_real<Real>(dV.tensor);
     }
-    case OP_CARTBONDED: {
-      auto dV = TPack<R3, 2, D>::zeros({5, n_atoms});
-      std::apply(
-          [&](auto&&... p) {
-            score::cartbonded::potentials::
-                cartbonded_rotamer_score_native<true, KernelOps, D, Real, I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    block_ind_for_rot,
-                    pose_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    tv<I, 1, D>(x[1]),
-                    tv<I, 2, D>(x[0]),
-                    {},
-                    dV.view,
-                    dTdV,
-                    true,
-                    true);
-          },
-          detail::cart_views<D, Real, true>(a, 12));
-      return dV.tensor;
-    }
+    case OP_CARTBONDED:
     case OP_GENBONDED: {
-      auto dV = TPack<R3, 2, D>::zeros({1, n_atoms});
-      std::apply(
-          [&](auto&&... p) {
-            score::genbonded::potentials::
-                genbonded_rotamer_score_native<true, KernelOps, D, Real, I>(
-                    mgr,
-                    rot_coords,
-                    rot_coord_offset,
-                    block_ind_for_rot,
-                    pose_ind_for_rot,
-                    block_type_ind_for_rot,
-                    p...,
-                    tv<I, 1, D>(x[1]),
-                    tv<I, 2, D>(x[0]),
-                    {},
-                    dV.view,
-                    dTdV,
-                    true,
-                    true);
-          },
-          detail::genbonded_views<D, Real>(a, 12));
+      auto dV =
+          TPack<R3, 2, D>::zeros({op_id == OP_CARTBONDED ? 5 : 1, n_atoms});
+      detail::run_sparse_bonded<D, Real>(
+          op_id, a, [&](const auto& connections, const auto& tables) {
+            score::common::bonded_rotamer<true, KernelOps>(
+                mgr,
+                rot_coords,
+                rot_coord_offset,
+                block_ind_for_rot,
+                pose_ind_for_rot,
+                block_type_ind_for_rot,
+                connections,
+                tables,
+                tv<I, 1, D>(x[1]),
+                tv<I, 2, D>(x[0]),
+                dTdV,
+                dV.view,
+                true,
+                true);
+          });
       return dV.tensor;
     }
     case OP_DUNBRACK: {

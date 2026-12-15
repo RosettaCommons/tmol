@@ -16,6 +16,7 @@ from .molecules import (
     DUNBRACK_CASES,
     HBOND_CASES,
     METAL_CASES,
+    MolecularCase,
     NA_CASES,
 )
 
@@ -194,6 +195,30 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
             and batched[0].n_poses == 1
             and pose.to(backend.device).device == backend.device
         )
+
+
+def test_cartesian_channel_weights_and_gradients(backend):
+    """The fused reduction must apply each channel weight exactly once."""
+    weights = {
+        "cart_lengths": 0.25,
+        "cart_angles": -0.5,
+        "cart_torsions": 1.5,
+        "cart_impropers": 0.75,
+        "cart_hxltorsions": 2.0,
+    }
+    case = MolecularCase((), (("SER", "THR", "TYR"), ("ALA", "SER")), ((3,), (2,)))
+    backend.molecule(case, terms=tuple(weights))
+    score = backend.score_function
+    channels = score.all_score_types()
+    values, gradients = backend.channel_values_and_gradients(backend.coords())
+    for channel in channels:
+        score.set_weight(channel, weights[channel.name])
+    w = np.array([weights[c.name] for c in channels])
+    total, gradient = backend.score_and_grad(backend.pose, score)
+    np.testing.assert_allclose(total, w @ values, rtol=3e-5, atol=3e-4)
+    np.testing.assert_allclose(
+        gradient, np.einsum("c,cpai->pai", w, gradients), rtol=3e-5, atol=3e-4
+    )
 
 
 def test_bonded_plan_without_neighbor_tables(backend):

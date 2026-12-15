@@ -1,14 +1,12 @@
 #pragma once
 
-#include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/bonded.hh>
 #include <tmol/score/common/connection.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/hash_util.hh>
-#include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tuple.hh>
 #include <tmol/score/genbonded/potentials/potentials.hh>
 #include <tmol/utility/portable/matrix.hh>
-#include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 
 namespace tmol::score::genbonded::potentials {
@@ -19,6 +17,18 @@ inline constexpr int GB_MAX_HIER_DEPTH = 5;
 
 template <typename Real, typename Int, Device D>
 struct GenBondedTables {
+  static constexpr int channels = 1;
+  static constexpr bool limit_forward_registers = false;
+  static constexpr bool include_movable_neighbors = true;
+
+  template <int nt, typename Output>
+  TMOL_DEVICE_FUNC void evaluate(
+      int tid,
+      TView<Vec<Real, 3>, 1, D> const& coords,
+      common::BondedBlock a,
+      common::BondedBlock b,
+      Output& out) const;
+
   TView<Vec<Int, 3>, 3, D> paths;
   TView<Vec<Int, 5>, 1, D> subgraphs;
   TView<Int, 1, D> offsets;
@@ -39,11 +49,6 @@ struct GenBondedTables {
 };
 
 namespace detail {
-// A negative connection selects the intra-block subgraphs.
-struct Endpoint {
-  int type, conn, offset;
-};
-
 // Parameter indices are ranked by database multiplicity and source order.
 // Both directions and concrete bond bins are already in the shared CPU index.
 template <typename Int, tmol::Device D>
@@ -104,8 +109,8 @@ TMOL_DEVICE_FUNC int inter_block_improper_lookup(
 // Either connection atom can be the three-coordinate center.
 template <typename Real, typename Int, Device D>
 TMOL_DEVICE_FUNC int inter_block_improper(
-    Endpoint center,
-    Endpoint other,
+    common::BondedBlock center,
+    common::BondedBlock other,
     GenBondedTables<Real, Int, D> const& t,
     Vec<Int, 4>& atoms) {
   int const center_bt = center.type, other_bt = other.type;
@@ -184,8 +189,8 @@ TMOL_DEVICE_FUNC int source_torsion_param_index(
 
 template <typename Real, typename Int, Device D>
 TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
-    Endpoint a,
-    Endpoint b,
+    common::BondedBlock a,
+    common::BondedBlock b,
     int ia,
     int ib,
     GenBondedTables<Real, Int, D> const& t,
@@ -268,109 +273,58 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
       t.torsion_keys);
 }
 
-// A single workgroup handles one block or connection. A backward pass
-// consumes its upstream weight and skips the energy reduction.
-template <
-    bool Backward,
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename Int,
-    typename EnergyReal,
-    typename GradReal>
-TMOL_DEVICE_FUNC void score_interaction(
-    GenBondedTables<Real, Int, D> const& tables,
+}  // namespace detail
+
+template <typename Real, typename Int, Device D>
+template <int nt, typename Output>
+TMOL_DEVICE_FUNC void GenBondedTables<Real, Int, D>::evaluate(
+    int tid,
     TView<Vec<Real, 3>, 1, D> const& coords,
-    Endpoint a,
-    Endpoint b,
-    Real weight,
-    bool derivatives,
-    EnergyReal& value,
-    TView<Vec<GradReal, 3>, 2, D> const& grad) {
-  LAUNCH_BOX_32;
-  CTA_REAL_REDUCE_T_TYPEDEF;
-  Real score = 0;
-  auto evaluate = [&](Vec<Int, 4> atoms, Vec<Real, 5> params, bool improper) {
-    auto result = torsion(
+    common::BondedBlock a,
+    common::BondedBlock b,
+    Output& out) const {
+  auto score = [&](Vec<Int, 4> atoms, Vec<Real, 5> params, bool improper) {
+    auto result = detail::torsion(
         coords[atoms[0]],
         coords[atoms[1]],
         coords[atoms[2]],
         coords[atoms[3]],
         params,
         improper,
-        derivatives);
-    score += common::get<0>(result);
-    if (derivatives) {
-      for (int i = 0; i < 4; ++i) {
-        auto const derivative = common::get<1>(result)[i] * weight;
-        for (int j = 0; j < 3; ++j)
-          common::accumulate<D, GradReal>::add(
-              grad[0][atoms[i]][j], GradReal(derivative[j]));
-      }
-    }
+        out.derivatives);
+    out.add(0, out.weight(0), atoms, result);
   };
-  auto lane = [&](int tid) {
-    if (a.conn < 0) {
-      int const end = tables.end(a.type);
-      for (int64_t i = int64_t(tables.offsets[a.type]) + tid; i < end;
-           i += nt) {
-        auto sg = tables.subgraphs[i];
-        if (sg[0] < 0) continue;
-        auto atoms = common::atom_local_to_global_indices(
-            sg.template tail<4>(), a.offset);
-        evaluate(atoms, tables.params[i], sg[0] != 0);
-      }
-      return;
+  if (a.conn < 0) {
+    int const last = end(a.type);
+    for (int64_t i = int64_t(offsets[a.type]) + tid; i < last; i += nt) {
+      auto sg = subgraphs[i];
+      if (sg[0] < 0) continue;
+      auto atoms =
+          common::atom_local_to_global_indices(sg.template tail<4>(), a.offset);
+      score(atoms, params[i], sg[0] != 0);
     }
+    return;
+  }
 
-    // The Cartesian path table lists exactly the 1+3, 2+2 and 3+1
-    // combinations, in the same order as a full 13 by 13 walk.
-    for (int i = common::FIRST_TORSION_PATH + tid;
-         i < common::NUM_INTER_RES_PATHS;
-         i += nt) {
-      auto pair = common::get_connection_spanning_subgraph_indices(i);
-      Vec<Int, 4> atoms;
-      bool source = false;
-      int const idx = inter_block_torsion_parameter(
-          a,
-          b,
-          common::get<1>(pair),
-          common::get<2>(pair),
-          tables,
-          atoms,
-          source);
-      if (idx >= 0)
-        evaluate(
-            atoms,
-            source ? tables.params[idx] : tables.torsion_values[idx],
-            false);
-    }
-    for (int side = tid; side < 2; side += nt) {
-      Vec<Int, 4> atoms;
-      int const idx =
-          inter_block_improper(side ? b : a, side ? a : b, tables, atoms);
-      if (idx >= 0) evaluate(atoms, tables.improper_values[idx], true);
-    }
-  };
-  Ops<D>::template for_each_in_workgroup<nt>(lane);
-
-  if constexpr (!Backward) {
-    SHARED_MEMORY union shared_mem_union {
-      shared_mem_union() {}
-      int stub;
-      CTA_REAL_REDUCE_T_VARIABLE;
-    } shared;
-    auto reduce = [&](int tid) {
-      Real const total = Ops<D>::template reduce_in_workgroup<nt>(
-          score, shared, portable::plus_t<Real>());
-      // Multiple connections can share a block pair, e.g. a cyclic dipeptide.
-      if (tid == 0 && total != 0)
-        common::accumulate<D, EnergyReal>::add(
-            value, EnergyReal(total) * EnergyReal(weight));
-    };
-    Ops<D>::template for_each_in_workgroup<nt>(reduce);
+  // The Cartesian path table lists exactly the 1+3, 2+2 and 3+1
+  // combinations, in the same order as a full 13 by 13 walk.
+  for (int i = common::FIRST_TORSION_PATH + tid;
+       i < common::NUM_INTER_RES_PATHS;
+       i += nt) {
+    auto pair = common::get_connection_spanning_subgraph_indices(i);
+    Vec<Int, 4> atoms;
+    bool source = false;
+    int const idx = detail::inter_block_torsion_parameter(
+        a, b, common::get<1>(pair), common::get<2>(pair), *this, atoms, source);
+    if (idx >= 0)
+      score(atoms, source ? params[idx] : torsion_values[idx], false);
+  }
+  for (int side = tid; side < 2; side += nt) {
+    Vec<Int, 4> atoms;
+    int const idx =
+        detail::inter_block_improper(side ? b : a, side ? a : b, *this, atoms);
+    if (idx >= 0) score(atoms, improper_values[idx], true);
   }
 }
 
-}  // namespace detail
 }  // namespace tmol::score::genbonded::potentials
