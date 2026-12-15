@@ -791,7 +791,6 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
   TORCH_CHECK(
       args.size() == 24 && water_meta.size() == 33,
       "Invalid LK-ball score/water metadata");
-  water_meta.push_back(water_coords);
   return LKBallPoseAutograd::apply(
       rot_coords,
       water_coords,

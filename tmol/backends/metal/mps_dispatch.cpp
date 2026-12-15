@@ -29,7 +29,7 @@
 #include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/score/ljlk/potentials/params.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
-#include <tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh>
+#include <tmol/backends/torch/water_gen.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_ctx.hh>
 #include <tmol/score/lk_ball/potentials/params.hh>
 
@@ -691,49 +691,17 @@ std::vector<Tensor> MpsDispatch::hbond_bases(
 Tensor MpsDispatch::water_gen_fwd(
     const Tensor& rot_coords, const std::vector<Tensor>& a) {
   check_mps_f32(rot_coords, "water_gen_fwd");
-  int64_t n_rots = a[0].size(0);
   auto waters = TPack<Vec<Real, 3>, 2, D>::full(
       {rot_coords.size(0), score::lk_ball::potentials::lk_max_n_water},
       Real(NAN));
   score::lk_ball::potentials::
       WaterGenCtxT<score::common::TViewBinder<D>::template View, Real, Int>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.first_rot_for_block = TCAST(a[2]);
-  c.first_rot_block_type = TCAST(a[3]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.pose_ind_for_rot = TCAST(a[5]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.lockstep_group_for_block = TCAST(a[11]);
-  c.pose_stack_inter_residue_connections = TCAST(a[12]);
-  c.block_type_n_atoms = TCAST(a[13]);
-  c.block_type_n_interblock_bonds = TCAST(a[14]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[15]);
-  c.block_type_n_all_bonds = TCAST(a[16]);
-  c.block_type_all_bonds = TCAST(a[17]);
-  c.block_type_atom_all_bond_ranges = TCAST(a[18]);
-  c.block_type_tile_n_donH = TCAST(a[19]);
-  c.block_type_tile_n_acc = TCAST(a[20]);
-  c.block_type_tile_donH_inds = TCAST(a[21]);
-  c.block_type_tile_don_hvy_inds = TCAST(a[22]);
-  c.block_type_tile_which_donH_for_hvy = TCAST(a[23]);
-  c.block_type_tile_acc_inds = TCAST(a[24]);
-  c.block_type_tile_hybridization = TCAST(a[25]);
-  c.block_type_tile_acc_n_attached_H = TCAST(a[26]);
-  c.block_type_atom_is_hydrogen = TCAST(a[27]);
-  c.global_params = TCAST(a[28]);
-  c.sp2_water_tors = TCAST(a[29]);
-  c.sp3_water_tors = TCAST(a[30]);
-  c.ring_water_tors = TCAST(a[31]);
-  c.water_coords = waters.view;
-  c.n_rots_total = Int(n_rots);
+          c{detail::bind_water_inputs<D, Real>(rot_coords, a), waters.view};
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kWaterGenMetalShaderSource),
       "water_gen_build_waters_f32",
       c,
-      n_rots,
+      c.inputs.rot_coord_offset.size(0),
       true);
   return waters.tensor;
 }
@@ -743,56 +711,17 @@ Tensor MpsDispatch::water_gen_bwd(
     const Tensor& rot_coords,
     const std::vector<Tensor>& a) {
   check_mps_f32(rot_coords, "water_gen_bwd");
-  int64_t n_rots = a[0].size(0);
-  int64_t lens[3] = {a[29].size(0), a[30].size(0), a[31].size(0)};
-  int64_t max_len = std::max(lens[0], std::max(lens[1], lens[2]));
-  Tensor packed = tmol::native::zeros({3, max_len}, a[29].options());
-  for (int row = 0; row < 3; ++row) {
-    if (lens[row] == 0) continue;
-    auto dst = packed.select(0, row).narrow(0, 0, lens[row]);
-    tmol::native::copy_into(dst, a[29 + row]);
-  }
   auto dE = TPack<Vec<Real, 3>, 1, D>::zeros({rot_coords.size(0)});
   score::lk_ball::potentials::
       WaterGenDerivCtxT<score::common::TViewBinder<D>::template View, Real, Int>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.first_rot_for_block = TCAST(a[2]);
-  c.first_rot_block_type = TCAST(a[3]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.pose_ind_for_rot = TCAST(a[5]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.lockstep_group_for_block = TCAST(a[11]);
-  c.pose_stack_inter_residue_connections = TCAST(a[12]);
-  c.block_type_n_atoms = TCAST(a[13]);
-  c.block_type_n_interblock_bonds = TCAST(a[14]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[15]);
-  c.block_type_n_all_bonds = TCAST(a[16]);
-  c.block_type_all_bonds = TCAST(a[17]);
-  c.block_type_atom_all_bond_ranges = TCAST(a[18]);
-  c.block_type_tile_n_donH = TCAST(a[19]);
-  c.block_type_tile_n_acc = TCAST(a[20]);
-  c.block_type_tile_donH_inds = TCAST(a[21]);
-  c.block_type_tile_don_hvy_inds = TCAST(a[22]);
-  c.block_type_tile_which_donH_for_hvy = TCAST(a[23]);
-  c.block_type_tile_acc_inds = TCAST(a[24]);
-  c.block_type_tile_hybridization = TCAST(a[25]);
-  c.block_type_tile_acc_n_attached_H = TCAST(a[26]);
-  c.block_type_atom_is_hydrogen = TCAST(a[27]);
-  c.global_params = TCAST(a[28]);
-  c.water_tors = TCAST(packed);
-  c.dE_dWxyz = TCAST(dE_dWxyz);
-  c.dE_d_pose_coords = dE.view;
-  c.n_sp2_water_tors = Int(lens[0]);
-  c.n_sp3_water_tors = Int(lens[1]);
-  c.n_ring_water_tors = Int(lens[2]);
+          c{detail::bind_water_inputs<D, Real>(rot_coords, a),
+            TCAST(dE_dWxyz),
+            dE.view};
   score::common::mps_launch_if<D>(
       TMOL_MPS_SOURCE(kWaterGenMetalShaderSource),
       "water_gen_build_water_derivs_f32",
       c,
-      n_rots,
+      c.inputs.rot_coord_offset.size(0),
       true);
   return dE.tensor;
 }

@@ -255,7 +255,6 @@ void run_cpu_plan(
     plan_run_lk_ball_water_bwd_impl<KernelOps, D, Real, AccumReal>(
         h,
         a,
-        work.lk_waters,
         work.lk_water_grad,
         work.lk_lockstep,
         contiguous_view<Vec<AccumReal, 3>, 1, D>(grad, {h.natoms}));

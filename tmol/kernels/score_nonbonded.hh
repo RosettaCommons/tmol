@@ -987,7 +987,7 @@ struct LKBallKernelT : KernelBase {
       expected_poses = c.size(0);
       atoms = c.size(1);
     }
-    WaterGenCtx<Real, I, D> water{};
+    WaterGenInputs<Real, I, D> water{};
     water.first_rot_block_type = in(4, {expected_poses, -1});
     auto poses = water.first_rot_block_type.size(0);
     auto blocks = water.first_rot_block_type.size(1);
@@ -1014,7 +1014,6 @@ struct LKBallKernelT : KernelBase {
         ports <= lk_max_n_conn, "LK-ball native connection capacity exceeded");
     water.block_type_n_atoms = in(7, {-1});
     auto ntypes = water.block_type_n_atoms.size(0);
-    water.block_type_n_interblock_bonds = in(8, {ntypes});
     water.block_type_atoms_forming_chemical_bonds = in(9, {ntypes, ports});
     water.block_type_n_all_bonds = in(10, {ntypes});
     water.block_type_all_bonds = in(11, {ntypes, -1});
@@ -1034,7 +1033,6 @@ struct LKBallKernelT : KernelBase {
     water.sp2_water_tors = in(23, {-1});
     water.sp3_water_tors = in(24, {-1});
     water.ring_water_tors = in(25, {-1});
-    water.n_rots_total = rots;
 
     LKBallCtx<Real, I, D, Sparse ? 2 : 4, AccumReal, AccumReal> score{};
     score.rot_coords = xyz;
@@ -1050,7 +1048,7 @@ struct LKBallKernelT : KernelBase {
     score.pose_stack_inter_block_bondsep =
         in(27, {poses, blocks, slots, ports, ports});
     score.block_type_n_atoms = water.block_type_n_atoms;
-    score.block_type_n_interblock_bonds = water.block_type_n_interblock_bonds;
+    score.block_type_n_interblock_bonds = in(8, {ntypes});
     score.block_type_atoms_forming_chemical_bonds =
         water.block_type_atoms_forming_chemical_bonds;
     score.block_type_path_distance = in(28, {ntypes, ta, ta});
@@ -1073,7 +1071,6 @@ struct LKBallKernelT : KernelBase {
         require_shape(energy, dtype, {atoms, lk_max_n_water, 3});
         auto waters = contiguous_view<Vec<Real, 3>, 2, D>(
             energy.data, {count, lk_max_n_water});
-        water.water_coords = waters;
         ContextManager ctx;
         LAUNCH_BOX_128;
         auto* water_data = static_cast<Real*>(energy.data);
@@ -1082,7 +1079,7 @@ struct LKBallKernelT : KernelBase {
             ctx, n_waters, [=] TMOL_DEVICE_FUNC(int i) {
               water_data[i] = std::numeric_limits<Real>::quiet_NaN();
             });
-        water_gen_forward<Ops, D, Real, I>(ctx, water);
+        water_gen_forward<Ops, D, Real, I>(ctx, water, waters);
         return;
       }
       if (precomp_waters) {
@@ -1132,7 +1129,6 @@ struct LKBallKernelT : KernelBase {
     }
     auto waters = contiguous_view<Vec<Real, 3>, 2, D>(
         work.waters, {count, lk_max_n_water});
-    water.water_coords = waters;
     score.water_coords = waters;
 
     ContextManager ctx;
@@ -1170,7 +1166,7 @@ struct LKBallKernelT : KernelBase {
           work.neighbor_capacity,
           Real(reach));
     }
-    water_gen_forward<Ops, D, Real, I>(ctx, water);
+    water_gen_forward<Ops, D, Real, I>(ctx, water, waters);
 
     if constexpr (Weighted && !Sparse) {
       if (gradient) {
