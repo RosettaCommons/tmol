@@ -29,6 +29,7 @@ from tmol_core.ligand import _connection_params as connection
 from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
 from tmol_core.ligand._parameter_replacements import _baseline_charges, _local_identity
+from tmol_core.ligand._residue_builder import _is_planar_resonance_bond
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,7 @@ def _install_conjugate_parameters(parameter_database, result):
     )
 
 
-def _correct_bonds(rt, mol, mapping):
+def _correct_bonds(rt, mol, mapping, typing):
     """Localize surviving non-ring bonds after attachment, retaining unmapped caps."""
     bonds, bond_changes = [], set()
     for first, second, order, *flags in rt.bonds:
@@ -153,6 +154,20 @@ def _correct_bonds(rt, mol, mapping):
             continue
         bond = mol.GetBondBetweenAtoms(mapping[first], mapping[second])
         target = str(bond.GetBondType()) if not bond.GetIsAromatic() else order
+        # Acyclic resonance is encoded as AROMATIC for torsion lookup, even
+        # though RDKit reports a single bond. Recheck the connected chemistry
+        # so a genuine change of bond order is still localized.
+        if (
+            order == "AROMATIC"
+            and target == "SINGLE"
+            and _is_planar_resonance_bond(
+                mol.GetAtomWithIdx(mapping[first]),
+                mol.GetAtomWithIdx(mapping[second]),
+                typing[mapping[first]],
+                typing[mapping[second]],
+            )
+        ):
+            target = order
         if target != order:
             bond_changes.update((first, second))
         bonds.append((first, second, target, *flags))
@@ -555,7 +570,7 @@ def _generate_conjugate_parameters(
                     )
                     if abs(delta) > 1e-12:
                         charges[name] += delta
-                bonds, bond_changes = _correct_bonds(rt, mol, mapping)
+                bonds, bond_changes = _correct_bonds(rt, mol, mapping, typing)
                 atoms = _correct_atoms(
                     mol,
                     free_mol,
