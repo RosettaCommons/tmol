@@ -17,7 +17,6 @@ atom_cp_reps_parameters:
   - { *r: ALA:nterm_neutral ,*ai: N, *ao: H1 }
   - { *r: ALA:nterm_neutral ,*ai: N, *ao: H2 }
   - { *r: ALA ,*ai: C, *ao: O }
-  - { *r: ALA ,*ai: N, *ao: H }
   - { *r: AIB:cterm ,*ai: C, *ao: O }
   - { *r: AIB:cterm ,*ai: C, *ao: OXT }
   - { *r: AIB:nterm ,*ai: N, *ao: H1 }
@@ -132,8 +131,18 @@ atom_cp_reps_parameters:
   - { *r: HIS:nterm_neutral ,*ai: N, *ao: H2 }
   - { *r: HIS ,*ai: N, *ao: H }
   - { *r: HIS ,*ai: C, *ao: O }
-  - { *r: HIS ,*ai: ND1, *ao: HD1 }
   - { *r: HIS ,*ai: NE2, *ao: HE2 }
+  - { *r: HIS_POS:cterm ,*ai: C, *ao: O }
+  - { *r: HIS_POS:cterm ,*ai: C, *ao: OXT }
+  - { *r: HIS_POS:nterm ,*ai: N, *ao: H1 }
+  - { *r: HIS_POS:nterm ,*ai: N, *ao: H2 }
+  - { *r: HIS_POS:nterm ,*ai: N, *ao: H3 }
+  - { *r: HIS_POS:nterm_neutral ,*ai: N, *ao: H1 }
+  - { *r: HIS_POS:nterm_neutral ,*ai: N, *ao: H2 }
+  - { *r: HIS_POS ,*ai: N, *ao: H }
+  - { *r: HIS_POS ,*ai: C, *ao: O }
+  - { *r: HIS_POS ,*ai: ND1, *ao: HD1 }
+  - { *r: HIS_POS ,*ai: NE2, *ao: HE2 }
   - { *r: HIS_DEP:cterm ,*ai: C, *ao: O }
   - { *r: HIS_DEP:cterm ,*ai: C, *ao: OXT }
   - { *r: HIS_DEP:nterm ,*ai: N, *ao: H1 }
@@ -153,7 +162,6 @@ atom_cp_reps_parameters:
   - { *r: HIS_D ,*ai: N, *ao: H }
   - { *r: HIS_D ,*ai: C, *ao: O }
   - { *r: HIS_D ,*ai: ND1, *ao: HD1 }
-  - { *r: HIS_D ,*ai: NE2, *ao: HE2 }
   - { *r: ILE:cterm ,*ai: C, *ao: O }
   - { *r: ILE:cterm ,*ai: C, *ao: OXT }
   - { *r: ILE:nterm ,*ai: N, *ao: H1 }
@@ -172,9 +180,6 @@ atom_cp_reps_parameters:
   - { *r: LEU:nterm_neutral ,*ai: N, *ao: H2 }
   - { *r: LEU ,*ai: N, *ao: H }
   - { *r: LEU ,*ai: C, *ao: O }
-  - { *r: LEU ,*ai: N, *ao: H1 }
-  - { *r: LEU ,*ai: N, *ao: H2 }
-  - { *r: LEU ,*ai: N, *ao: H3 }
   - { *r: LYS:cterm ,*ai: C, *ao: O }
   - { *r: LYS:cterm ,*ai: C, *ao: OXT }
   - { *r: LYS:nterm ,*ai: N, *ao: H1 }
@@ -435,8 +440,6 @@ atom_charge_parameters:
   - { *r: CYS ,*a: HG, *e: 0.21609 }
   - { *r: CYS ,*a: N, *e: -0.77049 }
   - { *r: CYS ,*a: O, *e: -0.76511 }
-  - { *r: CYS ,*a: HB2, *e: 0.12155 }
-  - { *r: CYS ,*a: HB3, *e: 0.12155 }
   - { *r: CYD ,*a: C, *e: 0.76511 }
   - { *r: CYD ,*a: CA, *e: 0.11475 }
   - { *r: CYD ,*a: CB, *e: -0.13506 }
