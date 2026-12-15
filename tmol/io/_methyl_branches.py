@@ -214,13 +214,18 @@ def normalize_methyl_branches_batch(
         return [], ([] if return_permutations else None)
 
     device = heavies[0].device
+    # Build uncached rows on the host and upload the whole batch together.
+    index_device = torch.device("cpu") if prepared is None else device
+    resolved = {}
     counts, starts, rows, signs = [], [], [], []
     offset = 0
     for i, (heavy, mapping, plan) in enumerate(
         zip(heavies, source_heavy_to_packed, plans, strict=True)
     ):
-        if heavy.ndim != 2 or heavy.shape[-1] != 3:
-            raise ValueError("Expected [n_heavy,3] angstrom coordinates")
+        if heavy.shape != (mapping.numel(), 3) or mapping.ndim != 1:
+            raise ValueError(
+                "Expected [n_heavy,3] coordinates matching the source-heavy mapping"
+            )
         if heavy.device != device:
             raise ValueError("All batch heavy coordinate tensors must share a device")
         indices = None if prepared is None else prepared[i]
@@ -228,8 +233,16 @@ def normalize_methyl_branches_batch(
             _validate_prepared_indices(indices, mapping, plan, len(heavy))
         if plan:
             if indices is None:
-                indices = prepare_methyl_branch_indices(mapping, plan, device=device)
-            if indices.rows.device != device or indices.desired_sign.device != device:
+                key = (id(mapping), id(plan))
+                if key not in resolved:
+                    resolved[key] = prepare_methyl_branch_indices(
+                        mapping, plan, device=index_device
+                    )
+                indices = resolved[key]
+            if (
+                indices.rows.device != index_device
+                or indices.desired_sign.device != index_device
+            ):
                 raise ValueError(
                     "Prepared branch indices must be on the coordinate device"
                 )
@@ -248,7 +261,9 @@ def normalize_methyl_branches_batch(
         return list(heavies), perms
 
     coords = torch.cat(tuple(heavies))
-    permutation = _methyl_permutation(coords, torch.cat(rows), torch.cat(signs))
+    permutation = _methyl_permutation(
+        coords, torch.cat(rows).to(device), torch.cat(signs).to(device)
+    )
     result = list(coords[permutation].split(counts))
     if not return_permutations:
         return result, None

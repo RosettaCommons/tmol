@@ -3,9 +3,10 @@
 from collections import Counter
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
+from tmol_core.scoring.tensor_store import BaseEnergyTensorStore, opth_atom_layout
 
 
 class _Store(BaseEnergyTensorStore):
@@ -155,3 +156,29 @@ def test_ragged_batch_offsets_exclude_fixed_and_padded_blocks():
     np.testing.assert_array_equal(graph["fixed"], [[0, -1, -1], [-1, 8, -1]])
     np.testing.assert_array_equal(graph["block_rotamer_offsets"], [[0, 2], [5, 0]])
     np.testing.assert_array_equal(graph["inverse_rotamers"], [1, 2, 3, 4, 5, 6, 7])
+
+
+def test_opth_selection_in_pose_order():
+    rot = {
+        "n_rots_for_block": np.array([[1, 2, 3]]),
+        "rot_offset_for_block": np.array([[0, 1, 3]]),
+    }
+    topo = {
+        "block_for_atom": [0, 1, 1, 2],
+        "atom_in_block": [0, 0, 1, 0],
+        "destination": [1, 0, 3, 2],
+    }
+    base, stride, slot = opth_atom_layout(rot, [0, 1, 3, 5, 6, 7], topo)
+    np.testing.assert_array_equal(base + stride * np.array([1, 2])[slot], [3, 0, 7, 4])
+    with pytest.raises(ValueError, match="layout"):
+        opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
+
+
+def test_legacy_nested_metadata_cannot_override_record():
+    with _Store(1) as store:
+        store.rows["aa"].update(n_heavy=4, metadata={"n_heavy": 8, "tag": "abc"})
+        assert store.metadata("aa") == {
+            "record": {"decoded_bytes": 1},
+            "n_heavy": 4,
+            "tag": "abc",
+        }

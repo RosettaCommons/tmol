@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 
+import numpy as np
 import pytest
 import torch
 import zstandard
@@ -19,7 +20,12 @@ from tmol import (
 from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
 from tmol.pack import PreparedOptHTask
 from tmol.pack._pack_rotamers import DEFAULT_ANNEAL_TRAJECTORIES
-from tmol.pack._tensor_opth import _OptHConformerPlan, _TensorOptHPlan
+from tmol.pack._tensor_opth import (
+    _OptHConformerPlan,
+    _BoundTensorOptH,
+    _export_opth,
+    _prepare_conformers,
+)
 from tmol.pack.rotamer._build_rotamers import build_rotamers
 from tmol.score import (
     EnergyTensorPlan,
@@ -155,14 +161,13 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
         short_pdb, optimize_hydrogens=False, device=torch_device
     )
     with pytest.raises(ValueError, match="flip_NHQ=False"):
-        _OptHConformerPlan.prepare(pose, PreparedOptHTask(pose, flip_NHQ=True))
+        _prepare_conformers(pose, PreparedOptHTask(pose, flip_NHQ=True))
 
     # Conformer coordinates follow live backbone displacements without PreparedOptHTask
     prep = PreparedOptHTask(pose, flip_NHQ=False)
-    cplan, initial = _OptHConformerPlan.prepare(pose, prep)
-    torch.testing.assert_close(
-        cplan.build(pose.coords).coords, initial.coords, rtol=0, atol=0
-    )
+    state, initial = _prepare_conformers(pose, prep)
+    cplan = _OptHConformerPlan(state, torch_device)
+    torch.testing.assert_close(cplan.build(pose.coords), initial.coords, rtol=0, atol=0)
     hbond = next(
         t for t in standalone._opth.scorer.term_modules if t.classname == "HBond"
     )
@@ -176,7 +181,7 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
         moved, prep.bind(moved), pose.packed_block_types.chem_db, _annotation_plan=prep
     )
     torch.testing.assert_close(
-        cplan.build(moved.coords).coords, want_rots.coords, rtol=0, atol=0
+        cplan.build(moved.coords), want_rots.coords, rtol=0, atol=0
     )
 
     # Custom score kernel rejection
@@ -210,10 +215,9 @@ def test_from_file_self_contained_opth_guards_and_corrupt_records(
     # Zero-molten PRO-GLY OptH fast path
     pg_pose = extended_pose_stack_from_sequences("PG", device=torch_device)
     pg_params = ScoringTensorParameters("pg")
-    pg_bound = (
-        _TensorOptHPlan.from_pose(pg_pose, _orientation_score(torch_device), pg_params)
-        .to(torch_device)
-        .bind(pg_params.to(torch_device))
+    pg_bound = _BoundTensorOptH(
+        _export_opth(pg_pose, _orientation_score(torch_device), pg_params),
+        pg_params.to(torch_device),
     )
     assert not pg_bound._has_molten_blocks
     torch.testing.assert_close(
@@ -283,6 +287,7 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
                         metadata={"tag": key},
                         optimize_hydrogens=key != "ubq_b",
                     )
+                    assert "metadata" not in row
                     writer.update_metadata(key, {"reentrant_lock_ok": True})
                 assert row["record"]["decoded_bytes"] < 1_000_000
 
@@ -290,6 +295,9 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
     assert manifest["rows_sqlite"]["count"] == 3
     assert EnergyTensorStore.seal(store_dir, sqlite_threshold=2) == manifest
     with EnergyTensorStore.writer(store_dir) as writer:
+        assert writer.reusable_manifest(sqlite_threshold=2) == manifest
+        with pytest.raises(ValueError, match="record fields"):
+            writer.update_metadata("ubq_a", {"n_heavy": -1})
         assert writer.reusable_manifest(sqlite_threshold=2) == manifest
         writer.update_metadata("ubq_a", {"revision": 2})
         assert writer.reusable_manifest(sqlite_threshold=2) is None
@@ -324,8 +332,12 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
             ]
             seeds = [19, 19, 19] if not n else [5, 11, 17]
             padded = torch.nn.utils.rnn.pad_sequence(coords, batch_first=True)
+            with pytest.raises(ValueError, match="Padded heavy_coords"):
+                store(batch["ids"], padded[..., :2])
             energies = store(
-                batch["ids"], padded if n else coords, seed=seeds if n else 19
+                batch["ids"],
+                padded if n else coords,
+                seed=np.asarray(seeds) if n else 19,
             )
             weights = energies.new_tensor([0.7, -1.3, 0.2])
             grads = torch.autograd.grad(energies, coords, weights)
@@ -357,9 +369,34 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         tmp_path / "from_poses_store", {"ubq_a": pose_0, "rna_a": pose_2}
     )
     with EnergyTensorStore(
-        poses_dir, prefetch_workers=0, device=torch_device
+        poses_dir, prefetch_workers=0, max_cached_gpu_bytes=0, device=torch_device
     ) as pstore:
+        from tmol.io import MethylBranch, normalize_methyl_branches
+
         assert len(pstore) == 2 and pstore["ubq_a"].n_heavy > 0
+        # Two replicas share their mapping but differ in methyl ordering.
+        bound = pstore["ubq_a"]
+        packed = bound.source_heavy_to_packed
+        val = pose_0.packed_block_types.active_block_types[
+            int(pose_0.block_type_ind[0, 4])
+        ]
+        offset = int(pose_0.block_coord_offset[0, 4])
+        ids = tuple(
+            offset + val.atom_to_idx[name] for name in ("CB", "CA", "CG1", "CG2")
+        )
+        plan = (MethylBranch("VAL", ids, 1),)
+        a = bound.heavy_coords(pose_0)
+        b = a.clone()
+        i, j = [packed.tolist().index(k) for k in ids[-2:]]
+        b[[i, j]] = a[[j, i]]
+        xs = torch.stack((a, b)).requires_grad_()
+        loads = pstore.stats()["loads"]
+        actual = pstore.score_batch(["ubq_a"] * 2, xs, methyl_branches={"ubq_a": plan})
+        assert pstore.stats()["loads"] == loads + 1
+        expected = torch.cat(
+            [bound(normalize_methyl_branches(x, packed, plan)[0]) for x in xs]
+        )
+        _assert_energy_and_grad(actual, expected, xs)
 
     pdb_dir = tmp_path / "raw_pdbs"
     pdb_dir.mkdir()
@@ -472,7 +509,7 @@ def test_cpu_export_matches_cuda_packing_and_backward(ubq_pdb, tmp_path):
         ubq_pdb, residue_end=18, optimize_hydrogens=False, device=cuda
     )
     params = ScoringTensorParameters("cross-device")
-    plan = _TensorOptHPlan.from_pose(source, _orientation_score(cpu), params)
+    plan = _export_opth(source, _orientation_score(cpu), params)
     final = _export_scorer(
         beta2016_score_function(device=cpu).render_whole_pose_scoring_module(source),
         tuple(source.coords.shape),
@@ -482,7 +519,7 @@ def test_cpu_export_matches_cuda_packing_and_backward(ubq_pdb, tmp_path):
     params = ScoringTensorParameters.load(
         tmp_path / "shared.pt", "cross-device", device=cuda
     )
-    bound = plan.to(cuda).bind(params)
+    bound = _BoundTensorOptH(plan, params)
     target.coords = target.coords + 0.029 * target.coords.sin()
     expected = pack_rotamers(
         target,
@@ -547,3 +584,38 @@ def test_batch_stream_ownership():
     pool = [object(), object(), object()]
     streams = _pose_streams(keys, pool)
     assert streams == [pool[0], pool[1], pool[2], pool[1], pool[0]]
+
+
+@requires_cuda
+@pytest.mark.parametrize("chunk", [1, 16, 48])
+def test_cuda_store_opth_benchmark(benchmark, ubq_pdb, tmp_path, chunk):
+    """Time 48 warm lookups with OptH, scoring and heavy-coordinate backward."""
+    poses = {
+        str(n): pose_stack_from_file(
+            ubq_pdb, residue_end=n, optimize_hydrogens=False, device=torch.device("cpu")
+        )
+        for n in range(28, 76, 3)
+    }
+    EnergyTensorStore.from_poses(tmp_path, poses)
+    with EnergyTensorStore(tmp_path, device="cuda") as store:
+        keys = list(poses) * 3
+        seeds = list(range(48))
+        coords = [
+            p.coords[0].cuda()[store[k].source_heavy_to_packed]
+            for k, p in poses.items()
+        ]
+        x = torch.nn.utils.rnn.pad_sequence(
+            coords * 3, batch_first=True
+        ).requires_grad_()
+
+        def step():
+            energies = [
+                store(keys[i : i + chunk], x[i : i + chunk], seed=seeds[i : i + chunk])
+                for i in range(0, len(keys), chunk)
+            ]
+            (grad,) = torch.autograd.grad(torch.cat(energies).sum(), x)
+            torch.cuda.synchronize()
+            return grad
+
+        grad = benchmark.pedantic(step, rounds=9, warmup_rounds=2)
+        assert torch.isfinite(grad).all() and torch.count_nonzero(grad)

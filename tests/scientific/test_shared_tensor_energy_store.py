@@ -194,6 +194,8 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                     grads[0],
                     np.asarray(ref_g)[0, np.asarray(b0.source_heavy_to_packed)],
                 )
+                with pytest.raises(TypeError, match="eager coordinates"):
+                    mod.jit(lambda x: store.score(keys[0], x))(xs[0])
                 with pytest.raises(ValueError, match="Nonfinite coordinates"):
                     store.score_batch(keys[:2], [xs[0], xs[1].at[0, 0].set(np.nan)])
 

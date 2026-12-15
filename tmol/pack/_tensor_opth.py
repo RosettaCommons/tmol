@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields, replace
 import threading
 from typing import Any
 
@@ -34,6 +33,8 @@ from tmol_core.scoring.tensor_store import (
     ANNEAL_INPUTS,
     IG_INPUTS,
     precompute_static_retained_ig,
+    opth_atom_layout,
+    validate_opth_coords,
 )
 
 _RNG_TLS = threading.local()
@@ -65,258 +66,178 @@ def _phase_seed_tensor(device: torch.device, seeds: Sequence[int]) -> torch.Tens
     return rows[0] if len(seeds) == 1 else rows.expand(len(seeds), 3).contiguous()
 
 
-@dataclass(frozen=True)
 class _OptHConformerPlan:
-    original_forest: tuple[torch.Tensor, ...]
-    conformer_forest: torch.Tensor
-    nodes: torch.Tensor
-    scans: torch.Tensor
-    generations: torch.Tensor
-    dof_source: torch.Tensor
-    chi_target: torch.Tensor
-    chi_initial: torch.Tensor
-    correction_target: torch.Tensor
-    correction_atoms: torch.Tensor
-    correction_valid: torch.Tensor
-    chi_intended: torch.Tensor
-    copy_target: torch.Tensor
-    copy_source: torch.Tensor
-    rotamer_indices: dict[str, torch.Tensor | int]
-    coordinate_shape: tuple[int, int, int]
-
-    def __post_init__(self) -> None:
-        cids = self.conformer_forest[1:, 0].long()
-        object.__setattr__(self, "_original_ids_long", self.original_forest[0].long())
-        object.__setattr__(self, "_conformer_ids_long", cids)
-        dev, sel = cids.device, self.correction_valid
-        target = self.correction_target[sel]
-        correction = None
+    def __init__(self, state, device):
+        # Scan generations are host metadata even for CUDA forests.
+        state = state.copy()
+        generations = torch.as_tensor(state.pop("generations"), device="cpu")
+        st = _move_tensor_state(state, device)
+        self.coordinate_shape = st["coordinate_shape"]
+        self.rotamer_indices = st["rotamer_indices"]
+        ids, types, parent, x, y, z = st["original_forest"]
+        self._original_ids = ids.long().clamp_min(0)  # forest root is -1
+        self._inverse = (parent, x, y, z, types)
+        forest = st["conformer_forest"]
+        self._forward = (st["nodes"], st["scans"], generations, forest)
+        self._conformer_ids = forest[1:, 0].long()
+        self.dof_source = st["dof_source"]
+        self.chi_target, self.chi_initial = st["chi_target"], st["chi_initial"]
+        self.copy_target, self.copy_source = st["copy_target"], st["copy_source"]
+        self._correction = None
+        sel = st["correction_valid"]
+        target = st["correction_target"][sel]
         if target.numel():
-            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=dev)
-            r2k[cids] = torch.arange(1, cids.numel() + 1, device=dev)
+            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=device)
+            r2k[self._conformer_ids] = torch.arange(
+                1, self._conformer_ids.numel() + 1, device=device
+            )
             layout = flat_chi_correction(
                 target,
-                r2k[self.correction_atoms[sel]],
+                r2k[st["correction_atoms"][sel]],
                 len(r2k),
                 target.new_zeros(1),
-                torch.arange(len(target), device=dev, dtype=torch.int32),
+                torch.arange(len(target), device=device, dtype=torch.int32),
             )
-            correction = (self.chi_intended[sel].float()[None], layout)
-        object.__setattr__(self, "_correction", correction)
-
-    def tensor_state(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
-
-    @classmethod
-    def from_state(cls, state, device):
-        # Scan generations are host metadata, even when the forest lives on CUDA.
-        state = state.copy()
-        gen = torch.as_tensor(state.pop("generations"), device="cpu")
-        return cls(**_move_tensor_state(state, device), generations=gen)
-
-    def to(self, device: torch.device) -> _OptHConformerPlan:
-        return self.from_state(self.tensor_state(), device)
-
-    @classmethod
-    @torch.no_grad()
-    def prepare(
-        cls, pose: PoseStack, prepared: PreparedOptHTask
-    ) -> tuple[_OptHConformerPlan, RotamerSet]:
-        """Keep the initial rotamers for scoring setup to avoid rebuilding them."""
-        from tmol.pack.rotamer._build_rotamers import build_rotamers
-        from tmol.pack.rotamer._samplers import (
-            FallbackSampler,
-            IncludeCurrentSampler,
-            OptHSampler,
-        )
-
-        if prepared._flip_NHQ:
-            raise ValueError("Tensor OptH currently requires flip_NHQ=False")
-        task = prepared.bind(pose)
-        samplers = tuple(task.conformer_samplers)
-        if task.bump_check or any(
-            type(s) not in (OptHSampler, IncludeCurrentSampler, FallbackSampler)
-            for s in samplers
-        ):
-            raise ValueError("Unsupported tensor OptH task or conformer sampler")
-        _, rotamers = build_rotamers(
-            pose, task, pose.packed_block_types.chem_db, _annotation_plan=prepared
-        )
-        pbt, types = pose.packed_block_types, rotamers.block_type_ind_for_rot
-        expected_bt = pose.block_type_ind64[
-            rotamers.pose_for_rot, rotamers.block_ind_for_rot.long()
-        ]
-        if rotamers.correlated_groups or not torch.equal(types, expected_bt):
-            raise ValueError(
-                "Tensor OptH requires independent fixed-residue proton groups"
-            )
-
-        state = conformer_record(
-            pose, task, rotamers, pbt.rotamer_kinforest, copy_counts=torch.clone
-        )
-        return cls.from_state(state, pose.device), rotamers
+            self._correction = (st["chi_intended"][sel].float()[None], layout)
 
     @torch.no_grad()
-    def build(self, coords: torch.Tensor) -> RotamerSet:
+    def build(self, coords: torch.Tensor) -> torch.Tensor:
         from tmol.kinematics.compiled._compiled_ops import (
             _forward_only_op,
             _inverse_kin,
         )
 
-        if (
-            tuple(coords.shape) != self.coordinate_shape
-            or coords.dtype != torch.float32
-            or coords.device != self.conformer_forest.device
-        ):
-            raise ValueError(
-                "Tensor OptH requires its prepared float32 coordinate layout and device"
-            )
-        _, doftype, parent, x, y, z = self.original_forest
+        validate_opth_coords(
+            coords, self.coordinate_shape, self.dof_source.device, torch.float32
+        )
         flat = coords.reshape(-1, 3)
-        orig = flat[self._original_ids_long]  # type: ignore[attr-defined]
+        orig = flat.index_select(0, self._original_ids)
         orig[0] = 0
         dofs = torch.empty(
             (len(self.dof_source) + 1, 9), dtype=torch.float32, device=coords.device
         )
         dofs[0].zero_()
-        dofs[1:] = _inverse_kin(orig, parent, x, y, z, doftype)[self.dof_source]
+        torch.index_select(
+            _inverse_kin(orig, *self._inverse), 0, self.dof_source, out=dofs[1:]
+        )
         dofs[self.chi_target, 3] = self.chi_initial
 
         if self._correction is not None:
             from tmol.pack.rotamer._conformer_compiled import correct_chi_dofs
 
             chi, layout = self._correction
-            trial = _forward_only_op(
-                dofs, self.nodes, self.scans, self.generations, self.conformer_forest
-            )
+            trial = _forward_only_op(dofs, *self._forward)
             correct_chi_dofs(*layout[:4], chi, trial, *layout[4:], dofs)
         res = torch.zeros(
             (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
         )
-        res[self._conformer_ids_long] = _forward_only_op(  # type: ignore[attr-defined]
-            dofs, self.nodes, self.scans, self.generations, self.conformer_forest
-        )[1:]
+        res[self._conformer_ids] = _forward_only_op(dofs, *self._forward)[1:]
         if self.copy_target.numel() > 0:
             res[self.copy_target] = flat[self.copy_source]
-        return RotamerSet(coords=res, **self.rotamer_indices)
+        return res
 
 
-@dataclass(frozen=True)
-class _TensorOptHPlan:
-    conformers: _OptHConformerPlan
-    scoring: dict[str, Any]
-    block_types: torch.Tensor
-    n_types: int
-    destination: torch.Tensor
-    pose_for_atom: torch.Tensor
-    block_for_atom: torch.Tensor
-    atom_in_block: torch.Tensor
+@torch.no_grad()
+def _prepare_conformers(
+    pose: PoseStack, prepared: PreparedOptHTask
+) -> tuple[dict[str, Any], RotamerSet]:
+    """Keep the initial rotamers for scoring setup to avoid rebuilding them."""
+    from tmol.pack.rotamer._build_rotamers import build_rotamers
+    from tmol.pack.rotamer._samplers import (
+        FallbackSampler,
+        IncludeCurrentSampler,
+        OptHSampler,
+    )
 
-    @classmethod
-    @torch.no_grad()
-    def from_pose(
-        cls,
-        pose: PoseStack,
-        score: ScoreFunction,
-        parameters: ScoringTensorParameters,
-        *,
-        prepared=None,
-    ) -> _TensorOptHPlan:
-        from tmol.database import ParameterDatabase
-        from tmol.pack._pack_rotamers import _max_poses_per_packing_chunk
+    if prepared._flip_NHQ:
+        raise ValueError("Tensor OptH currently requires flip_NHQ=False")
+    task = prepared.bind(pose)
+    samplers = tuple(task.conformer_samplers)
+    if task.bump_check or any(
+        type(s) not in (OptHSampler, IncludeCurrentSampler, FallbackSampler)
+        for s in samplers
+    ):
+        raise ValueError("Unsupported tensor OptH task or conformer sampler")
+    _, rotamers = build_rotamers(
+        pose, task, pose.packed_block_types.chem_db, _annotation_plan=prepared
+    )
+    pbt, types = pose.packed_block_types, rotamers.block_type_ind_for_rot
+    expected_bt = pose.block_type_ind64[
+        rotamers.pose_for_rot, rotamers.block_ind_for_rot.long()
+    ]
+    if rotamers.correlated_groups or not torch.equal(types, expected_bt):
+        raise ValueError("Tensor OptH requires independent fixed-residue proton groups")
 
-        if pose.n_poses > _max_poses_per_packing_chunk(pose):
-            raise ValueError("Prepare each qualified OptH packing chunk separately")
-        if prepared is None:
-            prepared = PreparedOptHTask(pose, flip_NHQ=False)
-        conformers, rotamers = _OptHConformerPlan.prepare(pose, prepared)
-        pbt = pose.packed_block_types
-        scoring = _export_scorer(
-            score.render_rotamer_scoring_module(
-                pose, rotamers, _allow_mps_offload=False
-            ),
-            tuple(rotamers.coords.shape),
-            parameters,
-            share_block_types=(pbt.chem_db is ParameterDatabase.get_default().chemical),
-        )
-        return cls(
-            conformers,
-            scoring,
-            **_move_tensor_state(packing_topology(pose), pose.device),
-        )
+    state = conformer_record(
+        pose, task, rotamers, pbt.rotamer_kinforest, copy_counts=torch.clone
+    )
+    return state, rotamers
 
-    def tensor_state(self):
-        return {
-            "conformers": self.conformers.tensor_state(),
-            "scoring": self.scoring,
-            "topology": {
-                k: v
-                for k, v in vars(self).items()
-                if k not in ("conformers", "scoring")
-            },
-        }
 
-    def to(self, device: torch.device) -> _TensorOptHPlan:
-        moved = {
-            f.name: getattr(self, f.name).to(device)
-            for f in fields(self)
-            if isinstance(getattr(self, f.name), torch.Tensor)
-        }
-        return replace(self, conformers=self.conformers.to(device), **moved)
+@torch.no_grad()
+def _export_opth(
+    pose: PoseStack,
+    score: ScoreFunction,
+    parameters: ScoringTensorParameters,
+    *,
+    prepared=None,
+) -> dict[str, Any]:
+    from tmol.database import ParameterDatabase
+    from tmol.pack._pack_rotamers import _max_poses_per_packing_chunk
 
-    def bind(self, parameters: ScoringTensorParameters) -> _BoundTensorOptH:
-        if parameters.device != self.block_types.device:
-            raise ValueError("Stage the OptH plan on the parameter bundle's device")
-        scorer, _, _ = _bind_scorer(self.scoring, parameters, torch.float32)
-        if not isinstance(scorer, RotamerScoringModule):
-            raise ValueError("OptH requires a rotamer scoring plan")
-        return _BoundTensorOptH(self, scorer)
+    if pose.n_poses > _max_poses_per_packing_chunk(pose):
+        raise ValueError("Prepare each qualified OptH packing chunk separately")
+    if prepared is None:
+        prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    conformers, rotamers = _prepare_conformers(pose, prepared)
+    pbt = pose.packed_block_types
+    scoring = _export_scorer(
+        score.render_rotamer_scoring_module(pose, rotamers, _allow_mps_offload=False),
+        tuple(rotamers.coords.shape),
+        parameters,
+        share_block_types=(pbt.chem_db is ParameterDatabase.get_default().chemical),
+    )
+    return {
+        "conformers": conformers,
+        "scoring": scoring,
+        "topology": packing_topology(pose),
+    }
 
 
 class _BoundTensorOptH:
-    def __init__(self, plan: _TensorOptHPlan, scorer: RotamerScoringModule) -> None:
-        self.plan = plan
-        self.scorer = scorer
-        device = plan.block_types.device
-        self.device = device
+    def __init__(self, state, parameters: ScoringTensorParameters) -> None:
+        self.device = device = parameters.device
+        self.conformers = _OptHConformerPlan(state["conformers"], device)
+        self.scorer, _, _ = _bind_scorer(state["scoring"], parameters, torch.float32)
+        if not isinstance(self.scorer, RotamerScoringModule):
+            raise ValueError("OptH requires a rotamer scoring plan")
         self.chunk_size = interaction_graph_chunk_size(device.type)
-        rot_idx = plan.conformers.rotamer_indices
+        rot_idx = self.conformers.rotamer_indices
 
-        self._rot_np = {k: rot_idx[k].detach().cpu().numpy() for k in IG_INPUTS}
-        ret = precompute_static_retained_ig(
-            self._rot_np, plan.block_types.detach().cpu().numpy()
-        )
-        self._has_molten_blocks = bool(ret["has_molten"])
-        self._max_n_rots = int(ret["max_n_rotamers_per_pose"])
-        self._coord_offset_for_rot_long = rot_idx["coord_offset_for_rot"].long()  # type: ignore[union-attr]
-        cshape = plan.conformers.coordinate_shape
-        self._unpadded_destination = plan.destination.numel() == int(
-            cshape[0] * cshape[1]
-        )
-
-        self._ig_prefix: tuple[torch.Tensor, ...] = ()
-        self._static_ig_tail: tuple[torch.Tensor, ...] = ()
-        self._anneal_prefix: tuple[torch.Tensor, ...] = ()
+        # Transfer the integer topology once, including on cold CUDA binds.
+        inputs = {k: rot_idx[k] for k in (*IG_INPUTS, "coord_offset_for_rot")}
+        for k in ("destination", "block_for_atom", "atom_in_block"):
+            inputs[k] = torch.as_tensor(state["topology"][k], device=device)
+        flat = torch.cat([x.reshape(-1) for x in inputs.values()]).cpu()
+        chunks = flat.split([x.numel() for x in inputs.values()])
+        host = {
+            k: x.view(inputs[k].shape).numpy()
+            for k, x in zip(inputs, chunks, strict=True)
+        }
+        self._rot_np = {k: host[k] for k in IG_INPUTS}
+        ret = precompute_static_retained_ig(self._rot_np)
+        self._has_molten_blocks = ret["has_molten"]
+        self._max_n_rots = ret["max_n_rotamers_per_pose"]
         if self._has_molten_blocks:
             self._ig_prefix, self._static_ig_tail, self._anneal_prefix = _ig_tensors(
                 rot_idx, ret, device
             )
-            self._fixed, self._to_original = self._static_ig_tail[7:9]
-            self._molten = tuple(
-                torch.as_tensor(ret[k], device=device)
-                for k in ("molten_pose_idx", "molten_block_idx")
-            )
-            self._real_molten = tuple(
-                torch.as_tensor(ret[k], device=device)
-                for k in ("real_molten_pose_idx", "real_molten_slot_idx")
-            )
-            self._real_molten_offsets = torch.as_tensor(
-                ret["real_molten_offsets"], device=device
-            )
+            layout = opth_atom_layout(self._rot_np, host["coord_offset_for_rot"], host)
+            self._layout = torch.as_tensor(layout, device=device)
 
     @property
     def _owned_static_gpu_bytes(self) -> int:
-        if self.device.type != "cuda":
+        if self.device.type != "cuda" or not self._has_molten_blocks:
             return 0
         extra = sum(
             t.nbytes
@@ -327,25 +248,14 @@ class _BoundTensorOptH:
             )
             for t in group
         )
-        return self._coord_offset_for_rot_long.nbytes + extra
+        return extra + self._layout.nbytes
 
-    def _scatter_chosen(
+    def _gather_chosen(
         self, rotamer_coords: torch.Tensor, top_assignment: torch.Tensor
     ) -> torch.Tensor:
-        bc = top_assignment[self._real_molten] + self._real_molten_offsets
-        chosen = self._fixed.clone()
-        chosen[self._molten] = self._to_original[bc]
-        p = self.plan
-        src = (
-            self._coord_offset_for_rot_long[chosen[p.pose_for_atom, p.block_for_atom]]
-            + p.atom_in_block
-        )
-        alloc = torch.empty if self._unpadded_destination else torch.zeros
-        res = alloc(
-            p.conformers.coordinate_shape, dtype=torch.float32, device=self.device
-        )
-        res.reshape(-1, 3)[p.destination] = rotamer_coords[src]
-        return res
+        base, stride, slot = self._layout
+        src = torch.addcmul(base, stride, top_assignment[0].index_select(0, slot))
+        return rotamer_coords.index_select(0, src).unsqueeze(0)
 
     @torch.no_grad()
     def __call__(
@@ -356,19 +266,11 @@ class _BoundTensorOptH:
         n_anneal_trajectories: int,
     ) -> torch.Tensor:
         if not self._has_molten_blocks:
-            if (
-                tuple(coords.shape) != self.plan.conformers.coordinate_shape
-                or coords.dtype != torch.float32
-                or coords.device != self.device
-            ):
-                raise ValueError(
-                    "Tensor OptH requires its prepared float32 coordinate layout"
-                )
             return coords.clone()
 
         n_traj = validate_anneal_trajectories(n_anneal_trajectories)
-        rotamers = self.plan.conformers.build(coords)
-        inds, vals = self.scorer.forward_sparse_entries(rotamers.coords)
+        rot_coords = self.conformers.build(coords)
+        inds, vals = self.scorer.forward_sparse_entries(rot_coords)
         top = self._anneal(
             self._ig_prefix,
             self._static_ig_tail,
@@ -379,7 +281,7 @@ class _BoundTensorOptH:
             (seed,),
             n_traj,
         )
-        return self._scatter_chosen(rotamers.coords, top)
+        return self._gather_chosen(rot_coords, top)
 
     def _anneal(
         self, prefix, tail, counts, max_rots, indices, values, seeds, trajectories
@@ -461,9 +363,9 @@ def _run_batch_opth_inplace(
     rot_coords_list, inds_list, vals_list = [], [], []
     for i, opth in active:
         with torch.cuda.stream(streams[i]):
-            rot = opth.plan.conformers.build(coords_list[i])
-            inds, vals = opth.scorer.forward_sparse_entries(rot.coords)
-            rot_coords_list.append(rot.coords)
+            rot = opth.conformers.build(coords_list[i])
+            inds, vals = opth.scorer.forward_sparse_entries(rot)
+            rot_coords_list.append(rot)
             inds_list.append(inds)
             vals_list.append(vals)
 
@@ -499,6 +401,6 @@ def _run_batch_opth_inplace(
         es = streams[idx]
         top_m = assignment[m : m + 1, : mb_widths[m]]
         with torch.cuda.stream(es):
-            pk = o._scatter_chosen(rot_coords_list[m], top_m)
+            pk = o._gather_chosen(rot_coords_list[m], top_m)
             h = bounds[idx]._hydrogen
             coords_list[idx][0, h] = pk[0, h]

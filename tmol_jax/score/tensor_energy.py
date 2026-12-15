@@ -43,6 +43,8 @@ from tmol_core.scoring.tensor_store import (
     ANNEAL_INPUTS,
     IG_INPUTS,
     precompute_static_retained_ig,
+    opth_atom_layout,
+    validate_opth_coords,
     read_record_numpy,
     write_tensor_record,
 )
@@ -453,14 +455,7 @@ class _JaxOptHConformerPlan:
         )
 
     def build_coords(self, coords: jax.Array) -> jax.Array:
-        if (
-            tuple(coords.shape) != self.coordinate_shape
-            or coords.dtype != jnp.float32
-            or coords.device != self.device
-        ):
-            raise ValueError(
-                "Tensor OptH requires its prepared float32 coordinate layout and device"
-            )
+        validate_opth_coords(coords, self.coordinate_shape, self.device, jnp.float32)
         flat = coords.reshape(-1, 3)
         orig = dlpack_gather_rows(flat, self._orig_ids_tail, leading_zero=True)
         orig_dofs = dlpack_call_ffi(
@@ -916,34 +911,20 @@ class _JaxBoundOptH:
 
         rot_idx, topo = pk_state["conformers"]["rotamer_indices"], pk_state["topology"]
         self._rot_np = {k: np.asarray(rot_idx[k]) for k in IG_INPUTS}
-        self._ret_np = ret = precompute_static_retained_ig(
-            self._rot_np, np.asarray(topo["block_types"])
-        )
-        self._has_molten_blocks = bool(ret["has_molten"])
-        self._max_n_rots = int(ret["max_n_rotamers_per_pose"])
-
-        self._coord_off_np = np.asarray(rot_idx["coord_offset_for_rot"], np.int64)
-        self._p_atom_np = np.asarray(topo["pose_for_atom"], dtype=np.int64)
-        self._b_atom_np = np.asarray(topo["block_for_atom"], dtype=np.int64)
-        self._a_in_b_np = np.asarray(topo["atom_in_block"], dtype=np.int64)
-        self._destination_dev = jax.device_put(
-            check_int32(topo["destination"], "OptH destination exceeds int32"), dev
-        )
-        self._n_pose_atoms = int(
-            self.conformers.coordinate_shape[0] * self.conformers.coordinate_shape[1]
-        )
-
-        self._ig_prefix: tuple[jax.Array, ...] = ()
-        self._ig_static_tail: tuple[jax.Array, ...] = ()
-        self._anneal_prefix: tuple[jax.Array, ...] = ()
+        ret = precompute_static_retained_ig(self._rot_np)
+        self._has_molten_blocks = ret["has_molten"]
+        self._max_n_rots = ret["max_n_rotamers_per_pose"]
         if self._has_molten_blocks:
+            self._layout = opth_atom_layout(
+                self._rot_np, rot_idx["coord_offset_for_rot"], topo
+            )
             self._ig_prefix, self._ig_static_tail, self._anneal_prefix = _ig_tensors(
                 self._rot_np, ret, dev
             )
 
     @property
     def _owned_static_gpu_bytes(self) -> int:
-        if self.device.platform != "gpu":
+        if self.device.platform != "gpu" or not self._has_molten_blocks:
             return 0
         return sum(
             int(t.nbytes)
@@ -959,39 +940,17 @@ class _JaxBoundOptH:
         )
         return (*counts, *neighbors, e1b, e2b)
 
-    def _scatter_chosen(
+    def _gather_chosen(
         self, rot_coords: jax.Array, top_assign_np: np.ndarray
     ) -> jax.Array:
-        ret = self._ret_np
-        bc = (
-            top_assign_np[ret["real_molten_pose_idx"], ret["real_molten_slot_idx"]]
-            + ret["real_molten_offsets"]
-        )
-        chosen = ret["fixed"].copy()
-        chosen[ret["molten_pose_idx"], ret["molten_block_idx"]] = ret[
-            "inverse_rotamers"
-        ][bc]
-        src_np = (
-            self._coord_off_np[chosen[self._p_atom_np, self._b_atom_np]]
-            + self._a_in_b_np
-        ).astype(np.int32)
-        gathered = dlpack_gather_rows(rot_coords, jax.device_put(src_np, self.device))
-        return dlpack_scatter_rows(
-            gathered, self._destination_dev, self._n_pose_atoms
-        ).reshape(self.conformers.coordinate_shape)
+        base, stride, slot = self._layout
+        src = base + stride * top_assign_np[0, slot]
+        return dlpack_gather_rows(rot_coords, jax.device_put(src, self.device))[None]
 
     def __call__(
         self, coords: jax.Array, *, seed: int, n_anneal_trajectories: int
     ) -> jax.Array:
         if not self._has_molten_blocks:
-            if (
-                tuple(coords.shape) != self.conformers.coordinate_shape
-                or coords.dtype != jnp.float32
-                or coords.device != self.device
-            ):
-                raise ValueError(
-                    "Tensor OptH requires its prepared float32 coordinate layout"
-                )
             return coords
         n_traj = validate_anneal_trajectories(n_anneal_trajectories)
         u64_seed = int(seed) & ((1 << 64) - 1)
@@ -1023,7 +982,7 @@ class _JaxBoundOptH:
                 max_rotamers=self._max_n_rots,
                 n_trajectories=n_traj,
             )
-        return self._scatter_chosen(rot_coords, np.asarray(assign[:, 0, :], np.int64))
+        return self._gather_chosen(rot_coords, np.asarray(assign[:, 0, :], np.int32))
 
 
 def _ig_tensors(rot, retained, device):
@@ -1095,9 +1054,9 @@ def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch):
         max_rotamers=max_rots_pose,
         n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
     )
-    assign_np = np.asarray(assign[:, 0, :], dtype=np.int64)
+    assign_np = np.asarray(assign[:, 0, :], dtype=np.int32)
     for m, idx in enumerate(molten_idx):
-        pk = active[m]._scatter_chosen(
+        pk = active[m]._gather_chosen(
             rot_coords_list[m], assign_np[m : m + 1, : mb_widths[m]]
         )
         coords_list[idx] = bounds[idx]._copy_hydrogens(coords_list[idx], pk)
@@ -1739,12 +1698,12 @@ class EnergyTensorStore(BaseEnergyTensorStore):
 
 def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=None):
     """One eager forward and VJP for a bound pose or a ragged store batch."""
-    if any(isinstance(jax.lax.stop_gradient(h), jax.core.Tracer) for h in heavies):
-        raise TypeError(
-            "Tensor scoring requires eager coordinates (use jax.grad or jax.value_and_grad without jax.jit)"
-        )
 
     def evaluate(xs, needs_grad):
+        if any(isinstance(h, jax.core.Tracer) for h in xs):
+            raise TypeError(
+                "Tensor scoring requires eager coordinates (use jax.grad or jax.value_and_grad without jax.jit)"
+            )
         if not dlpack_all_finite(*xs):
             raise ValueError("Nonfinite coordinates in tensor score")
         completed = [
@@ -1775,7 +1734,7 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
     def forward(xs):
         return evaluate(xs, False)[0]
 
-    if not sum_terms:
+    if not sum_terms or not any(isinstance(h, jax.core.Tracer) for h in heavies):
         return forward(heavies)
 
     dtypes = tuple(h.dtype for h in heavies)

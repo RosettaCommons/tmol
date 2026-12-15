@@ -540,7 +540,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         optimize_hydrogens,
         share_blocks,
     ):
-        from tmol.pack._tensor_opth import _TensorOptHPlan
+        from tmol.pack._tensor_opth import _export_opth
         from tmol.score import beta2016_score_function
 
         base_sfxn: ScoreFunction | None = None
@@ -567,9 +567,9 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
                 orientation_score = backend.opth_score_function(
                     db, device=pose_stack.device
                 )
-            packing = _TensorOptHPlan.from_pose(
+            packing = _export_opth(
                 pose_stack, orientation_score, active, prepared=prepared
-            ).tensor_state()
+            )
         scoring = _export_scorer(
             scorer,
             tuple(pose_stack.coords.shape),
@@ -641,7 +641,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> BoundEnergyTensors:
-        from tmol.pack._tensor_opth import _OptHConformerPlan, _TensorOptHPlan
+        from tmol.pack._tensor_opth import _BoundTensorOptH
 
         score_dtype = torch.float64 if dtype is None else dtype
         if score_dtype not in (torch.float32, torch.float64):
@@ -658,13 +658,8 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         scorer, cshape, f64_b = _bind_scorer(st["scoring"], parameters, score_dtype)
         if not isinstance(scorer, WholePoseScoringModule):
             raise ValueError("Whole-pose tensor scorer expected")
-        pk, opth = st["packing"], None
-        if pk is not None:
-            opth = _TensorOptHPlan(
-                _OptHConformerPlan.from_state(pk["conformers"], target),
-                pk["scoring"],
-                **_move_tensor_state(pk["topology"], target),
-            ).bind(parameters)
+        pk = st["packing"]
+        opth = _BoundTensorOptH(pk, parameters) if pk is not None else None
         return BoundEnergyTensors(
             leaf,
             opth,

@@ -627,13 +627,14 @@ class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
 
     def _check_opth_layout(self, coords):
-        if (
-            isinstance(coords, self._tracers)
-            or tuple(coords.shape) != self.coordinate_shape
-            or coords.device != self.source_heavy_to_packed.device
-            or coords.dtype != self._float_dtypes[0]
-        ):
+        if isinstance(coords, self._tracers):
             raise ValueError("OptH coordinates differ from the prepared layout")
+        validate_opth_coords(
+            coords,
+            self.coordinate_shape,
+            self.source_heavy_to_packed.device,
+            self._float_dtypes[0],
+        )
 
     @property
     def n_heavy(self) -> int:
@@ -684,7 +685,7 @@ ANNEAL_INPUTS = (
 )
 
 
-def precompute_static_retained_ig(rot, block_types=None):
+def precompute_static_retained_ig(rot):
     """Compact variable blocks in pose order and retain the reverse mapping."""
     counts = rot["n_rots_for_block"]
     poses, blocks = rot["pose_for_rot"], rot["block_ind_for_rot"]
@@ -710,7 +711,7 @@ def precompute_static_retained_ig(rot, block_types=None):
     if rot_pose_cnt.sum() != len(inv_rot):
         raise ValueError("Rotamer counts disagree with the retained topology")
     blk_for_rot = slot[poses[inv_rot], blocks[inv_rot]]
-    result = {
+    return {
         "has_molten": bool(len(inv_rot)),
         "max_n_rotamers_per_pose": int(rot_pose_cnt.max(initial=0)),
         "block_pose_counts": molten_pose_cnt,
@@ -725,17 +726,54 @@ def precompute_static_retained_ig(rot, block_types=None):
         "keep_rotamer": keep_rot,
         "keep_block": keep.astype(np.int64),
     }
-    # A merged batch scatters through each original plan's mapping.
-    if block_types is not None:
-        mp_idx, mb_idx = np.where((fixed == -1) & (block_types != -1))
-        result.update(
-            molten_pose_idx=mp_idx,
-            molten_block_idx=mb_idx,
-            real_molten_pose_idx=rm_p,
-            real_molten_slot_idx=rm_s,
-            real_molten_offsets=rm_off,
+
+
+def validate_opth_coords(coords, shape, device, dtype):
+    if tuple(coords.shape) != shape or coords.dtype != dtype or coords.device != device:
+        raise ValueError(
+            "Tensor OptH requires its prepared float32 coordinate layout and device"
         )
-    return result
+
+
+def opth_atom_layout(rot, coord_offsets, topology):
+    """Resolve the atom source for choice k as base + k * stride in pose order.
+
+    OptH changes torsions only. Each rotamer of a block has the same atom
+    layout, so no block selection or atom scatter is needed during scoring.
+    """
+    counts = rot["n_rots_for_block"]
+    blocks = np.asarray(topology["block_for_atom"])
+    dest = np.asarray(topology["destination"])
+    atoms = np.asarray(topology["atom_in_block"])
+    if len(counts) != 1 or not np.array_equal(np.sort(dest), np.arange(len(dest))):
+        raise ValueError("Tensor OptH requires one unpadded pose")
+    counts = counts[0]
+    widths = np.bincount(blocks, minlength=len(counts))
+    offsets = np.asarray(coord_offsets, dtype=np.int64)
+    starts = rot["rot_offset_for_block"][0]
+    if (
+        len(widths) != len(counts)
+        or np.any((widths > 0) & (counts < 1))
+        or counts.sum() != len(offsets)
+        or not np.array_equal(starts, counts.cumsum() - counts)
+    ):
+        raise ValueError("Invalid OptH block offsets or counts")
+    sizes = np.repeat(widths, counts)
+    if (
+        not np.array_equal(offsets, sizes.cumsum() - sizes)
+        or np.any((atoms < 0) | (atoms >= widths[blocks]))
+        or sizes.sum() > np.iinfo(np.int32).max
+    ):
+        raise ValueError("OptH rotamer coordinates differ from the block layout")
+    movable = counts > 1
+    # Fixed blocks use a valid slot but have zero stride.
+    layout = np.empty((3, len(dest)), np.int32)
+    layout[:, dest] = (
+        offsets[starts[blocks]] + atoms,
+        (widths * movable)[blocks],
+        np.maximum(movable.cumsum() - 1, 0)[blocks],
+    )
+    return layout
 
 
 def sha256_file(path: Path) -> str:
@@ -1052,6 +1090,22 @@ def pack_batch_static_ig_numpy(rows):
     return rot, precompute_static_retained_ig(rot), shifts
 
 
+def _user_fields(metadata, n_heavy):
+    if {"key", "digest", "record", "metadata"}.intersection(metadata) or metadata.get(
+        "n_heavy", n_heavy
+    ) != n_heavy:
+        raise ValueError("Metadata cannot replace tensor record fields")
+    return {k: v for k, v in metadata.items() if k != "n_heavy"}
+
+
+def _flat_row(row):
+    # Older archives may duplicate user fields under "metadata". The record
+    # header always owns the atom count, key, digest, and payload descriptor.
+    fields = dict(row)
+    nested = fields.pop("metadata", None)
+    return {**nested, **fields} if isinstance(nested, Mapping) else fields
+
+
 class BaseEnergyTensorStoreWriter:
     """Framework-neutral sharded writer for EnergyTensorStore archives."""
 
@@ -1172,7 +1226,7 @@ class BaseEnergyTensorStoreWriter:
             raise FileNotFoundError(f"Prepared tensor record missing for {key!r}")
         row = json.loads(rf.read_text())
         verify_store_record(self.records_dir, row, d, check_sha=bool(verify_sha256))
-        return row
+        return _flat_row(row)
 
     def update_metadata(self, key: str, updates: Mapping[str, Any]) -> dict[str, Any]:
         if self.read_only:
@@ -1180,10 +1234,7 @@ class BaseEnergyTensorStoreWriter:
         d = storage_digest(key)
         with lock_key(self.locks_dir, d):
             row = self.read_row(key, verify_sha256=False)
-            row["metadata"] = {**dict(row.get("metadata", {})), **dict(updates)}
-            for k, v in updates.items():
-                if k not in {"key", "digest", "record", "metadata"}:
-                    row[k] = v
+            row.update(_user_fields(updates, row["n_heavy"]))
             _invalidate_seal(self.root)
             atomic_json(self._file(self.rows_dir, d, ".json"), row)
             return row
@@ -1336,27 +1387,22 @@ class BaseEnergyTensorStoreWriter:
                 orientation_score,
                 optimize_hydrogens=optimize_hydrogens,
             )
+            n_heavy = len(plan._state["leaf"]["source"])
+            meta = _user_fields(metadata or {}, n_heavy)
             rec_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_rec = rec_path.with_suffix(".bin.tmp")
             spec = plan.save(tmp_rec)
             _invalidate_seal(self.root)
             os.replace(tmp_rec, rec_path)
             spec["file"] = rec_path.name
-            meta = dict(metadata or {})
             rid = str(record_id) if record_id is not None else str(meta.get("id", key))
-            top = {
-                k: v
-                for k, v in meta.items()
-                if k not in {"key", "digest", "record", "metadata"}
-            }
             row = {
-                **top,
+                **meta,
                 "key": key,
                 "id": rid,
                 "digest": digest,
-                "n_heavy": len(plan._state["leaf"]["source"]),
+                "n_heavy": n_heavy,
                 "record": spec,
-                "metadata": meta,
             }
             atomic_json(self._file(self.rows_dir, digest, ".json"), row)
             if (
@@ -1658,7 +1704,7 @@ class BaseEnergyTensorStore:
                 if row_validator is not None:
                     row_validator(ukey, row)
                 verify_store_record(records_dir, row, rf.stem, check_sha=check_sha)
-                yield ukey, row
+                yield ukey, _flat_row(row)
 
         manifest: dict[str, Any] = {
             **extra,
@@ -1801,13 +1847,7 @@ class BaseEnergyTensorStore:
         return inst
 
     def metadata(self, key: str) -> dict[str, Any]:
-        row = self.rows[key]
-        nested = row.get("metadata")
-        return (
-            {**{k: v for k, v in row.items() if k != "metadata"}, **nested}
-            if isinstance(nested, Mapping)
-            else dict(row)
-        )
+        return _flat_row(self.rows[key])
 
     def keys_for_id(self, record_id: str) -> tuple[str, ...]:
         if isinstance(self.rows, SqliteRowMap):
@@ -2105,12 +2145,14 @@ class BaseEnergyTensorStore:
         if not (key_list := [str(k) for k in keys]):
             raise ValueError("keys must be non-empty")
         if is_padded_array:
-            if heavy_coords.ndim != 3 or heavy_coords.shape[0] != len(key_list):
+            if heavy_coords.ndim != 3 or heavy_coords.shape[::2] != (len(key_list), 3):
                 raise ValueError(
                     "Padded heavy_coords must have shape [batch, max_n_heavy, 3]"
                 )
         elif len(heavy_coords) != len(key_list):
             raise ValueError("heavy_coords length must match keys length")
+        if isinstance(seed, np.ndarray):
+            seed = seed.tolist()
         if isinstance(seed, Sequence):
             if len(seed) != len(key_list):
                 raise ValueError("Per-pose seed sequence must match keys length")
