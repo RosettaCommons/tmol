@@ -17,256 +17,93 @@
 
 namespace tmol::kernels {
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename AccumReal>
-void plan_run_cartbonded_impl(
-    const PlanHeader<D, Real>& h,
-    TensorSpan a,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
-  using I = int32_t;
-  Views<D> in{a};
-  size_t t0 = h.cb_off;
-  auto atom_uid = in.template v<I, 2>(t0 + 0, {h.types, -1});
-  auto ta = atom_uid.size(1);
-  auto subgraphs = in.template v<Vec<I, 4>, 1>(t0 + 10, {-1});
-  auto sg_off = in.template v<I, 1>(t0 + 11, {h.types});
-  auto w5 =
-      contiguous_view<Real, 1, D>(const_cast<Real*>(h.weights.data()) + 9, {5});
-  auto e = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
-  ContextManager ctx;
-  score::cartbonded::potentials::
-      cartbonded_pose_forward<Ops, D, Real, I, AccumReal, double>(
-          ctx,
-          h.xyz,
-          h.coord_offset,
-          h.block_offset,
-          h.block_type,
-          h.conns,
-          h.atom_paths,
-          atom_uid,
-          in.template v<I, 2>(t0 + 1, {h.types, ta}),
-          in.template v<I, 2>(t0 + 2, {h.types, ta}),
-          in.template v<I, 1>(t0 + 3, {h.types}),
-          in.template v<I, 2>(t0 + 4, {h.types, ta}),
-          in.template v<Vec<I, 5>, 1>(t0 + 5, {-1}),
-          in.template v<Vec<I, 2>, 1>(t0 + 6, {-1}),
-          in.template v<Vec<I, 5>, 1>(t0 + 7, {-1}),
-          in.template v<Vec<I, 5>, 1>(t0 + 8, {-1}),
-          in.template v<Vec<Real, 7>, 1>(t0 + 9, {-1}),
-          subgraphs,
-          sg_off,
-          in.template v<Vec<I, 3>, 1>(t0 + 12, {h.types}),
-          in.template v<Vec<I, 3>, 1>(t0 + 13, {h.types}),
-          in.template v<I, 1>(t0 + 14, {subgraphs.size(0)}),
-          h.movable,
-          false,
-          deriv,
-          e,
-          accum_grad,
-          w5);
-}
+template <typename Real, bool Precise>
+struct PlanWorkspace {
+  using AccumReal = std::conditional_t<Precise, double, Real>;
+  ByteWorkspace storage;
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename AccumReal>
-void plan_run_dunbrack_impl(
-    const PlanHeader<D, Real>& h,
-    TensorSpan a,
-    Vec<int32_t, 4>* dun_atoms,
-    Real* dun_values,
-    tmol::portable::Mat<Real, 4, 3>* dun_dih_derivs,
-    tmol::portable::Mat<Real, 4, 3>* dun_term_derivs,
-    int32_t* dun_rot_assign,
-    int32_t* dun_semi_assign,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
-  using I = int32_t;
-  using UAID = tmol::UnresolvedAtomID<I>;
-  using Deriv = tmol::portable::Mat<Real, 4, 3>;
-  Views<D> in{a};
-  size_t t0 = h.dun_off;
-  auto nlp = in.template v<Real, 3>(t0 + 0, {-1, -1, -1});
-  auto n_nlp = nlp.size(0);
-  auto mean = in.template v<Real, 3>(t0 + 3, {-1, -1, -1});
-  auto n_mean = mean.size(0);
-  auto bb_start = in.template v<Vec<Real, 2>, 1>(t0 + 7, {-1});
-  auto n_bb = bb_start.size(0);
-  auto semi = in.template v<Real, 4>(t0 + 12, {-1, -1, -1, -1});
-  auto n_semi = semi.size(0);
-  auto semi_start = in.template v<Vec<Real, 3>, 1>(t0 + 15, {-1});
-  auto n_ss = semi_start.size(0);
-  auto dih_uaids = in.template v<UAID, 3>(t0 + 19, {h.types, -1, 4});
-  auto dihedrals = dih_uaids.size(1);
+  double* accum_energy = nullptr;
+  double* accum_grad = nullptr;
+  Real* spheres = nullptr;
+  int32_t* neighbors = nullptr;
+  size_t neighbor_capacity = 0;
 
-  auto w3 = contiguous_view<Real, 1, D>(
-      const_cast<Real*>(h.weights.data()) + 14, {3});
-  auto e = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
-  auto drots = deriv ? h.rots : 0;
-  ContextManager ctx;
-  score::dunbrack::potentials::
-      dunbrack_pose_forward<Ops, D, Real, I, I, 4, double, AccumReal>(
-          ctx,
-          h.xyz,
-          h.coord_offset,
-          h.block_offset,
-          h.block_type,
-          h.conns,
-          h.atom_downstream,
-          nlp,
-          in.template v<Vec<I, 2>, 1>(t0 + 1, {n_nlp}),
-          in.template v<Vec<I, 2>, 1>(t0 + 2, {n_nlp}),
-          mean,
-          in.template v<Real, 3>(t0 + 4, {n_mean, mean.size(1), mean.size(2)}),
-          in.template v<Vec<I, 2>, 1>(t0 + 5, {n_mean}),
-          in.template v<Vec<I, 2>, 1>(t0 + 6, {n_mean}),
-          bb_start,
-          in.template v<Vec<Real, 2>, 1>(t0 + 8, {n_bb}),
-          in.template v<Vec<Real, 2>, 1>(t0 + 9, {n_bb}),
-          in.template v<I, 1>(t0 + 10, {-1}),
-          in.template v<I, 1>(t0 + 11, {-1}),
-          semi,
-          in.template v<Vec<I, 3>, 1>(t0 + 13, {n_semi}),
-          in.template v<Vec<I, 3>, 1>(t0 + 14, {n_semi}),
-          semi_start,
-          in.template v<Vec<Real, 3>, 1>(t0 + 16, {n_ss}),
-          in.template v<Vec<Real, 3>, 1>(t0 + 17, {n_ss}),
-          in.template v<I, 1>(t0 + 18, {h.types}),
-          dih_uaids,
-          in.template v<I, 1>(t0 + 20, {h.types}),
-          in.template v<I, 1>(t0 + 21, {h.types}),
-          in.template v<I, 1>(t0 + 22, {h.types}),
-          in.template v<I, 1>(t0 + 23, {h.types}),
-          in.template v<I, 1>(t0 + 24, {h.types}),
-          in.template v<I, 1>(t0 + 25, {h.types}),
-          in.template v<I, 1>(t0 + 26, {h.types}),
-          in.template v<I, 1>(t0 + 27, {h.types}),
-          in.template v<I, 1>(t0 + 28, {h.types}),
-          in.template v<I, 1>(t0 + 29, {h.types}),
-          h.movable,
-          false,
-          deriv,
-          e,
-          accum_grad,
-          contiguous_view<Vec<I, 4>, 2, D>(dun_atoms, {h.rots, dihedrals}),
-          contiguous_view<Real, 2, D>(dun_values, {h.rots, dihedrals}),
-          contiguous_view<Deriv, 2, D>(dun_dih_derivs, {drots, dihedrals}),
-          contiguous_view<Deriv, 2, D>(dun_term_derivs, {drots, 3}),
-          contiguous_view<I, 1, D>(dun_rot_assign, {h.rots}),
-          contiguous_view<I, 1, D>(dun_semi_assign, {h.rots}),
-          {},
-          {},
-          {},
-          {},
-          w3);
-}
+  // Stream 0: LKBall scratch
+  Real* lk_waters = nullptr;
+  AccumReal* lk_water_grad = nullptr;
+  Real* lk_weights = nullptr;
+  double* lk_channel_energy = nullptr;
+  int32_t* lk_lockstep = nullptr;
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename AccumReal>
-void plan_run_backbone_impl(
-    const PlanHeader<D, Real>& h,
-    TensorSpan a,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
-  using I = int32_t;
-  using Params = score::backbone_torsion::potentials::RamaTableParams<Real>;
-  Views<D> in{a};
-  size_t t0 = h.bb_off;
-  auto rama = in.template v<Real, 3>(t0 + 6, {-1, -1, -1});
-  auto omega = in.template v<Real, 4>(t0 + 8, {-1, 2, -1, -1});
-  auto w2 = contiguous_view<Real, 1, D>(
-      const_cast<Real*>(h.weights.data()) + 17, {2});
-  auto e = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
-  ContextManager ctx;
-  score::backbone_torsion::potentials::
-      backbone_torsion_pose_forward<Ops, D, Real, I, double, AccumReal>(
-          ctx,
-          h.xyz,
-          h.coord_offset,
-          h.block_offset,
-          h.block_type,
-          h.conns,
-          h.atom_downstream,
-          in.template v<I, 2>(t0 + 0, {h.types, 2}),
-          in.template v<I, 2>(t0 + 1, {h.types, 2}),
-          in.template v<I, 1>(t0 + 2, {h.types}),
-          in.template v<I, 1>(t0 + 3, {h.types}),
-          in.template v<I, 1>(t0 + 4, {h.types}),
-          in.template v<UnresolvedAtomID<I>, 2>(t0 + 5, {h.types, 12}),
-          rama,
-          in.template v<Params, 1>(t0 + 7, {rama.size(0)}),
-          omega,
-          in.template v<Params, 1>(t0 + 9, {omega.size(0)}),
-          h.movable,
-          false,
-          deriv,
-          e,
-          accum_grad,
-          w2);
-}
+  DunbrackScratch<Real> dun{};
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename AccumReal>
-void plan_run_genbonded_impl(
-    const PlanHeader<D, Real>& h,
-    TensorSpan a,
-    double* accum_energy,
-    TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
-  using I = int32_t;
-  Views<D> in{a};
-  size_t t0 = h.gb_off;
-  auto intra_sg = in.template v<Vec<I, 5>, 1>(t0 + 0, {-1});
-  auto intra_off = in.template v<I, 1>(t0 + 1, {h.types});
-  auto intra_p = in.template v<Vec<Real, 5>, 1>(t0 + 2, {intra_sg.size(0)});
-  auto tor_a = in.template v<Vec<I, 5>, 2>(t0 + 3, {h.types, -1});
-  auto ta = tor_a.size(1);
-  auto w1 = contiguous_view<Real, 1, D>(
-      const_cast<Real*>(h.weights.data()) + 19, {1});
-  auto e = contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
-  ContextManager ctx;
-  score::genbonded::potentials::
-      genbonded_pose_forward<Ops, D, Real, I, double, AccumReal>(
-          ctx,
-          h.xyz,
-          h.coord_offset,
-          h.block_offset,
-          h.block_type,
-          h.conns,
-          h.atom_paths,
-          intra_sg,
-          intra_off,
-          intra_p,
-          tor_a,
-          in.template v<I, 2>(t0 + 4, {h.types, ta}),
-          in.template v<I, 3>(t0 + 5, {h.types, h.ports, 14}),
-          in.template v<I, 2>(t0 + 6, {h.types, h.ports}),
-          in.template v<I, 2>(t0 + 7, {h.types, ta}),
-          in.template v<I, 1>(t0 + 8, {h.types}),
-          in.template v<Vec<I, 6>, 1>(t0 + 9, {-1}),
-          in.template v<Vec<Real, 5>, 1>(t0 + 10, {-1}),
-          in.template v<Vec<I, 5>, 1>(t0 + 11, {-1}),
-          in.template v<Vec<Real, 5>, 1>(t0 + 12, {-1}),
-          h.movable,
-          false,
-          deriv,
-          e,
-          accum_grad,
-          w1);
+  PlanWorkspace(
+      uint64_t term_mask,
+      int64_t poses,
+      int64_t blocks,
+      int64_t atoms,
+      int64_t dun_dihedrals,
+      bool deriv,
+      void* data = nullptr)
+      : storage(data) {
+    size_t count = size_t(
+        score::common::checked_dispatch_product(
+            poses, atoms, "WholePosePlan atoms"));
+    size_t rots = size_t(
+        score::common::checked_dispatch_product(
+            poses, blocks, "WholePosePlan blocks"));
+    bool has_spatial =
+        (term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND)) != 0;
+
+    accum_energy = storage.take<double>(size_t(poses));
+    accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
+    if (has_spatial) {
+      neighbor_capacity =
+          pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
+      spheres = storage.take<Real>(rots * 4);
+      neighbors = storage.take<int32_t>(neighbor_capacity);
+    }
+    if (term_mask & PLAN_LK_BALL) {
+      lk_waters = storage.take<Real>(count * 4 * 3);
+      lk_water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
+      lk_weights = storage.take<Real>(deriv ? size_t(poses) * 4 : 0);
+      lk_channel_energy = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
+      lk_lockstep = storage.take<int32_t>(1);
+    }
+    if (term_mask & PLAN_DUNBRACK) {
+      check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
+      score::common::checked_dispatch_product(
+          int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack");
+      dun.bind(storage, rots, size_t(dun_dihedrals), deriv);
+    }
+  }
+};
+
+inline uint64_t whole_pose_plan_workspace_bytes(
+    uint64_t term_mask,
+    int64_t poses,
+    int64_t blocks,
+    int64_t atoms,
+    int64_t dun_dihedrals,
+    int bits,
+    bool deriv,
+    bool precise) {
+  uint64_t base = 0;
+  if (bits == 32) {
+    if (precise)
+      base = PlanWorkspace<float, true>(
+                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
+                 .storage.size_bytes();
+    else
+      base = PlanWorkspace<float, false>(
+                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
+                 .storage.size_bytes();
+  } else {
+    base = PlanWorkspace<double, false>(
+               term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
+               .storage.size_bytes();
+  }
+  return base + 64;
 }
 
 namespace detail {
@@ -544,28 +381,51 @@ void execute_whole_pose_plan_typed(
   auto run_bonded = [&](uint64_t terms,
                         double* energy,
                         TView<Vec<AccumReal, 3>, 2, D> grad_2d) {
+    Views<D> in{a};
+    ContextManager mgr;
+    auto e = contiguous_view<double, 4, D>(energy, {1, h.poses, 1, 1});
+    auto weights = [&](int begin, int count) {
+      return contiguous_view<Real, 1, D>(
+          const_cast<Real*>(h.weights.data()) + begin, {count});
+    };
     if (terms & PLAN_CARTBONDED)
-      plan_run_cartbonded_impl<KernelOps, D, Real, AccumReal>(
-          h, a, energy, grad_2d, deriv);
-    if (terms & PLAN_DUNBRACK)
-      plan_run_dunbrack_impl<KernelOps, D, Real, AccumReal>(
+      CartBondedKernel::launch<KernelOps, D, Real>(
+          mgr,
           h,
-          a,
-          work.dun_atoms,
-          work.dun_values,
-          work.dun_dih_derivs,
-          work.dun_term_derivs,
-          work.dun_rot_assign,
-          work.dun_semi_assign,
-          energy,
+          bind_cartbonded_tables<D, Real>(in.tail(h.cb_off), h.atom_paths),
+          deriv,
+          e,
           grad_2d,
-          deriv);
+          weights(9, 5));
+    if (terms & PLAN_DUNBRACK)
+      DunbrackKernel::launch<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_dunbrack_tables<D, Real>(in.tail(h.dun_off), h.atom_downstream),
+          deriv,
+          e,
+          grad_2d,
+          work.dun,
+          weights(14, 3));
     if (terms & PLAN_BACKBONE)
-      plan_run_backbone_impl<KernelOps, D, Real, AccumReal>(
-          h, a, energy, grad_2d, deriv);
+      BackboneTorsionKernel::launch<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_backbone_tables<false, D, Real>(
+              in.tail(h.bb_off), h.atom_downstream),
+          deriv,
+          e,
+          grad_2d,
+          weights(17, 2));
     if (terms & PLAN_GENBONDED)
-      plan_run_genbonded_impl<KernelOps, D, Real, AccumReal>(
-          h, a, energy, grad_2d, deriv);
+      GenBondedKernel::launch<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_genbonded_tables<D, Real>(in.tail(h.gb_off), h.atom_paths),
+          deriv,
+          e,
+          grad_2d,
+          weights(19, 1));
   };
 
   TView<int32_t, 1, D> neighbors{};

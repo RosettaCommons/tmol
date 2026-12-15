@@ -1,4 +1,4 @@
-// Shared WholePosePlan metadata, workspace layout, and nonbonded runners.
+// Shared WholePosePlan metadata and nonbonded runners.
 // Compiled in nonbonded_cuda.cu (--use_fast_math) on CUDA and directly on CPU.
 #pragma once
 
@@ -61,119 +61,12 @@ enum PlanFlagBit : uint64_t {
 // [20]    ref
 inline constexpr int kPlanWeightCount = 21;
 
-template <typename Real, bool Precise>
-struct PlanWorkspace {
-  using AccumReal = std::conditional_t<Precise, double, Real>;
-  using DunDeriv = tmol::portable::Mat<Real, 4, 3>;
-  ByteWorkspace storage;
-
-  double* accum_energy = nullptr;
-  double* accum_grad = nullptr;
-  Real* spheres = nullptr;
-  int32_t* neighbors = nullptr;
-  size_t neighbor_capacity = 0;
-
-  // Stream 0: LKBall scratch
-  Real* lk_waters = nullptr;
-  AccumReal* lk_water_grad = nullptr;
-  Real* lk_weights = nullptr;
-  double* lk_channel_energy = nullptr;
-  int32_t* lk_lockstep = nullptr;
-
-  // Stream 3: Dunbrack scratch
-  Vec<int32_t, 4>* dun_atoms = nullptr;
-  Real* dun_values = nullptr;
-  DunDeriv* dun_dih_derivs = nullptr;
-  DunDeriv* dun_term_derivs = nullptr;
-  int32_t* dun_rot_assign = nullptr;
-  int32_t* dun_semi_assign = nullptr;
-
-  PlanWorkspace(
-      uint64_t term_mask,
-      int64_t poses,
-      int64_t blocks,
-      int64_t atoms,
-      int64_t dun_dihedrals,
-      bool deriv,
-      void* data = nullptr)
-      : storage(data) {
-    size_t count = size_t(
-        score::common::checked_dispatch_product(
-            poses, atoms, "WholePosePlan atoms"));
-    size_t rots = size_t(
-        score::common::checked_dispatch_product(
-            poses, blocks, "WholePosePlan blocks"));
-    bool has_spatial =
-        (term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND)) != 0;
-
-    accum_energy = storage.take<double>(size_t(poses));
-    accum_grad = storage.take<double>(Precise && deriv ? count * 3 : 0);
-    if (has_spatial) {
-      neighbor_capacity =
-          pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
-      spheres = storage.take<Real>(rots * 4);
-      neighbors = storage.take<int32_t>(neighbor_capacity);
-    }
-    if (term_mask & PLAN_LK_BALL) {
-      lk_waters = storage.take<Real>(count * 4 * 3);
-      lk_water_grad = storage.take<AccumReal>(deriv ? count * 4 * 3 : 0);
-      lk_weights = storage.take<Real>(deriv ? size_t(poses) * 4 : 0);
-      lk_channel_energy = storage.take<double>(deriv ? 0 : size_t(poses) * 4);
-      lk_lockstep = storage.take<int32_t>(1);
-    }
-    if (term_mask & PLAN_DUNBRACK) {
-      check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
-      size_t drots = deriv ? rots : 0;
-      size_t rd = size_t(
-          score::common::checked_dispatch_product(
-              int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack"));
-      size_t drd = deriv ? rd : 0;
-      dun_atoms = storage.take<Vec<int32_t, 4>>(rd);
-      dun_values = storage.take<Real>(rd);
-      dun_dih_derivs = storage.take<DunDeriv>(drd);
-      dun_term_derivs = storage.take<DunDeriv>(drots * 3);
-      dun_rot_assign = storage.take<int32_t>(rots);
-      dun_semi_assign = storage.take<int32_t>(rots);
-    }
-  }
-};
-
-inline uint64_t whole_pose_plan_workspace_bytes(
-    uint64_t term_mask,
-    int64_t poses,
-    int64_t blocks,
-    int64_t atoms,
-    int64_t dun_dihedrals,
-    int bits,
-    bool deriv,
-    bool precise) {
-  uint64_t base = 0;
-  if (bits == 32) {
-    if (precise)
-      base = PlanWorkspace<float, true>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-    else
-      base = PlanWorkspace<float, false>(
-                 term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-                 .storage.size_bytes();
-  } else {
-    base = PlanWorkspace<double, false>(
-               term_mask, poses, blocks, atoms, dun_dihedrals, deriv)
-               .storage.size_bytes();
-  }
-  return base + 64;
-}
-
 template <Device D, typename Real>
-struct PlanHeader {
+struct PlanHeader : WholePoseViews<D, Real> {
   using I = int32_t;
-  int64_t poses, atoms, blocks, rots, natoms, ports, types, slots;
-  TView<Vec<Real, 3>, 1, D> xyz;
+  int64_t rots, natoms, types, slots;
   TView<Real, 1, D> weights;
-  TView<I, 1, D> coord_offset, block_ind, pose_ind, type_ind, type_n_atoms;
-  TView<I, 2, D> block_offset, block_type, movable;
-  TView<Vec<I, 2>, 3, D> conns;
+  TView<I, 1, D> block_ind, pose_ind, type_ind, type_n_atoms;
   TView<I, 4, D> near_blocks;
   TView<int8_t, 5, D> bondsep;
   TView<Real, 1, D> ref_energies, frozen_offset;

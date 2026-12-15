@@ -2,6 +2,7 @@
 // metal, NA, and constraint kernels.
 #pragma once
 
+#include <tuple>
 #include <tmol/kernels/registry.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_torsion_pose_kernels.hh>
@@ -29,63 +30,75 @@ TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalBridgeParams, 2);
 // ---------------------------------------------------------------------------
 // GenBonded & CartBonded (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
+// Standalone pose and rotamer kernels put the shared connection table at
+// slot 5, followed by term-specific tables. A fused plan shares that first
+// table across terms and supplies the same payload at its own offset.
+namespace detail {
+template <Device D>
+auto atom_paths(Views<D> in, int64_t ports) {
+  return in.template v<Vec<int32_t, 3>, 3>(5, {-1, ports, 13});
+}
+
+template <Device D>
+auto atom_downstream(Views<D> in, int64_t ports) {
+  return in.template v<int32_t, 3>(5, {-1, ports, -1});
+}
+}  // namespace detail
+
 template <Device D, typename Real>
-auto bind_genbonded_tables(Views<D> in, int64_t ports) {
+auto bind_genbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   using I = int32_t;
-  auto t7 = in.template v<I, 1>(7, {-1});
-  auto types = t7.size(0);
-  auto t5 = in.template v<Vec<I, 3>, 3>(5, {types, ports, 13});
-  auto t6 = in.template v<Vec<I, 5>, 1>(6, {-1});
-  auto t8 = in.template v<Vec<Real, 5>, 1>(8, {t6.size(0)});
-  auto t9 = in.template v<Vec<I, 5>, 2>(9, {types, -1});
-  auto atoms = t9.size(1);
+  auto types = paths.size(0);
+  auto ports = paths.size(1);
+  auto subgraphs = in.template v<Vec<I, 5>, 1>(0, {-1});
+  auto parameters = in.template v<Vec<Real, 5>, 1>(2, {subgraphs.size(0)});
+  auto hierarchy = in.template v<Vec<I, 5>, 2>(3, {types, -1});
+  auto atoms = hierarchy.size(1);
   return std::make_tuple(
-      t5,
-      t6,
-      t7,
-      t8,
-      t9,
-      in.template v<I, 2>(10, {types, atoms}),
-      in.template v<I, 3>(11, {types, ports, 14}),
-      in.template v<I, 2>(12, {types, ports}),
-      in.template v<I, 2>(13, {types, atoms}),
-      in.template v<I, 1>(14, {types}),
-      in.template v<Vec<I, 6>, 1>(15, {-1}),
-      in.template v<Vec<Real, 5>, 1>(16, {-1}),
-      in.template v<Vec<I, 5>, 1>(17, {-1}),
-      in.template v<Vec<Real, 5>, 1>(18, {-1}));
+      paths,
+      subgraphs,
+      in.template v<I, 1>(1, {types}),
+      parameters,
+      hierarchy,
+      in.template v<I, 2>(4, {types, atoms}),
+      in.template v<I, 3>(5, {types, ports, 14}),
+      in.template v<I, 2>(6, {types, ports}),
+      in.template v<I, 2>(7, {types, atoms}),
+      in.template v<I, 1>(8, {types}),
+      in.template v<Vec<I, 6>, 1>(9, {-1}),
+      in.template v<Vec<Real, 5>, 1>(10, {-1}),
+      in.template v<Vec<I, 5>, 1>(11, {-1}),
+      in.template v<Vec<Real, 5>, 1>(12, {-1}));
 }
 
 template <Device D, typename Real>
-auto bind_cartbonded_tables(Views<D> in, int64_t ports) {
+auto bind_cartbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   using I = int32_t;
-  auto t17 = in.template v<I, 1>(17, {-1});
-  auto types = t17.size(0);
-  auto t5 = in.template v<Vec<I, 3>, 3>(5, {types, ports, 13});
-  auto t6 = in.template v<I, 2>(6, {types, -1});
-  auto ta = t6.size(1);
-  auto t16 = in.template v<Vec<I, 4>, 1>(16, {-1});
-  auto t18 = in.template v<Vec<I, 3>, 1>(18, {types});
-  auto t19 = in.template v<Vec<I, 3>, 1>(19, {types});
-  auto t20 = in.template v<I, 1>(20, {t16.size(0)});
+  auto types = paths.size(0);
+  auto atom_ids = in.template v<I, 2>(0, {types, -1});
+  auto atoms = atom_ids.size(1);
+  auto subgraphs = in.template v<Vec<I, 4>, 1>(10, {-1});
+  auto type_counts = in.template v<Vec<I, 3>, 1>(12, {types});
+  auto type_offsets = in.template v<Vec<I, 3>, 1>(13, {types});
+  auto parameter_indices = in.template v<I, 1>(14, {subgraphs.size(0)});
   return std::make_tuple(
       std::make_tuple(
-          t5,
-          t6,
-          in.template v<I, 2>(7, {types, ta}),
-          in.template v<I, 2>(8, {types, ta}),
-          in.template v<I, 1>(9, {types}),
-          in.template v<I, 2>(10, {types, ta}),
-          in.template v<Vec<I, 5>, 1>(11, {-1}),
-          in.template v<Vec<I, 2>, 1>(12, {-1}),
-          in.template v<Vec<I, 5>, 1>(13, {-1}),
-          in.template v<Vec<I, 5>, 1>(14, {-1}),
-          in.template v<Vec<Real, 7>, 1>(15, {-1}),
-          t16,
-          t17),
-      t18,
-      t19,
-      t20);
+          paths,
+          atom_ids,
+          in.template v<I, 2>(1, {types, atoms}),
+          in.template v<I, 2>(2, {types, atoms}),
+          in.template v<I, 1>(3, {types}),
+          in.template v<I, 2>(4, {types, atoms}),
+          in.template v<Vec<I, 5>, 1>(5, {-1}),
+          in.template v<Vec<I, 2>, 1>(6, {-1}),
+          in.template v<Vec<I, 5>, 1>(7, {-1}),
+          in.template v<Vec<I, 5>, 1>(8, {-1}),
+          in.template v<Vec<Real, 7>, 1>(9, {-1}),
+          subgraphs,
+          in.template v<I, 1>(11, {types})),
+      type_counts,
+      type_offsets,
+      parameter_indices);
 }
 
 template <bool Cartesian>
@@ -93,16 +106,88 @@ struct BondedKernelT : KernelBase {
   static constexpr int channels = Cartesian ? 5 : 1;
   static constexpr size_t expected = Cartesian ? 21 : 19;
 
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename Tables,
+      typename EnergyReal,
+      typename GradReal>
+  static void launch(
+      ContextManager& ctx,
+      const WholePoseViews<D, Real>& p,
+      const Tables& tables,
+      bool deriv,
+      TView<EnergyReal, 4, D> e,
+      TView<Vec<GradReal, 3>, 2, D> g,
+      TView<Real, 1, D> weights = {}) {
+    if constexpr (Cartesian) {
+      std::apply(
+          [&](auto... t) {
+            score::cartbonded::potentials::cartbonded_pose_forward<
+                Ops,
+                D,
+                Real,
+                int32_t,
+                GradReal,
+                EnergyReal>(
+                ctx,
+                p.xyz,
+                p.coord_offset,
+                p.block_offset,
+                p.block_type,
+                p.conns,
+                t...,
+                std::get<1>(tables),
+                std::get<2>(tables),
+                std::get<3>(tables),
+                p.movable,
+                false,
+                deriv,
+                e,
+                g,
+                weights);
+          },
+          std::get<0>(tables));
+    } else {
+      std::apply(
+          [&](auto... t) {
+            score::genbonded::potentials::genbonded_pose_forward<
+                Ops,
+                D,
+                Real,
+                int32_t,
+                EnergyReal,
+                GradReal>(
+                ctx,
+                p.xyz,
+                p.coord_offset,
+                p.block_offset,
+                p.block_type,
+                p.conns,
+                t...,
+                p.movable,
+                false,
+                deriv,
+                e,
+                g,
+                weights);
+          },
+          tables);
+    }
+  }
+
   template <template <Device> class Ops, Device D, typename Real, bool Wide>
   static void run_pose(const KernelCtx& k) {
     using Accum = std::conditional_t<Wide, double, Real>;
     auto p = bind_whole_pose<D, Real>(k, expected, channels, false, true);
     Views<D> in{k.a};
+    auto paths = detail::atom_paths(in, p.ports);
     auto tables = [&] {
       if constexpr (Cartesian)
-        return bind_cartbonded_tables<D, Real>(in, p.ports);
+        return bind_cartbonded_tables<D, Real>(in.tail(6), paths);
       else
-        return bind_genbonded_tables<D, Real>(in, p.ports);
+        return bind_genbonded_tables<D, Real>(in.tail(6), paths);
     }();
     size_t nenergy = size_t(channels) * p.poses, total = 0;
     if constexpr (Wide) {
@@ -122,48 +207,7 @@ struct BondedKernelT : KernelBase {
     auto g = contiguous_view<Vec<Accum, 3>, 2, D>(
         gptr, {channels, k.gradient ? p.poses * p.atoms : 0});
     ContextManager ctx;
-    if constexpr (Cartesian) {
-      std::apply(
-          [&](auto... t) {
-            score::cartbonded::potentials::
-                cartbonded_pose_forward<Ops, D, Real, int32_t>(
-                    ctx,
-                    p.xyz,
-                    p.coord_offset,
-                    p.block_offset,
-                    p.block_type,
-                    p.conns,
-                    t...,
-                    std::get<1>(tables),
-                    std::get<2>(tables),
-                    std::get<3>(tables),
-                    p.movable,
-                    false,
-                    k.gradient != nullptr,
-                    e,
-                    g);
-          },
-          std::get<0>(tables));
-    } else {
-      std::apply(
-          [&](auto... t) {
-            score::genbonded::potentials::
-                genbonded_pose_forward<Ops, D, Real, int32_t, Accum, Accum>(
-                    ctx,
-                    p.xyz,
-                    p.coord_offset,
-                    p.block_offset,
-                    p.block_type,
-                    p.conns,
-                    t...,
-                    p.movable,
-                    false,
-                    k.gradient != nullptr,
-                    e,
-                    g);
-          },
-          tables);
-    }
+    launch<Ops>(ctx, p, tables, k.gradient != nullptr, e, g);
     if constexpr (Wide)
       downcast_energy_and_gradient<Ops, D, Real>(
           ctx,
@@ -213,11 +257,12 @@ struct RotamerBondedStage : StageBase {
       out.template v<Vec<Real, 3>, 1>(0, {atoms});
     else
       out.template v<Real, 2>(0, {channels, entries});
+    auto paths = detail::atom_paths(in, a4.size(2));
     auto tables = [&] {
       if constexpr (Cartesian)
-        return bind_cartbonded_tables<D, Real>(in, a4.size(2));
+        return bind_cartbonded_tables<D, Real>(in.tail(6), paths);
       else
-        return bind_genbonded_tables<D, Real>(in, a4.size(2));
+        return bind_genbonded_tables<D, Real>(in.tail(6), paths);
     }();
     s.clear();
     ContextManager ctx;
@@ -295,25 +340,35 @@ using RotamerCartBondedStage = RotamerBondedStage<true>;
 // Backbone Torsion (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
 template <bool Sparse, Device D, typename Real>
-auto bind_backbone_tables(Views<D> in, int64_t ports) {
+auto bind_backbone_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
   using I = int32_t;
   using Params = score::backbone_torsion::potentials::RamaTableParams<Real>;
-  auto t5 = in.template v<I, 3>(5, {-1, ports, -1});
-  auto types = t5.size(0);
-  auto t6 = in.template v<I, 2>(6, {types, 2});
-  auto t7 = in.template v<I, 2>(7, {types, 2});
-  auto t8 = in.template v<I, 1>(8, {types});
-  auto t9 = in.template v<I, 1>(9, {types});
-  auto t10 = in.template v<I, 1>(10, {types});
-  auto t11 = in.template v<UnresolvedAtomID<I>, 2>(11, {types, 12});
-  auto t12 = in.template v<Real, 3>(12, {-1, -1, -1});
-  auto t13 = in.template v<Params, 1>(13, {t12.size(0)});
-  auto t14 = in.template v<Real, 4>(14, {-1, 2, -1, -1});
-  auto t15 = in.template v<Params, 1>(15, {t14.size(0)});
+  auto types = downstream.size(0);
+  auto rama_indices = in.template v<I, 2>(0, {types, 2});
+  auto omega_indices = in.template v<I, 2>(1, {types, 2});
+  auto lower_conn = in.template v<I, 1>(2, {types});
+  auto upper_conn = in.template v<I, 1>(3, {types});
+  auto is_pro = in.template v<I, 1>(4, {types});
+  auto torsion_atoms = in.template v<UnresolvedAtomID<I>, 2>(5, {types, 12});
+  auto rama = in.template v<Real, 3>(6, {-1, -1, -1});
+  auto rama_params = in.template v<Params, 1>(7, {rama.size(0)});
+  auto omega = in.template v<Real, 4>(8, {-1, 2, -1, -1});
+  auto omega_params = in.template v<Params, 1>(9, {omega.size(0)});
+  auto tables = std::make_tuple(
+      upper_conn,
+      is_pro,
+      torsion_atoms,
+      rama,
+      rama_params,
+      omega,
+      omega_params);
   if constexpr (Sparse)
-    return std::make_tuple(t5, t6, t7, t9, t10, t11, t12, t13, t14, t15);
+    return std::tuple_cat(
+        std::make_tuple(downstream, rama_indices, omega_indices), tables);
   else
-    return std::make_tuple(t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15);
+    return std::tuple_cat(
+        std::make_tuple(downstream, rama_indices, omega_indices, lower_conn),
+        tables);
 }
 
 template <typename Real>
@@ -342,26 +397,21 @@ struct BackboneTorsionKernelT : KernelBase {
                                                      : 3;
   }
 
-  template <template <Device> class Ops, Device D, typename Real>
-  static void run(const KernelCtx& k) {
-    auto p = bind_whole_pose<D, Real>(k, 16, 2, false, true);
-    auto tables = bind_backbone_tables<false, D, Real>(Views<D>{k.a}, p.ports);
-    bool deriv = k.gradient != nullptr;
-    size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
-                       ? backbone_gradient_values(p.poses * p.atoms)
-                       : 0;
-    BackboneWorkspace<Real> sizing(p.poses, gvals);
-    k.prepare(sizing.storage.size_bytes());
-
-    BackboneWorkspace<Real> work(p.poses, gvals, k.workspace->data);
-    ContextManager ctx;
-    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
-        ctx, k.energy, k.gradient, work.energy, work.gradient);
-    using EnergyReal = typename decltype(accum)::EnergyValue;
-    using GradReal = typename decltype(accum)::GradValue;
-    auto e = accum.template energy_view<4>({2, p.poses, 1, 1});
-    auto g = contiguous_view<Vec<GradReal, 3>, 2, D>(
-        accum.grad_ptr, {2, deriv ? p.poses * p.atoms : 0});
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename Tables,
+      typename EnergyReal,
+      typename GradReal>
+  static void launch(
+      ContextManager& ctx,
+      const WholePoseViews<D, Real>& p,
+      const Tables& tables,
+      bool deriv,
+      TView<EnergyReal, 4, D> e,
+      TView<Vec<GradReal, 3>, 2, D> g,
+      TView<Real, 1, D> weights = {}) {
     std::apply(
         [&](auto... t) {
           score::backbone_torsion::potentials::backbone_torsion_pose_forward<
@@ -382,9 +432,34 @@ struct BackboneTorsionKernelT : KernelBase {
               false,
               deriv,
               e,
-              g);
+              g,
+              weights);
         },
         tables);
+  }
+
+  template <template <Device> class Ops, Device D, typename Real>
+  static void run(const KernelCtx& k) {
+    auto p = bind_whole_pose<D, Real>(k, 16, 2, false, true);
+    Views<D> in{k.a};
+    auto tables = bind_backbone_tables<false, D, Real>(
+        in.tail(6), detail::atom_downstream(in, p.ports));
+    bool deriv = k.gradient != nullptr;
+    size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
+                       ? backbone_gradient_values(p.poses * p.atoms)
+                       : 0;
+    BackboneWorkspace<Real> sizing(p.poses, gvals);
+    k.prepare(sizing.storage.size_bytes());
+
+    BackboneWorkspace<Real> work(p.poses, gvals, k.workspace->data);
+    ContextManager ctx;
+    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
+        ctx, k.energy, k.gradient, work.energy, work.gradient);
+    using GradReal = typename decltype(accum)::GradValue;
+    auto e = accum.template energy_view<4>({2, p.poses, 1, 1});
+    auto g = contiguous_view<Vec<GradReal, 3>, 2, D>(
+        accum.grad_ptr, {2, deriv ? p.poses * p.atoms : 0});
+    launch<Ops>(ctx, p, tables, deriv, e, g);
     accum.finish(ctx);
   }
 };
@@ -408,7 +483,8 @@ struct RotamerBackboneStageT : StageBase {
     auto p = a2.size(0), b = a2.size(1);
     auto a3 = in.template v<I, 2>(3, {p, b});
     auto a4 = in.template v<Vec<I, 2>, 3>(4, {p, b, -1});
-    auto tables = bind_backbone_tables<true, D, Real>(in, a4.size(2));
+    auto tables = bind_backbone_tables<true, D, Real>(
+        in.tail(6), detail::atom_downstream(in, a4.size(2)));
     auto a16 = in.template v<I, 1>(16, {rots});
     auto a17 = in.template v<I, 1>(17, {rots});
     auto a18 = in.template v<I, 2>(18, {p, b});
@@ -487,15 +563,37 @@ using RotamerBackbonePreciseStage = RotamerBackboneStageT<true>;
 // Dunbrack (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
 template <typename Real>
-struct DunbrackWorkspace {
+struct DunbrackScratch {
   using I = int32_t;
   using Derivative = tmol::portable::Mat<Real, 4, 3>;
-  PackedWorkspace storage;
   Vec<I, 4>* atoms;
   Real* values;
-  double *energy = nullptr, *gradient_accumulation = nullptr;
   Derivative *dihedral_derivatives, *term_derivatives;
   I *rotameric_assignment, *semirotameric_assignment;
+
+  template <size_t Alignment>
+  void bind(
+      Workspace<Alignment>& storage,
+      size_t rots,
+      size_t dihedrals,
+      bool derivatives) {
+    auto const n = score::common::checked_count_product(
+        rots, dihedrals, "Dunbrack dihedrals");
+    atoms = storage.template take<Vec<I, 4>>(n);
+    values = storage.template take<Real>(n);
+    dihedral_derivatives =
+        storage.template take<Derivative>(derivatives ? n : 0);
+    term_derivatives =
+        storage.template take<Derivative>(derivatives ? rots * 3 : 0);
+    rotameric_assignment = storage.template take<I>(rots);
+    semirotameric_assignment = storage.template take<I>(rots);
+  }
+};
+
+template <typename Real>
+struct DunbrackWorkspace : DunbrackScratch<Real> {
+  PackedWorkspace storage;
+  double *energy = nullptr, *gradient_accumulation = nullptr;
 
   DunbrackWorkspace(
       size_t rots,
@@ -505,13 +603,7 @@ struct DunbrackWorkspace {
       size_t poses = 0,
       size_t gradient_values = 0)
       : storage(data) {
-    atoms = storage.take<Vec<I, 4>>(rots * dihedrals);
-    values = storage.take<Real>(rots * dihedrals);
-    auto drots = derivatives ? rots : 0;
-    dihedral_derivatives = storage.take<Derivative>(drots * dihedrals);
-    term_derivatives = storage.take<Derivative>(drots * 3);
-    rotameric_assignment = storage.take<I>(rots);
-    semirotameric_assignment = storage.take<I>(rots);
+    this->bind(storage, rots, dihedrals, derivatives);
     if constexpr (std::is_same_v<Real, float>) {
       energy = storage.take<double>(3 * poses);
       gradient_accumulation = storage.take<double>(gradient_values);
@@ -520,55 +612,53 @@ struct DunbrackWorkspace {
 };
 
 template <Device D, typename Real>
-auto bind_dunbrack_tables(Views<D> in, int64_t ports) {
+auto bind_dunbrack_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
   using I = int32_t;
   using UAID = tmol::UnresolvedAtomID<I>;
-  auto t24 = in.template v<I, 1>(24, {-1});
-  auto types = t24.size(0);
-  auto t5 = in.template v<I, 3>(5, {types, ports, -1});
-  auto t6 = in.template v<Real, 3>(6, {-1, -1, -1});
-  auto n6 = t6.size(0);
-  auto t9 = in.template v<Real, 3>(9, {-1, -1, -1});
-  auto n9 = t9.size(0);
-  auto t13 = in.template v<Vec<Real, 2>, 1>(13, {-1});
-  auto n13 = t13.size(0);
-  auto t18 = in.template v<Real, 4>(18, {-1, -1, -1, -1});
-  auto n18 = t18.size(0);
-  auto t21 = in.template v<Vec<Real, 3>, 1>(21, {-1});
-  auto n21 = t21.size(0);
-  auto t25 = in.template v<UAID, 3>(25, {types, -1, 4});
+  auto types = downstream.size(0);
+  auto probability = in.template v<Real, 3>(0, {-1, -1, -1});
+  auto n_probability = probability.size(0);
+  auto mean = in.template v<Real, 3>(3, {-1, -1, -1});
+  auto n_mean = mean.size(0);
+  auto backbone_start = in.template v<Vec<Real, 2>, 1>(7, {-1});
+  auto n_backbone_start = backbone_start.size(0);
+  auto semirotamer = in.template v<Real, 4>(12, {-1, -1, -1, -1});
+  auto n_semirotamer = semirotamer.size(0);
+  auto semirotamer_start = in.template v<Vec<Real, 3>, 1>(15, {-1});
+  auto n_semirotamer_start = semirotamer_start.size(0);
+  auto dihedral_atoms = in.template v<UAID, 3>(19, {types, -1, 4});
   return std::make_tuple(
-      t5,
-      t6,
-      in.template v<Vec<I, 2>, 1>(7, {n6}),
-      in.template v<Vec<I, 2>, 1>(8, {n6}),
-      t9,
-      in.template v<Real, 3>(10, {n9, t9.size(1), t9.size(2)}),
-      in.template v<Vec<I, 2>, 1>(11, {n9}),
-      in.template v<Vec<I, 2>, 1>(12, {n9}),
-      t13,
-      in.template v<Vec<Real, 2>, 1>(14, {n13}),
-      in.template v<Vec<Real, 2>, 1>(15, {n13}),
-      in.template v<I, 1>(16, {-1}),
-      in.template v<I, 1>(17, {-1}),
-      t18,
-      in.template v<Vec<I, 3>, 1>(19, {n18}),
-      in.template v<Vec<I, 3>, 1>(20, {n18}),
-      t21,
-      in.template v<Vec<Real, 3>, 1>(22, {n21}),
-      in.template v<Vec<Real, 3>, 1>(23, {n21}),
-      t24,
-      t25,
+      downstream,
+      probability,
+      in.template v<Vec<I, 2>, 1>(1, {n_probability}),
+      in.template v<Vec<I, 2>, 1>(2, {n_probability}),
+      mean,
+      in.template v<Real, 3>(4, {n_mean, mean.size(1), mean.size(2)}),
+      in.template v<Vec<I, 2>, 1>(5, {n_mean}),
+      in.template v<Vec<I, 2>, 1>(6, {n_mean}),
+      backbone_start,
+      in.template v<Vec<Real, 2>, 1>(8, {n_backbone_start}),
+      in.template v<Vec<Real, 2>, 1>(9, {n_backbone_start}),
+      in.template v<I, 1>(10, {-1}),
+      in.template v<I, 1>(11, {-1}),
+      semirotamer,
+      in.template v<Vec<I, 3>, 1>(13, {n_semirotamer}),
+      in.template v<Vec<I, 3>, 1>(14, {n_semirotamer}),
+      semirotamer_start,
+      in.template v<Vec<Real, 3>, 1>(16, {n_semirotamer_start}),
+      in.template v<Vec<Real, 3>, 1>(17, {n_semirotamer_start}),
+      in.template v<I, 1>(18, {types}),
+      dihedral_atoms,
+      in.template v<I, 1>(20, {types}),
+      in.template v<I, 1>(21, {types}),
+      in.template v<I, 1>(22, {types}),
+      in.template v<I, 1>(23, {types}),
+      in.template v<I, 1>(24, {types}),
+      in.template v<I, 1>(25, {types}),
       in.template v<I, 1>(26, {types}),
       in.template v<I, 1>(27, {types}),
       in.template v<I, 1>(28, {types}),
-      in.template v<I, 1>(29, {types}),
-      in.template v<I, 1>(30, {types}),
-      in.template v<I, 1>(31, {types}),
-      in.template v<I, 1>(32, {types}),
-      in.template v<I, 1>(33, {types}),
-      in.template v<I, 1>(34, {types}),
-      in.template v<I, 1>(35, {types}));
+      in.template v<I, 1>(29, {types}));
 }
 
 template <bool PreciseGradient = false>
@@ -584,29 +674,26 @@ struct DunbrackKernelT : KernelBase {
         atoms, 9, "Dunbrack gradient values");
   }
 
-  template <template <Device> class Ops, Device D, typename Real>
-  static void run(const KernelCtx& k) {
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename Tables,
+      typename EnergyReal,
+      typename GradReal>
+  static void launch(
+      ContextManager& ctx,
+      const WholePoseViews<D, Real>& p,
+      const Tables& tables,
+      bool deriv,
+      TView<EnergyReal, 4, D> e,
+      TView<Vec<GradReal, 3>, 2, D> g,
+      const DunbrackScratch<Real>& work,
+      TView<Real, 1, D> weights = {}) {
     using I = int32_t;
-    using Derivative = typename DunbrackWorkspace<Real>::Derivative;
-    auto p = bind_whole_pose<D, Real>(k, 36, 3, false, true);
-    auto tables = bind_dunbrack_tables<D, Real>(Views<D>{k.a}, p.ports);
+    using Derivative = typename DunbrackScratch<Real>::Derivative;
     auto rots = p.coord_offset.size(0),
          dihedrals = std::get<20>(tables).size(1);
-    bool deriv = k.gradient != nullptr;
-    size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
-                       ? gradient_values(p.poses * p.atoms)
-                       : 0;
-    DunbrackWorkspace<Real> sizing(
-        rots, dihedrals, deriv, nullptr, p.poses, gvals);
-    k.prepare(sizing.storage.size_bytes());
-
-    DunbrackWorkspace<Real> work(
-        rots, dihedrals, deriv, k.workspace->data, p.poses, gvals);
-    ContextManager ctx;
-    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
-        ctx, k.energy, k.gradient, work.energy, work.gradient_accumulation);
-    using EnergyReal = typename decltype(accum)::EnergyValue;
-    using GradReal = typename decltype(accum)::GradValue;
     auto drots = deriv ? rots : 0;
     std::apply(
         [&](auto... t) {
@@ -629,9 +716,8 @@ struct DunbrackKernelT : KernelBase {
               p.movable,
               false,
               deriv,
-              accum.template energy_view<4>({3, p.poses, 1, 1}),
-              contiguous_view<Vec<GradReal, 3>, 2, D>(
-                  accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}),
+              e,
+              g,
               contiguous_view<Vec<I, 4>, 2, D>(work.atoms, {rots, dihedrals}),
               contiguous_view<Real, 2, D>(work.values, {rots, dihedrals}),
               contiguous_view<Derivative, 2, D>(
@@ -639,9 +725,47 @@ struct DunbrackKernelT : KernelBase {
               contiguous_view<Derivative, 2, D>(
                   work.term_derivatives, {drots, 3}),
               contiguous_view<I, 1, D>(work.rotameric_assignment, {rots}),
-              contiguous_view<I, 1, D>(work.semirotameric_assignment, {rots}));
+              contiguous_view<I, 1, D>(work.semirotameric_assignment, {rots}),
+              {},
+              {},
+              {},
+              {},
+              weights);
         },
         tables);
+  }
+
+  template <template <Device> class Ops, Device D, typename Real>
+  static void run(const KernelCtx& k) {
+    auto p = bind_whole_pose<D, Real>(k, 36, 3, false, true);
+    Views<D> in{k.a};
+    auto tables = bind_dunbrack_tables<D, Real>(
+        in.tail(6), detail::atom_downstream(in, p.ports));
+    auto rots = p.coord_offset.size(0),
+         dihedrals = std::get<20>(tables).size(1);
+    bool deriv = k.gradient != nullptr;
+    size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
+                       ? gradient_values(p.poses * p.atoms)
+                       : 0;
+    DunbrackWorkspace<Real> sizing(
+        rots, dihedrals, deriv, nullptr, p.poses, gvals);
+    k.prepare(sizing.storage.size_bytes());
+
+    DunbrackWorkspace<Real> work(
+        rots, dihedrals, deriv, k.workspace->data, p.poses, gvals);
+    ContextManager ctx;
+    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
+        ctx, k.energy, k.gradient, work.energy, work.gradient_accumulation);
+    using GradReal = typename decltype(accum)::GradValue;
+    launch<Ops>(
+        ctx,
+        p,
+        tables,
+        deriv,
+        accum.template energy_view<4>({3, p.poses, 1, 1}),
+        contiguous_view<Vec<GradReal, 3>, 2, D>(
+            accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}),
+        work);
     accum.finish(ctx);
   }
 };
@@ -668,7 +792,8 @@ struct RotamerDunbrackStageT : StageBase {
     auto poses = a2.size(0), blocks = a2.size(1);
     auto a3 = in.template v<I, 2>(3, {poses, blocks});
     auto a4 = in.template v<Vec<I, 2>, 3>(4, {poses, blocks, -1});
-    auto tables = bind_dunbrack_tables<D, Real>(in, a4.size(2));
+    auto tables = bind_dunbrack_tables<D, Real>(
+        in.tail(6), detail::atom_downstream(in, a4.size(2)));
     auto o0 = in.template v<I, 1>(36, {rots});
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
