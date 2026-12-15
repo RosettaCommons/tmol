@@ -406,7 +406,7 @@ void execute_whole_pose_plan_typed(
       BackboneTorsionKernel::launch<KernelOps, D, Real>(
           mgr,
           h,
-          bind_backbone_tables<false, D, Real>(
+          bind_backbone_tables<D, Real>(
               in.tail(h.layout.backbone), h.atom_downstream),
           deriv,
           e,

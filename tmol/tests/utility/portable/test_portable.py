@@ -178,6 +178,7 @@ def test_kernel_header_is_self_contained(tmp_path, header):
         "dihedral_precision.cc",
         "native_buffers.cc",
         "block_pair.cc",
+        "bonded_paths.cc",
     ],
 )
 def test_native_headers_without_frameworks(tmp_path, filename):

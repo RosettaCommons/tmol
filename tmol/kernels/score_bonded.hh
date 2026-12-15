@@ -4,6 +4,7 @@
 
 #include <tuple>
 #include <tmol/kernels/registry.hh>
+#include <tmol/score/backbone_torsion/potentials/backbone_pair.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
 #include <tmol/score/backbone_torsion/potentials/backbone_torsion_pose_kernels.hh>
 #include <tmol/score/cartbonded/potentials/cartbonded_pose_kernels.hh>
@@ -12,6 +13,8 @@
 #include <tmol/score/disulfide/potentials/disulfide_pose_kernels.hh>
 #include <tmol/score/disulfide/potentials/disulfide_rotamer_kernels.hh>
 #include <tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh>
+#include <tmol/score/common/connection.hh>
+#include <tmol/score/genbonded/potentials/genbonded_pair.hh>
 #include <tmol/score/genbonded/potentials/genbonded_pose_kernels.hh>
 #include <tmol/score/genbonded/potentials/genbonded_rotamer_kernels.hh>
 #include <tmol/score/metal/potentials/metal_coordination_pose_kernels.hh>
@@ -36,12 +39,13 @@ TMOL_KERNEL_ELEM_T(score::metal::potentials::MetalBridgeParams, 2);
 namespace detail {
 template <Device D>
 auto atom_paths(Views<D> in, int64_t ports) {
-  return in.template v<Vec<int32_t, 3>, 3>(5, {-1, ports, 13});
+  return in.template v<Vec<int32_t, 3>, 3>(
+      0, {-1, ports, score::common::MAX_PATHS_FROM_CONN});
 }
 
 template <Device D>
 auto atom_downstream(Views<D> in, int64_t ports) {
-  return in.template v<int32_t, 3>(5, {-1, ports, -1});
+  return in.template v<int32_t, 3>(0, {-1, ports, -1});
 }
 }  // namespace detail
 
@@ -50,28 +54,29 @@ auto bind_genbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   using I = int32_t;
   auto types = paths.size(0);
   auto ports = paths.size(1);
+  using namespace score::genbonded::potentials;
   auto subgraphs = in.template v<Vec<I, 5>, 1>(0, {-1});
   auto parameters = in.template v<Vec<Real, 5>, 1>(2, {subgraphs.size(0)});
-  auto hierarchy = in.template v<Vec<I, 5>, 2>(3, {types, -1});
+  auto hierarchy = in.template v<Vec<I, GB_MAX_HIER_DEPTH>, 2>(3, {types, -1});
   auto atoms = hierarchy.size(1);
-  return std::make_tuple(
+  return GenBondedTables<Real, I, D>{
       paths,
       subgraphs,
-      in.template v<I, 1>(1, {types}),
+      in(1, {types}),
       parameters,
       hierarchy,
-      in.template v<I, 2>(4, {types, atoms}),
-      in.template v<I, 3>(5, {types, ports, 14}),
-      in.template v<I, 2>(6, {types, ports}),
-      in.template v<I, 2>(7, {types, atoms}),
-      in.template v<I, 1>(8, {types}),
-      in.template v<Vec<I, 6>, 1>(9, {-1}),
-      in.template v<Vec<Real, 5>, 1>(10, {-1}),
-      in.template v<Vec<I, 5>, 1>(11, {-1}),
-      in.template v<Vec<Real, 5>, 1>(12, {-1}));
+      in(4, {types, atoms}),
+      in(5, {types, ports, score::common::MAX_PATHS_FROM_CONN + 1}),
+      in(6, {types, ports}),
+      in(7, {types, atoms}),
+      in(8, {types}),
+      in(9, {-1}),
+      in(10, {-1}),
+      in(11, {-1}),
+      in(12, {-1})};
 }
 
-template <Device D, typename Real>
+template <Device D, typename Real, bool Sparse = false>
 auto bind_cartbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   using I = int32_t;
   auto types = paths.size(0);
@@ -81,24 +86,25 @@ auto bind_cartbonded_tables(Views<D> in, TView<Vec<int32_t, 3>, 3, D> paths) {
   auto type_counts = in.template v<Vec<I, 3>, 1>(12, {types});
   auto type_offsets = in.template v<Vec<I, 3>, 1>(13, {types});
   auto parameter_indices = in.template v<I, 1>(14, {subgraphs.size(0)});
-  return std::make_tuple(
-      std::make_tuple(
-          paths,
-          atom_ids,
-          in.template v<I, 2>(1, {types, atoms}),
-          in.template v<I, 2>(2, {types, atoms}),
-          in.template v<I, 1>(3, {types}),
-          in.template v<I, 2>(4, {types, atoms}),
-          in.template v<Vec<I, 5>, 1>(5, {-1}),
-          in.template v<Vec<I, 2>, 1>(6, {-1}),
-          in.template v<Vec<I, 5>, 1>(7, {-1}),
-          in.template v<Vec<I, 5>, 1>(8, {-1}),
-          in.template v<Vec<Real, 7>, 1>(9, {-1}),
-          subgraphs,
-          in.template v<I, 1>(11, {types})),
-      type_counts,
-      type_offsets,
-      parameter_indices);
+  auto common = std::make_tuple(
+      paths,
+      atom_ids,
+      in.template v<I, 2>(1, {types, atoms}),
+      in.template v<I, 2>(2, {types, atoms}),
+      in.template v<I, 1>(3, {types}),
+      in.template v<I, 2>(4, {types, atoms}),
+      in.template v<Vec<I, 5>, 1>(5, {-1}),
+      in.template v<Vec<I, 2>, 1>(6, {-1}),
+      in.template v<Vec<I, 5>, 1>(7, {-1}),
+      in.template v<Vec<I, 5>, 1>(8, {-1}),
+      in.template v<Vec<Real, 7>, 1>(9, {-1}),
+      subgraphs,
+      in.template v<I, 1>(11, {types}));
+  if constexpr (Sparse)
+    return std::tuple_cat(common, std::make_tuple(parameter_indices));
+  else
+    return std::tuple_cat(
+        common, std::make_tuple(type_counts, type_offsets, parameter_indices));
 }
 
 template <bool Cartesian>
@@ -138,34 +144,6 @@ struct BondedKernelT : KernelBase {
                 p.block_type,
                 p.conns,
                 t...,
-                std::get<1>(tables),
-                std::get<2>(tables),
-                std::get<3>(tables),
-                p.movable,
-                false,
-                deriv,
-                e,
-                g,
-                weights);
-          },
-          std::get<0>(tables));
-    } else {
-      std::apply(
-          [&](auto... t) {
-            score::genbonded::potentials::genbonded_pose_forward<
-                Ops,
-                D,
-                Real,
-                int32_t,
-                EnergyReal,
-                GradReal>(
-                ctx,
-                p.xyz,
-                p.coord_offset,
-                p.block_offset,
-                p.block_type,
-                p.conns,
-                t...,
                 p.movable,
                 false,
                 deriv,
@@ -174,6 +152,21 @@ struct BondedKernelT : KernelBase {
                 weights);
           },
           tables);
+    } else {
+      score::genbonded::potentials::genbonded_pose<false, Ops>(
+          ctx,
+          p.xyz,
+          p.coord_offset,
+          p.block_offset,
+          p.block_type,
+          p.conns,
+          tables,
+          p.movable,
+          false,
+          deriv,
+          e,
+          g,
+          weights);
     }
   }
 
@@ -182,7 +175,7 @@ struct BondedKernelT : KernelBase {
     using Accum = std::conditional_t<Wide, double, Real>;
     auto p = bind_whole_pose<D, Real>(k, expected, channels, false, true);
     Views<D> in{k.a};
-    auto paths = detail::atom_paths(in, p.ports);
+    auto paths = detail::atom_paths(in.tail(5), p.ports);
     auto tables = [&] {
       if constexpr (Cartesian)
         return bind_cartbonded_tables<D, Real>(in.tail(6), paths);
@@ -257,10 +250,10 @@ struct RotamerBondedStage : StageBase {
       out.template v<Vec<Real, 3>, 1>(0, {atoms});
     else
       out.template v<Real, 2>(0, {channels, entries});
-    auto paths = detail::atom_paths(in, a4.size(2));
+    auto paths = detail::atom_paths(in.tail(5), a4.size(2));
     auto tables = [&] {
       if constexpr (Cartesian)
-        return bind_cartbonded_tables<D, Real>(in.tail(6), paths);
+        return bind_cartbonded_tables<D, Real, true>(in.tail(6), paths);
       else
         return bind_genbonded_tables<D, Real>(in.tail(6), paths);
     }();
@@ -286,29 +279,6 @@ struct RotamerBondedStage : StageBase {
                     a_types,
                     a4,
                     t...,
-                    std::get<3>(tables),
-                    owners,
-                    indices,
-                    energy,
-                    grad,
-                    weights,
-                    true,
-                    Bwd);
-          },
-          std::get<0>(tables));
-    } else {
-      std::apply(
-          [&](auto... t) {
-            score::genbonded::potentials::
-                genbonded_rotamer_score_native<Bwd, Ops, D, Real, I>(
-                    ctx,
-                    xyz,
-                    a1,
-                    a2,
-                    a3,
-                    a_types,
-                    a4,
-                    t...,
                     owners,
                     indices,
                     energy,
@@ -318,6 +288,23 @@ struct RotamerBondedStage : StageBase {
                     Bwd);
           },
           tables);
+    } else {
+      score::genbonded::potentials::genbonded_rotamer_score_native<Bwd, Ops>(
+          ctx,
+          xyz,
+          a1,
+          a2,
+          a3,
+          a_types,
+          a4,
+          tables,
+          owners,
+          indices,
+          energy,
+          grad,
+          weights,
+          true,
+          Bwd);
     }
   }
 
@@ -339,36 +326,24 @@ using RotamerCartBondedStage = RotamerBondedStage<true>;
 // ---------------------------------------------------------------------------
 // Backbone Torsion (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
-template <bool Sparse, Device D, typename Real>
+template <Device D, typename Real>
 auto bind_backbone_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
   using I = int32_t;
-  using Params = score::backbone_torsion::potentials::RamaTableParams<Real>;
   auto types = downstream.size(0);
-  auto rama_indices = in.template v<I, 2>(0, {types, 2});
-  auto omega_indices = in.template v<I, 2>(1, {types, 2});
-  auto lower_conn = in.template v<I, 1>(2, {types});
-  auto upper_conn = in.template v<I, 1>(3, {types});
-  auto is_pro = in.template v<I, 1>(4, {types});
-  auto torsion_atoms = in.template v<UnresolvedAtomID<I>, 2>(5, {types, 12});
   auto rama = in.template v<Real, 3>(6, {-1, -1, -1});
-  auto rama_params = in.template v<Params, 1>(7, {rama.size(0)});
   auto omega = in.template v<Real, 4>(8, {-1, 2, -1, -1});
-  auto omega_params = in.template v<Params, 1>(9, {omega.size(0)});
-  auto tables = std::make_tuple(
-      upper_conn,
-      is_pro,
-      torsion_atoms,
+  return score::backbone_torsion::potentials::BackboneTables<Real, I, D>{
+      downstream,
+      in(0, {types, 2}),
+      in(1, {types, 2}),
+      in(2, {types}),
+      in(3, {types}),
+      in(4, {types}),
+      in(5, {types, 12}),
       rama,
-      rama_params,
+      in(7, {rama.size(0)}),
       omega,
-      omega_params);
-  if constexpr (Sparse)
-    return std::tuple_cat(
-        std::make_tuple(downstream, rama_indices, omega_indices), tables);
-  else
-    return std::tuple_cat(
-        std::make_tuple(downstream, rama_indices, omega_indices, lower_conn),
-        tables);
+      in(9, {omega.size(0)})};
 }
 
 template <typename Real>
@@ -412,38 +387,28 @@ struct BackboneTorsionKernelT : KernelBase {
       TView<EnergyReal, 4, D> e,
       TView<Vec<GradReal, 3>, 2, D> g,
       TView<Real, 1, D> weights = {}) {
-    std::apply(
-        [&](auto... t) {
-          score::backbone_torsion::potentials::backbone_torsion_pose_forward<
-              Ops,
-              D,
-              Real,
-              int32_t,
-              EnergyReal,
-              GradReal>(
-              ctx,
-              p.xyz,
-              p.coord_offset,
-              p.block_offset,
-              p.block_type,
-              p.conns,
-              t...,
-              p.movable,
-              false,
-              deriv,
-              e,
-              g,
-              weights);
-        },
-        tables);
+    score::backbone_torsion::potentials::backbone_torsion_pose<false, Ops>(
+        ctx,
+        p.xyz,
+        p.coord_offset,
+        p.block_offset,
+        p.block_type,
+        p.conns,
+        tables,
+        p.movable,
+        false,
+        deriv,
+        e,
+        g,
+        weights);
   }
 
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     auto p = bind_whole_pose<D, Real>(k, 16, 2, false, true);
     Views<D> in{k.a};
-    auto tables = bind_backbone_tables<false, D, Real>(
-        in.tail(6), detail::atom_downstream(in, p.ports));
+    auto tables = bind_backbone_tables<D, Real>(
+        in.tail(6), detail::atom_downstream(in.tail(5), p.ports));
     bool deriv = k.gradient != nullptr;
     size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
                        ? backbone_gradient_values(p.poses * p.atoms)
@@ -483,8 +448,8 @@ struct RotamerBackboneStageT : StageBase {
     auto p = a2.size(0), b = a2.size(1);
     auto a3 = in.template v<I, 2>(3, {p, b});
     auto a4 = in.template v<Vec<I, 2>, 3>(4, {p, b, -1});
-    auto tables = bind_backbone_tables<true, D, Real>(
-        in.tail(6), detail::atom_downstream(in, a4.size(2)));
+    auto tables = bind_backbone_tables<D, Real>(
+        in.tail(6), detail::atom_downstream(in.tail(5), a4.size(2)));
     auto a16 = in.template v<I, 1>(16, {rots});
     auto a17 = in.template v<I, 1>(17, {rots});
     auto a18 = in.template v<I, 2>(18, {p, b});
@@ -519,28 +484,24 @@ struct RotamerBackboneStageT : StageBase {
     int64_t gs[] = {2, Bwd ? atoms : 0}, st[] = {0, 1};
     TView<Vec<GradReal, 3>, 2, D> g(
         Bwd ? static_cast<Vec<GradReal, 3>*>(gptr) : nullptr, gs, st);
-    std::apply(
-        [&](auto... t) {
-          score::backbone_torsion::potentials::
-              backbone_rotamer_score_native<Bwd, Ops, D, Real, I, GradReal>(
-                  mgr,
-                  xyz,
-                  a1,
-                  a2,
-                  a3,
-                  a16,
-                  a17,
-                  a4,
-                  t...,
-                  a19,
-                  e,
-                  g,
-                  weights,
-                  true,
-                  Bwd,
-                  a18);
-        },
-        tables);
+    score::backbone_torsion::potentials::
+        backbone_rotamer_score_native<Bwd, Ops>(
+            mgr,
+            xyz,
+            a1,
+            a2,
+            a3,
+            a16,
+            a17,
+            a4,
+            tables,
+            a19,
+            e,
+            g,
+            weights,
+            true,
+            Bwd,
+            a18);
     deriv.finish(mgr);
   }
 
@@ -611,7 +572,7 @@ struct DunbrackWorkspace : DunbrackScratch<Real> {
   }
 };
 
-template <Device D, typename Real>
+template <Device D, typename Real, typename Index = int32_t>
 auto bind_dunbrack_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
   using I = int32_t;
   using UAID = tmol::UnresolvedAtomID<I>;
@@ -630,20 +591,20 @@ auto bind_dunbrack_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
   return std::make_tuple(
       downstream,
       probability,
-      in.template v<Vec<I, 2>, 1>(1, {n_probability}),
-      in.template v<Vec<I, 2>, 1>(2, {n_probability}),
+      in.template v<Vec<Index, 2>, 1>(1, {n_probability}),
+      in.template v<Vec<Index, 2>, 1>(2, {n_probability}),
       mean,
       in.template v<Real, 3>(4, {n_mean, mean.size(1), mean.size(2)}),
-      in.template v<Vec<I, 2>, 1>(5, {n_mean}),
-      in.template v<Vec<I, 2>, 1>(6, {n_mean}),
+      in.template v<Vec<Index, 2>, 1>(5, {n_mean}),
+      in.template v<Vec<Index, 2>, 1>(6, {n_mean}),
       backbone_start,
       in.template v<Vec<Real, 2>, 1>(8, {n_backbone_start}),
       in.template v<Vec<Real, 2>, 1>(9, {n_backbone_start}),
       in.template v<I, 1>(10, {-1}),
       in.template v<I, 1>(11, {-1}),
       semirotamer,
-      in.template v<Vec<I, 3>, 1>(13, {n_semirotamer}),
-      in.template v<Vec<I, 3>, 1>(14, {n_semirotamer}),
+      in.template v<Vec<Index, 3>, 1>(13, {n_semirotamer}),
+      in.template v<Vec<Index, 3>, 1>(14, {n_semirotamer}),
       semirotamer_start,
       in.template v<Vec<Real, 3>, 1>(16, {n_semirotamer_start}),
       in.template v<Vec<Real, 3>, 1>(17, {n_semirotamer_start}),
@@ -740,7 +701,7 @@ struct DunbrackKernelT : KernelBase {
     auto p = bind_whole_pose<D, Real>(k, 36, 3, false, true);
     Views<D> in{k.a};
     auto tables = bind_dunbrack_tables<D, Real>(
-        in.tail(6), detail::atom_downstream(in, p.ports));
+        in.tail(6), detail::atom_downstream(in.tail(5), p.ports));
     auto rots = p.coord_offset.size(0),
          dihedrals = std::get<20>(tables).size(1);
     bool deriv = k.gradient != nullptr;
@@ -793,7 +754,7 @@ struct RotamerDunbrackStageT : StageBase {
     auto a3 = in.template v<I, 2>(3, {poses, blocks});
     auto a4 = in.template v<Vec<I, 2>, 3>(4, {poses, blocks, -1});
     auto tables = bind_dunbrack_tables<D, Real>(
-        in.tail(6), detail::atom_downstream(in, a4.size(2)));
+        in.tail(6), detail::atom_downstream(in.tail(5), a4.size(2)));
     auto o0 = in.template v<I, 1>(36, {rots});
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
@@ -901,11 +862,11 @@ template <Device D, typename Real>
 auto bind_disulfide_tables(Views<D> in, int64_t ports) {
   using I = int32_t;
   using Params = score::disulfide::potentials::DisulfideGlobalParams<Real>;
-  auto has_d = in.template v<bool, 2>(5, {-1, ports});
+  auto has_d = in.template v<bool, 2>(0, {-1, ports});
   auto types = has_d.size(0);
-  auto down = in.template v<I, 3>(6, {types, ports, -1});
+  auto down = in.template v<I, 3>(1, {types, ports, -1});
   check(down.size(2) >= 3, "disulfide requires three downstream atoms");
-  auto params = in.template v<Params, 1>(7, {types});
+  auto params = in.template v<Params, 1>(2, {types});
   return std::make_tuple(has_d, down, params);
 }
 
@@ -915,18 +876,18 @@ auto bind_metal_tables(Views<D> in, int64_t ports) {
   using Site = score::metal::potentials::MetalSiteParams<Real>;
   using Fan = score::metal::potentials::MetalFanParams<Real>;
   using Bridge = score::metal::potentials::MetalBridgeParams<Real>;
-  auto t5 = in.template v<I, 2>(5, {-1, ports});
+  auto t5 = in.template v<I, 2>(0, {-1, ports});
   auto types = t5.size(0);
-  auto t6 = in.template v<I, 2>(6, {types, ports});
-  auto t7 = in.template v<I, 2>(7, {types, ports});
-  auto t8 = in.template v<I, 2>(8, {types, ports});
-  auto t9 = in.template v<Site, 3>(9, {types, ports, -1});
+  auto t6 = in.template v<I, 2>(1, {types, ports});
+  auto t7 = in.template v<I, 2>(2, {types, ports});
+  auto t8 = in.template v<I, 2>(3, {types, ports});
+  auto t9 = in.template v<Site, 3>(4, {types, ports, -1});
   auto keys = t9.size(2);
-  auto t10 = in.template v<Vec<I, 2>, 2>(10, {types, -1});
-  auto t11 = in.template v<Fan, 2>(11, {types, t10.size(1)});
-  auto t12 = in.template v<I, 3>(12, {types, ports, -1});
-  auto t13 = in.template v<Real, 3>(13, {types, ports, t12.size(2)});
-  auto t14 = in.template v<Bridge, 1>(14, {keys});
+  auto t10 = in.template v<Vec<I, 2>, 2>(5, {types, -1});
+  auto t11 = in.template v<Fan, 2>(6, {types, t10.size(1)});
+  auto t12 = in.template v<I, 3>(7, {types, ports, -1});
+  auto t13 = in.template v<Real, 3>(8, {types, ports, t12.size(2)});
+  auto t14 = in.template v<Bridge, 1>(9, {keys});
   return std::make_tuple(t5, t6, t7, t8, t9, t10, t11, t12, t13, t14);
 }
 
@@ -934,7 +895,8 @@ struct DisulfideKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     auto p = bind_whole_pose<D, Real>(k, 8, 1, true, false);
-    auto tables = bind_disulfide_tables<D, Real>(Views<D>{k.a}, p.ports);
+    auto tables =
+        bind_disulfide_tables<D, Real>(Views<D>{k.a}.tail(5), p.ports);
     k.prepare();
     ContextManager ctx;
     auto e = contiguous_view<Real, 4, D>(k.energy.data, {1, p.poses, 1, 1});
@@ -963,7 +925,7 @@ struct MetalCoordinationKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     auto p = bind_whole_pose<D, Real>(k, 15, 1, false, true);
-    auto tables = bind_metal_tables<D, Real>(Views<D>{k.a}, p.ports);
+    auto tables = bind_metal_tables<D, Real>(Views<D>{k.a}.tail(5), p.ports);
     k.prepare();
     ContextManager ctx;
     auto e = contiguous_view<Real, 4, D>(k.energy.data, {1, p.poses, 1, 1});
@@ -1096,7 +1058,7 @@ struct ConnectionTopologyStage : StageBase {
       }
     };
     if constexpr (Metal) {
-      auto t = bind_metal_tables<D, Real>(in, c.ports);
+      auto t = bind_metal_tables<D, Real>(in.tail(5), c.ports);
       run_op(
           c.first_type,
           c.block_ind,
@@ -1113,7 +1075,7 @@ struct ConnectionTopologyStage : StageBase {
           std::get<7>(t),
           std::get<8>(t));
     } else {
-      auto t = bind_disulfide_tables<D, Real>(in, c.ports);
+      auto t = bind_disulfide_tables<D, Real>(in.tail(5), c.ports);
       run_op(
           c.block_ind,
           c.pose_ind,
@@ -1157,9 +1119,9 @@ struct RotamerConnectionStage : StageBase {
       require_workspace(s.out[1], Bwd ? 0 : size_t(c.atoms) * 3 * sizeof(Real));
     auto tables = [&] {
       if constexpr (Metal)
-        return bind_metal_tables<D, Real>(in, c.ports);
+        return bind_metal_tables<D, Real>(in.tail(5), c.ports);
       else
-        return bind_disulfide_tables<D, Real>(in, c.ports);
+        return bind_disulfide_tables<D, Real>(in.tail(5), c.ports);
     }();
     s.clear();
     ContextManager mgr;

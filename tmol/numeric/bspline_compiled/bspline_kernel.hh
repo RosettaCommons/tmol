@@ -139,45 +139,9 @@ struct ndspline_kernel {
     return dwts;
   }
 
-  static auto TMOL_HOST_DEVICE_FUNC interpolate_V(
-      TensorAccessor<Real, NDIM, D> coeffs, tmol::portable::Vec<Real, NDIM> X)
-      -> Real {
-    typedef tmol::portable::Vec<Real, NDIM> RealN;
-    typedef tmol::portable::Vec<Int, NDIM> IntN;
-
-    Int nprods = 1;
-    IntN idx;
-    RealN frac;
-
-    for (int dim = 0; dim < NDIM; ++dim) {
-      idx[dim] = (Int)std::floor(X[dim]);
-      frac[dim] = X[dim] - idx[dim];
-      idx[dim] -= (DEGREE / 2);
-      nprods *= (DEGREE + 1);
-    }
-
-    tmol::portable::Mat<Real, NDIM, DEGREE + 1> wts = _get_weights(frac);
-    Real interp = 0;
-    for (int pt = 0; pt < nprods; ++pt) {
-      Real weight = 1;
-      Int stride = 1;
-      Int pt_indexer = pt;
-      Int idx_ij = 0;
-
-      for (int dim = NDIM - 1; dim >= 0; --dim) {
-        Int idx_box_i = pt_indexer % (DEGREE + 1);
-        Int idx_i = (idx[dim] + idx_box_i) % coeffs.size(dim);
-        if (idx_i < 0) idx_i += coeffs.size(dim);
-        idx_ij += stride * idx_i;
-        stride *= coeffs.size(dim);
-        weight *= wts(dim, idx_box_i);
-        pt_indexer /= (DEGREE + 1);
-      }
-      interp += weight * coeffs.data()[idx_ij];
-    }
-    return interp;
-  }
-
+  // Score-only calls share the periodic offsets and strides, with
+  // derivative weights and sums eliminated at compile time.
+  template <bool Derivatives = true>
   static auto TMOL_HOST_DEVICE_FUNC interpolate(
       TensorAccessor<Real, NDIM, D> coeffs, tmol::portable::Vec<Real, NDIM> X)
       -> tmol::score::common::tuple<Real, tmol::portable::Vec<Real, NDIM> > {
@@ -205,7 +169,8 @@ struct ndspline_kernel {
 
     // get weights in each dimension
     tmol::portable::Mat<Real, NDIM, DEGREE + 1> wts = _get_weights(frac);
-    tmol::portable::Mat<Real, NDIM, DEGREE + 1> dwts = _get_dweights(frac);
+    tmol::portable::Mat<Real, NDIM, DEGREE + 1> dwts;
+    if constexpr (Derivatives) dwts = _get_dweights(frac);
 
     // Cache offsets on CPU and for small CUDA stencils. Larger CUDA stencils
     // keep only wrapped base indices, avoiding a per-thread offset array.
@@ -231,7 +196,7 @@ struct ndspline_kernel {
     // do the dot product
     for (int pt = 0; pt < nprods; ++pt) {
       weight = 1;
-      dweight = RealN::Constant(1.0);
+      if constexpr (Derivatives) dweight = RealN::Constant(1.0);
 
       pt_indexer = pt;
       idx_ij = 0;
@@ -247,16 +212,20 @@ struct ndspline_kernel {
         }
         weight *= wts(dim, idx_box_i);
 
-        for (int d_dim = 0; d_dim < NDIM; ++d_dim) {
-          dweight[d_dim] *=
-              (d_dim == dim ? dwts(dim, idx_box_i) : wts(dim, idx_box_i));
+        if constexpr (Derivatives) {
+          for (int d_dim = 0; d_dim < NDIM; ++d_dim) {
+            dweight[d_dim] *=
+                (d_dim == dim ? dwts(dim, idx_box_i) : wts(dim, idx_box_i));
+          }
         }
 
         pt_indexer /= (DEGREE + 1);
       }
       interp += weight * coeffs.data()[idx_ij];
-      for (int d_dim = 0; d_dim < NDIM; ++d_dim) {
-        dinterp_dX[d_dim] += dweight[d_dim] * coeffs.data()[idx_ij];
+      if constexpr (Derivatives) {
+        for (int d_dim = 0; d_dim < NDIM; ++d_dim) {
+          dinterp_dX[d_dim] += dweight[d_dim] * coeffs.data()[idx_ij];
+        }
       }
     }
 
