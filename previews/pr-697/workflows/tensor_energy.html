@@ -580,8 +580,11 @@ scorer for you. Use <code class="docutils literal notranslate"><span class="pre"
 <code class="docutils literal notranslate"><span class="pre">heavy_coords</span></code>. Use a list of <code class="docutils literal notranslate"><span class="pre">[n_heavy,</span> <span class="pre">3]</span></code> arrays or a padded
 <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">max_n_heavy,</span> <span class="pre">3]</span></code> array. Trailing padding is ignored.</p></li>
 <li><p>Keys, samples, per-pose seeds and energies follow batch order. A single seed
-applies to every sample. Differentiate the total score with the selected
-hydrogens held fixed. Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics only.</p></li>
+applies to every sample. Use <code class="docutils literal notranslate"><span class="pre">sum_terms=False</span></code> for per-term diagnostics only.</p></li>
+<li><p>Total-score gradients include how hydrogens move with their heavy atoms.
+OptH chooses an orientation once per evaluation. Both backends hold that
+choice fixed while differentiating the hydrogen positions. The energy can
+change abruptly where OptH switches orientations.</p></li>
 <li><p>For training, open the store once and iterate over <code class="docutils literal notranslate"><span class="pre">store.prefetch_loader(loader,</span> <span class="pre">&quot;ids&quot;)</span></code>.
 Group similar sizes and tune <code class="docutils literal notranslate"><span class="pre">max_cached_gpu_bytes</span></code> to fit the device.</p></li>
 <li><p>To normalize VAL/LEU labels in PyTorch, pass <code class="docutils literal notranslate"><span class="pre">methyl_branches</span></code> to <code class="docutils literal notranslate"><span class="pre">score_batch</span></code>.
