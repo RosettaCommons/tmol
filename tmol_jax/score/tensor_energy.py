@@ -31,7 +31,10 @@ from tmol_core.scoring.plan import (
     plan_weight_slots,
     plan_dunbrack_dihedrals_index,
 )
-from tmol_core.scoring.tensor_leaf import compute_free_ion_displacements_numpy
+from tmol_core.scoring.tensor_leaf import (
+    _hydrogen_positions,
+    compute_free_ion_displacements_numpy,
+)
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
@@ -279,19 +282,8 @@ def _place_context_frames_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax
 def _place_hydrogens_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Array:
     if not frames:
         return coords
-    pose, target, parent_idx, distance, neighbors = frames
-    parent = coords[pose, parent_idx]
-
-    def directions(indices: jax.Array, valid: jax.Array) -> jax.Array:
-        vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = jnp.where(valid[..., None], vec, jnp.ones_like(vec))
-        unit = vec / jnp.linalg.norm(vec, axis=-1, keepdims=True)
-        return jnp.where(valid[..., None], unit, 0.0).sum(axis=1)
-
-    acc = directions(*neighbors[0])
-    if len(neighbors) == 2:
-        acc = acc + directions(*neighbors[1])
-    placed = parent - distance * acc / jnp.linalg.norm(acc, axis=-1, keepdims=True)
+    pose, target = frames[:2]
+    placed = _hydrogen_positions(coords, frames, jnp)
     return coords.at[pose, target].set(placed)
 
 
