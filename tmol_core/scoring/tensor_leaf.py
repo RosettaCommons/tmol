@@ -228,6 +228,33 @@ def _hydrogen_frames_numpy(
     )
 
 
+def _hydrogen_positions(coords, frames, xp, *, sqrt=None):
+    """Use the same float32 XYZ reduction order in both tensor frontends.
+
+    Library norms can differ by one ULP. Rounding a placed H at a large
+    coordinate can then measurably change the gradient on its neighbors.
+    """
+    pose, target, parent_idx, distance, neighbors = frames
+    parent = coords[pose, parent_idx]
+
+    sqrt = xp.sqrt if sqrt is None else sqrt
+
+    def length(v):
+        squares = v * v
+        return sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
+
+    def directions(indices, valid):
+        vec = coords[pose[:, None], indices] - parent[:, None]
+        vec = xp.where(valid[..., None], vec, xp.ones_like(vec))
+        unit = vec / length(vec)
+        return xp.where(valid[..., None], unit, 0.0).sum(axis=1)
+
+    acc = directions(*neighbors[0])
+    if len(neighbors) == 2:
+        acc = acc + directions(*neighbors[1])
+    return parent - distance * acc / length(acc)
+
+
 def place_context_frames_numpy(coords: np.ndarray, frames: tuple[Any, ...]) -> None:
     if not frames:
         return

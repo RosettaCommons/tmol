@@ -12,6 +12,7 @@ import torch
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
     _free_ion_frames_numpy,
+    _hydrogen_positions,
     compute_free_ion_displacements_numpy,
     prepare_tensor_leaf_plan_numpy,
 )
@@ -70,27 +71,22 @@ def _place_context_frames(coords: torch.Tensor, frames: tuple[Any, ...]) -> None
         )
 
 
+def _hydrogen_sqrt(squared: torch.Tensor) -> torch.Tensor:
+    # Some x86 vector kernels round float32 sqrt differently from XLA.
+    # Promote only the CPU square root, keeping the XYZ sum in its input dtype.
+    if squared.device.type == "cpu" and squared.dtype == torch.float32:
+        return squared.double().sqrt().float()
+    return squared.sqrt()
+
+
 def _place_hydrogens(
     coords: torch.Tensor, frames: tuple[Any, ...], *, in_place: bool = False
 ) -> torch.Tensor:
     if not frames:
         return coords
-    pose, target, parent_idx, distance, neighbors = frames
-    parent = coords[pose, parent_idx]
-
-    def directions(indices: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-        vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = torch.where(valid[..., None], vec, torch.ones_like(vec))
-        unit = vec / torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
-        return torch.where(valid[..., None], unit, 0).sum(dim=1)
-
-    acc = directions(*neighbors[0])
-    if len(neighbors) == 2:
-        acc = acc + directions(*neighbors[1])
+    pose, target = frames[:2]
     out = coords if in_place else coords.clone()
-    out[pose, target] = parent - distance * acc / torch.linalg.vector_norm(
-        acc, dim=-1, keepdim=True
-    )
+    out[pose, target] = _hydrogen_positions(coords, frames, torch, sqrt=_hydrogen_sqrt)
     return out
 
 
