@@ -549,6 +549,26 @@ throughput, batch size, and memory use, see <a class="reference internal" href="
 <p>The wrapper enables pytest benchmarks, prints a summary, and writes JSON results
 under <code class="docutils literal notranslate"><span class="pre">dev/benchmark/</span></code>.</p>
 </section>
+<section id="compare-torch-and-jax">
+<h2>Compare Torch and JAX<a class="headerlink" href="#compare-torch-and-jax" title="Link to this heading">#</a></h2>
+<p>From the checkout root, use each frontend’s Python environment on the same
+device. The first run saves a single pose’s coordinates, energy and gradient.
+The second scores those coordinates and checks every batch member against
+the saved results. The default input is <code class="docutils literal notranslate"><span class="pre">1ubq</span></code> with hydrogen optimization off.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>torch-cuda<span class="w"> </span>--save-reference<span class="w"> </span>/tmp/ubq.npz
+<span class="nv">JAX_ENABLE_X64</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span>python<span class="w"> </span>scripts/benchmark_scoring.py<span class="w"> </span>jax-cuda<span class="w"> </span>--reference<span class="w"> </span>/tmp/ubq.npz
+</pre></div>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code> (CPU with Metal offload), or <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code> for local
+measurements. Set <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> before launching Torch. Choose the input
+with <code class="docutils literal notranslate"><span class="pre">--pdb</span></code> and the batch sizes with <code class="docutils literal notranslate"><span class="pre">--batches</span> <span class="pre">1</span> <span class="pre">8</span> <span class="pre">32</span></code>.</p>
+<p>Each row reports median batch latency, interquartile range and poses per
+second over 50 synchronized calls after 10 warmups. Rendering and compilation
+are outside the timer. Torch CUDA graph replay has its own row. Torch reports
+the additional peak allocation of a warmed CUDA call. JAX reports the device
+allocator’s process peak including setup when available. These memory figures
+have different scopes.</p>
+</section>
 <section id="compare-revisions">
 <h2>Compare revisions<a class="headerlink" href="#compare-revisions" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">dev/bin/compare_benchmark</span></code> compares benchmark results across revisions. Put
@@ -734,6 +754,7 @@ is not launched from the development environment, pass its interpreter with
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#run-benchmarks">Run benchmarks</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-torch-and-jax">Compare Torch and JAX</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compare-revisions">Compare revisions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#profiling">Profiling</a></li>
 </ul>
