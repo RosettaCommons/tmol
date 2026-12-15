@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
-#include <cstring>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 #include <vector>
 
+#include <tmol/kernels/host_parallel.hh>
 #include <tmol/kernels/plan_nonbonded.hh>
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
@@ -267,6 +269,168 @@ void plan_run_genbonded_impl(
           w1);
 }
 
+namespace detail {
+
+// The first task owns the already zeroed output. Each other task has a
+// disjoint slice of caller-thread scratch, even when it runs on another thread.
+template <typename T>
+struct PlanGradients {
+  T* output;
+  T* partials;
+  size_t width;
+  size_t size;
+
+  PlanGradients(T* out, size_t n, int tasks, std::vector<T>& pool)
+      : output(out), width(n), size(n * (tasks - 1)) {
+    if (pool.size() < size) pool.resize(size);
+    partials = pool.data();
+  }
+
+  T* start(int task) const {
+    if (task == 0 || !width) return output;
+    auto* grad = partials + (task - 1) * width;
+    std::fill_n(grad, width, T(0));
+    return grad;
+  }
+
+  void reduce() const {
+    for (size_t offset = 0; offset < size; offset += width)
+      for (size_t i = 0; i < width; ++i) output[i] += partials[offset + i];
+  }
+};
+
+template <typename Real, bool Precise, typename RunBonded>
+void run_cpu_plan(
+    const PlanHeader<Device::CPU, Real>& h,
+    TensorSpan a,
+    const PlanWorkspace<Real, Precise>& work,
+    uint64_t mask,
+    TView<int32_t, 1, Device::CPU> neighbors,
+    typename PlanWorkspace<Real, Precise>::AccumReal* grad,
+    bool deriv,
+    size_t n_grad,
+    size_t n_water_grad,
+    RunBonded run_bonded) {
+  using AccumReal = typename PlanWorkspace<Real, Precise>::AccumReal;
+  using score::common::sphere_overlap::CpuNeighborShard;
+  constexpr Device D = Device::CPU;
+  auto run = [&](uint64_t terms,
+                 CpuNeighborShard shard,
+                 double* energy,
+                 AccumReal* g,
+                 AccumReal* water_grad,
+                 double* channels) {
+    auto grad_2d =
+        contiguous_view<Vec<AccumReal, 3>, 2, D>(g, {1, deriv ? h.natoms : 0});
+    if (terms & PLAN_LJLK_ELEC)
+      plan_run_ljlk_elec_impl<KernelOps, D, Real, AccumReal>(
+          h, a, neighbors, energy, grad_2d, deriv, shard);
+    if (terms & PLAN_LK_BALL)
+      plan_run_lk_ball_score_impl<KernelOps, D, Real, AccumReal>(
+          h,
+          a,
+          neighbors,
+          work.lk_waters,
+          water_grad,
+          work.lk_weights,
+          channels,
+          work.lk_lockstep,
+          energy,
+          contiguous_view<Vec<AccumReal, 3>, 1, D>(g, {deriv ? h.natoms : 0}),
+          deriv,
+          shard.count == 1,
+          shard);
+    if (terms & PLAN_HBOND)
+      plan_run_hbond_impl<KernelOps, D, Real, AccumReal>(
+          h, a, neighbors, energy, grad_2d, deriv, shard);
+    run_bonded(terms, energy, grad_2d);
+  };
+
+  // Batches already parallelize over poses. For one pose, keep the task
+  // indices in reduction order regardless of which worker finishes first.
+  constexpr int max_pair_shards = 8, max_hbond_shards = 4;
+  constexpr PlanTermBit bonded[] = {
+      PLAN_CARTBONDED, PLAN_DUNBRACK, PLAN_BACKBONE, PLAN_GENBONDED};
+  struct alignas(64) Task {
+    PlanTermBit term;
+    CpuNeighborShard shard;
+    double energy;
+  };
+  std::array<Task, 2 * max_pair_shards + max_hbond_shards + std::size(bonded)>
+      tasks;
+  int n_tasks = 0, water_shards = 1;
+  int const threads = host_parallel_threads();
+  int const pairs = neighbors.size(0) ? neighbors[0] : 0;
+  if (h.poses == 1 && threads >= 2 && (pairs >= 64 || h.blocks >= 8)) {
+    auto add = [&](PlanTermBit term, int shards) {
+      if (!(mask & term)) return;
+      for (int i = 0; i < shards; ++i)
+        tasks[n_tasks++] = {term, {i, shards}, 0.0};
+    };
+    if (pairs > 0) {
+      int const shards =
+          std::min({threads, max_pair_shards, std::max(1, pairs / 64)});
+      add(PLAN_LJLK_ELEC, shards);
+      add(PLAN_LK_BALL, shards);
+      if (mask & PLAN_LK_BALL) water_shards = shards;
+      add(PLAN_HBOND,
+          std::min({threads, max_hbond_shards, std::max(1, pairs / 128)}));
+    }
+    for (auto term : bonded) add(term, 1);
+  }
+  if (n_tasks < 2) {
+    run(mask,
+        {},
+        work.accum_energy,
+        grad,
+        work.lk_water_grad,
+        work.lk_channel_energy);
+    return;
+  }
+
+  // Multiple LK-Ball shards share waters and differentiate them once after
+  // reducing the partial derivatives. A single shard does both steps inline.
+  if (water_shards > 1)
+    plan_run_lk_ball_water_gen_impl<KernelOps, D, Real>(
+        h, a, work.lk_waters, work.lk_lockstep);
+  thread_local std::vector<AccumReal> grad_pool, water_pool;
+  PlanGradients<AccumReal> gradients(grad, n_grad, n_tasks, grad_pool);
+  PlanGradients<AccumReal> water(
+      work.lk_water_grad, n_water_grad, water_shards, water_pool);
+
+  // Adjacent shards can be much more expensive than the bonded tasks.
+  // Let each worker claim another task as soon as it finishes one.
+  std::atomic<int> next{0};
+  run_host_parallel(std::min(threads, n_tasks), 2, [&](int, int) {
+    for (;;) {
+      int const i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= n_tasks) return;
+      auto& task = tasks[i];
+      double channels[4] = {};
+      run(task.term,
+          task.shard,
+          &task.energy,
+          gradients.start(i),
+          task.term == PLAN_LK_BALL ? water.start(task.shard.index) : nullptr,
+          channels);
+    }
+  });
+  for (int i = 0; i < n_tasks; ++i) work.accum_energy[0] += tasks[i].energy;
+  gradients.reduce();
+  if (deriv && water_shards > 1) {
+    water.reduce();
+    plan_run_lk_ball_water_bwd_impl<KernelOps, D, Real, AccumReal>(
+        h,
+        a,
+        work.lk_waters,
+        work.lk_water_grad,
+        work.lk_lockstep,
+        contiguous_view<Vec<AccumReal, 3>, 1, D>(grad, {h.natoms}));
+  }
+}
+
+}  // namespace detail
+
 template <Device D, typename Real, bool Precise>
 void execute_whole_pose_plan_typed(
     void* stream_ptr,
@@ -377,16 +541,13 @@ void execute_whole_pose_plan_typed(
         if (has_lk && idx == 0) lk_ls[0] = -1;
       });
 
-  auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
-      acc_g_ptr, {1, deriv ? h.natoms : 0});
-  auto grad_1d = contiguous_view<Vec<AccumReal, 3>, 1, D>(
-      acc_g_ptr, {deriv ? h.natoms : 0});
-
-  auto run_bonded = [&]() {
-    if (term_mask & PLAN_CARTBONDED)
+  auto run_bonded = [&](uint64_t terms,
+                        double* energy,
+                        TView<Vec<AccumReal, 3>, 2, D> grad_2d) {
+    if (terms & PLAN_CARTBONDED)
       plan_run_cartbonded_impl<KernelOps, D, Real, AccumReal>(
-          h, a, work.accum_energy, grad_2d, deriv);
-    if (term_mask & PLAN_DUNBRACK)
+          h, a, energy, grad_2d, deriv);
+    if (terms & PLAN_DUNBRACK)
       plan_run_dunbrack_impl<KernelOps, D, Real, AccumReal>(
           h,
           a,
@@ -396,15 +557,15 @@ void execute_whole_pose_plan_typed(
           work.dun_term_derivs,
           work.dun_rot_assign,
           work.dun_semi_assign,
-          work.accum_energy,
+          energy,
           grad_2d,
           deriv);
-    if (term_mask & PLAN_BACKBONE)
+    if (terms & PLAN_BACKBONE)
       plan_run_backbone_impl<KernelOps, D, Real, AccumReal>(
-          h, a, work.accum_energy, grad_2d, deriv);
-    if (term_mask & PLAN_GENBONDED)
+          h, a, energy, grad_2d, deriv);
+    if (terms & PLAN_GENBONDED)
       plan_run_genbonded_impl<KernelOps, D, Real, AccumReal>(
-          h, a, work.accum_energy, grad_2d, deriv);
+          h, a, energy, grad_2d, deriv);
   };
 
   TView<int32_t, 1, D> neighbors{};
@@ -429,6 +590,11 @@ void execute_whole_pose_plan_typed(
 
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
+    auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
+        acc_g_ptr, {1, deriv ? h.natoms : 0});
+    auto grad_1d = contiguous_view<Vec<AccumReal, 3>, 1, D>(
+        acc_g_ptr, {deriv ? h.natoms : 0});
+
     // Overlap bonded terms and LK-Ball water_gen with Step 1 neighbor build,
     // then run LJLK/Elec, HBond, and LK-Ball score concurrently across streams.
     auto pool = detail::CudaWorkerPool::instance().acquire();
@@ -462,7 +628,7 @@ void execute_whole_pose_plan_typed(
         fj.forked[2] = true;
         {
           detail::StreamScope s2(pool->streams[2]);
-          run_bonded();
+          run_bonded(term_mask, acc_e, grad_2d);
         }
         check_cuda(cudaEventRecord(pool->join_ev[2], pool->streams[2]));
       }
@@ -555,294 +721,25 @@ void execute_whole_pose_plan_typed(
       if (use_hb)
         plan_run_hbond_cuda<Real, AccumReal>(
             main_stream, h, a, neighbors, work.accum_energy, grad_2d, deriv);
-      if (use_bd) run_bonded();
+      if (use_bd) run_bonded(term_mask, acc_e, grad_2d);
     }
   } else
 #endif
   {
-    if constexpr (D == Device::CPU) {
-      int const n_threads = detail::host_parallel_threads();
-      if (h.poses == 1 && n_threads >= 2) {
-        build_neighbors();
-        if (has_lk) {
-          plan_run_lk_ball_water_gen_impl<KernelOps, Device::CPU, Real>(
-              h, a, work.lk_waters, work.lk_lockstep);
-        }
-        int const n_nb = has_spatial ? int(neighbors[0]) : 0;
-        enum class CpuTaskKind : uint8_t {
-          LJLK,
-          LKBall,
-          HBond,
-          CartBonded,
-          Dunbrack,
-          Backbone,
-          GenBonded,
-        };
-        struct CpuPlanTask {
-          CpuTaskKind kind;
-          int shard_idx;
-          int nb_off;
-          int nb_cnt;
-        };
-        std::array<CpuPlanTask, 28> tasks{};
-        int n_tasks = 0;
-        int k_lk = 0;
-        thread_local std::vector<int32_t> shard_nb_buf;
-        shard_nb_buf.clear();
-        auto add_spatial_shards = [&](CpuTaskKind kind, int k_shards) {
-          if (k_shards <= 0) return;
-          int base = n_nb / k_shards;
-          int rem = n_nb % k_shards;
-          int cur = 0;
-          for (int s = 0; s < k_shards; ++s) {
-            int cnt = base + (s < rem ? 1 : 0);
-            if (cnt <= 0) continue;
-            int off = int(shard_nb_buf.size());
-            shard_nb_buf.push_back(cnt);
-            shard_nb_buf.insert(
-                shard_nb_buf.end(),
-                neighbors.data() + 1 + cur,
-                neighbors.data() + 1 + cur + cnt);
-            tasks[n_tasks++] = {kind, s, off, cnt};
-            cur += cnt;
-          }
-        };
-        int const max_shards = std::min(n_threads, 8);
-        if ((term_mask & PLAN_LJLK_ELEC) && n_nb > 0) {
-          add_spatial_shards(
-              CpuTaskKind::LJLK, std::min(max_shards, std::max(1, n_nb / 64)));
-        }
-        if (has_lk && n_nb > 0) {
-          k_lk = std::min(max_shards, std::max(1, n_nb / 64));
-          add_spatial_shards(CpuTaskKind::LKBall, k_lk);
-        }
-        if ((term_mask & PLAN_HBOND) && n_nb > 0) {
-          add_spatial_shards(
-              CpuTaskKind::HBond,
-              std::min(std::min(n_threads, 4), std::max(1, n_nb / 128)));
-        }
-        if (term_mask & PLAN_CARTBONDED)
-          tasks[n_tasks++] = {CpuTaskKind::CartBonded, 0, 0, 0};
-        if (term_mask & PLAN_DUNBRACK)
-          tasks[n_tasks++] = {CpuTaskKind::Dunbrack, 0, 0, 0};
-        if (term_mask & PLAN_BACKBONE)
-          tasks[n_tasks++] = {CpuTaskKind::Backbone, 0, 0, 0};
-        if (term_mask & PLAN_GENBONDED)
-          tasks[n_tasks++] = {CpuTaskKind::GenBonded, 0, 0, 0};
-
-        if (n_tasks >= 2 && (n_nb >= 64 || h.blocks >= 8)) {
-          std::array<double, 28> task_e{};
-          thread_local std::vector<uint8_t> grad_pool;
-          thread_local std::vector<uint8_t> lk_wg_pool;
-          size_t const g_bytes = deriv ? n_g * sizeof(AccumReal) : 0;
-          if (deriv && grad_pool.size() < size_t(n_tasks) * g_bytes) {
-            grad_pool.resize(size_t(n_tasks) * g_bytes);
-          }
-          size_t const wg_bytes =
-              (has_lk && deriv && k_lk > 1) ? n_lk_wg * sizeof(AccumReal) : 0;
-          if (wg_bytes > 0 && lk_wg_pool.size() < size_t(k_lk) * wg_bytes) {
-            lk_wg_pool.resize(size_t(k_lk) * wg_bytes);
-          }
-          int32_t* nb_data = shard_nb_buf.data();
-          uint8_t* grad_base = deriv ? grad_pool.data() : nullptr;
-          uint8_t* lk_wg_base = wg_bytes > 0 ? lk_wg_pool.data() : nullptr;
-          detail::run_host_parallel(n_tasks, 2, [&](int tb, int te) {
-            for (int t = tb; t < te; ++t) {
-              const auto& task = tasks[t];
-              double* te_ptr = &task_e[t];
-              *te_ptr = 0.0;
-              AccumReal* tg_ptr = deriv ? reinterpret_cast<AccumReal*>(
-                                              grad_base + size_t(t) * g_bytes)
-                                        : nullptr;
-              if (deriv && g_bytes > 0) std::memset(tg_ptr, 0, g_bytes);
-              auto tg_2d = contiguous_view<Vec<AccumReal, 3>, 2, Device::CPU>(
-                  tg_ptr, {1, deriv ? h.natoms : 0});
-              auto tg_1d = contiguous_view<Vec<AccumReal, 3>, 1, Device::CPU>(
-                  tg_ptr, {deriv ? h.natoms : 0});
-              auto nb_slice = contiguous_view<int32_t, 1, Device::CPU>(
-                  nb_data + task.nb_off, {int64_t(task.nb_cnt) + 1});
-              switch (task.kind) {
-                case CpuTaskKind::LJLK:
-                  plan_run_ljlk_elec_impl<
-                      KernelOps,
-                      Device::CPU,
-                      Real,
-                      AccumReal>(h, a, nb_slice, te_ptr, tg_2d, deriv);
-                  break;
-                case CpuTaskKind::LKBall: {
-                  double local_ch[4] = {0.0, 0.0, 0.0, 0.0};
-                  if (deriv && k_lk > 1) {
-                    AccumReal* wg_ptr = reinterpret_cast<AccumReal*>(
-                        lk_wg_base + size_t(task.shard_idx) * wg_bytes);
-                    if (wg_bytes > 0) std::memset(wg_ptr, 0, wg_bytes);
-                    plan_run_lk_ball_score_impl<
-                        KernelOps,
-                        Device::CPU,
-                        Real,
-                        AccumReal>(
-                        h,
-                        a,
-                        nb_slice,
-                        work.lk_waters,
-                        wg_ptr,
-                        work.lk_weights,
-                        local_ch,
-                        work.lk_lockstep,
-                        te_ptr,
-                        tg_1d,
-                        true,
-                        false,
-                        false);
-                  } else {
-                    plan_run_lk_ball_score_impl<
-                        KernelOps,
-                        Device::CPU,
-                        Real,
-                        AccumReal>(
-                        h,
-                        a,
-                        nb_slice,
-                        work.lk_waters,
-                        work.lk_water_grad,
-                        work.lk_weights,
-                        local_ch,
-                        work.lk_lockstep,
-                        te_ptr,
-                        tg_1d,
-                        deriv,
-                        false,
-                        true);
-                  }
-                  break;
-                }
-                case CpuTaskKind::HBond:
-                  plan_run_hbond_impl<KernelOps, Device::CPU, Real, AccumReal>(
-                      h, a, nb_slice, te_ptr, tg_2d, deriv);
-                  break;
-                case CpuTaskKind::CartBonded:
-                  plan_run_cartbonded_impl<
-                      KernelOps,
-                      Device::CPU,
-                      Real,
-                      AccumReal>(h, a, te_ptr, tg_2d, deriv);
-                  break;
-                case CpuTaskKind::Dunbrack:
-                  plan_run_dunbrack_impl<
-                      KernelOps,
-                      Device::CPU,
-                      Real,
-                      AccumReal>(
-                      h,
-                      a,
-                      work.dun_atoms,
-                      work.dun_values,
-                      work.dun_dih_derivs,
-                      work.dun_term_derivs,
-                      work.dun_rot_assign,
-                      work.dun_semi_assign,
-                      te_ptr,
-                      tg_2d,
-                      deriv);
-                  break;
-                case CpuTaskKind::Backbone:
-                  plan_run_backbone_impl<
-                      KernelOps,
-                      Device::CPU,
-                      Real,
-                      AccumReal>(h, a, te_ptr, tg_2d, deriv);
-                  break;
-                case CpuTaskKind::GenBonded:
-                  plan_run_genbonded_impl<
-                      KernelOps,
-                      Device::CPU,
-                      Real,
-                      AccumReal>(h, a, te_ptr, tg_2d, deriv);
-                  break;
-              }
-            }
-          });
-          // Deterministic reduction in fixed task index order (KER6).
-          double e_sum = acc_e[0];
-          for (int t = 0; t < n_tasks; ++t) e_sum += task_e[t];
-          acc_e[0] = e_sum;
-          if (deriv) {
-            for (int t = 0; t < n_tasks; ++t) {
-              const AccumReal* tg = reinterpret_cast<const AccumReal*>(
-                  grad_pool.data() + size_t(t) * g_bytes);
-              for (size_t i = 0; i < n_g; ++i) acc_g_ptr[i] += tg[i];
-            }
-            if (has_lk && k_lk > 1) {
-              for (int s = 0; s < k_lk; ++s) {
-                const AccumReal* wg = reinterpret_cast<const AccumReal*>(
-                    lk_wg_pool.data() + size_t(s) * wg_bytes);
-                for (size_t i = 0; i < n_lk_wg; ++i)
-                  work.lk_water_grad[i] += wg[i];
-              }
-              plan_run_lk_ball_water_bwd_impl<
-                  KernelOps,
-                  Device::CPU,
-                  Real,
-                  AccumReal>(
-                  h,
-                  a,
-                  work.lk_waters,
-                  work.lk_water_grad,
-                  work.lk_lockstep,
-                  grad_1d);
-            }
-          }
-          goto plan_finalize;
-        }
-        // Small single-pose fallback: water_gen already ran above.
-        if (term_mask & PLAN_LJLK_ELEC)
-          plan_run_ljlk_elec_impl<KernelOps, D, Real, AccumReal>(
-              h, a, neighbors, work.accum_energy, grad_2d, deriv);
-        if (has_lk)
-          plan_run_lk_ball_score_impl<KernelOps, D, Real, AccumReal>(
-              h,
-              a,
-              neighbors,
-              work.lk_waters,
-              work.lk_water_grad,
-              work.lk_weights,
-              work.lk_channel_energy,
-              work.lk_lockstep,
-              work.accum_energy,
-              grad_1d,
-              deriv,
-              false);
-        if (term_mask & PLAN_HBOND)
-          plan_run_hbond_impl<KernelOps, D, Real, AccumReal>(
-              h, a, neighbors, work.accum_energy, grad_2d, deriv);
-        run_bonded();
-        goto plan_finalize;
-      }
-    }
     build_neighbors();
-    if (term_mask & PLAN_LJLK_ELEC)
-      plan_run_ljlk_elec_impl<KernelOps, D, Real, AccumReal>(
-          h, a, neighbors, work.accum_energy, grad_2d, deriv);
-    if (has_lk)
-      plan_run_lk_ball_score_impl<KernelOps, D, Real, AccumReal>(
-          h,
-          a,
-          neighbors,
-          work.lk_waters,
-          work.lk_water_grad,
-          work.lk_weights,
-          work.lk_channel_energy,
-          work.lk_lockstep,
-          work.accum_energy,
-          grad_1d,
-          deriv,
-          true);
-    if (term_mask & PLAN_HBOND)
-      plan_run_hbond_impl<KernelOps, D, Real, AccumReal>(
-          h, a, neighbors, work.accum_energy, grad_2d, deriv);
-    run_bonded();
+    detail::run_cpu_plan(
+        h,
+        a,
+        work,
+        term_mask,
+        neighbors,
+        acc_g_ptr,
+        deriv,
+        n_g,
+        n_lk_wg,
+        run_bonded);
   }
 
-plan_finalize:
   // Step 3: Single fused finalize kernel (energy + ref + offset + grad
   // downcast).
   Real* out_e = static_cast<Real*>(energy_out.data);

@@ -278,7 +278,8 @@ void plan_run_ljlk_elec_impl(
     TView<int32_t, 1, D> neighbors,
     double* accum_energy,
     TView<Vec<GradReal, 3>, 2, D> accum_grad,
-    bool deriv) {
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using LJType = score::ljlk::potentials::LJLKTypeParams<Real>;
   using LJGlobal = score::ljlk::potentials::LJGlobalParams<Real>;
@@ -304,73 +305,52 @@ void plan_run_ljlk_elec_impl(
   auto empty_ew = contiguous_view<Real, 1, D>(nullptr, {0});
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  if (deriv) {
-    score::ljlk::potentials::
-        ljlk_elec_native_forward<true, true, false, Ops, D, Real, I, GradReal>(
-            ctx,
-            h.xyz,
-            h.coord_offset,
-            h.block_offset,
-            h.block_ind,
-            h.type_ind,
-            h.block_offset,
-            h.near_blocks,
-            h.bondsep,
-            h.type_n_atoms,
-            atom_types,
-            n_ib,
-            conn_at,
-            path_d,
-            is_rep,
-            lj_tp,
-            lj_gp,
-            q,
-            sep_a,
-            sep_b,
-            el_gp,
-            neighbors,
-            empty_idx,
-            w4,
-            empty_ew,
-            I(h.rots),
-            empty_e,
-            accum_grad,
-            accum_energy,
-            allow_split);
-  } else {
-    score::ljlk::potentials::
-        ljlk_elec_native_forward<false, true, false, Ops, D, Real, I, GradReal>(
-            ctx,
-            h.xyz,
-            h.coord_offset,
-            h.block_offset,
-            h.block_ind,
-            h.type_ind,
-            h.block_offset,
-            h.near_blocks,
-            h.bondsep,
-            h.type_n_atoms,
-            atom_types,
-            n_ib,
-            conn_at,
-            path_d,
-            is_rep,
-            lj_tp,
-            lj_gp,
-            q,
-            sep_a,
-            sep_b,
-            el_gp,
-            neighbors,
-            empty_idx,
-            w4,
-            empty_ew,
-            I(h.rots),
-            empty_e,
-            accum_grad,
-            accum_energy,
-            allow_split);
-  }
+  auto launch = [&](auto gradient) {
+    score::ljlk::potentials::ljlk_elec_native_forward<
+        decltype(gradient)::value,
+        true,
+        false,
+        Ops,
+        D,
+        Real,
+        I,
+        GradReal>(
+        ctx,
+        h.xyz,
+        h.coord_offset,
+        h.block_offset,
+        h.block_ind,
+        h.type_ind,
+        h.block_offset,
+        h.near_blocks,
+        h.bondsep,
+        h.type_n_atoms,
+        atom_types,
+        n_ib,
+        conn_at,
+        path_d,
+        is_rep,
+        lj_tp,
+        lj_gp,
+        q,
+        sep_a,
+        sep_b,
+        el_gp,
+        neighbors,
+        empty_idx,
+        w4,
+        empty_ew,
+        I(h.rots),
+        empty_e,
+        accum_grad,
+        accum_energy,
+        allow_split,
+        shard);
+  };
+  if (deriv)
+    launch(std::true_type{});
+  else
+    launch(std::false_type{});
 }
 
 template <Device D, typename Real>
@@ -493,7 +473,7 @@ void plan_run_lk_ball_score_impl(
     TView<Vec<AccumReal, 3>, 1, D> accum_grad,
     bool deriv,
     bool run_water_gen = true,
-    bool run_water_bwd = true) {
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
@@ -544,7 +524,7 @@ void plan_run_lk_ball_score_impl(
     score.dV_d_water_coords = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         lk_water_grad, {h.natoms, lk_max_n_water});
     score.dV_d_pose_coords = accum_grad;
-    if (run_water_bwd) {
+    if (shard.count == 1) {
       lk_ball_score_water_backward<
           false,
           Ops,
@@ -557,7 +537,7 @@ void plan_run_lk_ball_score_impl(
           true>(ctx, score, water, neighbors, I(h.poses), allow_split);
     } else {
       lk_ball_pose_native<true, Ops, D, Real, I, AccumReal, double, true>(
-          ctx, score, neighbors, I(h.poses), allow_split);
+          ctx, score, neighbors, I(h.poses), allow_split, shard);
     }
     return;
   }
@@ -565,7 +545,7 @@ void plan_run_lk_ball_score_impl(
   score.output =
       contiguous_view<double, 4, D>(lk_channel_energy, {4, h.poses, 1, 1});
   lk_ball_pose_native<false, Ops, D, Real, I>(
-      ctx, score, neighbors, I(h.poses), allow_split);
+      ctx, score, neighbors, I(h.poses), allow_split, shard);
 
   // Fold 4 LKBall energy channels into shared accum_energy.
   auto w_ptr = h.weights.data() + 5;
@@ -592,7 +572,8 @@ void plan_run_hbond_impl(
     TView<int32_t, 1, D> neighbors,
     double* accum_energy,
     TView<Vec<AccumReal, 3>, 2, D> accum_grad,
-    bool deriv) {
+    bool deriv,
+    score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using namespace score::hbond::potentials;
   Views<D> in{a};
@@ -657,7 +638,7 @@ void plan_run_hbond_impl(
       [&](auto eval) {
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
-                ctx, neighbors, I(h.poses), I(h.blocks), eval);
+                ctx, neighbors, I(h.poses), I(h.blocks), eval, shard);
       });
 }
 
