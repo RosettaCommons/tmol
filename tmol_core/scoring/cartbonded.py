@@ -8,7 +8,7 @@ Only a frontend owns annotation lifetime and device transfer.
 import logging
 from itertools import permutations, product
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import attrs
 import numpy
@@ -29,25 +29,50 @@ class CartBondedBlockAnnotations:
     cartbonded_params: dict
 
 
+_Array = TypeVar("_Array")
+
+
 @attrs.define(auto_attribs=True, slots=True, frozen=True)
-class CartBondedPackedData:
-    cartbonded_subgraphs: numpy.ndarray
-    cartbonded_subgraph_offsets: numpy.ndarray
-    cartbonded_subgraph_type_counts: numpy.ndarray
-    cartbonded_subgraph_type_offsets: numpy.ndarray
-    cartbonded_subgraph_param_indices: numpy.ndarray
+class CartBondedPackedData(Generic[_Array]):
+    """One host or device record. Only native_arrays defines kernel order."""
+
+    is_fragment: _Array
+    cartbonded_subgraphs: _Array
+    cartbonded_subgraph_offsets: _Array
+    cartbonded_subgraph_type_counts: _Array
+    cartbonded_subgraph_type_offsets: _Array
+    cartbonded_subgraph_param_indices: _Array
     cartbonded_max_subgraphs_per_block: int
     cartbonded_atom_unique_id_index: dict
-    atom_unique_ids: numpy.ndarray
-    atom_wildcard_ids: numpy.ndarray
-    atom_cross_ids: numpy.ndarray
-    cartbonded_params_hash_keys: numpy.ndarray
-    cartbonded_params_hash_values: numpy.ndarray
-    connection_hash_keys: numpy.ndarray
-    connection_spans: numpy.ndarray
-    connection_paths: numpy.ndarray
-    atom_is_rosetta: numpy.ndarray
+    atom_unique_ids: _Array
+    atom_wildcard_ids: _Array
+    atom_cross_ids: _Array
+    cartbonded_params_hash_keys: _Array
+    cartbonded_params_hash_values: _Array
+    connection_hash_keys: _Array
+    connection_spans: _Array
+    connection_paths: _Array
+    atom_is_rosetta: _Array
     rosetta_typed: frozenset
+
+    def native_arrays(self):
+        return (
+            self.atom_unique_ids,
+            self.atom_wildcard_ids,
+            self.atom_is_rosetta,
+            self.is_fragment,
+            self.atom_cross_ids,
+            self.connection_hash_keys,
+            self.connection_spans,
+            self.connection_paths,
+            self.cartbonded_params_hash_keys,
+            self.cartbonded_params_hash_values,
+            self.cartbonded_subgraphs,
+            self.cartbonded_subgraph_offsets,
+            self.cartbonded_subgraph_type_counts,
+            self.cartbonded_subgraph_type_offsets,
+            self.cartbonded_subgraph_param_indices,
+        )
 
 
 class CartBondedPreparation(AtomNames):
@@ -514,6 +539,9 @@ class CartBondedPreparation(AtomNames):
         if len(connection_values):
             hash_values = numpy.concatenate((hash_values, connection_values), axis=0)
         return CartBondedPackedData(
+            is_fragment=numpy.asarray(
+                [bt.is_ligand_fragment for bt in block_types], dtype=numpy.int32
+            ),
             cartbonded_subgraphs=subgraphs,
             cartbonded_subgraph_offsets=subgraph_offsets,
             cartbonded_subgraph_type_counts=subgraph_type_counts,

@@ -11,7 +11,13 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import _hbond_tiles, _lk_ball_tiles, _pbt_bond_args
+from tmol.score._standard_terms import (
+    _hbond_tiles,
+    _lk_ball_tiles,
+    _lk_ball_scoring_tiles,
+    _pbt_bond_args,
+    _water_torsions,
+)
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
@@ -91,14 +97,9 @@ def _hydrogen_bond_payload(module, bit, ports):
         *prefix,
         *map(_i32, _lk_ball_tiles(hb)),
         _c(owner._lk_ball_water_gen_global_params),
-        _c(gp.lkb_water_tors_sp2.reshape(-1)),
-        _c(gp.lkb_water_tors_sp3.reshape(-1)),
-        _c(gp.lkb_water_tors_ring.reshape(-1)),
+        *(_c(t.reshape(-1)) for t in _water_torsions(gp)),
         _i32(pbt.bond_separation),
-        _i32(data.tile_n_polar_atoms),
-        _i32(data.tile_n_occluder_atoms),
-        _i32(data.tile_pol_occ_inds),
-        _c(data.tile_lk_ball_params),
+        *map(_f_or_i32, _lk_ball_scoring_tiles(data)),
         _c(owner._lk_ball_global_params),
     )
 

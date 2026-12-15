@@ -1,5 +1,7 @@
 """Backbone table identity, reflection and topology preparation."""
 
+from typing import Generic, NamedTuple, TypeVar
+
 import attr
 import numpy
 from tmol_core.chemical.restypes import uaid_t
@@ -104,7 +106,30 @@ class BackboneTorsionBlockTypeParams:
     backbone_torsion_atoms: numpy.ndarray
 
 
+_Array = TypeVar("_Array")
+
+
+class BackboneTorsionPackedBlockTypesParams(NamedTuple, Generic[_Array]):
+    """Packed residue fields in native operand order for both frontends."""
+
+    bt_rama_table: _Array
+    bt_omega_table: _Array
+    bt_lower_conn_ind: _Array
+    bt_upper_conn_ind: _Array
+    bt_is_pro: _Array
+    bt_backbone_torsion_atoms: _Array
+
+
 class BackboneTorsionPreparation:
+    @classmethod
+    def from_database(cls, rama, omega):
+        return cls(
+            rama.rama_lookup,
+            omega.bbdep_omega_lookup,
+            [r.table_id for r in rama.rama_tables],
+            [r.table_id for r in omega.bbdep_omega_tables],
+        )
+
     def __init__(self, rama_rows, omega_rows, rama_names, omega_names):
         self.rama_lookup = table_lookup(rama_rows, rama_names)
         self.omega_lookup = table_lookup(omega_rows, omega_names)
@@ -193,7 +218,7 @@ class BackboneTorsionPreparation:
                 numpy.int32
             ).reshape(12, 3)
 
-        return dict(
+        return BackboneTorsionPackedBlockTypesParams(
             bt_rama_table=bt_rama_table,
             bt_omega_table=bt_omega_table,
             bt_lower_conn_ind=bt_lower_conn_ind,

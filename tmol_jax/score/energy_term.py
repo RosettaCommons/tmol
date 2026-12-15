@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 
 from tmol_core.cache import AnnotationKey, PreparationCache
-from tmol_core.scoring.channels import TERM_CHANNELS
+from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CHANNELS
 
 
 class EnergyTerm:
@@ -13,7 +13,10 @@ class EnergyTerm:
     _term_key = None
     _is_stock = False
     _is_spatial = False
-    _supports_movable_blocks = False
+
+    @property
+    def _supports_movable_blocks(self):
+        return self._term_key in MOVABLE_BLOCK_TERMS
 
     def __init__(self, param_db):
         self.param_db = param_db

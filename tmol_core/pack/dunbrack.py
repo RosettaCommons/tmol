@@ -4,6 +4,7 @@ import attr
 import numpy
 from types import MappingProxyType
 from typing import Generic, Mapping, TypeVar
+from tmol_core.scoring.dunbrack import DUNBRACK_SAMPLING_TABLE_ARGUMENTS  # noqa: F401
 from tmol_core.geometry import numpy_coord_dihedrals
 from tmol_core.pack.chi import (
     apply_chi_sample_budget,
@@ -12,37 +13,6 @@ from tmol_core.pack.chi import (
 )
 
 Array = TypeVar("Array")
-
-DUNBRACK_SAMPLING_TABLE_ARGUMENTS = (
-    "rotameric_prob_tables",
-    "rotprob_table_sizes",
-    "rotprob_table_strides",
-    "rotameric_mean_tables",
-    "rotameric_sdev_tables",
-    "rotmean_table_sizes",
-    "rotmean_table_strides",
-    "rotameric_meansdev_tableset_offsets",
-    "rotameric_bb_start",
-    "rotameric_bb_step",
-    "rotameric_bb_periodicity",
-    "rotameric_bb_source_start",
-    "rotameric_bb_is_mirrored",
-    "semirotameric_tables",
-    "semirot_table_sizes",
-    "semirot_table_strides",
-    "semirot_start",
-    "semirot_step",
-    "semirot_periodicity",
-    "rotameric_rotind2tableind",
-    "semirotameric_rotind2tableind",
-    "all_chi_rotind2tableind",
-    "all_chi_rotind2tableind_offsets",
-    "n_rotamers_for_tableset",
-    "n_rotamers_for_tableset_offsets",
-    "sorted_rotamer_2_rotamer",
-    "nchi_for_table_set",
-    "rotwells",
-)
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)

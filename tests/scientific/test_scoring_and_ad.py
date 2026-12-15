@@ -44,6 +44,34 @@ NONZERO = {
 }
 
 
+def test_stock_term_contract(backend):
+    """Every registered term must expose the shared native lane order and metadata."""
+    from tmol_core.scoring import channels
+
+    api = backend.api()
+    score = api.beta2016_score_function(device=backend.device)
+    score.set_weight(api.ScoreType.constraint, 1.0)
+    terms = {term._term_key: term for term in score.all_terms()}
+    assert terms.keys() == channels.TERM_CLASSES.keys()
+    for key, term in terms.items():
+        assert type(term).__name__ == channels.TERM_CLASSES[key]
+        if backend.framework == "torch":
+            assert term.class_name() == channels.term_name(key)
+            lanes = term.score_types()
+            movable = term.takes_movable_blocks()
+        else:
+            lanes = term.score_types_provided()
+            movable = term._supports_movable_blocks
+        assert tuple(st.name for st in lanes) == channels.TERM_CHANNELS[key]
+        assert movable == (key in channels.MOVABLE_BLOCK_TERMS)
+        group = (
+            score.one_body_terms()
+            if channels.TERM_N_BODIES[key] == 1
+            else score.two_body_terms()
+        )
+        assert term in group
+
+
 @pytest.mark.parametrize("name", sorted(PRESET_CASES))
 def test_beta2016_all_channels_and_derivatives(backend, name):
     """Verify all 25 beta2016 channels, totals, jacrev grads, and finite-diff AD."""

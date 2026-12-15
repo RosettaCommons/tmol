@@ -1,7 +1,15 @@
-from tmol_core.scoring.na_torsion_params import pack_na_block_parameters
-from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from collections.abc import Callable, Sequence
+from operator import attrgetter
 from typing import TYPE_CHECKING
+
+from tmol_core.scoring.na_torsion_params import (
+    NA_BLOCK_FIELDS,
+    NA_SCALAR_ATTRIBUTE_FIELDS,
+    NA_TABLE_FIELDS,
+    NA_WEIGHT_FIELDS,
+    pack_na_block_parameters,
+)
+from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 
 if TYPE_CHECKING:
     from tmol.pack import RotamerSet
@@ -41,6 +49,12 @@ CHI = TORSION_IND["chi1"]
 SUGAR_SLOTS = (DELTA, TORSION_IND["nu4"], TORSION_IND["nu0"], TORSION_IND["nu1"])
 
 
+_BLOCK_ATTRS = tuple(f"na_torsion_{name}" for name in NA_BLOCK_FIELDS)
+_block_parameters = attrgetter(*_BLOCK_ATTRS)
+_subterm_parameters = attrgetter(*NA_TABLE_FIELDS, *NA_SCALAR_ATTRIBUTE_FIELDS)
+_weights = attrgetter(*NA_WEIGHT_FIELDS)
+
+
 class NaTorsionEnergyTerm(EnergyTerm):
     """Score nucleic-acid backbone, sugar-pucker, and glycosidic torsions."""
 
@@ -67,7 +81,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             param_db.chemical, settings=(self.device,)
         )
 
-    _class_name, _term_key, _n_bodies = "NaTorsion", "na_torsion", 2
+    _term_key = "na_torsion"
 
     def setup_block_type(
         self, block_type: RefinedResidueType
@@ -86,22 +100,15 @@ class NaTorsionEnergyTerm(EnergyTerm):
     ) -> tuple[torch.Tensor, ...]:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        fields = (
-            "na_torsion_base",
-            "na_torsion_uaids",
-            "na_torsion_ring",
-            "na_torsion_down",
-        )
 
         def build():
             packed = pack_na_block_parameters(
                 [self.setup_block_type(bt) for bt in pbt.active_block_types]
             )
             vals = tuple(
-                torch.tensor(packed[k], dtype=torch.int32, device=self.device)
-                for k in ("base", "uaids", "ring", "down")
+                torch.as_tensor(v, device=self.device) for v in packed.values()
             )
-            for name, v in zip(fields, vals):
+            for name, v in zip(_BLOCK_ATTRS, vals):
                 setattr(pbt, name, v)
             return vals
 
@@ -110,7 +117,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             "_na_torsion_annotation",
             self._packed_annotation_key,
             build,
-            fields=fields,
+            fields=_BLOCK_ATTRS,
             bindings=tuple((bt, "na_torsion_params") for bt in pbt.active_block_types),
         )
 
@@ -123,10 +130,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             pbt = pose_stack.packed_block_types
             params = _pose_indices(
                 pose_stack.block_type_ind_for_rot,
-                pbt.na_torsion_base,
-                pbt.na_torsion_uaids,
-                pbt.na_torsion_ring,
-                pbt.na_torsion_down,
+                *_block_parameters(pbt),
                 pbt.atom_downstream_of_conn,
                 pose_stack.block_coord_offset,
                 pose_stack.inter_residue_connections,
@@ -176,44 +180,24 @@ class NaTorsionEnergyTerm(EnergyTerm):
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | bool]:
-        p = self.params
         has_na = self._pose_has_na(pose_stack)
         return [
             has_na,
             *pose_stack.na_torsion_pose_params,
             *self.subterm_attributes(pose_stack),
-            p.weight_bb,
-            p.weight_chi,
-            p.weight_sugar,
+            *_weights(self.params),
         ]
 
     def subterm_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         """Arguments of na_torsion_subterms, which the eval functions take
         first and then follow with the harmonic subterm weights."""
         pbt = pose_stack.packed_block_types
-        p = self.params
         return [
-            pbt.na_torsion_base,
-            pbt.na_torsion_uaids,
-            pbt.na_torsion_ring,
-            pbt.na_torsion_down,
+            *_block_parameters(pbt),
             pbt.atom_downstream_of_conn,
             pose_stack.block_coord_offset,
             pose_stack.inter_residue_connections,
-            p.backbone_means,
-            p.backbone_sdev,
-            p.sugar_means,
-            p.chi_means,
-            p.sdev_sugar,
-            p.sdev_chi,
-            p.well_pucker,
-            p.well_alpha_gamma,
-            p.well_bibii_pucker,
-            p.well_alphanext_bibii,
-            p.well_chi_syn,
-            p.is_north,
-            p.pucker_temperature,
-            p.bin_blend_sdev,
+            *_subterm_parameters(self.params),
         ]
 
     def get_rotamer_score_term_attributes(
@@ -230,10 +214,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             rotamer_set.first_rot_block_type,
             pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
-            pbt.na_torsion_base,
-            pbt.na_torsion_uaids,
-            pbt.na_torsion_ring,
-            pbt.na_torsion_down,
+            *_block_parameters(pbt),
         )
         return [*self.get_score_term_attributes(pose_stack), *indices]
 
