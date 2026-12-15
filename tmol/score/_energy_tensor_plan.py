@@ -13,6 +13,7 @@ import torch
 
 from tmol.io.details._tensor_leaf_atoms import _TensorLeafPlan, _move_tensor_state
 from tmol.pack._prepared_opth import PreparedOptHTask
+from tmol.score._mps_offload import OffloadedWholePoseScoringModule
 from tmol.score._score_function import (
     RotamerScoringModule,
     ScoreFunction,
@@ -376,8 +377,39 @@ def _export_one_term(term, record):
     return entry
 
 
+def _offloaded_host_terms(scorer):
+    """Reassemble original term order using the same CPU twin as float64."""
+    for part in (scorer.host, scorer.gpu):
+        if part is None:
+            continue
+        if (
+            type(part) is not WholePoseScoringModule
+            or part.movable_blocks is not None
+            or part.weights.requires_grad
+            or any(_score_module_has_custom_call(m) for m in part.term_modules)
+            or any(p.requires_grad for m in part.term_modules for p in m.parameters())
+        ):
+            raise ValueError("Unsupported or trainable scorer for tensor export")
+
+    twin = scorer._host_twin or scorer._render_host_twin()
+    ordered = []
+    for part, lanes in (
+        (scorer.host, scorer.plan.host_lanes),
+        (twin, scorer.plan.gpu_lanes),
+    ):
+        if part is None:
+            continue
+        offset = 0
+        for term in part.term_modules:
+            ordered.append((int(lanes[offset]), term))
+            offset += term.n_score_types
+    return [term for _, term in sorted(ordered)]
+
+
 def _export_scorer(
-    scorer: WholePoseScoringModule | RotamerScoringModule,
+    scorer: (
+        WholePoseScoringModule | RotamerScoringModule | OffloadedWholePoseScoringModule
+    ),
     coordinate_shape: tuple[int, ...],
     parameters: ScoringTensorParameters,
     *,
@@ -385,7 +417,12 @@ def _export_scorer(
 ) -> dict[str, Any]:
     rotamers = type(scorer) is RotamerScoringModule
     if (
-        type(scorer) not in (WholePoseScoringModule, RotamerScoringModule)
+        type(scorer)
+        not in (
+            WholePoseScoringModule,
+            RotamerScoringModule,
+            OffloadedWholePoseScoringModule,
+        )
         or _global_score_hooks()
         or scorer.weights.device.type not in ("cpu", "cuda")
         or len(coordinate_shape) != (2 if rotamers else 3)
@@ -394,7 +431,12 @@ def _export_scorer(
     ):
         raise ValueError("Unsupported or trainable scorer for tensor export")
     record = ScoreRecord(parameters, rotamers=rotamers, share_blocks=share_block_types)
-    terms = [_export_one_term(t, record) for t in scorer.term_modules]
+    modules = (
+        _offloaded_host_terms(scorer)
+        if type(scorer) is OffloadedWholePoseScoringModule
+        else scorer.term_modules
+    )
+    terms = [_export_one_term(t, record) for t in modules]
     return record.finish(coordinate_shape, terms, scorer.weights.detach().flatten())
 
 
