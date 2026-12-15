@@ -36,6 +36,8 @@ from tmol_core.scoring.tensor_store import (
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     ScoreRecord,
+    score_topology,
+    TAKES_MOVABLE,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
     encode_tensor_record,
@@ -404,6 +406,7 @@ def _bind_one_term(
     device: torch.device,
     dtype: torch.dtype,
     specs: dict[str, Any],
+    topology,
     decode: Any,
 ) -> Any:
     name = term["name"]
@@ -437,12 +440,14 @@ def _bind_one_term(
             raise ValueError("Incompatible common scoring layout")
         mod = TermWholePoseScoringModule(
             name,
-            _PoseInputs(common, decode(term["n_atoms"])),
+            _PoseInputs(common, decode(term["n_atoms"]), *topology),
             args,
             pose_fn,
             term["cutoff"],
             term["score_only_in_no_grad"],
         )
+        if name in TAKES_MOVABLE:
+            mod._movable_blocks_slot = len(args) - 1
         if dtype == torch.float64:
             mod._static_tail_for_coords(
                 torch.empty(0, dtype=torch.float64, device=device)
@@ -481,6 +486,16 @@ def _bind_scorer(
         raise ValueError("Invalid scoring tensor reference")
 
     specs, cshape = _term_specs(), tuple(st["coordinate_shape"])
+    topology = None
+    if not rotamers:
+        from tmol_core.pose.bond_separation import InterBlockBondsep
+
+        ports, conn, sep = score_topology(st["terms"], decode)
+        conns = decode(conn) if conn is not None else None
+        if conns is None and sep:
+            shape = (*decode(sep[0]).shape[:2], ports, 2)
+            conns = torch.full(shape, -1, dtype=torch.int32, device=device)
+        topology = conns, InterBlockBondsep(*map(decode, sep)) if sep else None
     mods = [
         _bind_one_term(
             t,
@@ -489,6 +504,7 @@ def _bind_scorer(
             device=device,
             dtype=dtype,
             specs=specs,
+            topology=topology,
             decode=decode,
         )
         for t in st["terms"]
@@ -787,7 +803,8 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             with torch.enable_grad():
                 leaf_in = live.requires_grad_(True)
                 e = self.scorer(leaf_in, sum_terms=True, apply_weights=apply_weights)
-                (g,) = torch.autograd.grad(e.sum(), leaf_in)
+                # Reference-only and absent terms have no coordinate dependence.
+                (g,) = torch.autograd.grad(e.sum(), leaf_in, materialize_grads=True)
             return (
                 e.detach(),
                 g[0].index_select(0, self.source_heavy_to_packed).detach(),

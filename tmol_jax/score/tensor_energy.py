@@ -19,10 +19,9 @@ from tmol_core.pack.annealing import (
 )
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.plan import (
-    PLAN_BACKBONE,
-    PLAN_CARTBONDED,
+    PLAN_BONDED_SPECS,
+    PLAN_SPATIAL,
     PLAN_DUNBRACK,
-    PLAN_GENBONDED,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
@@ -39,6 +38,8 @@ from tmol_core.scoring.tensor_store import (
     BaseScoringTensorParameters,
     BaseEnergyTensorStore,
     ScoreRecord,
+    CONNECTION_INDEX,
+    score_topology,
     is_zstd_tensor_record,
     ANNEAL_INPUTS,
     IG_INPUTS,
@@ -628,28 +629,6 @@ _BONDED_ARGS = {
     "Dunbrack": slice(2, 32),
     "BackboneTorsion": slice(3, 13),
 }
-_CONNECTIONS = {
-    "CartBonded": 0,
-    "GenBonded": 0,
-    "Dunbrack": 0,
-    "BackboneTorsion": 1,
-    "LKBall": 0,
-    "HBond": 0,
-    "MetalCoordination": 0,
-    "Disulfide": 1,
-}
-
-
-def _connection_layout(by_name, dec):
-    for name, i in _CONNECTIONS.items():
-        if name in by_name:
-            ref = by_name[name][0]["arguments"][i]
-            return int(dec.raw(ref).shape[2]), ref
-    for name in ("LJLK", "Elec"):
-        if name in by_name:
-            ref = by_name[name][0]["arguments"][1]
-            return int(dec.raw(ref).shape[3]), None
-    return 0, None
 
 
 class _JaxRotamerScorer:
@@ -695,7 +674,7 @@ class _JaxRotamerScorer:
         rot_head = (c[0], c[10], c[3])
         poses, blocks = np.asarray(dec.raw(c_refs[3])).shape
         self._n_candidates = int(poses * blocks * (blocks + 1) // 2)
-        ports, _ = _connection_layout(by_name, dec)
+        ports, *_ = score_topology((term for term, _ in by_name.values()), dec.raw)
 
         for k_na, idx_na in (("LJLK", 2), ("Elec", 2), ("LKBall", 1), ("HBond", 3)):
             if k_na in by_name:
@@ -1103,8 +1082,8 @@ def _eval_single_pose_term_jax(  # noqa: C901
     pose_args = dec.many(cp, (0, 2, 3), "i32")
     if cname in ("LJLK", "Elec"):
         ports = dec.raw(p[1]).shape[3]
-    elif cname in _CONNECTIONS:
-        ports = dec.raw(p[_CONNECTIONS[cname]]).shape[2]
+    elif cname in CONNECTION_INDEX:
+        ports = dec.raw(p[CONNECTION_INDEX[cname]]).shape[2]
     else:
         ports = 0
     fm = dec.fmode
@@ -1146,7 +1125,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
             ).values()
         )
     if cname in _BONDED_TERMS:
-        i = _CONNECTIONS[cname]
+        i = CONNECTION_INDEX[cname]
         args = (
             *pose_args,
             dec(p[i], "i32"),
@@ -1196,7 +1175,6 @@ def _eval_single_pose_term_jax(  # noqa: C901
 def _build_jax_plan_operands(
     by_name: Mapping[str, tuple[dict[str, Any], int]],
     term_mask: int,
-    has_ref: bool,
     coordinate_shape: tuple[int, int, int],
     score_dtype: jnp.dtype,
     dec: _RefDecoder,
@@ -1204,7 +1182,9 @@ def _build_jax_plan_operands(
     anchor = next(iter(by_name.values()))[0]
     cp = anchor["common"]
     poses, blocks = coordinate_shape[0], int(dec.raw(cp[3]).shape[1])
-    ports, conn_ref = _connection_layout(by_name, dec)
+    ports, conn_ref, sep = score_topology(
+        (term for term, _ in by_name.values()), dec.raw
+    )
     conns = (
         dec(conn_ref, "i32")
         if conn_ref is not None
@@ -1212,35 +1192,23 @@ def _build_jax_plan_operands(
             np.full((poses, blocks, ports, 2), -1, np.int32), dec.device
         )
     )
-
-    if term_mask & (PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND):
-        k_sp, (i_nb, i_bs, i_na) = (
-            ("LJLK", (0, 1, 2))
-            if (term_mask & PLAN_LJLK_ELEC)
-            else (
-                ("LKBall", (20, 21, 1)) if "LKBall" in by_name else ("HBond", (1, 2, 3))
-            )
-        )
-        tp = by_name[k_sp][0]["arguments"]
-        near_b, bsep, type_na = (
-            dec(tp[i_nb], "i32"),
-            dec(tp[i_bs]),
-            dec(tp[i_na], "i32"),
-        )
+    if term_mask & PLAN_SPATIAL:
+        near_b, bsep = dec(sep[0], "i32"), dec(sep[1])
     else:
-        near_b = jax.device_put(np.empty((poses, blocks, 0, 2), np.int32), dec.device)
-        bsep = jax.device_put(
-            np.empty((poses, blocks, 0, ports, ports), np.int8), dec.device
+        near_b, bsep = jax.device_put(
+            (
+                np.empty((poses, blocks, 0, 2), np.int32),
+                np.empty((poses, blocks, 0, ports, ports), np.int8),
+            ),
+            dec.device,
         )
-        type_na = dec(anchor["n_atoms"], "i32")
-
     header = (
         *dec.many(cp, (0, 2, 3), "i32"),
         conns,
         *dec.many(cp, (4, 5), "i32"),
         near_b,
         bsep,
-        type_na,
+        dec(anchor["n_atoms"], "i32"),
     )
     args = {name: term["arguments"] for name, (term, _) in by_name.items()}
     payloads = {}
@@ -1250,29 +1218,18 @@ def _build_jax_plan_operands(
         payloads[PLAN_LK_BALL] = dec.lk_ball(args["LKBall"], ports, fused=True)
     if term_mask & PLAN_HBOND:
         payloads[PLAN_HBOND] = dec.hbond(args["HBond"], ports)
-    for name in _BONDED_TERMS:
-        if name in args:
-            payloads[PLAN_SPEC_BY_CLASSNAME[name].bit] = dec.bonded(
-                name, args[name], ports
+    for spec in PLAN_BONDED_SPECS:
+        if term_mask & spec.bit:
+            name = spec.torch_classname
+            p = args[name]
+            payloads[spec.bit] = (
+                dec.pad(p[CONNECTION_INDEX[name] + 1], ports),
+                *dec.bonded(name, p, ports),
             )
-
-    atom_paths = downstream = ref = None
-    if has_ref:
-        ref = dec.flat_float(args["Ref"][1])
-    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
-        name = "CartBonded" if term_mask & PLAN_CARTBONDED else "GenBonded"
-        atom_paths = dec.pad(args[name][1], ports)
-    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
-        name, i = (
-            ("Dunbrack", 1) if term_mask & PLAN_DUNBRACK else ("BackboneTorsion", 2)
-        )
-        downstream = dec.pad(args[name][i], ports)
     head, tail, flags = assemble_plan_operands(
         header=header,
         term_mask=term_mask,
-        ref=ref,
-        atom_paths=atom_paths,
-        atom_downstream=downstream,
+        ref=dec.flat_float(args["Ref"][1]) if "Ref" in args else None,
         payloads=payloads,
     )
     plan_params = (*head, *tail)
@@ -1349,7 +1306,6 @@ class _JaxWholePoseScorer:
                 _build_jax_plan_operands(
                     by_name,
                     term_mask,
-                    "Ref" in by_name,
                     self.coordinate_shape,
                     score_dtype,
                     dec,

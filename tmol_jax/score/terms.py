@@ -11,6 +11,7 @@ import numpy as np
 from tmol_core.array import check_int32
 from tmol_core.chemical.bonds import pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
+from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
@@ -30,7 +31,12 @@ from tmol_core.scoring.dunbrack_topology import (
 )
 from tmol_core.scoring.elec import prepare_electrostatic_parameters
 from tmol_core.scoring.genbonded import GenBondedPreparation
-from tmol_core.scoring.hbond import native_hbond_parameters, prepare_hbond_palette
+from tmol_core.scoring.hbond import (
+    HBOND_TILE_FIELDS,
+    LK_BALL_TILE_FIELDS,
+    native_hbond_parameters,
+    prepare_hbond_palette,
+)
 from tmol_core.scoring.ljlk import ljlk_type_parameters, native_ljlk_global_parameters
 from tmol_core.scoring.lk_ball import (
     native_lk_ball_global_parameters,
@@ -204,14 +210,22 @@ def _ljlk_distances(pose, database):
     )
 
 
-def _nonbonded_topology(pose):
-    _validate_native_connections(pose.packed_block_types)
-    cached = getattr(pose, "_native_nonbonded_topology", None)
+def _pose_topology(pose, *, spatial=True):
+    """Build the native indices without requiring neighbor tables for bonded terms."""
+    cache_key = "_native_nonbonded_topology" if spatial else "_native_bonded_topology"
+    cached = getattr(pose, cache_key, None)
     if cached is not None:
         return cached
-    offsets, first, indices, _ = pose_arguments(pose)
+    offsets, first, indices, connections = pose_arguments(pose)
     poses, blocks = indices.shape
-    near, sep = pose.near_blocks, pose.bondsep
+    if spatial:
+        _validate_native_connections(pose.packed_block_types)
+        near, sep = pose.near_blocks, pose.bondsep
+    else:
+        empty = InterBlockBondsepData.empty(
+            poses, blocks, connections.shape[2], n_slots=0
+        )
+        near, sep = empty.near_blocks, empty.bondsep
     topology = jax.device_put(
         (
             offsets,
@@ -224,8 +238,8 @@ def _nonbonded_topology(pose):
         ),
         device=pose.coords.device,
     )
-    if all(isinstance(v, jax.Array) for v in (near, sep)):
-        object.__setattr__(pose, "_native_nonbonded_topology", topology)
+    if not spatial or all(isinstance(v, jax.Array) for v in (near, sep)):
+        object.__setattr__(pose, cache_key, topology)
     return topology
 
 
@@ -287,7 +301,7 @@ def _nonbonded_chemistry(pose, database, *, electrostatic, soft_repulsive=False)
 
 
 def prepare_nonbonded(pose, database, *, soft_repulsive=False):
-    topo = _nonbonded_topology(pose)
+    topo = _pose_topology(pose)
     ljlk, lj_reach = _nonbonded_chemistry(
         pose, database, electrostatic=False, soft_repulsive=soft_repulsive
     )
@@ -344,7 +358,7 @@ def nonbonded_energy(coords, state, weights=None, *, neighbors=None):
 def prepare_independent_nonbonded(
     pose, database, *, electrostatic, soft_repulsive=False
 ):
-    topo = _nonbonded_topology(pose)
+    topo = _pose_topology(pose)
     chem, reach = _nonbonded_chemistry(
         pose, database, electrostatic=electrostatic, soft_repulsive=soft_repulsive
     )
@@ -453,31 +467,9 @@ def _hbond_base_indices(operands, *, op, n_coords):
     ]
 
 
-_HB_TILE_FIELDS = (
-    "tile_n_donH",
-    "tile_n_acc",
-    "tile_donH_inds",
-    "tile_acc_inds",
-    "tile_donorH_type",
-    "tile_acceptor_type",
-    "tile_acceptor_hybridization",
-)
-_LKB_HB_FIELDS = (
-    "is_hydrogen",
-    "tile_n_donH",
-    "tile_n_acc",
-    "tile_donH_inds",
-    "tile_donH_hvy_inds",
-    "tile_which_donH_of_donH_hvy",
-    "tile_acc_inds",
-    "tile_acceptor_hybridization",
-    "tile_acceptor_n_attached_H",
-)
-
-
 def prepare_hbond(pose, database, *, rotamers=None):
     pbt, device = pose.packed_block_types, pose.coords.device
-    topo = _nonbonded_topology(pose)
+    topo = _pose_topology(pose)
     _, hb = prepare_hbond_metadata(pbt, database)
     bonds = prepare_bond_metadata(pbt)
     params = prepared_palette(
@@ -495,7 +487,7 @@ def prepare_hbond(pose, database, *, rotamers=None):
                 *_pbt_bond_arrays(pbt, bonds),
                 hb["is_hydrogen"],
                 bonds["bond_separation"],
-                *(hb[n] for n in _HB_TILE_FIELDS),
+                *(hb[n] for n in HBOND_TILE_FIELDS),
                 params["pair_param_table"],
                 np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
                 params["global_param_table"],
@@ -574,7 +566,7 @@ class HBondEnergyTerm(EnergyTerm):
 
 def prepare_lk_ball(pose, database):
     pbt, device = pose.packed_block_types, pose.coords.device
-    topo = _nonbonded_topology(pose)
+    topo = _pose_topology(pose)
     gp = database.scoring.ljlk.global_parameters
 
     def build_chem():
@@ -595,7 +587,8 @@ def prepare_lk_ball(pose, database):
         bonds = prepare_bond_metadata(pbt)
         prefix = (
             *_pbt_bond_arrays(pbt, bonds),
-            *(hb[n] for n in _LKB_HB_FIELDS),
+            hb["is_hydrogen"],
+            *(hb[n] for n in LK_BALL_TILE_FIELDS),
             native_water_gen_global_parameters(gp),
             np.asarray(gp.lkb_water_tors_sp2, np.float32),
             np.asarray(gp.lkb_water_tors_sp3, np.float32),

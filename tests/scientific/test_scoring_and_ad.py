@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import attr
 import numpy as np
 import pytest
 
@@ -128,9 +129,8 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
 
         movable = np.zeros(pose.block_type_ind.shape, dtype=bool)
         movable[0, 3:7] = True
-        part_v, part_g = sfxn.render_whole_pose_scoring_module(
-            pose, movable_blocks=movable
-        ).value_and_grad()(pose.coords)
+        masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=movable)
+        part_v, part_g = masked.value_and_grad()(pose.coords)
         np.testing.assert_allclose(
             np.asarray(part_v), np.asarray(full_v), rtol=1e-4, atol=2e-3
         )
@@ -154,6 +154,17 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         sfxn.set_weight(ScoreType.fa_ljrep, 0.25)
         rew = np.asarray(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
         assert np.isfinite(rew).all() and not np.allclose(rew, np.asarray(full_v))
+
+        reweighted = masked.with_weights(sfxn)
+        np.testing.assert_allclose(
+            np.asarray(reweighted(pose.coords)), rew, rtol=1e-4, atol=2e-3
+        )
+        np.testing.assert_allclose(
+            np.asarray(reweighted(pose.coords, sum_terms=False)).sum(axis=0),
+            rew,
+            rtol=1e-4,
+            atol=2e-3,
+        )
 
         soft = tj.beta2016_score_function()
         soft.set_options({"soft_rep": True})
@@ -183,6 +194,62 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
             and batched[0].n_poses == 1
             and pose.to(backend.device).device == backend.device
         )
+
+
+def test_bonded_plan_without_neighbor_tables(backend):
+    backend.molecule(
+        DOMAIN_CASES["d_peptide"], terms=("cart_lengths", "dunbrack_rot", "rama", "ref")
+    )
+    pose, score = backend.pose, backend.score_function
+    without_neighbors = attr.evolve(pose, inter_block_bondsep=None)
+    actual = backend.score_and_grad(without_neighbors, score)
+    expected = backend.score_and_grad(pose, score)
+    if backend.requested_device != "mps":
+        scorer = backend.scorer if backend.framework == "torch" else score
+        plan = backend.api().score.EnergyTensorPlan.from_pose(
+            without_neighbors, scorer=scorer, optimize_hydrogens=False
+        )
+        bound = plan.bind(device=backend.device, dtype=pose.coords.dtype)
+        value = backend.numpy(bound.scorer(pose.coords))
+        np.testing.assert_allclose(value, expected[0], rtol=3e-5, atol=3e-4)
+    for a, e in zip(actual, expected):
+        np.testing.assert_allclose(a, e, rtol=3e-5, atol=3e-4)
+
+
+def test_jax_fused_weights_across_reductions(backend):
+    """Trace a weighted variant from a scorer initially rendered without weights."""
+    if backend.framework != "jax":
+        pytest.skip("JAX reduction variants")
+    api = backend.api()
+    with backend.device_ctx():
+        pose = api.pose_stack_from_file(str(DATA / "pdb/1ubq.pdb"), residue_end=8)
+        score = api.ScoreFunction()
+        score.set_weight(api.ScoreType.fa_ljrep, 0.4)
+        score.set_weight(api.ScoreType.fa_elec, 0.7)
+        # The pair alone takes the independent fused path. Adding ref selects
+        # the whole-pose plan, which has a different native weight order.
+        for ref_weight in (0.0, 1.3):
+            score.set_weight(api.ScoreType.ref, ref_weight)
+            scorer = score.render_whole_pose_scoring_module(
+                pose, sum_terms=False, apply_weights=False
+            )
+            values = np.asarray(scorer(pose.coords))
+            weights = np.asarray(score.weights_tensor())
+            weighted = backend.module.jit(
+                lambda c: scorer(c, sum_terms=True, apply_weights=True)
+            )
+            np.testing.assert_allclose(
+                np.asarray(weighted(pose.coords)),
+                weights @ values,
+                rtol=3e-5,
+                atol=3e-4,
+            )
+            np.testing.assert_allclose(
+                np.asarray(scorer(pose.coords, sum_terms=True)),
+                values.sum(0),
+                rtol=3e-5,
+                atol=3e-4,
+            )
 
 
 def test_cross_backend_torch_jax_scoring_and_grad_parity():
@@ -244,8 +311,11 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             ("ref", "hbond"),
             ("ref", "cart_lengths"),
             ("cart_lengths", "rama"),
+            ("gen_torsions", "rama"),
+            ("fa_ljatr", "fa_elec"),
+            ("fa_ljrep", "fa_elec", "ref"),
         ):
-            backend.molecule(DOMAIN_CASES["ligand"], terms=subset)
+            backend.molecule(DOMAIN_CASES["mixed_batch"], terms=subset)
             coords = backend.coords()
             w = np.array(
                 [

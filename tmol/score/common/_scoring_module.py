@@ -14,6 +14,8 @@ def _scoring_weights(weights: torch.Tensor) -> torch.nn.Parameter:
 class _PoseInputs(NamedTuple):
     common: tuple
     n_atoms: torch.Tensor
+    inter_residue_connections: torch.Tensor | None
+    inter_block_bondsep: object
 
 
 class _RotamerInputs(NamedTuple):
@@ -121,20 +123,24 @@ class TermScoringModule(torch.nn.Module):
         term_parameters,
         term_score_poses,
     ):
-        super(TermScoringModule, self).__init__()
+        super().__init__()
         self.classname = classname
-        self.term_parameters = []
-
-        self.add_parameters(self.term_parameters, term_parameters)
-
+        # Gradient settings on a rendered term must stay local to that scorer.
+        self.term_parameters = [
+            torch.nn.Parameter(t, requires_grad=False) if type(t) is torch.Tensor else t
+            for t in term_parameters
+        ]
         self.term_score_poses = term_score_poses
 
     def _build_static_tails(self, block_pair_scoring: bool) -> None:
         # Pre-build the non-coordinate argument list used by every forward.
         # Float64 scoring is mainly used by gradcheck, so defer those copies
         # until a float64 input actually arrives.
-        tail = list(self.common_parameters) + list(self.term_parameters)
-        self._static_tail_f32 = tuple(tail) + (block_pair_scoring,)
+        self._static_tail_f32 = (
+            *self.common_parameters,
+            *self.term_parameters,
+            block_pair_scoring,
+        )
         self._static_tail_f64 = None
 
     def _static_tail_for_coords(self, coords: torch.Tensor) -> tuple[object, ...]:
@@ -145,13 +151,6 @@ class TermScoringModule(torch.nn.Module):
             _convert_float64(tail_f64)
             self._static_tail_f64 = tuple(tail_f64) + (self._static_tail_f32[-1],)
         return self._static_tail_f64
-
-    def add_parameters(self, table, params):
-        def _p(t):
-            return torch.nn.Parameter(t, requires_grad=False)
-
-        for param in params:
-            table += [_p(param) if type(param) is torch.Tensor else param]
 
 
 class TermPoseScoringModule(TermScoringModule):
@@ -166,14 +165,13 @@ class TermPoseScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
 
-        self.common_parameters = []
+        # Keep the shared integer topology without wrapping it in Parameters.
         if isinstance(pose_stack, _PoseInputs):
-            common, n_atoms = pose_stack
+            self.common_parameters, n_atoms = pose_stack.common, pose_stack.n_atoms
         else:
-            common = pose_score_inputs(pose_stack)
+            self.common_parameters = pose_score_inputs(pose_stack)
             n_atoms = pose_stack.packed_block_types.n_atoms
-        self.add_parameters(self.common_parameters, common)
-        self.n_poses, self.max_n_blocks = common[2].shape
+        self.n_poses, self.max_n_blocks = self.common_parameters[2].shape
         self.block_neighbor_cutoff = block_neighbor_cutoff
         self._neighbor_block_type_n_atoms = n_atoms
         self.register_buffer(
@@ -223,6 +221,11 @@ class TermPoseScoringModule(TermScoringModule):
         return scores
 
 
+def _ljlk_elec_payload(lj, elec):
+    """Fused pair parameters shared by per-channel and whole-pose scoring."""
+    return (*lj[5:12], elec[3], elec[6], elec[7], elec[9])
+
+
 class TermWholePoseScoringModule(TermPoseScoringModule):
     def __init__(
         self,
@@ -240,6 +243,12 @@ class TermWholePoseScoringModule(TermPoseScoringModule):
             term_score_poses,
             block_neighbor_cutoff=block_neighbor_cutoff,
             block_pair_scoring=False,
+        )
+        self._inter_residue_connections = pose_stack.inter_residue_connections
+        self._inter_block_bondsep = (
+            pose_stack.inter_block_bondsep
+            if block_neighbor_cutoff is not None
+            else None
         )
         self.score_only_in_no_grad = score_only_in_no_grad
 
@@ -317,14 +326,17 @@ class TermRotamerScoringModule(TermScoringModule):
         packing_score_iterator=None,
     ):
         super().__init__(classname, term_parameters, term_score_poses)
-        self.common_parameters = []
+
         prepared = isinstance(rotamer_set, _RotamerInputs)
-        if prepared:
-            common = rotamer_set.common
-        else:
-            common = rotamer_score_inputs(rotamer_set, lockstep_group_for_block)
-            common = [v if isinstance(v, int) else v.to(torch.int32) for v in common]
-        self.add_parameters(self.common_parameters, common)
+        common = (
+            rotamer_set.common
+            if prepared
+            else tuple(
+                t if isinstance(t, int) or t.dtype == torch.int32 else t.to(torch.int32)
+                for t in rotamer_score_inputs(rotamer_set, lockstep_group_for_block)
+            )
+        )
+        self.common_parameters = common
         self.n_poses = common[7].shape[0]
         self.n_rots = common[0].shape[0]
         self.block_neighbor_cutoff = block_neighbor_cutoff

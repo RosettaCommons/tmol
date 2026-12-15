@@ -11,6 +11,7 @@ PLAN_CARTBONDED = 1 << 3
 PLAN_DUNBRACK = 1 << 4
 PLAN_BACKBONE = 1 << 5
 PLAN_GENBONDED = 1 << 6
+PLAN_SPATIAL = PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND
 
 PLAN_HAS_MOVABLE = 1 << 0
 PLAN_HAS_REF = 1 << 1
@@ -49,19 +50,18 @@ class PlanTermSpec:
     key: str
     torch_classname: str
     bit: int
-    has_reach: bool = False
 
     @property
     def channels(self) -> tuple[str, ...]:
         return TERM_CHANNELS[self.key]
 
 
-# Single source of truth for all stock WholePosePlan-eligible terms across Torch & JAX.
+# Native weight order. HBond precedes LK-ball here and follows it in the payload.
 PLAN_TERM_SPECS = (
-    PlanTermSpec("ljlk", "LJLK", PLAN_LJLK_ELEC, has_reach=True),
-    PlanTermSpec("elec", "Elec", PLAN_LJLK_ELEC, has_reach=True),
-    PlanTermSpec("lk_ball", "LKBall", PLAN_LK_BALL, has_reach=True),
-    PlanTermSpec("hbond", "HBond", PLAN_HBOND, has_reach=True),
+    PlanTermSpec("ljlk", "LJLK", PLAN_LJLK_ELEC),
+    PlanTermSpec("elec", "Elec", PLAN_LJLK_ELEC),
+    PlanTermSpec("hbond", "HBond", PLAN_HBOND),
+    PlanTermSpec("lk_ball", "LKBall", PLAN_LK_BALL),
     PlanTermSpec("cartbonded", "CartBonded", PLAN_CARTBONDED),
     PlanTermSpec("dunbrack", "Dunbrack", PLAN_DUNBRACK),
     PlanTermSpec("backbone_torsion", "BackboneTorsion", PLAN_BACKBONE),
@@ -70,29 +70,27 @@ PLAN_TERM_SPECS = (
 )
 PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
 PLAN_SPEC_BY_CLASSNAME = {spec.torch_classname: spec for spec in PLAN_TERM_SPECS}
-PLAN_NON_PAIR_SPECS = tuple(
-    spec for spec in PLAN_TERM_SPECS if spec.bit not in (0, PLAN_LJLK_ELEC)
+PLAN_BONDED_SPECS = tuple(
+    spec for spec in PLAN_TERM_SPECS if spec.bit and not spec.bit & PLAN_SPATIAL
 )
-PLAN_KEY_ORDER = tuple(spec.key for spec in PLAN_TERM_SPECS)
+PLAN_WEIGHT_NAMES = tuple(name for spec in PLAN_TERM_SPECS for name in spec.channels)
+PLAN_WEIGHT_COUNT = len(PLAN_WEIGHT_NAMES)
+PLAN_WEIGHT_SLOT = {name: i for i, name in enumerate(PLAN_WEIGHT_NAMES)}
 
 
 def compute_plan_mask_and_reach(present_keys, get_reach) -> tuple[int, float, int]:
     """Compute canonical WholePosePlan bitmask, max neighbor reach, and active count."""
     term_mask, reaches = 0, []
-    if "ljlk" in present_keys and "elec" in present_keys:
-        term_mask |= PLAN_LJLK_ELEC
-        for k in ("ljlk", "elec"):
-            r = get_reach(k)
-            if r is not None:
-                reaches.append(float(r))
-    for spec in PLAN_NON_PAIR_SPECS:
-        if spec.key in present_keys:
-            term_mask |= spec.bit
-            if spec.has_reach:
-                r = get_reach(spec.key)
-                if r is not None:
-                    reaches.append(float(r))
-    return term_mask, (max(reaches) if reaches else 0.0), bin(term_mask).count("1")
+    fused = "ljlk" in present_keys and "elec" in present_keys
+    for spec in PLAN_TERM_SPECS:
+        if spec.key not in present_keys or (spec.bit == PLAN_LJLK_ELEC and not fused):
+            continue
+        term_mask |= spec.bit
+        if spec.bit & PLAN_SPATIAL:
+            reach = get_reach(spec.key)
+            if reach is not None:
+                reaches.append(float(reach))
+    return term_mask, max(reaches, default=0.0), term_mask.bit_count()
 
 
 def assemble_plan_operands(
@@ -101,11 +99,13 @@ def assemble_plan_operands(
     term_mask: int,
     movable=None,
     ref=None,
-    atom_paths=None,
-    atom_downstream=None,
     payloads: dict[int, tuple],
 ) -> tuple[tuple, tuple, int]:
-    """Pack canonical WholePosePlan (head, tail, flags) matching plan_nonbonded.hh."""
+    """Pack the native header and payloads around the optional runtime offset.
+
+    Each bonded term supplies its shared connection table first. Emit each
+    table once, followed by the term-specific arrays in native operand order.
+    """
     head, tail, flags = list(header), [], 0
     if movable is not None:
         flags |= PLAN_HAS_MOVABLE
@@ -113,15 +113,23 @@ def assemble_plan_operands(
     if ref is not None:
         flags |= PLAN_HAS_REF
         head.append(ref)
-    if term_mask & (PLAN_CARTBONDED | PLAN_GENBONDED):
-        flags |= PLAN_HAS_ATOM_PATHS
-        tail.append(atom_paths)
-    if term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE):
-        flags |= PLAN_HAS_DOWNSTREAM
-        tail.append(atom_downstream)
-    for bit, _ in PLAN_TERM_PAYLOAD_LEN:
+    for flag, primary, fallback in (
+        (PLAN_HAS_ATOM_PATHS, PLAN_CARTBONDED, PLAN_GENBONDED),
+        (PLAN_HAS_DOWNSTREAM, PLAN_DUNBRACK, PLAN_BACKBONE),
+    ):
+        if term_mask & (primary | fallback):
+            flags |= flag
+            tail.append(payloads[primary if term_mask & primary else fallback][0])
+    for bit, count in PLAN_TERM_PAYLOAD_LEN:
         if term_mask & bit:
-            tail.extend(payloads[bit])
+            arrays = payloads[bit]
+            if not bit & PLAN_SPATIAL:
+                arrays = arrays[1:]
+            if len(arrays) != count:
+                raise ValueError(
+                    f"plan term {bit} expects {count} arrays, got {len(arrays)}"
+                )
+            tail.extend(arrays)
     return tuple(head), tuple(tail), flags
 
 
@@ -149,32 +157,3 @@ def plan_dunbrack_dihedrals_index(
         if term_mask & bit:
             cur += count
     return cur + PLAN_DUNBRACK_DIH_OFFSET
-
-
-PLAN_WEIGHT_COUNT = 21
-
-# Canonical 21-slot order matching tmol/kernels/plan_nonbonded.hh.
-PLAN_WEIGHT_NAMES = (
-    "fa_ljatr",
-    "fa_ljrep",
-    "fa_lk",
-    "fa_elec",
-    "hbond",
-    "lk_ball_iso",
-    "lk_ball",
-    "lk_bridge",
-    "lk_bridge_uncpl",
-    "cart_lengths",
-    "cart_angles",
-    "cart_torsions",
-    "cart_impropers",
-    "cart_hxltorsions",
-    "dunbrack_rot",
-    "dunbrack_rotdev",
-    "dunbrack_semirot",
-    "rama",
-    "omega",
-    "gen_torsions",
-    "ref",
-)
-PLAN_WEIGHT_SLOT = {name: i for i, name in enumerate(PLAN_WEIGHT_NAMES)}

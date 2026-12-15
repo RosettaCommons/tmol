@@ -361,6 +361,40 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     return frozenset(indices)
 
 
+CONNECTION_INDEX = {
+    "CartBonded": 0,
+    "GenBonded": 0,
+    "Dunbrack": 0,
+    "BackboneTorsion": 1,
+    "LKBall": 0,
+    "HBond": 0,
+    "MetalCoordination": 0,
+    "Disulfide": 1,
+}
+
+
+TAKES_MOVABLE = frozenset(
+    ("BackboneTorsion", "CartBonded", "Dunbrack", "GenBonded", "MetalCoordination")
+)
+
+
+def score_topology(terms, decode):
+    """Find the shared connection and neighbor tables in either backend's record."""
+    args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
+    conn = next((args[k][i] for k, i in CONNECTION_INDEX.items() if k in args), None)
+    sep = next(
+        (
+            args[k][i : i + 2]
+            for k, i in (("LJLK", 0), ("Elec", 0), ("LKBall", 20), ("HBond", 1))
+            if k in args
+        ),
+        None,
+    )
+    if conn is not None:
+        return decode(conn).shape[2], conn, sep
+    return (decode(sep[1]).shape[3] if sep else 0), None, sep
+
+
 class ScoreRecord:
     """Encode a scorer using one table of local tensors and shared parameter keys."""
 

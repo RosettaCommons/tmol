@@ -34,7 +34,7 @@ from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.runtime import backend_for_pose
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
-from tmol_core.scoring.tensor_store import ScoreRecord
+from tmol_core.scoring.tensor_store import ScoreRecord, TAKES_MOVABLE
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.terms import (
@@ -45,10 +45,6 @@ from tmol_jax.score.terms import (
     prepare_dunbrack_parameters,
     prepare_hbond,
     prepare_lk_ball,
-)
-
-_TAKES_MOVABLE = frozenset(
-    ("BackboneTorsion", "CartBonded", "Dunbrack", "GenBonded", "MetalCoordination")
 )
 
 
@@ -91,7 +87,10 @@ def _export_term_numpy(  # noqa: C901
     dev = pose_stack.coords.device
     is_rot = rotamers is not None
     n_st = len(TERM_CHANNELS[key])
-    bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt, near_blocks, bondsep = topology
+    bti, conns, n_atoms_bt, n_conn_bt, conn_atom_bt = topology
+    if cname in ("LJLK", "Elec", "HBond", "LKBall"):
+        near_blocks = _as_host_i32(pose_stack.near_blocks)
+        bondsep = np.ascontiguousarray(pose_stack.bondsep, np.int8)
     zero = {"name": cname, "zero": True, "shape": (n_st, pose_stack.n_poses)}
 
     cutoff: float | None = None
@@ -300,7 +299,7 @@ def _export_term_numpy(  # noqa: C901
         raise ValueError(f"Unsupported score term: {cname}")
 
     n_parameters = len(args)
-    if not is_rot and cname in _TAKES_MOVABLE:
+    if not is_rot and cname in TAKES_MOVABLE:
         args = (*args, np.empty((0, 0), dtype=np.int32))
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if is_rot:
@@ -339,8 +338,6 @@ def _export_sfxn_numpy(
         _as_host_i32(pbt.n_atoms),
         _as_host_i32(pbt.n_conn),
         _as_host_i32(pbt.conn_atoms),
-        _as_host_i32(pose_stack.near_blocks),
-        np.ascontiguousarray(pose_stack.bondsep, np.int8),
     )
     terms, weights = [], []
     for term in sfxn.terms:

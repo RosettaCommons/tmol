@@ -15,6 +15,27 @@ from .tiling import tile_subset_indices
 
 from .atom_types import HYBRIDIZATION_NAMES
 
+# Native tile order for hydrogen bonding and water generation.
+HBOND_TILE_FIELDS = (
+    "tile_n_donH",
+    "tile_n_acc",
+    "tile_donH_inds",
+    "tile_acc_inds",
+    "tile_donorH_type",
+    "tile_acceptor_type",
+    "tile_acceptor_hybridization",
+)
+LK_BALL_TILE_FIELDS = (
+    "tile_n_donH",
+    "tile_n_acc",
+    "tile_donH_inds",
+    "tile_donH_hvy_inds",
+    "tile_which_donH_of_donH_hvy",
+    "tile_acc_inds",
+    "tile_acceptor_hybridization",
+    "tile_acceptor_n_attached_H",
+)
+
 
 @dataclass
 class HBondPairData:

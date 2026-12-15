@@ -28,24 +28,18 @@ class EnergyTerm:
             pose.block_coord_offset,
             pose.block_type_ind,
             pose.inter_residue_connections,
-            pose.near_blocks,
-            pose.bondsep,
         )
-        sources = tuple(v for v in topology if v is not None)
-        if any(not isinstance(v, jax.Array) for v in sources):
+        if self._is_spatial:
+            topology += (pose.near_blocks, pose.bondsep)
+        if any(not isinstance(v, jax.Array) for v in topology):
             return prepare()
         return self._prepared(
             "pose",
             prepare,
             pose.packed_block_types,
             *pose.packed_block_types.scoring_sources,
-            *sources,
-            settings=(
-                pose.coords.shape,
-                pose.coords.dtype,
-                pose.coords.device,
-                tuple(v is None for v in topology),
-            ),
+            *topology,
+            settings=(pose.coords.shape, pose.coords.dtype, pose.coords.device),
         )
 
     def set_options(self, options):

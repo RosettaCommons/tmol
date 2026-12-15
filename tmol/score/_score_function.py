@@ -29,6 +29,7 @@ from tmol.score._score_types import ScoreType
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _ljlk_elec_payload,
     _scoring_weights,
 )
 from tmol.score._standard_terms import HBondEnergyTerm
@@ -619,7 +620,7 @@ class ScoreFunction(ScoreTermLifecycle):
             if movable_blocks is None
             else _normalized_movable_blocks(pose_stack, movable_blocks)
         )
-        _declare_movable_blocks(term_modules, pose_stack, mask)
+        _declare_movable_blocks(term_modules, mask)
         module = BlockPairScoringModule(self.weights_tensor(), term_modules, mask)
         if (
             interaction_only
@@ -800,20 +801,8 @@ def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):
     return (
         coords.flatten(start_dim=0, end_dim=-2) if flat_coords is None else flat_coords,
         *common,
-        lp[0],
-        lp[1],
-        lp[2],
-        lp[5],
-        lp[6],
-        lp[7],
-        lp[8],
-        lp[9],
-        lp[10],
-        lp[11],
-        ep[3],
-        ep[6],
-        ep[7],
-        ep[9],
+        *lp[:3],
+        *_ljlk_elec_payload(lp, ep),
     )
 
 
@@ -985,12 +974,11 @@ class _WholePoseScore(torch.autograd.Function):
         return gradient, upstream, None, None
 
 
-def _declare_movable_blocks(term_modules, pose_stack, mask) -> None:
-    value = (
-        torch.empty((0, 0), dtype=torch.int32, device=pose_stack.device)
-        if mask is None
-        else mask.to(torch.int32)
-    )
+def _declare_movable_blocks(term_modules, mask) -> None:
+    # Newly rendered terms already have an empty mask.
+    if mask is None:
+        return
+    value = mask.to(torch.int32)
     for m in term_modules:
         slot = getattr(m, "_movable_blocks_slot", None)
         if slot is not None:
@@ -1001,16 +989,16 @@ def _declare_movable_blocks(term_modules, pose_stack, mask) -> None:
 def _whole_pose_module(
     weights, term_modules, pose_stack, mask, include_frozen_energy=True
 ):
-    _declare_movable_blocks(term_modules, pose_stack, None)
-    if mask is None or not include_frozen_energy:
-        _declare_movable_blocks(term_modules, pose_stack, mask)
-        return WholePoseScoringModule(weights, term_modules, movable_blocks=mask)
-    unmasked = WholePoseScoringModule(weights, term_modules)
-    with torch.no_grad():
-        coords = pose_stack.coords.detach()
-        reference = unmasked.unweighted_scores(coords)
-    _declare_movable_blocks(term_modules, pose_stack, mask)
+    restore_frozen = mask is not None and include_frozen_energy
+    if restore_frozen:
+        unmasked = WholePoseScoringModule(weights, term_modules)
+        with torch.no_grad():
+            coords = pose_stack.coords.detach()
+            reference = unmasked.unweighted_scores(coords)
+    _declare_movable_blocks(term_modules, mask)
     masked = WholePoseScoringModule(weights, term_modules, movable_blocks=mask)
+    if not restore_frozen:
+        return masked
     with torch.no_grad():
         offset = reference - masked.unweighted_scores(coords)
     return FrozenContextScoringModule(masked, offset)

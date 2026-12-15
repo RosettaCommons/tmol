@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Any
 import weakref
 
@@ -84,6 +85,7 @@ from tmol_core.scoring.genbonded import (  # noqa: F401
     GenBondedPreparation,
     _linear_centers,
 )
+from tmol_core.scoring.hbond import HBOND_TILE_FIELDS, LK_BALL_TILE_FIELDS
 from tmol_core.scoring.lk_ball import (
     LK_BALL_TYPE_FIELDS,
     native_lk_ball_global_parameters,
@@ -114,6 +116,10 @@ def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.T
         )
     t = torch.from_numpy(numpy.ascontiguousarray(arr))
     return t.to(device=device, dtype=dtype or t.dtype)
+
+
+_hbond_tiles = attrgetter(*HBOND_TILE_FIELDS)
+_lk_ball_tiles = attrgetter(*LK_BALL_TILE_FIELDS)
 
 
 def _pbt_bond_args(pbt: PackedBlockTypes):
@@ -644,13 +650,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             pose_stack.inter_block_bondsep.bondsep,
             *_pbt_bond_args(pbt),
             pbt.bond_separation,
-            hb.tile_n_donH,
-            hb.tile_n_acc,
-            hb.tile_donH_inds,
-            hb.tile_acc_inds,
-            hb.tile_donorH_type,
-            hb.tile_acceptor_type,
-            hb.tile_acceptor_hybridization,
+            *_hbond_tiles(hb),
             hb.is_hydrogen,
             pair_param,
             pair_poly,
@@ -874,14 +874,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             *common_args,
             pose_stack.inter_residue_connections,
             *_pbt_bond_args(pose_stack.packed_block_types),
-            hb.tile_n_donH,
-            hb.tile_n_acc,
-            hb.tile_donH_inds,
-            hb.tile_donH_hvy_inds,
-            hb.tile_which_donH_of_donH_hvy,
-            hb.tile_acc_inds,
-            hb.tile_acceptor_hybridization,
-            hb.tile_acceptor_n_attached_H,
+            *_lk_ball_tiles(hb),
             hb.is_hydrogen,
             self._lk_ball_water_gen_global_params,
             gp.lkb_water_tors_sp2,
