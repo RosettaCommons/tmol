@@ -1,11 +1,7 @@
 """Score DNA-containing poses with beta2016.
 
-DNA cart_bonded params come from Rosetta's assembled set (IdealParametersDatabase):
-intra-residue lengths/angles, base-planarity torsions, the O3'-P phosphodiester
-geometry, and the HO3'/HO5' terminal geometry. Still uncovered: cart_impropers (the
-3 CA-centred backbone impropers have no DNA analogue), gen_torsions (keyed on the
-generic-potential ligand types), rama/omega/dunbrack (amino-acid only) and ref (no
-DNA weights).
+DNA cart_bonded covers intra-residue lengths and angles, base-planarity
+torsions and impropers, O3'-P phosphodiester geometry and HO3'/HO5' termini.
 """
 
 import pytest
@@ -30,11 +26,9 @@ NA_ACTIVE_TERMS = (
     ScoreType.lk_ball_iso,
     ScoreType.cart_lengths,
     ScoreType.cart_angles,
+    ScoreType.cart_torsions,
+    ScoreType.cart_impropers,
 )
-
-# base-planarity restraints; the kernel splits torsions and impropers so assert
-# only their combined contribution
-NA_PLANARITY_TERMS = (ScoreType.cart_torsions, ScoreType.cart_impropers)
 
 # terms with no nucleic acid parameterization
 NA_INACTIVE_TERMS = (
@@ -84,9 +78,6 @@ def test_beta2016_parameterized_terms_see_dna(dna_pdb, torch_device):
 
     for st in NA_ACTIVE_TERMS:
         assert scores[st].abs().sum() > 0, f"{st} is zero on a DNA-only pose"
-
-    planarity = sum(scores[st].abs().sum() for st in NA_PLANARITY_TERMS)
-    assert planarity > 0, "no base-planarity restraint applied to DNA"
 
 
 def test_beta2016_unparameterized_terms_are_zero_for_dna(dna_pdb, torch_device):
