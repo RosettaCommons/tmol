@@ -71,6 +71,14 @@ def _place_context_frames(coords: torch.Tensor, frames: tuple[Any, ...]) -> None
         )
 
 
+def _hydrogen_sqrt(squared: torch.Tensor) -> torch.Tensor:
+    # Some x86 vector kernels round float32 sqrt differently from XLA.
+    # Promote only the CPU square root, keeping the XYZ sum in its input dtype.
+    if squared.device.type == "cpu" and squared.dtype == torch.float32:
+        return squared.double().sqrt().float()
+    return squared.sqrt()
+
+
 def _place_hydrogens(
     coords: torch.Tensor, frames: tuple[Any, ...], *, in_place: bool = False
 ) -> torch.Tensor:
@@ -78,7 +86,7 @@ def _place_hydrogens(
         return coords
     pose, target = frames[:2]
     out = coords if in_place else coords.clone()
-    out[pose, target] = _hydrogen_positions(coords, frames, torch)
+    out[pose, target] = _hydrogen_positions(coords, frames, torch, sqrt=_hydrogen_sqrt)
     return out
 
 

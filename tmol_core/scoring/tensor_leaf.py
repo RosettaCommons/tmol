@@ -228,7 +228,7 @@ def _hydrogen_frames_numpy(
     )
 
 
-def _hydrogen_positions(coords, frames, xp):
+def _hydrogen_positions(coords, frames, xp, *, sqrt=None):
     """Use the same float32 XYZ reduction order in both tensor frontends.
 
     Library norms can differ by one ULP. Rounding a placed H at a large
@@ -237,9 +237,11 @@ def _hydrogen_positions(coords, frames, xp):
     pose, target, parent_idx, distance, neighbors = frames
     parent = coords[pose, parent_idx]
 
+    sqrt = xp.sqrt if sqrt is None else sqrt
+
     def length(v):
         squares = v * v
-        return xp.sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
+        return sqrt(squares[..., :1] + squares[..., 1:2] + squares[..., 2:3])
 
     def directions(indices, valid):
         vec = coords[pose[:, None], indices] - parent[:, None]
