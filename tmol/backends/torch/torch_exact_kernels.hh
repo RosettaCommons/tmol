@@ -1121,7 +1121,10 @@ std::vector<Tensor> armijo_typed(
 template <Device D>
 Tensor leaf_atoms_typed(bool backward, const std::vector<Tensor>& args_in) {
   auto a = contig_vec(args_in);
-  // Forward: [orig_coords, a1..a12]; Backward: [orig_coords, a1..a12, dE_dnew]
+  // Optional selected OptH coordinates come before the backward gradient.
+  TORCH_CHECK(
+      args_in.size() == 13 + backward || args_in.size() == 14 + backward,
+      "invalid leaf atom execution stage");
   Tensor ref_t = a[0];
   // Zero output on forward too so padded pose atoms stay finite zeros.
   Tensor out = tmol::native::zeros(ref_t.sizes(), ref_t.options());

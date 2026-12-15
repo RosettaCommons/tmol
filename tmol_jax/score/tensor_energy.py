@@ -295,20 +295,35 @@ def _place_hydrogens_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Arra
     return coords.at[pose, target].set(placed)
 
 
-def _place_free_ions_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Array:
+def _place_free_ions_jax(coords, placements):
+    for metal, targets, disp in placements:
+        coords = coords.at[0, targets].set(coords[0, metal] + disp)
+    return coords
+
+
+def _place_frames(fn, coords, frames, pullbacks):
     if not frames:
         return coords
-    c_np = np.asarray(coords)
-    anchor_xyz = [c_np[0, anchors] for (_m, _t, anchors, *_r) in frames]
-    cur = coords
-    for metal, targets, disp in compute_free_ion_displacements_numpy(
-        anchor_xyz, frames
-    ):
-        disp_d = jax.device_put(np.asarray(disp, dtype=np.float32), coords.device)
-        cur = cur.at[0, np.asarray(targets, dtype=np.int32)].set(
-            cur[0, int(metal)] + disp_d
+    if pullbacks is None:
+        return fn(coords, frames)
+    placed, back = jax.vjp(lambda c: fn(c, frames), coords)
+    pullbacks.append(lambda g: back(g)[0])
+    return placed
+
+
+def _place_leaves(coords, args, pullbacks):
+    # Direct DLPack dispatch avoids tracing/compiling a VJP per ragged shape.
+    def run(*cotangent):
+        return dlpack_call_ffi(
+            "tmol_leaf_atoms",
+            (coords, *args, *cotangent),
+            jax.ShapeDtypeStruct(coords.shape, coords.dtype),
+            attrs={"operation": len(cotangent), "extent": 0, "width": 0},
         )
-    return cur
+
+    if pullbacks is not None:
+        pullbacks.append(run)
+    return run()
 
 
 class _JaxLeafPlan:
@@ -343,7 +358,9 @@ class _JaxLeafPlan:
             for kind, payload in leaf_state.get("post_leaf_steps", ())
         )
 
-    def __call__(self, heavy: jax.Array, *, _check_finite: bool = True) -> jax.Array:
+    def __call__(
+        self, heavy: jax.Array, pullbacks=None, *, _check_finite: bool = True
+    ) -> jax.Array:
         if (
             heavy.shape != (self.n_heavy, 3)
             or heavy.dtype != jnp.float32
@@ -357,25 +374,33 @@ class _JaxLeafPlan:
             )[None, :, :]
         else:
             coords = self._nan_template
-        coords = _place_context_frames_jax(coords, self.terminal_frames)
-        attrs = {"operation": np.int64(0), "extent": np.int64(0), "width": np.int64(0)}
-        out_spec = jax.ShapeDtypeStruct(coords.shape, jnp.float32)
-        built = dlpack_call_ffi(
-            "tmol_leaf_atoms", (coords, *self.leaf_args), out_spec, attrs=attrs
+        coords = _place_frames(
+            _place_context_frames_jax, coords, self.terminal_frames, pullbacks
         )
+        built = _place_leaves(coords, self.leaf_args, pullbacks)
         for kind, pl in self.post_leaf_steps:
             if kind == "icoor":
-                built = dlpack_call_ffi(
-                    "tmol_leaf_atoms",
-                    (built, pl[0], pl[1], *self.leaf_args[2:]),
-                    out_spec,
-                    attrs=attrs,
-                )
+                built = _place_leaves(built, (*pl, *self.leaf_args[2:]), pullbacks)
             else:
-                built = _place_context_frames_jax(built, pl)
-        result = _place_free_ions_jax(
-            _place_hydrogens_jax(built, self.hydrogen_frames), self.metal_frames
+                built = _place_frames(_place_context_frames_jax, built, pl, pullbacks)
+        result = _place_frames(
+            _place_hydrogens_jax, built, self.hydrogen_frames, pullbacks
         )
+        if self.metal_frames:
+            # The fitted ion orientation is discrete. Its center stays live.
+            xyz = np.asarray(result)
+            anchors = [xyz[0, f[2]] for f in self.metal_frames]
+            placements = [
+                (
+                    m,
+                    np.asarray(t, np.int32),
+                    jax.device_put(np.asarray(d, np.float32), self.device),
+                )
+                for m, t, d in compute_free_ion_displacements_numpy(
+                    anchors, self.metal_frames
+                )
+            ]
+            result = _place_frames(_place_free_ions_jax, result, placements, pullbacks)
         if _check_finite and not dlpack_all_finite(result.reshape(-1, 3)):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
         return result
@@ -986,7 +1011,7 @@ def _batch_static_pack_jax(data, device):
     )
 
 
-def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch):
+def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch, pullbacks):
     molten_idx = [
         i
         for i, b in enumerate(bounds)
@@ -999,7 +1024,7 @@ def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch):
     if len(active) == 1 or first_o.plat != "cuda":
         for idx in molten_idx:
             coords_list[idx] = bounds[idx]._optimize_unchecked(
-                coords_list[idx], seeds[idx]
+                coords_list[idx], seeds[idx], pullbacks[idx]
             )
         return
 
@@ -1038,7 +1063,9 @@ def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch):
         pk = active[m]._gather_chosen(
             rot_coords_list[m], assign_np[m : m + 1, : mb_widths[m]]
         )
-        coords_list[idx] = bounds[idx]._copy_hydrogens(coords_list[idx], pk)
+        coords_list[idx] = bounds[idx]._rebuild_selected(
+            coords_list[idx], pk, pullbacks[idx]
+        )
 
 
 _BONDED_TERMS = {
@@ -1528,7 +1555,11 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         self._decoded_bytes = _decoded_bytes
         self.source_heavy_to_packed = leaf.source
         self.coordinate_shape = coordinate_shape
-        self._h_copy = _compress_row_copy_plan(hydrogen, hydrogen, leaf.device)
+        self._hydrogen_mask = None
+        if opth is not None and opth._has_molten_blocks:
+            mask = np.zeros(coordinate_shape[:2], np.bool_)
+            mask[0, hydrogen] = True
+            self._hydrogen_mask = jax.device_put(mask, leaf.device)
 
     _float_dtypes = (jnp.float32, jnp.float64)
     _tracers = (jax.core.Tracer,)
@@ -1539,6 +1570,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         return (
             (self._decoded_bytes or 0)
             + self.scorer._local_gpu_bytes
+            + (self._hydrogen_mask.nbytes if self._hydrogen_mask is not None else 0)
             + (self._opth._owned_static_gpu_bytes if self._opth is not None else 0)
         )
 
@@ -1559,46 +1591,60 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
-    def _optimize_unchecked(self, coords: jax.Array, seed: int) -> jax.Array:
-        if self._opth is None or self._h_copy is None:
+    def _optimize_unchecked(
+        self, coords: jax.Array, seed: int, pullbacks=None
+    ) -> jax.Array:
+        if self._hydrogen_mask is None:
             return coords
         packed = self._opth(
             coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
         )
-        return self._copy_hydrogens(coords, packed)
+        return self._rebuild_selected(coords, packed, pullbacks)
 
-    def _copy_hydrogens(self, coords, packed):
-        if self._h_copy is None:
-            return coords
-        return copy_conformer_rows(
-            coords[0], packed[0], *self._h_copy[:3], n_rows=self._h_copy[3]
-        )[None, :, :]
+    def _rebuild_selected(self, coords, packed, pullbacks):
+        args = self._leaf.leaf_args
+        return _place_leaves(
+            coords, (args[0], self._hydrogen_mask, *args[2:], packed), pullbacks
+        )
 
     def _score_completed(
         self,
         heavy: jax.Array,
         completed: jax.Array,
         *,
-        needs_grad: bool,
+        pullbacks,
         sum_terms: bool,
         apply_weights: bool,
     ) -> tuple[jax.Array, jax.Array | None]:
         live = completed.astype(self._score_dtype)
-        if (hc := self._leaf._heavy_copy) is not None:
-            live = copy_conformer_rows(
-                live[0], heavy.astype(self._score_dtype), *hc[:3], n_rows=hc[3]
-            )[None, :, :]
+        hc = self._leaf._heavy_copy
+        restore = (
+            hc is not None and live.dtype == jnp.float64 and heavy.dtype == jnp.float64
+        )
+        if restore:
+            live = copy_conformer_rows(live[0], heavy, *hc[:3], n_rows=hc[3])[None]
         e, g_full = self.scorer.eval_eager(
             live,
-            needs_grad=needs_grad,
+            needs_grad=pullbacks is not None,
             sum_terms=sum_terms,
             apply_weights=apply_weights,
         )
-        g_heavy = (
-            dlpack_gather_rows(g_full[0], self.source_heavy_to_packed)
-            if g_full is not None
-            else None
-        )
+        if g_full is None:
+            return e, None
+
+        # Preserve the direct float64 path exactly once. Only generated rows
+        # contribute to the float32 reconstruction when heavy rows were replaced.
+        source = self.source_heavy_to_packed
+        g = g_full.astype(jnp.float32)
+        if restore:
+            g = copy_conformer_rows(
+                g[0], jnp.zeros_like(heavy, dtype=g.dtype), *hc[:3], n_rows=hc[3]
+            )[None]
+        for back in reversed(pullbacks):
+            g = back(g)
+        g_heavy = dlpack_gather_rows(g[0], source)
+        if restore:
+            g_heavy = g_heavy + dlpack_gather_rows(g_full[0], source)
         return e, g_heavy
 
     def score(
@@ -1674,17 +1720,18 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
             )
         if not dlpack_all_finite(*xs):
             raise ValueError("Nonfinite coordinates in tensor score")
+        pullbacks = [[] if needs_grad else None for _ in xs]
         completed = [
-            b._leaf(h.astype(jnp.float32), _check_finite=False)
-            for b, h in zip(bounds, xs, strict=True)
+            b._leaf(h.astype(jnp.float32), steps, _check_finite=False)
+            for b, h, steps in zip(bounds, xs, pullbacks, strict=True)
         ]
-        _run_batch_opth_jax(bounds, completed, seeds, pack_batch)
+        _run_batch_opth_jax(bounds, completed, seeds, pack_batch, pullbacks)
         energies, gradients = [], []
-        for b, h, comp in zip(bounds, xs, completed, strict=True):
+        for b, h, comp, steps in zip(bounds, xs, completed, pullbacks, strict=True):
             e, g = b._score_completed(
                 h,
                 comp,
-                needs_grad=needs_grad,
+                pullbacks=steps,
                 sum_terms=sum_terms,
                 apply_weights=apply_weights,
             )

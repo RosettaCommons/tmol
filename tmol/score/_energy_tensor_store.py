@@ -126,7 +126,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool,
         apply_weights: bool,
     ) -> list[tuple[torch.Tensor, torch.Tensor | None]]:
-        from tmol.pack._tensor_opth import _run_batch_opth_inplace
+        from tmol.pack._tensor_opth import _run_batch_opth
 
         parallel = (
             self.device.type == "cuda"
@@ -146,13 +146,14 @@ class EnergyTensorStore(BaseEnergyTensorStore):
 
         comps = []
         if parallel and all(isinstance(b, BoundEnergyTensors) for b in bounds):
-            with torch.no_grad():
-                for b, h, stream in zip(bounds, heavies, streams, strict=True):
-                    with torch.cuda.stream(stream):
-                        comps.append(
-                            b._leaf(h.detach().to(torch.float32), _check_finite=False)
-                        )
-                _run_batch_opth_inplace(bounds, comps, seeds, streams, self._pack_batch)
+            heavies = [
+                b._score_input(h, sum_terms)
+                for b, h in zip(bounds, heavies, strict=True)
+            ]
+            for b, h, stream in zip(bounds, heavies, streams, strict=True):
+                with torch.cuda.stream(stream):
+                    comps.append(b._leaf(h.float(), _check_finite=False))
+            _run_batch_opth(bounds, comps, seeds, streams, self._pack_batch)
 
         results = []
         for i, (b, h, stream) in enumerate(zip(bounds, heavies, streams, strict=True)):

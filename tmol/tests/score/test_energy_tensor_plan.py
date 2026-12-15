@@ -17,7 +17,10 @@ from tmol import (
     pose_stack_from_atom_array,
     pose_stack_from_file,
 )
-from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
+from tmol.io.details._missing_atoms import (
+    _build_missing_leaf_atoms,
+    _optimize_hydrogens,
+)
 from tmol.pack import PreparedOptHTask
 from tmol.pack._pack_rotamers import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol.pack._tensor_opth import (
@@ -76,7 +79,6 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
     pbt, types = pose.packed_block_types, pose.block_type_ind64
     _, real = pose.expand_coords()
     missing = pbt.atom_is_hydrogen[types].bool() & real
-    hydrogen = torch.where(missing[real])[0]
     source = torch.where(~missing[real])[0].flip(0)
     scorer = beta2016_score_function(
         device=torch_device
@@ -103,9 +105,9 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
     ).bind(params)
     assert bound.n_heavy == int(source.numel())
     other_head = bound.fork()
-    task = PreparedOptHTask(pose, flip_NHQ=False)
     for displacement in (0.0, 0.031):
         heavy = pose.coords[0, source] + displacement * pose.coords[0, source].sin()
+        heavy.requires_grad_()
         packed = torch.full_like(pose.coords, float("nan"))
         packed[0, source] = heavy
         block = packed.new_zeros((*real.shape, 3))
@@ -115,11 +117,7 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
         )[0]
         changed = copy.copy(pose)
         changed.coords = fresh
-        selected = pack_rotamers(
-            changed, orientation, task, seed=73, anneal_device=torch_device
-        )
-        expected = fresh.clone()
-        expected[0, hydrogen] = selected.coords[0, hydrogen]
+        expected, _ = _optimize_hydrogens(changed, orientation, seed=73)
         with monkeypatch.context() as patch:
 
             def forbidden(*args, **kwargs):
@@ -131,8 +129,18 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             actual_fresh = bound.complete(heavy)
             actual = bound.optimize_hydrogens(actual_fresh, seed=73)
             torch.testing.assert_close(actual_fresh, fresh, rtol=0, atol=0)
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-            live = actual.double().requires_grad_()
+            torch.testing.assert_close(actual[0, source], heavy, rtol=0, atol=0)
+            # The loader measures selected angles in float64 on the host.
+            torch.testing.assert_close(actual, expected.coords, rtol=0, atol=1e-5)
+            # Probe the complete Jacobian path independently of the scorer.
+            probe = actual.detach().sin()
+            torch.testing.assert_close(
+                torch.autograd.grad(actual, heavy, probe)[0],
+                torch.autograd.grad(expected.coords, heavy, probe)[0],
+                rtol=1e-5,
+                atol=1e-5,
+            )
+            live = actual.detach().double().requires_grad_()
             want, got = scorer(live), bound.scorer(live)
             other_live = (actual + 0.01 * actual.sin()).double().requires_grad_()
             torch.autograd.grad(other_head.scorer(other_live).sum(), other_live)

@@ -202,22 +202,52 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                 scorer = api.beta2016_score_function(
                     device=dev
                 ).render_whole_pose_scoring_module(poses[keys[0]].replace(coords=live))
-                ref_e, ref_g = scorer.value_and_grad()(live)
-                _close(energies[0], np.asarray(ref_e)[0])
-                _close(
-                    grads[0],
-                    np.asarray(ref_g)[0, np.asarray(b0.source_heavy_to_packed)],
-                )
+                _close(energies[0], np.asarray(scorer(live))[0])
                 with pytest.raises(TypeError, match="eager coordinates"):
                     mod.jit(lambda x: store.score(keys[0], x))(xs[0])
                 with pytest.raises(ValueError, match="Nonfinite coordinates"):
                     store.score_batch(keys[:2], [xs[0], xs[1].at[0, 0].set(np.nan)])
 
+            # A rigid translation moves all hydrogens with their parents.
+            np.testing.assert_allclose(grads[0].sum(axis=0), 0, atol=1e-4)
             channels = store.score(keys[0], xs[0], seed=seeds[0], sum_terms=False)
             terms = store.score_batch(keys[:2], xs, seed=seeds[:2], sum_terms=False)
             _close(backend.numpy(channels).sum(), energies[0])
             _close(backend.numpy(terms)[0], backend.numpy(channels)[:, 0])
             _close(backend.numpy(terms).sum(axis=1), energies[:2])
+
+
+@pytest.mark.parametrize("optimize", [False, True])
+def test_heavy_gradient_includes_hydrogen_motion(backend, optimize):
+    if backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+    api, mod, dev = backend.api(), backend.module, backend.device
+    with _jax_x64_ctx(backend), backend.device_ctx():
+        pose = api.pose_stack_from_file(
+            UBQ, residue_end=10, device=dev, optimize_hydrogens=False
+        )
+        score = api.score.EnergyTensorPlan.from_pose(
+            pose, optimize_hydrogens=optimize
+        ).bind(device=dev)
+        h = backend.numpy(score.heavy_coords(pose)).astype(np.float64)
+        _, (grad,) = _value_and_grad(mod, dev, lambda xs: score(xs[0]), [h])
+        np.testing.assert_allclose(grad.sum(axis=0), 0, atol=1e-4)
+        # Probe a smooth branch of the seeded orientation choice.
+        direction = np.random.default_rng(19).standard_normal(h.shape)
+        direction /= np.linalg.norm(direction)
+        step = 0.005
+
+        def energy(t):
+            x = h + t * direction
+            coords = (
+                mod.tensor(x, device=dev)
+                if backend.framework == "torch"
+                else mod.device_put(x, dev)
+            )
+            return backend.numpy(score(coords)).item()
+
+        fd = (energy(step) - energy(-step)) / (2 * step)
+        np.testing.assert_allclose(np.sum(grad * direction), fd, rtol=0.005, atol=0.03)
 
 
 def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):

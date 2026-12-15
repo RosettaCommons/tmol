@@ -336,10 +336,9 @@ def _batch_static_pack(data, device):
     )
 
 
-@torch.no_grad()
-def _run_batch_opth_inplace(
+def _run_batch_opth(
     bounds: Sequence[BoundEnergyTensors],
-    coords_list: Sequence[torch.Tensor],
+    coords_list: list[torch.Tensor],
     seeds: Sequence[int],
     streams: Sequence[torch.cuda.Stream | None],
     pack_batch: Callable,
@@ -355,7 +354,7 @@ def _run_batch_opth_inplace(
     if len(active) == 1:
         i, _ = active[0]
         with torch.cuda.stream(streams[i]):
-            bounds[i]._apply_opth(coords_list[i], seeds[i])
+            coords_list[i] = bounds[i]._apply_opth(coords_list[i], seeds[i])
         return
 
     first = active[0][1]
@@ -402,5 +401,4 @@ def _run_batch_opth_inplace(
         top_m = assignment[m : m + 1, : mb_widths[m]]
         with torch.cuda.stream(es):
             pk = o._gather_chosen(rot_coords_list[m], top_m)
-            h = bounds[idx]._hydrogen
-            coords_list[idx][0, h] = pk[0, h]
+            coords_list[idx] = bounds[idx]._rebuild_selected(coords_list[idx], pk)

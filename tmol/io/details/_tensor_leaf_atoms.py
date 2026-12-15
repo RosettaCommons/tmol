@@ -153,7 +153,6 @@ class _TensorLeafPlan:
         )
         return cls(**_move_tensor_state(raw, pose.device))
 
-    @torch.no_grad()
     def __call__(
         self, heavy: torch.Tensor, *, _check_finite: bool = True
     ) -> torch.Tensor:
