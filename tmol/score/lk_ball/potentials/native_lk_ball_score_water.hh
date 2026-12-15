@@ -21,7 +21,7 @@ template <
 void lk_ball_score_water_backward(
     ContextManager& mgr,
     LKBallCtx<Real, Int, Dev, OutRank, Accum, EnergyReal> score,
-    WaterGenCtx<Real, Int, Dev> water,
+    WaterGenInputs<Real, Int, Dev> water,
     TView<Int, 1, Dev> neighbors,
     int n_poses,
     bool allow_split_pairs = true) {

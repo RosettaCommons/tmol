@@ -52,3 +52,10 @@ version=$("${work}/env/bin/python" -I -c \
     --device cuda --expect-no-torch --require-native-cuda \
     --manifest "${work}/release.json"
 )
+
+# Compare both installed frontends on the same GPU and coordinates.
+export JAX_ENABLE_X64=true
+"${JAX_BUILD_PYTHON}" -I scripts/benchmark_scoring.py torch-cuda \
+  --save-reference "${work}/scoring.npz"
+"${work}/env/bin/python" -I scripts/benchmark_scoring.py jax-cuda \
+  --reference "${work}/scoring.npz"

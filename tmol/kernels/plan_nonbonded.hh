@@ -255,19 +255,14 @@ void plan_run_ljlk_elec_impl(
 }
 
 template <Device D, typename Real>
-score::lk_ball::potentials::WaterGenCtx<Real, int32_t, D>
-plan_bind_lk_ball_water_ctx(
-    const PlanHeader<D, Real>& h,
-    TensorSpan a,
-    Real* lk_waters,
-    int32_t* lk_lockstep,
-    int64_t& ta_out,
-    int64_t& tiles_out) {
+score::lk_ball::potentials::WaterGenInputs<Real, int32_t, D>
+plan_bind_lk_ball_water_inputs(
+    const PlanHeader<D, Real>& h, TensorSpan a, int32_t* lk_lockstep) {
   using I = int32_t;
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
   size_t t0 = h.layout.lk;
-  WaterGenCtx<Real, I, D> water{};
+  WaterGenInputs<Real, I, D> water{};
   water.rot_coords = h.xyz;
   water.rot_coord_offset = h.coord_offset;
   water.pose_ind_for_rot = h.pose_ind;
@@ -278,7 +273,6 @@ plan_bind_lk_ball_water_ctx(
   water.first_rot_block_type = h.block_type;
   water.pose_stack_inter_residue_connections = h.conns;
   water.block_type_n_atoms = h.type_n_atoms;
-  water.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
   water.block_type_atoms_forming_chemical_bonds =
       in.template v<I, 2>(t0 + 1, {h.types, h.ports});
   water.block_type_n_all_bonds = in.template v<I, 1>(t0 + 2, {h.types});
@@ -286,36 +280,32 @@ plan_bind_lk_ball_water_ctx(
       in.template v<Vec<I, 3>, 2>(t0 + 3, {h.types, -1});
   water.block_type_atom_all_bond_ranges =
       in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
-  ta_out = water.block_type_atom_all_bond_ranges.size(1);
+  auto const ta = water.block_type_atom_all_bond_ranges.size(1);
   water.block_type_atom_is_hydrogen =
-      in.template v<I, 2>(t0 + 5, {h.types, ta_out});
+      in.template v<I, 2>(t0 + 5, {h.types, ta});
   water.block_type_tile_n_donH = in.template v<I, 2>(t0 + 6, {h.types, -1});
-  tiles_out = water.block_type_tile_n_donH.size(1);
-  water.block_type_tile_n_acc =
-      in.template v<I, 2>(t0 + 7, {h.types, tiles_out});
+  auto const tiles = water.block_type_tile_n_donH.size(1);
+  water.block_type_tile_n_acc = in.template v<I, 2>(t0 + 7, {h.types, tiles});
   water.block_type_tile_donH_inds =
-      in.template v<I, 3>(t0 + 8, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 8, {h.types, tiles, 32});
   water.block_type_tile_don_hvy_inds =
-      in.template v<I, 3>(t0 + 9, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 9, {h.types, tiles, 32});
   water.block_type_tile_which_donH_for_hvy =
-      in.template v<I, 3>(t0 + 10, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 10, {h.types, tiles, 32});
   water.block_type_tile_acc_inds =
-      in.template v<I, 3>(t0 + 11, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 11, {h.types, tiles, 32});
   water.block_type_tile_hybridization =
-      in.template v<I, 3>(t0 + 12, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 12, {h.types, tiles, 32});
   water.block_type_tile_acc_n_attached_H =
-      in.template v<I, 3>(t0 + 13, {h.types, tiles_out, 32});
+      in.template v<I, 3>(t0 + 13, {h.types, tiles, 32});
   water.global_params =
       in.template v<LKBallWaterGenGlobalParams<Real>, 1>(t0 + 14, {1});
   water.sp2_water_tors = in.template v<Real, 1>(t0 + 15, {-1});
   water.sp3_water_tors = in.template v<Real, 1>(t0 + 16, {-1});
   water.ring_water_tors = in.template v<Real, 1>(t0 + 17, {-1});
-  water.n_rots_total = I(h.rots);
   int64_t ls_shape[2] = {h.poses, h.blocks}, ls_strides[2] = {0, 0};
   water.lockstep_group_for_block =
       TView<I, 2, D>(lk_lockstep, ls_shape, ls_strides);
-  water.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
-      lk_waters, {h.natoms, lk_max_n_water});
   return water;
 }
 
@@ -325,12 +315,13 @@ void plan_run_lk_ball_water_gen_impl(
     TensorSpan a,
     Real* lk_waters,
     int32_t* lk_lockstep) {
-  int64_t ta = 0, tiles = 0;
-  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
-      h, a, lk_waters, lk_lockstep, ta, tiles);
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
   ContextManager ctx;
   score::lk_ball::potentials::water_gen_forward<Ops, D, Real, int32_t>(
-      ctx, water);
+      ctx,
+      water,
+      contiguous_view<Vec<Real, 3>, 2, D>(
+          lk_waters, {h.natoms, score::lk_ball::potentials::lk_max_n_water}));
 }
 
 template <
@@ -341,14 +332,11 @@ template <
 void plan_run_lk_ball_water_bwd_impl(
     const PlanHeader<D, Real>& h,
     TensorSpan a,
-    Real* lk_waters,
     AccumReal* lk_water_grad,
     int32_t* lk_lockstep,
     TView<Vec<AccumReal, 3>, 1, D> accum_grad) {
   using I = int32_t;
-  int64_t ta = 0, tiles = 0;
-  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
-      h, a, lk_waters, lk_lockstep, ta, tiles);
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
   auto wg = contiguous_view<Vec<AccumReal, 3>, 2, D>(
       lk_water_grad, {h.natoms, score::lk_ball::potentials::lk_max_n_water});
   ContextManager ctx;
@@ -379,10 +367,10 @@ void plan_run_lk_ball_score_impl(
   using namespace score::lk_ball::potentials;
   Views<D> in{a};
   size_t t0 = h.layout.lk;
-  int64_t ta = 0, tiles = 0;
-  auto water = plan_bind_lk_ball_water_ctx<D, Real>(
-      h, a, lk_waters, lk_lockstep, ta, tiles);
+  auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk_lockstep);
 
+  auto const ta = water.block_type_atom_all_bond_ranges.size(1);
+  auto const tiles = water.block_type_tile_n_donH.size(1);
   LKBallCtx<Real, I, D, 4, AccumReal, double> score{};
   score.rot_coords = h.xyz;
   score.rot_coord_offset = h.coord_offset;
@@ -393,7 +381,7 @@ void plan_run_lk_ball_score_impl(
   score.pose_stack_near_blocks = h.near_blocks;
   score.pose_stack_inter_block_bondsep = h.bondsep;
   score.block_type_n_atoms = h.type_n_atoms;
-  score.block_type_n_interblock_bonds = water.block_type_n_interblock_bonds;
+  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
   score.block_type_atoms_forming_chemical_bonds =
       water.block_type_atoms_forming_chemical_bonds;
   score.block_type_path_distance =
@@ -409,13 +397,15 @@ void plan_run_lk_ball_score_impl(
   score.global_params =
       in.template v<LKBallGlobalParams<Real>, 1>(t0 + 23, {1});
   score.max_n_blocks = I(h.blocks);
-  score.water_coords = water.water_coords;
+  score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
+      lk_waters, {h.natoms, lk_max_n_water});
   score.n_block_pairs = score::common::checked_triangular_size(
       h.blocks, true, "LKBall Plan block pairs");
 
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
-  if (run_water_gen) water_gen_forward<Ops, D, Real, I>(ctx, water);
+  if (run_water_gen)
+    water_gen_forward<Ops, D, Real, I>(ctx, water, score.water_coords);
 
   if (deriv) {
     // Single-pass fused weighted energy + coordinate/water gradient.

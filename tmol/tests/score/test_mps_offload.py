@@ -8,6 +8,7 @@ from tmol import (
     PackerPalette,
     PackerTask,
     PoseStackBuilder,
+    ScoreFunction,
     ScoreType,
     beta2016_score_function,
 )
@@ -21,6 +22,7 @@ from tmol.score._mps_offload import (
     OffloadedRotamerScoringModule,
     OffloadedWholePoseScoringModule,
     mps_offload_enabled,
+    to_mps,
 )
 
 CPU = torch.device("cpu")
@@ -71,6 +73,27 @@ def test_whole_pose_scores_gradients_and_lanes_match_host(
     torch.testing.assert_close(e_off, e_host, rtol=1e-5, atol=1e-3)
     torch.testing.assert_close(g_off, g_host, rtol=1e-4, atol=1e-2)
     torch.testing.assert_close(l_off, l_host, rtol=1e-5, atol=1e-3)
+
+
+def test_lk_ball_metal_water_derivatives(offload, default_database, ubq_stack):
+    # The default whole-pose split keeps LK-ball on the CPU. Exercise the
+    # Metal backward entry explicitly, including its full 31 buffer bindings.
+    coords = ubq_stack.coords.clone()
+    coords[1, ::7, 0] += 0.05
+    results = []
+    for pose in (ubq_stack, to_mps(ubq_stack)):
+        score = ScoreFunction(default_database, device=pose.device)
+        for term in (ScoreType.lk_ball, ScoreType.lk_ball_iso, ScoreType.lk_bridge):
+            score.set_weight(term, 1.0)
+        scorer = score.render_whole_pose_scoring_module(pose)
+        x = coords.to(pose.device).detach().requires_grad_(True)
+        energy = scorer(x)
+        (grad,) = torch.autograd.grad(energy.sum(), x)
+        results.append((energy.detach().cpu(), grad.cpu()))
+
+    (energy, grad), (metal_energy, metal_grad) = results
+    torch.testing.assert_close(metal_energy, energy, rtol=1e-5, atol=1e-3)
+    torch.testing.assert_close(metal_grad, grad, rtol=1e-4, atol=1e-2)
 
 
 def test_masked_whole_pose_offloads_and_matches_host(

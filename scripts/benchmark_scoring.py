@@ -1,0 +1,161 @@
+"""Benchmark synchronized beta2016 scoring in one frontend per process."""
+
+import argparse
+from functools import partial
+import os
+from pathlib import Path
+from time import perf_counter_ns
+
+import numpy as np
+
+
+def measure(fn, coords, wait, repeats):
+    # Each call completes before the next timer starts, including warmup.
+    for _ in range(10):
+        wait(fn(coords))
+    times = []
+    for _ in range(repeats):
+        start = perf_counter_ns()
+        wait(fn(coords))
+        times.append((perf_counter_ns() - start) * 1e-6)
+    return np.percentile(times, [25, 50, 75])
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "backend",
+        choices=("torch-cpu", "torch-mps", "torch-cuda", "jax-cpu", "jax-cuda"),
+    )
+    parser.add_argument(
+        "--pdb", type=Path, default=Path("tmol/tests/data/pdb/1ubq.pdb")
+    )
+    parser.add_argument("--batches", nargs="+", type=int, default=[1, 8, 32])
+    parser.add_argument("--repeats", type=int, default=50)
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument(
+        "--save-reference", type=Path, help="save one pose and its results as .npz"
+    )
+    reference.add_argument(
+        "--reference", type=Path, help="reuse saved coordinates and check results"
+    )
+    args = parser.parse_args()
+    if min(args.batches) < 1 or args.repeats < 1:
+        parser.error("batch sizes and repeats must be positive")
+
+    return args
+
+
+def check_result(mode, result, expected, batch, host):
+    def check(value, ref, atol):
+        value = host(value)
+        if not np.isfinite(value).all():
+            raise ValueError(f"nonfinite {mode} output")
+        np.testing.assert_allclose(
+            value, np.repeat(ref, batch, axis=0), atol=atol, equal_nan=False
+        )
+
+    if mode == "energy":
+        check(result, expected[0], 5e-3)
+    else:
+        energy, grad = result
+        check(energy, expected[0], 5e-3)
+        check(grad, expected[1], 0.05)
+
+
+def main():
+    args = parse_args()
+    frontend, platform = args.backend.split("-")
+    cuda = platform == "cuda"
+    if frontend == "torch":
+        import torch
+        import tmol as api
+
+        torch.manual_seed(1234)
+        os.environ["TMOL_MPS_OFFLOAD"] = "1" if platform == "mps" else "0"
+        device = (
+            torch.device("cuda", torch.cuda.current_device())
+            if cuda
+            else torch.device("cpu")
+        )
+        name = torch.cuda.get_device_name() if cuda else platform
+        print(
+            f"torch={torch.__version__} device={name} threads={torch.get_num_threads()}"
+        )
+
+        def wait(result):
+            if cuda:
+                torch.cuda.synchronize(device)
+            elif platform == "mps":
+                torch.mps.synchronize()
+
+        def host(value):
+            return value.detach().cpu().numpy()
+
+        put = partial(torch.as_tensor, device=device)
+    else:
+        import jax
+        import tmol_jax as api
+
+        device = jax.devices("gpu" if cuda else "cpu")[0]
+        print(f"jax={jax.__version__} device={device.device_kind}")
+        wait, host, put = (
+            jax.block_until_ready,
+            np.asarray,
+            partial(jax.device_put, device=device),
+        )
+
+    pose = api.pose_stack_from_file(args.pdb, device=device, optimize_hydrogens=False)
+    sfxn = api.beta2016_score_function(device=device)
+    xyz = host(pose.coords)
+    expected = None
+    if args.reference:
+        with np.load(args.reference) as ref:
+            xyz, expected = ref["coords"], (ref["energy"], ref["gradient"])
+            if xyz.shape != pose.coords.shape:
+                raise ValueError("reference coordinates do not match the pose")
+    print(
+        f"{args.pdb.name} shape={xyz.shape} dtype={xyz.dtype} warmup=10 repeats={args.repeats}"
+    )
+
+    for batch in args.batches:
+        poses = api.PoseStackBuilder.from_poses([pose] * batch, device=device)
+        scorer = sfxn.render_whole_pose_scoring_module(poses)
+        if platform == "mps" and not hasattr(scorer, "gpu"):
+            raise RuntimeError("Metal offload is unavailable")
+        coords = put(np.repeat(xyz, batch, axis=0))
+        grad = scorer.value_and_grad
+        if frontend == "jax":
+            grad = grad()
+        if expected is None:
+            expected = tuple(host(v)[:1].copy() for v in grad(coords))
+        cases = [("energy", scorer), ("value_and_grad", grad)]
+        if frontend == "torch" and cuda:
+            cases.append(("value_and_grad_graph", partial(grad, use_graph=True)))
+
+        for mode, fn in cases:
+            q1, median, q3 = measure(fn, coords, wait, args.repeats)
+            memory = ""
+            if cuda and frontend == "torch":
+                base = torch.cuda.memory_allocated()
+                torch.cuda.reset_peak_memory_stats()
+                wait(fn(coords))
+                memory = f" extra_peak_bytes={torch.cuda.max_memory_allocated() - base}"
+            elif cuda:
+                stats = device.memory_stats() or {}
+                memory = f" process_peak_bytes={stats.get('peak_bytes_in_use')}"
+            print(
+                f"{args.backend} batch={batch} {mode} median_ms={median:.5f} "
+                f"iqr_ms={q3 - q1:.5f} poses_per_s={1000 * batch / median:.1f}{memory}",
+                flush=True,
+            )
+
+            check_result(mode, fn(coords), expected, batch, host)
+    if args.save_reference:
+        np.savez(
+            args.save_reference, coords=xyz, energy=expected[0], gradient=expected[1]
+        )
+
+
+if __name__ == "__main__":
+    main()

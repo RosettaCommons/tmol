@@ -1,16 +1,5 @@
 #pragma once
 
-// Water-generation kernel body.
-//
-// Separated from gen_pose_waters.impl.hh -- which holds the dispatch entry
-// point and therefore reaches the torch tensor layer -- so that a Metal
-// translation unit can include just the kernel. Everything named here is
-// freestanding: the portable math layer, the view-generic helpers in
-// water.hh, and the device-templated workgroup machinery.
-//
-// Holds both the forward body and the backward body: water positions depend
-// on pose coordinates, so a minimization step needs both on the device.
-
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/workgroup_lane.hh>
@@ -28,323 +17,64 @@ namespace potentials {
 
 using tmol::score::common::WorkgroupLane;
 
-// Build every water for one rotamer.
-//
-// One workgroup per rotamer; the body reads its rotamer index from the
-// caller, which is foreach_workgroup on CPU and CUDA and the entry's
-// threadgroup_position_in_grid on Metal.
+// One workgroup per rotamer. Both passes visit the same donor and acceptor
+// slots. Only the final coordinate write or gradient scatter differs.
 template <
     template <tmol::Device> class DeviceOps,
     tmol::Device Dev,
-    typename Real,
-    typename Int,
     typename launch_t,
-    template <typename, int> class View,
-    typename Shared>
-TMOL_HOST_DEVICE_FUNC void water_gen_build_waters_for_rot(
-    TMOL_THREAD WaterGenCtxT<View, Real, Int> const& ctx,
-    TMOL_SHARED_REF(Shared) shared_m,
-    int rot_ind,
-    WorkgroupLane<Dev> lane = {}) {
-  CTA_LAUNCH_T_PARAMS;
-  int const pose_ind = ctx.pose_ind_for_rot[rot_ind];
-  int const block_type = ctx.block_type_ind_for_rot[rot_ind];
-  int const block_ind = ctx.block_ind_for_rot[rot_ind];
-  if (block_type == -1) {
-    return;
-  }
-
-  int const n_atoms = ctx.block_type_n_atoms[block_type];
-
-  // Stack-resident per-rotamer state. The threadgroup block is the
-  // caller's: Metal permits `threadgroup` declarations only at kernel
-  // entry scope.
-  WaterGenData<View, Real, Int> water_gen_dat;
-
-  // TO DO: make this "1 body" tile action templated
-  // Step 1: load in tile-invariant data for this block
-  water_gen_load_tile_invariant_data<DeviceOps, Dev, nt, Int>(
-      ctx.rot_coords,
-      ctx.first_rot_for_block,
-      ctx.first_rot_block_type,
-      ctx.lockstep_group_for_block,
-      ctx.rot_offset_for_block,
-      ctx.rot_coord_offset,
-      ctx.block_type_ind_for_rot,
-      ctx.pose_stack_inter_residue_connections,
-
-      ctx.block_type_n_all_bonds,
-      ctx.block_type_all_bonds,
-      ctx.block_type_atom_all_bond_ranges,
-      ctx.block_type_n_interblock_bonds,
-      ctx.block_type_atoms_forming_chemical_bonds,
-      ctx.block_type_atom_is_hydrogen,
-      ctx.global_params,
-
-      pose_ind,
-      rot_ind,
-      block_ind,
-      block_type,
-      n_atoms,
-
-      water_gen_dat,
-      shared_m,
-      lane);
-
-  // Step 2: iterate accross tiles of atoms for this block
-  int const n_iterations = (n_atoms - 1) / lk_tile_size + 1;
-  for (int tile_ind = 0; tile_ind < n_iterations; ++tile_ind) {
-    int const n_atoms_to_load =
-        min(int(lk_tile_size), n_atoms - lk_tile_size * tile_ind);
-
-    if (tile_ind != 0) {
-      DeviceOps<Dev>::synchronize_workgroup(lane);
-    }
-
-    // Step 3: and load data for each tile into shared memory
-    water_gen_load_block_coords_and_params_into_shared<DeviceOps, Dev, nt, Int>(
-        ctx.rot_coords,
-        ctx.block_type_tile_n_donH,
-        ctx.block_type_tile_n_acc,
-        ctx.block_type_tile_donH_inds,
-        ctx.block_type_tile_don_hvy_inds,
-        ctx.block_type_tile_which_donH_for_hvy,
-        ctx.block_type_tile_acc_inds,
-        ctx.block_type_tile_hybridization,
-        ctx.block_type_tile_acc_n_attached_H,
-        pose_ind,
-        tile_ind,
-        water_gen_dat.r_dat,
-        n_atoms_to_load,
-        tile_ind * lk_tile_size,
-        lane);
-    DeviceOps<Dev>::synchronize_workgroup(lane);
-
-    auto gen_tile_waters = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-      // Each iteration will build one water
-      // Donor hydrogens build for their parent heavy atom and have to
-      // know which hydrogen child they represent for their heavy atom
-      // so they can write their computed coordinates to different
-      // locations; the number of donor hydrogens must also be accounted
-      // for when building waters for acceptors because some acceptors
-      // are also donors
-      int const n_waters = water_gen_dat.r_dat.n_donH
-                           + water_gen_dat.r_dat.n_acc * lk_max_n_water;
-      for (int i = tid; i < n_waters; i += nt) {
-        bool building_donor_water = i < water_gen_dat.r_dat.n_donH;
-        if (building_donor_water) {
-          build_water_for_don<lk_tile_size, Dev>(
-              ctx.water_coords,
-              water_gen_dat,
-              tile_ind * lk_tile_size,
-              i  // i is the index of the polar H within this tile
-          );
-        } else {
-          int const acc_ind = (i - water_gen_dat.r_dat.n_donH) / lk_max_n_water;
-          int const water_ind =
-              (i - water_gen_dat.r_dat.n_donH) % lk_max_n_water;
-          build_water_for_acc<lk_tile_size, Dev>(
-              ctx.sp2_water_tors,
-              ctx.sp3_water_tors,
-              ctx.ring_water_tors,
-              ctx.water_coords,
-              water_gen_dat,
-              tile_ind * lk_tile_size,
-              acc_ind,
-              water_ind);
-        }
-      }
-    });
-    // Step 4: ...before performing the work for each tile
-    DeviceOps<Dev>::template for_each_in_workgroup<nt>(gen_tile_waters, lane);
-  }
-}
-
-// One row of the packed water-torsion table, presented as the 1-D table the
-// water builders expect. The packed table is padded to a common width, so the
-// true length has to travel alongside it; see WaterGenDerivCtxT.
-template <typename RowView>
-struct WaterTorsRow {
-  RowView row;
-  int n;
-  TMOL_HOST_DEVICE_FUNC int size(int) const { return n; }
-  TMOL_HOST_DEVICE_FUNC auto operator[](int i) const -> decltype(row[i]) {
-    return row[i];
-  }
-};
-
-template <typename TableView>
-TMOL_HOST_DEVICE_FUNC auto water_tors_row(
-    TMOL_THREAD TableView const& table, int which, int n)
-    -> WaterTorsRow<decltype(table[which])> {
-  return WaterTorsRow<decltype(table[which])>{table[which], n};
-}
-
-// Accumulate every water derivative for one rotamer. Same traversal as the
-// forward; each water scatters into dE_d_pose_coords instead of writing a
-// coordinate.
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename launch_t,
-    template <typename, int> class View,
-    typename Shared,
     typename Ctx,
-    typename Sp2,
-    typename Sp3,
-    typename Ring>
-TMOL_HOST_DEVICE_FUNC void water_gen_build_water_derivs_for_rot_impl(
+    typename Real>
+TMOL_HOST_DEVICE_FUNC void water_gen_for_rot(
     TMOL_THREAD Ctx const& ctx,
-    TMOL_SHARED_REF(Shared) shared_m,
-    int rot_ind,
-    Sp2 sp2,
-    Sp3 sp3,
-    Ring ring,
+    TMOL_SHARED_REF(WaterGenSharedData<Real, lk_tile_size>) shared,
+    int rot,
     WorkgroupLane<Dev> lane = {}) {
   CTA_LAUNCH_T_PARAMS;
-  int const pose_ind = ctx.pose_ind_for_rot[rot_ind];
-  int const block_type = ctx.block_type_ind_for_rot[rot_ind];
-  int const block_ind = ctx.block_ind_for_rot[rot_ind];
-  if (block_type == -1) {
-    return;
-  }
+  int const type = ctx.inputs.block_type_ind_for_rot[rot];
+  if (type == -1) return;
 
-  int const n_atoms = ctx.block_type_n_atoms[block_type];
+  detail::WaterTile<Real> tile{
+      rot,
+      ctx.inputs.pose_ind_for_rot[rot],
+      ctx.inputs.block_ind_for_rot[rot],
+      type,
+      ctx.inputs.rot_coord_offset[rot],
+      &shared};
+  int const n_atoms = ctx.inputs.block_type_n_atoms[type];
+  if (n_atoms == 0) return;
+  int const n_tiles = (n_atoms - 1) / lk_tile_size + 1;
+  for (int t = 0; t < n_tiles; ++t) {
+    int const n_donH = ctx.inputs.block_type_tile_n_donH[type][t];
+    int const n_acc = ctx.inputs.block_type_tile_n_acc[type][t];
+    if (n_donH == 0 && n_acc == 0) continue;
 
-  // Stack-resident per-rotamer state. The threadgroup block is the
-  // caller's: Metal permits `threadgroup` declarations only at kernel
-  // entry scope.
-  WaterGenData<View, Real, Int> water_gen_dat;
-
-  // TO DO: make this "1 body" tile action templated
-  // Step 1: load in tile-invariant data for this block
-  water_gen_load_tile_invariant_data<DeviceOps, Dev, nt, Int>(
-      ctx.rot_coords,
-      ctx.first_rot_for_block,
-      ctx.first_rot_block_type,
-      ctx.lockstep_group_for_block,
-      ctx.rot_offset_for_block,
-      ctx.rot_coord_offset,
-      ctx.block_type_ind_for_rot,
-      ctx.pose_stack_inter_residue_connections,
-
-      ctx.block_type_n_all_bonds,
-      ctx.block_type_all_bonds,
-      ctx.block_type_atom_all_bond_ranges,
-      ctx.block_type_n_interblock_bonds,
-      ctx.block_type_atoms_forming_chemical_bonds,
-      ctx.block_type_atom_is_hydrogen,
-      ctx.global_params,
-
-      pose_ind,
-      rot_ind,
-      block_ind,
-      block_type,
-      n_atoms,
-
-      water_gen_dat,
-      shared_m,
-      lane);
-
-  // Step 2: iterate accross tiles of atoms for this block
-  int const n_iterations = (n_atoms - 1) / lk_tile_size + 1;
-  for (int tile_ind = 0; tile_ind < n_iterations; ++tile_ind) {
-    int const n_atoms_to_load =
-        min(int(lk_tile_size), n_atoms - lk_tile_size * tile_ind);
-
-    if (tile_ind != 0) {
-      DeviceOps<Dev>::synchronize_workgroup(lane);
-    }
-
-    // Step 3: and load data for each tile into shared memory
-    water_gen_load_block_coords_and_params_into_shared<DeviceOps, Dev, nt, Int>(
-        ctx.rot_coords,
-        ctx.block_type_tile_n_donH,
-        ctx.block_type_tile_n_acc,
-        ctx.block_type_tile_donH_inds,
-        ctx.block_type_tile_don_hvy_inds,
-        ctx.block_type_tile_which_donH_for_hvy,
-        ctx.block_type_tile_acc_inds,
-        ctx.block_type_tile_hybridization,
-        ctx.block_type_tile_acc_n_attached_H,
-        pose_ind,
-        tile_ind,
-        water_gen_dat.r_dat,
-        n_atoms_to_load,
-        tile_ind * lk_tile_size,
+    int const start = t * lk_tile_size;
+    if (t != 0) DeviceOps<Dev>::synchronize_workgroup(lane);
+    detail::load_water_tile<DeviceOps, Dev, nt>(
+        ctx.inputs,
+        tile,
+        t,
+        min(int(lk_tile_size), n_atoms - start),
+        n_donH,
+        n_acc,
         lane);
     DeviceOps<Dev>::synchronize_workgroup(lane);
 
-    auto gen_tile_waters = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-      // Each iteration will build one water
-      // Donor hydrogens build for their parent heavy atom and have to
-      // know which hydrogen child they represent for their heavy atom
-      // so they can write their computed coordinates to different
-      // locations; the number of donor hydrogens must also be accounted
-      // for when building waters for acceptors because some acceptors
-      // are also donors
-      int const n_waters = water_gen_dat.r_dat.n_donH
-                           + water_gen_dat.r_dat.n_acc * lk_max_n_water;
+    auto evaluate = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
+      int const n_waters = n_donH + n_acc * lk_max_n_water;
       for (int i = tid; i < n_waters; i += nt) {
-        bool building_donor_water = i < water_gen_dat.r_dat.n_donH;
-        if (building_donor_water) {
-          d_build_water_for_don<lk_tile_size, Dev>(
-              ctx.dE_dWxyz,
-              ctx.dE_d_pose_coords,
-              water_gen_dat,
-              tile_ind * lk_tile_size,
-              i  // i is the index of the polar H within this tile
-          );
+        if (i < n_donH) {
+          detail::build_water_for_don<Dev>(ctx, tile, start, i);
         } else {
-          int const acc_ind = (i - water_gen_dat.r_dat.n_donH) / lk_max_n_water;
-          int const water_ind =
-              (i - water_gen_dat.r_dat.n_donH) % lk_max_n_water;
-          d_build_water_for_acc<lk_tile_size, Dev>(
-              sp2,
-              sp3,
-              ring,
-              ctx.dE_dWxyz,
-              ctx.dE_d_pose_coords,
-              water_gen_dat,
-              tile_ind * lk_tile_size,
-              acc_ind,
-              water_ind);
+          int const slot = i - n_donH;
+          detail::build_water_for_acc<Dev>(
+              ctx, tile, start, slot / lk_max_n_water, slot % lk_max_n_water);
         }
       }
-    });
-    // Step 4: ...before performing the work for each tile
-    DeviceOps<Dev>::template for_each_in_workgroup<nt>(gen_tile_waters, lane);
+    };
+    DeviceOps<Dev>::template for_each_in_workgroup<nt>(evaluate, lane);
   }
-}
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename launch_t,
-    template <typename, int> class View,
-    typename Shared>
-TMOL_HOST_DEVICE_FUNC void water_gen_build_water_derivs_for_rot(
-    TMOL_THREAD WaterGenDerivCtxT<View, Real, Int> const& ctx,
-    TMOL_SHARED_REF(Shared) shared_m,
-    int rot_ind,
-    WorkgroupLane<Dev> lane = {}) {
-  water_gen_build_water_derivs_for_rot_impl<
-      DeviceOps,
-      Dev,
-      Real,
-      Int,
-      launch_t,
-      View>(
-      ctx,
-      shared_m,
-      rot_ind,
-      water_tors_row(ctx.water_tors, 0, ctx.n_sp2_water_tors),
-      water_tors_row(ctx.water_tors, 1, ctx.n_sp3_water_tors),
-      water_tors_row(ctx.water_tors, 2, ctx.n_ring_water_tors),
-      lane);
 }
 
 }  // namespace potentials

@@ -30,7 +30,7 @@
 #include <tmol/score/hbond/potentials/gen_hbond_bases_ctx.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
-#include <tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh>
+#include <tmol/backends/torch/water_gen.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
 #include <tmol/score/lk_ball/potentials/params.hh>
 
@@ -1923,47 +1923,6 @@ std::vector<Tensor> kin_stencil_dev(
   }
 }
 
-// Unified device dispatcher for all exact-math operations.
-template <Device D, typename Real>
-inline score::lk_ball::potentials::
-    WaterGenCtxT<score::common::TViewBinder<D>::template View, Real, int32_t>
-    bind_water_ctx(const Tensor& rot_coords, const std::vector<Tensor>& a) {
-  score::lk_ball::potentials::
-      WaterGenCtxT<score::common::TViewBinder<D>::template View, Real, int32_t>
-          c{};
-  c.rot_coords = TCAST(rot_coords);
-  c.rot_coord_offset = TCAST(a[0]);
-  c.first_rot_for_block = TCAST(a[2]);
-  c.first_rot_block_type = TCAST(a[3]);
-  c.block_ind_for_rot = TCAST(a[4]);
-  c.pose_ind_for_rot = TCAST(a[5]);
-  c.block_type_ind_for_rot = TCAST(a[6]);
-  c.rot_offset_for_block = TCAST(a[10]);
-  c.lockstep_group_for_block = TCAST(a[11]);
-  c.pose_stack_inter_residue_connections = TCAST(a[12]);
-  c.block_type_n_atoms = TCAST(a[13]);
-  c.block_type_n_interblock_bonds = TCAST(a[14]);
-  c.block_type_atoms_forming_chemical_bonds = TCAST(a[15]);
-  c.block_type_n_all_bonds = TCAST(a[16]);
-  c.block_type_all_bonds = TCAST(a[17]);
-  c.block_type_atom_all_bond_ranges = TCAST(a[18]);
-  c.block_type_tile_n_donH = TCAST(a[19]);
-  c.block_type_tile_n_acc = TCAST(a[20]);
-  c.block_type_tile_donH_inds = TCAST(a[21]);
-  c.block_type_tile_don_hvy_inds = TCAST(a[22]);
-  c.block_type_tile_which_donH_for_hvy = TCAST(a[23]);
-  c.block_type_tile_acc_inds = TCAST(a[24]);
-  c.block_type_tile_hybridization = TCAST(a[25]);
-  c.block_type_tile_acc_n_attached_H = TCAST(a[26]);
-  c.block_type_atom_is_hydrogen = TCAST(a[27]);
-  c.global_params = TCAST(a[28]);
-  c.sp2_water_tors = TCAST(a[29]);
-  c.sp3_water_tors = TCAST(a[30]);
-  c.ring_water_tors = TCAST(a[31]);
-  c.n_rots_total = int32_t(a[0].size(0));
-  return c;
-}
-
 template <Device D, typename Real>
 inline std::vector<Tensor> pack_build_ig_typed(
     int64_t bump_check,
@@ -2708,10 +2667,9 @@ Tensor ExactDispatch<D>::water_gen_fwd(
     using namespace score::lk_ball::potentials;
     auto waters = TPack<Vec<Real, 3>, 2, D>::full(
         {rot_coords.size(0), lk_max_n_water}, Real(NAN));
-    auto c = bind_water_ctx<D, Real>(rot_coords, a);
-    c.water_coords = waters.view;
+    auto c = torch_bridge::detail::bind_water_inputs<D, Real>(rot_coords, a);
     water_gen_forward<score::common::DeviceOperations, D, Real, int32_t>(
-        mgr, c);
+        mgr, c, waters.view);
     return waters.tensor;
   });
 }
@@ -2729,7 +2687,7 @@ Tensor ExactDispatch<D>::water_gen_bwd(
         double,
         Real>;
     auto dE = TPack<Vec<GradReal, 3>, 1, D>::zeros({rot_coords.size(0)});
-    auto c = bind_water_ctx<D, Real>(rot_coords, a);
+    auto c = torch_bridge::detail::bind_water_inputs<D, Real>(rot_coords, a);
     TView<Vec<Real, 3>, 2, D> dW = TCAST(dE_dWxyz);
     score::lk_ball::potentials::
         water_gen_backward<score::common::DeviceOperations, D, Real, int32_t>(

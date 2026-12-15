@@ -1213,6 +1213,11 @@ padding before accessing dependent tables. In the Torch adapter an
 `int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects
 zero pairs. Test both shapes because they have the same element count.
 
+For Metal kernels, put common inputs in a member shared by the forward and
+backward contexts. Metal does not support class inheritance. Count the
+metadata buffer toward the 31-buffer limit and test both shader entries.
+See `tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh` for an example.
+
 ### Backend architecture (`ARCH1`–`ARCH6`)
 
 | ID | Rule |

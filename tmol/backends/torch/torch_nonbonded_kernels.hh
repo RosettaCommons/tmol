@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/water_gen.hh>
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
@@ -1116,16 +1117,8 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_bwd(
     allow_split_pairs = allow_split_pairs && a[23].size(0) == 0;
     if constexpr (D == Device::CUDA && std::is_same_v<Real, float>) {
       if (!water_meta.empty()) {
-        TORCH_CHECK(water_meta.size() == 34, "Invalid LK-ball water metadata");
-        WaterGenCtxT<score::common::TViewBinder<D>::template View, Real, Int>
-            wctx{};
-        constexpr int order[] = {0,  1,  6,  5,  7,  3,  4,  12, 11, 13,
-                                 14, 15, 16, 17, 18, 19, 28, 20, 21, 22,
-                                 23, 24, 25, 26, 27, 29, 30, 31, 32, 33};
-        int field = 0;
-        wctx.visit_views(
-            [&](auto& view) { view = TCAST(water_meta[order[field++]]); });
-        wctx.n_rots_total = int32_t(wctx.rot_coord_offset.size(0));
+        auto wctx = torch_bridge::detail::bind_water_inputs<D, Real>(
+            water_meta[0], water_meta, 1);
         lk_ball_score_water_backward<false, KernelOps, D, Real, Int>(
             mgr, c, wctx, nb, int(n_poses), allow_split_pairs);
         out = {dP.template cast<Vec<Real, 3>>().tensor, Tensor()};

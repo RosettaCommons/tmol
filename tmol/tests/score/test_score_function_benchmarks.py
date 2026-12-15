@@ -1,5 +1,4 @@
 import pytest
-import torch
 from tmol.tests import zero_padded_counts
 
 from tmol import ScoreFunction, beta2016_score_function
@@ -24,198 +23,90 @@ from tmol.score import (
     RefEnergyTerm,
 )
 
+_TERMS = [
+    CartBondedEnergyTerm,
+    DisulfideEnergyTerm,
+    DunbrackEnergyTerm,
+    ElecEnergyTerm,
+    HBondEnergyTerm,
+    LJLKEnergyTerm,
+    LKBallEnergyTerm,
+    BackboneTorsionEnergyTerm,
+    RefEnergyTerm,
+]
+_TERM_IDS = [
+    "cartbonded",
+    "disulfide",
+    "dunbrack",
+    "elec",
+    "hbond",
+    "ljlk",
+    "lk_ball",
+    "backbone_torsion",
+    "ref",
+]
+_BATCHES = pytest.mark.parametrize("n_poses", zero_padded_counts([1, 3, 10, 30, 100]))
+_PASSES = pytest.mark.parametrize("benchmark_pass", ["forward", "full", "backward"])
 
-@pytest.mark.parametrize("energy_term", [LJLKEnergyTerm], ids=["ljlk"])
-@pytest.mark.parametrize("n_poses", zero_padded_counts([1, 3, 10, 30, 100]))
-@pytest.mark.benchmark(group="setup_res_centric_scoring")
-def dont_test_res_centric_score_benchmark_setup(
-    benchmark, energy_term, n_poses, ubq_pdb, default_database, torch_device
-):
-    n_poses = int(n_poses)
-    pose_stack1 = pose_stack_from_file(
+
+def _benchmark_score(benchmark, benchmark_pass, scorer, coords):
+    coords.requires_grad_(benchmark_pass != "forward")
+    backward_only = benchmark_pass == "backward"
+    cached = scorer(coords).sum() if backward_only else None
+
+    def score_pass():
+        scores = cached if backward_only else scorer(coords).sum()
+        if coords.requires_grad:
+            coords.grad = None
+            scores.backward(retain_graph=backward_only)
+        return scores.cpu()
+
+    benchmark(score_pass)
+
+
+@pytest.fixture
+def scoring_batch(ubq_pdb, torch_device, n_poses):
+    pose = pose_stack_from_file(
         ubq_pdb,
         device=torch_device,
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-
-    pose_stack_n = PoseStackBuilder.from_poses(
-        [pose_stack1] * n_poses, device=torch_device
-    )
-    sfxn = ScoreFunction(default_database, device=torch_device)
-
-    for st in energy_term.score_types():
-        sfxn.set_weight(st, 1.0)
-
-    @benchmark
-    def render_whole_pose_scoring_module():
-        scorer = sfxn.render_whole_pose_scoring_module(pose_stack_n)
-        return scorer
-
-    render_whole_pose_scoring_module
+    return PoseStackBuilder.from_poses([pose] * int(n_poses), device=torch_device)
 
 
-@pytest.mark.parametrize("n_poses", zero_padded_counts([1, 3, 10, 30, 100]))
-@pytest.mark.parametrize("benchmark_pass", ["forward", "full", "backward"])
-@pytest.mark.parametrize(
-    "energy_term",
-    [
-        CartBondedEnergyTerm,
-        DisulfideEnergyTerm,
-        DunbrackEnergyTerm,
-        ElecEnergyTerm,
-        HBondEnergyTerm,
-        LJLKEnergyTerm,
-        LKBallEnergyTerm,
-        BackboneTorsionEnergyTerm,
-        RefEnergyTerm,
-    ],
-    ids=[
-        "cartbonded",
-        "disulfide",
-        "dunbrack",
-        "elec",
-        "hbond",
-        "ljlk",
-        "lk_ball",
-        "backbone_torsion",
-        "ref",
-    ],
-)
+def _render(terms, batch, database):
+    sfxn = ScoreFunction(database, device=batch.coords.device)
+    for term in terms:
+        for st in term.score_types():
+            sfxn.set_weight(st, 1.0)
+    return sfxn.render_whole_pose_scoring_module(batch)
+
+
+@_BATCHES
+@_PASSES
+@pytest.mark.parametrize("energy_term", _TERMS, ids=_TERM_IDS)
 @pytest.mark.benchmark(group="res_centric_score_components")
 def test_res_centric_score_benchmark(
-    benchmark,
-    benchmark_pass,
-    energy_term,
-    n_poses,
-    ubq_pdb,
-    default_database,
-    torch_device,
+    benchmark, benchmark_pass, energy_term, scoring_batch, default_database
 ):
-    n_poses = int(n_poses)
-    pose_stack1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack_n = PoseStackBuilder.from_poses(
-        [pose_stack1] * n_poses, device=torch_device
-    )
-
-    sfxn = ScoreFunction(default_database, device=torch_device)
-
-    for st in energy_term.score_types():
-        sfxn.set_weight(st, 1.0)
-
-    scorer = sfxn.render_whole_pose_scoring_module(pose_stack_n)
-
-    if benchmark_pass == "full":
-        pose_stack_n.coords.requires_grad_(True)
-
-        @benchmark
-        def score_pass():
-            scores = torch.sum(scorer(pose_stack_n.coords))
-            scores.backward(retain_graph=True)
-            return scores.cpu()
-
-    elif benchmark_pass == "forward":
-
-        @benchmark
-        def score_pass():
-            scores = torch.sum(scorer(pose_stack_n.coords))
-            scores.cpu()
-            return scores
-
-    elif benchmark_pass == "backward":
-        pose_stack_n.coords.requires_grad_(True)
-        scores = torch.sum(scorer(pose_stack_n.coords))
-
-        @benchmark
-        def score_pass():
-            scores.backward(retain_graph=True)
-            return scores.cpu()
-
-    else:
-        raise NotImplementedError
+    scorer = _render([energy_term], scoring_batch, default_database)
+    _benchmark_score(benchmark, benchmark_pass, scorer, scoring_batch.coords)
 
 
-@pytest.mark.parametrize("n_poses", zero_padded_counts([1, 3, 10, 30, 100]))
-@pytest.mark.parametrize("benchmark_pass", ["forward", "full", "backward"])
+@_BATCHES
+@_PASSES
 @pytest.mark.parametrize(
     "energy_terms",
-    [
-        [
-            CartBondedEnergyTerm,
-            DisulfideEnergyTerm,
-            DunbrackEnergyTerm,
-            ElecEnergyTerm,
-            HBondEnergyTerm,
-            LJLKEnergyTerm,
-            LKBallEnergyTerm,
-            BackboneTorsionEnergyTerm,
-            RefEnergyTerm,
-        ]
-    ],
+    [_TERMS],
     ids=["cartbonded_disulfide_dunbrack_elec_hbond_ljlk_lkb_bbtorsion_ref"],
 )
 @pytest.mark.benchmark(group="res_centric_combined_score_components")
 def test_combined_res_centric_score_benchmark(
-    benchmark,
-    benchmark_pass,
-    energy_terms,
-    n_poses,
-    ubq_pdb,
-    default_database,
-    torch_device,
+    benchmark, benchmark_pass, energy_terms, scoring_batch, default_database
 ):
-    n_poses = int(n_poses)
-    pose_stack1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack_n = PoseStackBuilder.from_poses(
-        [pose_stack1] * n_poses, device=torch_device
-    )
-
-    sfxn = ScoreFunction(default_database, device=torch_device)
-
-    for energy_term in energy_terms:
-        for st in energy_term.score_types():
-            sfxn.set_weight(st, 1.0)
-
-    scorer = sfxn.render_whole_pose_scoring_module(pose_stack_n)
-
-    if benchmark_pass == "full":
-        pose_stack_n.coords.requires_grad_(True)
-
-        @benchmark
-        def score_pass():
-            scores = torch.sum(scorer(pose_stack_n.coords))
-            scores.backward(retain_graph=True)
-            return scores.cpu()
-
-    elif benchmark_pass == "forward":
-
-        @benchmark
-        def score_pass():
-            scores = torch.sum(scorer(pose_stack_n.coords))
-            scores.cpu()
-            return scores
-
-    elif benchmark_pass == "backward":
-        pose_stack_n.coords.requires_grad_(True)
-        scores = torch.sum(scorer(pose_stack_n.coords))
-
-        @benchmark
-        def score_pass():
-            scores.backward(retain_graph=True)
-            return scores.cpu()
-
-    else:
-        raise NotImplementedError
+    scorer = _render(energy_terms, scoring_batch, default_database)
+    _benchmark_score(benchmark, benchmark_pass, scorer, scoring_batch.coords)
 
 
 @pytest.mark.benchmark(group="res_centric_build_posestack")
@@ -264,15 +155,8 @@ def test_full(benchmark, systems_bysize, system_size, torch_device):
         co, systems_bysize[system_size], torch_device
     )
     pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-    pose_stack.coords.requires_grad_(True)
 
     sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
 
-    @benchmark
-    def forward_backward():
-        scores = torch.sum(scorer(pose_stack.coords))
-        scores.backward(retain_graph=True)
-        return scores.cpu()
-
-    forward_backward
+    _benchmark_score(benchmark, "full", scorer, pose_stack.coords)
