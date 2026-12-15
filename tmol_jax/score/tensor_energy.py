@@ -840,7 +840,7 @@ class _JaxRotamerScorer:
                 pose_r = np.asarray(dec.raw(c_refs[5]), dtype=np.int32)
                 ids = np.arange(bti_r.shape[0], dtype=np.int32)
                 state = jax.device_put(
-                    (per_type[bti_r], np.stack((pose_r, ids, ids))), dev
+                    (per_type[None, bti_r], np.stack((pose_r, ids, ids))), dev
                 )
                 add(_reference, state, tw)
             else:

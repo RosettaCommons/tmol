@@ -203,29 +203,22 @@ TMOL_HOST_DEVICE_FUNC bool rot_pair_candidate_blocks(
          && ctx.pose_stack_block_type[pose][b2] >= 0;
 }
 
-// Pass 1: how many rotamer pairs each candidate block pair contributes.
-// Diagonal pairs contribute self-pairs only; blocks in one lockstep group
-// contribute matching rotamer indices; otherwise the overlapping spheres.
-template <tmol::Device D, typename Real, typename Int, typename Ctx>
-TMOL_HOST_DEVICE_FUNC void rot_pair_counts_body(
+// Both passes visit pairs in row-major order. On CUDA a warp owns a block
+// pair. Each ballot gives the tile count and the exclusive rank of each hit,
+// so the fill pass needs no atomics and emits exactly the scalar ordering.
+template <bool Fill, tmol::Device D, typename Real, typename Int, typename Ctx>
+TMOL_HOST_DEVICE_FUNC void rot_pair_body(
     TMOL_THREAD Ctx const& ctx, int candidate) {
+  if constexpr (Fill) {
+    if (ctx.pair_counts[candidate] == 0) return;
+  }
   int pose, b1, b2;
-  if (!rot_pair_candidate_blocks<D, Real, Int>(ctx, candidate, pose, b1, b2)) {
+  if (!rot_pair_candidate_blocks<D, Real, Int>(ctx, candidate, pose, b1, b2))
     return;
+  if constexpr (!Fill) {
+    if (!rot_spheres_overlap_view(ctx.block_spheres[pose], b1, b2, ctx.reach))
+      return;
   }
-
-  Real const dx =
-      ctx.block_spheres[pose][b1][0] - ctx.block_spheres[pose][b2][0];
-  Real const dy =
-      ctx.block_spheres[pose][b1][1] - ctx.block_spheres[pose][b2][1];
-  Real const dz =
-      ctx.block_spheres[pose][b1][2] - ctx.block_spheres[pose][b2][2];
-  Real const block_threshold = ctx.block_spheres[pose][b1][3]
-                               + ctx.block_spheres[pose][b2][3] + ctx.reach;
-  if (!(dx * dx + dy * dy + dz * dz < block_threshold * block_threshold)) {
-    return;
-  }
-
   int const nr1 = ctx.n_rots_for_block[pose][b1];
   int const nr2 = ctx.n_rots_for_block[pose][b2];
   int const off1 = ctx.rot_offset_for_block[pose][b1];
@@ -234,77 +227,56 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_counts_body(
   int const g1 = ctx.lockstep_group_for_block[pose][b1];
   int const g2 = ctx.lockstep_group_for_block[pose][b2];
 
+#ifdef __CUDA_ARCH__
+  int const lane = threadIdx.x;
+  constexpr int width = 32;
+#else
+  constexpr int lane = 0, width = 1;
+#endif
   int64_t count = 0;
   if (b1 == b2 || (g1 >= 0 && g1 == g2)) {
     count = nr1 < nr2 ? nr1 : nr2;
-  } else {
-    for (int i = 0; i < nr1; ++i) {
-      for (int j = 0; j < nr2; ++j) {
-        count += rot_spheres_overlap_view(
-            ctx.rot_spheres, off1 + i, off2 + j, ctx.reach);
+    if constexpr (Fill) {
+      for (int64_t i = lane; i < count; i += width) {
+        int const out = ctx.pair_offsets[candidate] + i;
+        ctx.indices[0][out] = pose;
+        ctx.indices[1][out] = off1 + i;
+        ctx.indices[2][out] = off2 + i;
       }
     }
-  }
-  if (count > int64_t(sphere_overlap_int_max<Int>())) {
-    // Every writer stores the same value, so a plain store is enough; the
-    // host reads the flag after the dispatch completes.
-    ctx.pair_count_overflow[0] = 1;
-    return;
-  }
-  ctx.pair_counts[candidate] = Int(count);
-}
-
-// Pass 2: write the (pose, rot1, rot2) triples, starting where the exclusive
-// scan of the counts says this candidate's run begins.
-template <tmol::Device D, typename Real, typename Int, typename Ctx>
-TMOL_HOST_DEVICE_FUNC void rot_pair_fill_body(
-    TMOL_THREAD Ctx const& ctx, int candidate) {
-  if (ctx.pair_counts[candidate] == 0) return;
-  int pose, b1, b2;
-  // The count pass already rejected dead candidates by leaving the count at
-  // zero, so the return value is not re-tested here.
-  rot_pair_candidate_blocks<D, Real, Int>(ctx, candidate, pose, b1, b2);
-
-  int const nr1 = ctx.n_rots_for_block[pose][b1];
-  int const nr2 = ctx.n_rots_for_block[pose][b2];
-  int const off1 = ctx.rot_offset_for_block[pose][b1];
-  int const off2 = ctx.rot_offset_for_block[pose][b2];
-  if (off1 < 0 || off2 < 0) return;
-
-  int const g1 = ctx.lockstep_group_for_block[pose][b1];
-  int const g2 = ctx.lockstep_group_for_block[pose][b2];
-
-  Int offset = ctx.pair_offsets[candidate];
-  if (b1 == b2) {
-    for (int i = 0; i < nr1; ++i) {
-      ctx.indices[0][offset] = pose;
-      ctx.indices[1][offset] = off1 + i;
-      ctx.indices[2][offset] = off1 + i;  // same rot
-      ++offset;
-    }
-  } else if (g1 >= 0 && g1 == g2) {
-    // lockstep: any pair of differing rotamer indices describes a conformer
-    // combination the group cannot adopt
-    int const n = nr1 < nr2 ? nr1 : nr2;
-    for (int i = 0; i < n; ++i) {
-      ctx.indices[0][offset] = pose;
-      ctx.indices[1][offset] = off1 + i;
-      ctx.indices[2][offset] = off2 + i;
-      ++offset;
-    }
   } else {
     for (int i = 0; i < nr1; ++i) {
-      for (int j = 0; j < nr2; ++j) {
-        if (!rot_spheres_overlap_view(
-                ctx.rot_spheres, off1 + i, off2 + j, ctx.reach)) {
-          continue;
+      for (int64_t begin = 0; begin < nr2; begin += width) {
+        int const j = int(begin) + lane;
+        bool const hit = j < nr2
+                         && rot_spheres_overlap_view(
+                             ctx.rot_spheres, off1 + i, off2 + j, ctx.reach);
+#ifdef __CUDA_ARCH__
+        unsigned const mask = __ballot_sync(0xffffffffu, hit);
+        int const rank = __popc(mask & ((1u << lane) - 1));
+        int const hits = __popc(mask);
+#else
+        int const rank = 0, hits = hit;
+#endif
+        if constexpr (Fill) {
+          if (hit) {
+            int const out = ctx.pair_offsets[candidate] + count + rank;
+            ctx.indices[0][out] = pose;
+            ctx.indices[1][out] = off1 + i;
+            ctx.indices[2][out] = off2 + j;
+          }
         }
-        ctx.indices[0][offset] = pose;
-        ctx.indices[1][offset] = off1 + i;
-        ctx.indices[2][offset] = off2 + j;
-        ++offset;
+        count += hits;
       }
     }
+  }
+  if constexpr (!Fill) {
+    if (lane != 0) return;
+    if (count > int64_t(sphere_overlap_int_max<Int>())) {
+      ctx.pair_count_overflow[0] = 1;
+      return;
+    }
+    ctx.pair_counts[candidate] = Int(count);
   }
 }
 

@@ -55,6 +55,9 @@ template <
     typename EnergyReal = Real,
     typename GradReal = Real>
 struct HBondCtxT {
+  using Scalar = Real;
+  using Index = Int;
+  enum { is_rotamer = OutRank == 2 };
   using Energy = EnergyReal;
   using Gradient = GradReal;
   // Coordinates and the rotamer/block indexing that locates them

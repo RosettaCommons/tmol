@@ -18,11 +18,11 @@ from tmol_jax._dlpack import (
     dlpack_call_ffi,
     dlpack_combine_channels,
     dlpack_rotamer_candidates,
+    dlpack_stream_ig,
 )
 from tmol_jax._ffi import (
     encode_i64,
     i32_shape,
-    jitted_stage,
     read_i64,
     stage,
     wide_shape,
@@ -423,11 +423,13 @@ def _connection_candidates(coords, params, groups, metal):
         count_params = _cast_float_params(params, coords.dtype)
         family = "metal" if metal else "disulfide"
         target = f"tmol_{family}_rotamer_topology"
-        counts = jitted_stage(
+        # Rotamer counts vary with the coordinates at each packing step.
+        # Run the existing handlers eagerly without compiling each new shape.
+        counts = dlpack_call_ffi(
+            target,
             (coords, *count_params, groups),
-            target=target,
-            operation=0,
-            outputs=wide_shape(n_rotamers),
+            wide_shape(n_rotamers),
+            attrs=_ffi_attrs(),
         )
         host = read_i64(counts).reshape(-1)
         total, largest = int(host.sum()), int(host.max(initial=0))
@@ -439,13 +441,11 @@ def _connection_candidates(coords, params, groups, metal):
             raise OverflowError(
                 "connection candidate dispatch exceeds native int32 capacity"
             )
-        indices, identities = jitted_stage(
+        indices, identities = dlpack_call_ffi(
+            target,
             (coords, *count_params, counts, offsets, groups),
-            target=target,
-            operation=1,
-            outputs=(i32_shape(3, total), i32_shape(3 if metal else 2, total)),
-            extent=largest,
-            width=extent,
+            (i32_shape(3, total), i32_shape(3 if metal else 2, total)),
+            attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
         )
     return (f"tmol_rotamer_{family}", 1, (*params, identities), 0.0), indices
 
@@ -541,12 +541,11 @@ def sparse_dunbrack_scores(coords, state):
     )
 
 
-@jit_without_autotuning
 def _na_topology(arguments):
     r = arguments[0].shape[0]
-    return stage(
-        arguments,
+    return dlpack_call_ffi(
         "tmol_na_rotamer_topology",
+        arguments,
         (
             _S((r, 8), np.uint8),
             _S((r, 8), np.uint8),
@@ -557,7 +556,7 @@ def _na_topology(arguments):
             _S((r, 5, 8), np.uint8),
             _S((r, 5), np.bool_),
         ),
-        0,
+        attrs=_ffi_attrs(),
     )
 
 
@@ -687,7 +686,7 @@ _EXECUTION = {
 
 
 def _reference(coords, state):
-    return state[0][None, :].astype(coords.dtype), state[1]
+    return state[0].astype(coords.dtype), state[1]
 
 
 def _cast_float_params(params, dtype):
@@ -740,10 +739,7 @@ def _eval_entry_raw_eager(
     coords, evaluate, state, cand=None, diag_cache=None, lk_waters=None
 ):
     if evaluate is _reference:
-        vals, ids = state
-        return (
-            vals if vals.dtype == coords.dtype else vals.astype(coords.dtype)
-        ).reshape(1, -1), ids
+        return _reference(coords, state)
     if evaluate in (
         sparse_nonbonded_values,
         sparse_hbond_values,
@@ -845,7 +841,7 @@ def _weighted_entries(x, entries, candidates, slots, diag_cache):
         return jnp.zeros((0,), x.dtype), jnp.zeros((3, 0), jnp.int32)
     if len(all_values) == 1:
         return all_values[0], all_indices[0]
-    return jnp.concatenate(all_values, axis=-1), jnp.concatenate(all_indices, axis=1)
+    return dlpack_stream_ig(8, (*all_values, *all_indices), n_outputs=2)
 
 
 class RotamerScorer:
@@ -914,7 +910,7 @@ class RotamerScorer:
                     state = jax.device_put(
                         (
                             np.asarray(ref.block_type_values(pose.packed_block_types))[
-                                bti
+                                None, bti
                             ],
                             np.stack((poses, ids, ids)),
                         ),
@@ -1119,7 +1115,7 @@ class RotamerScorer:
                 if deduplicate_topology and id(indices) in seen_topology:
                     continue
                 seen_topology.add(id(indices))
-                values = coords.reshape(-1)[:0]
+                values = jnp.empty(0, coords.dtype, device=coords.device)
             elif eager_dl and entry[3] is not sparse_constraint_scores:
                 raw_vals, indices = _eval_entry_raw_eager(
                     coords, entry[3], entry[4], diag_cache=self._diag_cache
@@ -1131,7 +1127,7 @@ class RotamerScorer:
             for start, size in packing_windows(indices.shape[1], score_window):
                 stop = start + size
                 yield (
-                    values[..., :0] if topology_only else values[..., start:stop],
+                    values if topology_only else values[..., start:stop],
                     indices[:, start:stop],
                 )
             del values, indices
@@ -1185,9 +1181,14 @@ class RotamerScorer:
                     spheres_cache=spheres_cache,
                 )[0]
                 for start, psize in packing_windows(indices.shape[1], score_window):
-                    page = indices[:, start : start + psize]
+                    # Keep variable-size slices out of the XLA compilation cache.
+                    page = indices
+                    if psize < indices.shape[1]:
+                        (page,) = dlpack_rotamer_candidates(
+                            5, (indices,), n_outputs=1, iattrs=(start, psize)
+                        )
                     if topology_only:
-                        empty = coords.reshape(-1)[:0]
+                        empty = jnp.empty(0, coords.dtype, device=coords.device)
                         for _ in range(1 if self.sum_terms else len(group)):
                             yield empty, page
                     elif self.sum_terms and self.apply_weights:

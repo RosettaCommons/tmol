@@ -20,7 +20,6 @@
 #include <tmol/score/hbond/potentials/hbond_kernels.hh>
 
 using tmol::score::common::DeviceOperations;
-using tmol::score::common::TilePairMode;
 using tmol::score::common::WorkgroupLane;
 using namespace tmol::score::hbond::potentials;
 
@@ -48,9 +47,6 @@ typedef HBondSharedMem<float, TILE_SIZE, MAX_N_CONN, launch_t> HBondShared;
 // array: HBondCtxT::visit_views assigns them to fields in this order, and the
 // host binds them in that same order, so neither side repeats the field list.
 // The count is checked against the context below.
-//
-// BODY_CALL is spelled per entry because the whole-pose forward takes two
-// extra template arguments the other two do not.
 #define TMOL_HBOND_ENTRY(ENTRY_NAME, CTX_T, BODY_CALL) \
   TMOL_HBOND_ENTRY_AT(ENTRY_NAME, CTX_T, (void)0, BODY_CALL)
 
@@ -83,63 +79,42 @@ typedef HBondSharedMem<float, TILE_SIZE, MAX_N_CONN, launch_t> HBondShared;
     BODY_CALL;                                                               \
   }
 
-// As with the rotamer entries: two instantiations of one body, so that
-// whichever is launched carries only the half of HBOND_ATOM_ENERGY it needs.
 TMOL_HBOND_POSE_ENTRY(
-    hbond_pose_eval_energies_f32,
-    PoseCtx,
-    (hbond_pose_eval_energies<
-        DeviceOperations,
-        tmol::Device::MPS,
-        float,
-        int32_t,
-        launch_t,
-        TilePairMode::InterAndIntra>(
-        ctx, shared, candidate, deriv_tag<false>{}, lane)))
+  hbond_pose_eval_energies_f32,
+  PoseCtx,
+  (hbond_evaluate_pair<
+    PairEvaluationMode::Energy,
+    DeviceOperations,
+    tmol::Device::MPS>(ctx, shared, candidate, lane)))
 
 TMOL_HBOND_POSE_ENTRY(
-    hbond_pose_eval_energies_derivs_f32,
-    PoseCtx,
-    (hbond_pose_eval_energies<
-        DeviceOperations,
-        tmol::Device::MPS,
-        float,
-        int32_t,
-        launch_t,
-        TilePairMode::InterAndIntra>(
-        ctx, shared, candidate, deriv_tag<true>{}, lane)))
+  hbond_pose_eval_energies_derivs_f32,
+  PoseCtx,
+  (hbond_evaluate_pair<
+    PairEvaluationMode::EnergyAndDerivatives,
+    DeviceOperations,
+    tmol::Device::MPS>(ctx, shared, candidate, lane)))
 
 TMOL_HBOND_POSE_ENTRY(
-    hbond_pose_eval_derivs_f32,
-    PoseDerivCtx,
-    (hbond_pose_eval_derivs<
-        DeviceOperations,
-        tmol::Device::MPS,
-        float,
-        int32_t,
-        launch_t>(ctx, shared, candidate, lane)))
-
-// Two instantiations of one body. Packing never wants derivatives, and
-// dropping that branch is worth 17% of this entry's occupancy, so the common
-// path gets its own entry rather than a runtime flag.
-TMOL_HBOND_ENTRY(
-    hbond_rotamer_eval_energies_f32,
-    RotCtx,
-    (hbond_rotamer_eval_energies<
-        DeviceOperations,
-        tmol::Device::MPS,
-        float,
-        int32_t,
-        launch_t,
-        false>(ctx, shared, int(cta), lane)))
+  hbond_pose_eval_derivs_f32,
+  PoseDerivCtx,
+  (hbond_evaluate_pair<
+    PairEvaluationMode::Backward,
+    DeviceOperations,
+    tmol::Device::MPS>(ctx, shared, candidate, lane)))
 
 TMOL_HBOND_ENTRY(
-    hbond_rotamer_eval_derivs_energies_f32,
-    RotCtx,
-    (hbond_rotamer_eval_energies<
-        DeviceOperations,
-        tmol::Device::MPS,
-        float,
-        int32_t,
-        launch_t,
-        true>(ctx, shared, int(cta), lane)))
+  hbond_rotamer_eval_energies_f32,
+  RotCtx,
+  (hbond_evaluate_pair<
+    PairEvaluationMode::Energy,
+    DeviceOperations,
+    tmol::Device::MPS>(ctx, shared, int(cta), lane)))
+
+TMOL_HBOND_ENTRY(
+  hbond_rotamer_eval_derivs_energies_f32,
+  RotCtx,
+  (hbond_evaluate_pair<
+    PairEvaluationMode::EnergyAndDerivatives,
+    DeviceOperations,
+    tmol::Device::MPS>(ctx, shared, int(cta), lane)))

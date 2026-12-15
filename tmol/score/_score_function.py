@@ -2284,6 +2284,23 @@ class RotamerScoringModule:
                         yield term, idx, vals
                         del idx, vals
                     continue
+                # The widest compatible dispatch already covers topology for
+                # terms that score their own (possibly narrower) pages.
+                can_share = (
+                    use_fused
+                    and coords.device.type in ("cuda", "mps")
+                    and getattr(term, "accepts_shared_dispatch", False)
+                    and getattr(term, "rotamer_dispatch_key", None)
+                    == self._fused_ljlk_elec.rotamer_dispatch_key
+                    and getattr(term, "block_neighbor_cutoff", None) is not None
+                    and _rotamer_dispatch_cutoff_compatible(
+                        coords.device.type,
+                        self._fused_ljlk_elec.block_neighbor_cutoff,
+                        term.block_neighbor_cutoff,
+                    )
+                )
+                if topology_only and can_share:
+                    continue
                 weights = self.weights[off - term.n_score_types : off, 0, 0, 0]
                 empty = weights.new_empty(0)
                 if term.packing_score_iterator is not None:
@@ -2299,21 +2316,6 @@ class RotamerScoringModule:
                         del scores
                         yield term, idx, vals
                         del idx, vals
-                    continue
-                can_share = (
-                    use_fused
-                    and coords.device.type in ("cuda", "mps")
-                    and getattr(term, "accepts_shared_dispatch", False)
-                    and getattr(term, "rotamer_dispatch_key", None)
-                    == self._fused_ljlk_elec.rotamer_dispatch_key
-                    and getattr(term, "block_neighbor_cutoff", None) is not None
-                    and _rotamer_dispatch_cutoff_compatible(
-                        coords.device.type,
-                        self._fused_ljlk_elec.block_neighbor_cutoff,
-                        term.block_neighbor_cutoff,
-                    )
-                )
-                if topology_only and can_share:
                     continue
                 dispatches = (
                     self._fused_ljlk_elec.iter_packing_dispatches(coords)

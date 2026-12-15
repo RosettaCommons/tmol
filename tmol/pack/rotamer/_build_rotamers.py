@@ -13,6 +13,8 @@ from tmol_core.chemical import ChemicalDatabase
 from tmol.kinematics._kinematics import KinForest
 from tmol.pack.rotamer._samplers import (
     ChiSampler,
+    DunbrackChiSampler,
+    NaChiRotamerSampler,
     _annotate_residue_type_with_sampler_fingerprints,
     _check_task_sample_budget,
     _coalesce_single_residue_kinforests,
@@ -20,6 +22,7 @@ from tmol.pack.rotamer._samplers import (
     _find_unique_fingerprints,
 )
 from tmol.pose._packed_block_types import PackedBlockTypes
+from tmol_core.pack.fingerprint import prepare_sampler_fingerprints
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._torch import Tensor
@@ -31,11 +34,7 @@ from tmol_core.pack.chi import (  # noqa: F401
 )
 from tmol_core.pack.conformer_layout import (  # noqa: F401
     KINFOREST_FIELDS,
-    _load_from_rotamers,
-    _load_from_rotamers_w_offsets,
     _load_rotamer_parents,
-    _update_nodes,
-    _update_scan_starts,
     compact_conformer_forest,
     construct_conformer_scans,
     prepare_conformer_layout,
@@ -544,13 +543,13 @@ def _annotate_packed_block_types(pbt: PackedBlockTypes) -> None:
 def _annotate_everything(
     chem_db: ChemicalDatabase, samplers: tuple[ChiSampler, ...], pbt: PackedBlockTypes
 ) -> None:
-    for sampler in samplers:
-        for rt in pbt.active_block_types:
-            sampler.annotate_residue_type(rt)
-        sampler.annotate_packed_block_types(pbt)
-    for rt in pbt.active_block_types:
-        _annotate_restype(rt, samplers, chem_db)
-    _annotate_packed_block_types(pbt)
+    prepare_sampler_fingerprints(
+        pbt,
+        samplers,
+        chem_db,
+        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        annotate_samplers=True,
+    )
 
 
 def _construct_scans_for_conformers(
