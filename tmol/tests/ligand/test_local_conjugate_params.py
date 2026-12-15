@@ -10,6 +10,7 @@ from tmol.database import _inject_residue_params
 from tmol import pose_stack_from_atom_array
 from tmol_core.ligand import _connection_params
 from tmol_core.ligand._local_conjugate_params import (
+    _correct_bonds,
     _generate_conjugate_parameters,
     _install_conjugate_parameters as install,
 )
@@ -245,6 +246,34 @@ def test_biotin_local_changes_and_canonical_ownership(conjugate_input):
 
     refined = ResidueTypeSet._refine(row.residue_type)
     assert np.isfinite(refined.ideal_coords).all()
+
+
+def test_attaching_glycan_preserves_n_acetyl_resonance(conjugate_input):
+    fixture, array, database = conjugate_input
+    if fixture != "nglycan":
+        pytest.skip("N-acetylglucosamine is in the N-glycan fixture")
+    result = _generate_conjugate_parameters(array, database)
+    sugars = [
+        row.residue_type
+        for row in result.residues
+        if row.residue_type.base_name == "NAG"
+    ]
+    assert sugars
+    for sugar in sugars:
+        orders = {frozenset((a, b)): order for a, b, order, *_ in sugar.bonds}
+        assert orders[frozenset(("N2", "C7"))] == "AROMATIC"
+        assert orders[frozenset(("N2", "C2"))] == "SINGLE"
+
+
+def test_lost_resonance_is_still_localized():
+    from types import SimpleNamespace
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles("CNC")
+    rt = SimpleNamespace(bonds=(("C", "N", "AROMATIC", False),))
+    bonds, changes = _correct_bonds(rt, mol, {"C": 0, "N": 1}, {0: "CS3", 1: "Nam"})
+    assert bonds == (("C", "N", "SINGLE", False),)
+    assert changes == {"C", "N"}
 
 
 def test_attached_asparagine_is_not_flipped_independently(conjugate_input):
