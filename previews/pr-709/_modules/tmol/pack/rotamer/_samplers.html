@@ -701,9 +701,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_find_unique_fingerprints</span><span class="p">(</span><span class="n">pbt</span><span class="p">:</span> <span class="n">PackedBlockTypes</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">prepare_pbt_atom_copy_plan</span><span class="p">(</span>
-        <span class="n">pbt</span><span class="p">,</span> <span class="n">inverse_kinematics</span><span class="o">=</span><span class="n">_inverse_cpu</span><span class="p">,</span> <span class="n">idx_dtype_name</span><span class="o">=</span><span class="s2">"int64"</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">prepare_pbt_atom_copy_plan</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
 
 
 <span class="nd">@_validate_args</span>

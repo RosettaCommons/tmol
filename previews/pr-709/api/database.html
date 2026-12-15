@@ -551,9 +551,9 @@ explicit connection-record precedence are unchanged.</p>
 <dt>atom_hierarchy – maps each concrete atom-type name to an ordered list of</dt><dd><p>types to try when looking up a parameter entry, from most
 specific to most generic.  e.g. {“CS”: [“CS”, “C*”, “X”]}</p>
 </dd>
-<dt>rosetta_typed  – the atom types the Rosetta terms score directly.  Their</dt><dd><p>hierarchies exist only so a dihedral that straddles the
-boundary can be looked up; a dihedral whose two central
-atoms are both of this kind is left to those terms.</p>
+<dt>rosetta_typed  – the atom types the Rosetta terms score directly.  Their</dt><dd><p>hierarchies support generic lookup across a boundary.
+Two such central atoms normally exclude generic scoring,
+except for unclaimed local rotations at conjugate links.</p>
 </dd>
 <dt>torsions       – ordered list of torsion entries (most-specific first so</dt><dd><p>that a linear scan finds the best match quickly).</p>
 </dd>

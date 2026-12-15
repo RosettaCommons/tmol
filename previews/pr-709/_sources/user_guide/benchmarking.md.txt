@@ -39,6 +39,14 @@ the additional peak allocation of a warmed CUDA call. JAX reports the device
 allocator's process peak including setup when available. These memory figures
 have different scopes.
 
+## JAX packing adapter builds
+
+Record the native adapter's source revision alongside the JAX frontend version.
+Packing requires `tmol-jax-native` ABI 8 for eager sparse table assembly and
+paging. Rebuild the adapter when updating the frontend. This version also
+supports double-precision accumulation buffers larger than 2 GiB, which can
+occur in large FastRelax batches.
+
 ## Compare revisions
 
 `dev/bin/compare_benchmark` compares benchmark results across revisions. Put

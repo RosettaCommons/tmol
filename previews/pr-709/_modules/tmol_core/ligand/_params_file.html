@@ -538,8 +538,10 @@
     <span class="n">VariantType</span><span class="p">,</span>
     <span class="n">_normalize_bond_tuples</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">CONJUGATION_PREFIX</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="n">CartRes</span><span class="p">,</span> <span class="n">ConnectionCartRes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.database.elec</span><span class="w"> </span><span class="kn">import</span> <span class="n">PartialCharges</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._chemistry_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">PLANAR_N_TYPES</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
 
@@ -690,6 +692,33 @@
             <span class="s2">"A params bundle with atom_type_elements must define a residue"</span>
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">elements</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_warn_legacy_conjugate_bonds</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">residues</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Old and new bundles share a schema. Check the saved lookup types."""</span>
+    <span class="k">for</span> <span class="n">rt</span> <span class="ow">in</span> <span class="n">residues</span><span class="p">:</span>
+        <span class="n">roots</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">connections</span> <span class="k">if</span> <span class="n">c</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="n">CONJUGATION_PREFIX</span><span class="p">)</span>
+        <span class="p">}</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">roots</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">types</span> <span class="o">=</span> <span class="p">{</span><span class="n">a</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">a</span><span class="o">.</span><span class="n">genbonded_type</span> <span class="ow">or</span> <span class="n">a</span><span class="o">.</span><span class="n">atom_type</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">atoms</span><span class="p">}</span>
+        <span class="k">for</span> <span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">in_ring</span> <span class="ow">in</span> <span class="n">rt</span><span class="o">.</span><span class="n">bonds</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">order</span> <span class="o">!=</span> <span class="s2">"SINGLE"</span> <span class="ow">or</span> <span class="n">in_ring</span> <span class="ow">or</span> <span class="p">{</span><span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span><span class="p">}</span><span class="o">.</span><span class="n">isdisjoint</span><span class="p">(</span><span class="n">roots</span><span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">nitrogen</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"CDp"</span><span class="p">:</span>
+                <span class="n">carbon</span><span class="p">,</span> <span class="n">nitrogen</span> <span class="o">=</span> <span class="n">nitrogen</span><span class="p">,</span> <span class="n">carbon</span>
+            <span class="k">if</span> <span class="n">types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">carbon</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"CDp"</span> <span class="ow">and</span> <span class="n">types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">nitrogen</span><span class="p">)</span> <span class="ow">in</span> <span class="n">PLANAR_N_TYPES</span><span class="p">:</span>
+                <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                    <span class="s2">"</span><span class="si">%s</span><span class="s2"> stores </span><span class="si">%s</span><span class="s2"> </span><span class="si">%s</span><span class="s2">–</span><span class="si">%s</span><span class="s2"> as a single bond. This can give incorrect "</span>
+                    <span class="s2">"conjugate torsion energies. Regenerate the .tmol file from "</span>
+                    <span class="s2">"the original structure to use resonance-aware parameters."</span><span class="p">,</span>
+                    <span class="n">path</span><span class="p">,</span>
+                    <span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
+                    <span class="n">carbon</span><span class="p">,</span>
+                    <span class="n">nitrogen</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="k">return</span>
 
 
 <div class="viewcode-block" id="load_params_file">
@@ -871,6 +900,7 @@
                 <span class="n">baseline_sha256</span><span class="o">=</span><span class="n">replacement_baselines</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">name</span><span class="p">),</span>
             <span class="p">)</span>
         <span class="p">)</span>
+    <span class="n">_warn_legacy_conjugate_bonds</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">residues</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">preps</span>
 
 

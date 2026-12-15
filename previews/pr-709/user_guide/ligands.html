@@ -608,6 +608,16 @@ your own mmCIF containing a nonstandard polymer:</p>
 <a class="reference internal" href="../api/ligand.html#tmol.ligand.write_params_file" title="tmol.ligand.write_params_file"><code class="xref py py-func docutils literal notranslate"><span class="pre">tmol.ligand.write_params_file()</span></code></a> persists it as <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> so a later run reads
 it back instead of regenerating. Reuse the context across structures that share
 the same components; see <a class="reference internal" href="#reuse-a-prepared-context"><span class="std std-ref">Reuse a prepared context</span></a>.</p>
+<p>For a covalent attachment, the <code class="docutils literal notranslate"><span class="pre">gen_torsions</span></code> term scores torsions with three atoms
+in the residue and one in its partner when a generic parameter matches
+and no backbone, Dunbrack, or nucleic acid torsion already scores that
+rotation. For example, in glycosylated Asn the CG–ND2 bond has amide
+resonance. Preparation uses the aromatic bond class for torsion lookup,
+so the potential favors a planar amide.</p>
+<p>Older <code class="docutils literal notranslate"><span class="pre">.tmol</span></code> files can store this bond as <code class="docutils literal notranslate"><span class="pre">SINGLE</span></code>. TMol warns when it
+recognizes an affected attachment and preserves the stored parameters.
+To update them, prepare the original structure again without passing the
+old file in <code class="docutils literal notranslate"><span class="pre">params_files</span></code>, then save the new parameters.</p>
 <p>A prepared polymer residue records which backbone it was recognized as in
 <code class="docutils literal notranslate"><span class="pre">properties.polymer.backbone_type</span></code>: <code class="docutils literal notranslate"><span class="pre">alpha_aa</span></code>, <code class="docutils literal notranslate"><span class="pre">nonstandard_aa</span></code>, <code class="docutils literal notranslate"><span class="pre">dna</span></code>, <code class="docutils literal notranslate"><span class="pre">rna</span></code>,
 or <code class="docutils literal notranslate"><span class="pre">nonstandard_na</span></code>. That value selects the terminus patches and the torsion

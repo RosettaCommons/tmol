@@ -1271,7 +1271,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span> <span class="o">=</span> <span class="n">leaf</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="o">=</span> <span class="n">opth</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span> <span class="o">=</span> <span class="n">scorer</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen</span> <span class="o">=</span> <span class="n">hydrogen</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">opth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">opth</span><span class="o">.</span><span class="n">_has_molten_blocks</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_score_dtype</span> <span class="o">=</span> <span class="n">score_dtype</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_buffer_gpu_bytes</span> <span class="o">=</span> <span class="n">_buffer_gpu_bytes</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_f64_gpu_bytes</span> <span class="o">=</span> <span class="n">_f64_gpu_bytes</span>
@@ -1286,6 +1289,7 @@
         <span class="k">return</span> <span class="p">(</span>
             <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_buffer_gpu_bytes</span> <span class="ow">or</span> <span class="mi">0</span><span class="p">)</span>
             <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">_f64_gpu_bytes</span>
+            <span class="o">+</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="o">.</span><span class="n">nbytes</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
             <span class="o">+</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_opth</span><span class="o">.</span><span class="n">_owned_static_gpu_bytes</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
         <span class="p">)</span>
 
@@ -1296,19 +1300,16 @@
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">res</span>
 
-    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">complete</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">heavy_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
 
-    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">optimize_hydrogens</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_opth_layout</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"OptH coordinates differ from the prepared layout"</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="n">res</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
+        <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="o">&amp;</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">res</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Nonfinite coordinates in tensor OptH"</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">res</span>
@@ -1317,47 +1318,22 @@
         <span class="n">packed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span><span class="p">(</span>
             <span class="n">coords</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span> <span class="n">n_anneal_trajectories</span><span class="o">=</span><span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span>
         <span class="p">)</span>
-        <span class="n">coords</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen</span><span class="p">]</span> <span class="o">=</span> <span class="n">packed</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen</span><span class="p">]</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rebuild_selected</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">packed</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_eval_whole_pose</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">live</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">needs_grad</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]:</span>
-        <span class="k">if</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">apply_weights</span><span class="p">:</span>
-            <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="o">.</span><span class="n">_get_whole_pose_plan</span><span class="p">(</span><span class="n">live</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">_extra_terms</span><span class="p">:</span>
-                <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-                    <span class="k">if</span> <span class="n">needs_grad</span><span class="p">:</span>
-                        <span class="n">vg</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span>
-                            <span class="n">live</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="o">.</span><span class="n">weights</span><span class="p">,</span> <span class="n">copy_grad</span><span class="o">=</span><span class="kc">False</span>
-                        <span class="p">)</span>
-                        <span class="k">assert</span> <span class="n">vg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                        <span class="n">e</span><span class="p">,</span> <span class="n">g_full</span> <span class="o">=</span> <span class="n">vg</span>
-                        <span class="k">return</span> <span class="p">(</span>
-                            <span class="n">e</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span>
-                            <span class="n">g_full</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-                            <span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">)</span>
-                            <span class="o">.</span><span class="n">detach</span><span class="p">(),</span>
-                        <span class="p">)</span>
-                    <span class="k">return</span> <span class="n">plan</span><span class="p">(</span><span class="n">live</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="o">.</span><span class="n">weights</span><span class="p">)</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">needs_grad</span> <span class="ow">and</span> <span class="n">sum_terms</span><span class="p">:</span>
-            <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">enable_grad</span><span class="p">():</span>
-                <span class="n">leaf_in</span> <span class="o">=</span> <span class="n">live</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
-                <span class="n">e</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="p">(</span><span class="n">leaf_in</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">)</span>
-                <span class="c1"># Reference-only and absent terms have no coordinate dependence.</span>
-                <span class="p">(</span><span class="n">g</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">sum</span><span class="p">(),</span> <span class="n">leaf_in</span><span class="p">,</span> <span class="n">materialize_grads</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="k">return</span> <span class="p">(</span>
-                <span class="n">e</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span>
-                <span class="n">g</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">)</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="p">(</span><span class="n">live</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="n">sum_terms</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">),</span>
-            <span class="kc">None</span><span class="p">,</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_rebuild_selected</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">packed</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._construction_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_pose_leaf_atoms</span>
+
+        <span class="n">args</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span>
+        <span class="k">return</span> <span class="n">_gen_pose_leaf_atoms</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">2</span><span class="p">:],</span> <span class="n">packed</span>
         <span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score_input</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">sum_terms</span><span class="p">):</span>
+        <span class="c1"># Differentiate only the local reconstruction. The caller gets a</span>
+        <span class="c1"># compact first-order gradient, independent of the scorer's workspaces.</span>
+        <span class="n">track</span> <span class="o">=</span> <span class="n">sum_terms</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">heavy</span><span class="o">.</span><span class="n">requires_grad</span>
+        <span class="k">return</span> <span class="n">heavy</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="n">track</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_pose_unchecked</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1368,20 +1344,22 @@
         <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">completed</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]:</span>
-        <span class="n">needs_grad</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">heavy</span><span class="o">.</span><span class="n">requires_grad</span>
-        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
-            <span class="k">if</span> <span class="n">completed</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">completed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">float</span><span class="p">(),</span> <span class="n">_check_finite</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">completed</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
-            <span class="n">live</span> <span class="o">=</span> <span class="n">completed</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_dtype</span><span class="p">)</span>
-            <span class="n">live</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">]</span> <span class="o">=</span> <span class="n">heavy</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_dtype</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_eval_whole_pose</span><span class="p">(</span>
-            <span class="n">live</span><span class="p">,</span>
-            <span class="n">needs_grad</span><span class="o">=</span><span class="n">needs_grad</span><span class="p">,</span>
-            <span class="n">sum_terms</span><span class="o">=</span><span class="n">sum_terms</span><span class="p">,</span>
-            <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">completed</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">heavy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_input</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">sum_terms</span><span class="p">)</span>
+            <span class="n">completed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="n">heavy</span><span class="o">.</span><span class="n">float</span><span class="p">(),</span> <span class="n">_check_finite</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">completed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">completed</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
+
+        <span class="n">live</span> <span class="o">=</span> <span class="n">completed</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_score_dtype</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">live</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">heavy</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
+            <span class="n">live</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">]</span> <span class="o">=</span> <span class="n">heavy</span>
+        <span class="n">energy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="p">(</span><span class="n">live</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="n">sum_terms</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">heavy</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="kc">None</span>
+        <span class="c1"># WholePosePlan already computes all-atom gradients. Let the leaf</span>
+        <span class="c1"># backward accumulate each hydrogen's contribution on its frame.</span>
+        <span class="p">(</span><span class="n">grad</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">energy</span><span class="o">.</span><span class="n">sum</span><span class="p">(),</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">materialize_grads</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">grad</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
 
 <div class="viewcode-block" id="BoundEnergyTensors.score">
 <a class="viewcode-back" href="../../../api/score.html#tmol.score.BoundEnergyTensors.score">[docs]</a>
