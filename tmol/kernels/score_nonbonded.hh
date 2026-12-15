@@ -839,7 +839,7 @@ struct HBondKernelT : KernelBase {
     score.output_block_pair_energies = Sparse;
     score.accumulate_derivs = gradient != nullptr;
     if constexpr (Sparse) {
-      launch_hbond_rotamer<Weighted, Ops, D, Real, I>(ctx, score);
+      launch_hbond_rotamer<Weighted, Ops, D>(ctx, score);
     } else {
       LAUNCH_BOX_32;
       score.max_n_upper_triangle_inds =
@@ -849,8 +849,8 @@ struct HBondKernelT : KernelBase {
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
                 ctx, neighbors, d.poses, d.blocks, evaluate);
       };
-      launch_hbond_pose<Ops, D, Real, I>(
-          score, d.poses, d.rots, neighbors.size(0), !has_nb, launch);
+      launch_hbond_pose<Ops, D>(
+          score, d.poses, neighbors.size(0), !has_nb, launch);
       accum->finish(ctx);
     }
   }

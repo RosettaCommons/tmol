@@ -426,11 +426,8 @@ inline Tensor nb_pose_bwd_typed(
     c.output_block_pair_energies = true;
     c.accumulate_derivs = true;
     LAUNCH_BOX_32;
-    auto eval = [=] TMOL_DEVICE_FUNC(int cta) {
-      SHARED_MEMORY HBondSharedMem<Real, TILE_SIZE, MAX_N_CONN, launch_t>
-          shared;
-      hbond_pose_eval_derivs<KernelOps, D, Real, Int, launch_t>(c, shared, cta);
-    };
+    HBondEvaluator<PairEvaluationMode::Backward, KernelOps, D, decltype(c)>
+        eval{c};
     score::common::sphere_overlap::
         launch_precomputed_block_neighbors<KernelOps, D, launch_t, Int>(
             mgr, nb, int(n_poses), int(max_blocks), eval);
@@ -698,7 +695,6 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     using Int = int32_t;
     int64_t n_atoms = rot_coords.size(0);
     int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
-    int64_t n_rots = a[0].size(0);
     bool accum_derivs = compute_derivs && !output_block_pair;
     if (op_id == NB_ELEC) {
       auto nb = resolve_pose_nb<D, Real>(
@@ -775,10 +771,9 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
               launch_precomputed_block_neighbors<KernelOps, D, launch_t, Int>(
                   mgr, nb.view, int(n_poses), int(max_blocks), eval);
         };
-        launch_hbond_pose<KernelOps, D, Real, Int>(
+        launch_hbond_pose<KernelOps, D>(
             c,
             int(n_poses),
-            int(n_rots),
             int(nb.view.size(0) - 1),
             allow_split_pairs && a[34].size(0) == 0,
             launch);
@@ -866,8 +861,7 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
       c.dTdV = sc.view;
       c.output_block_pair_energies = output_block_pair;
       c.accumulate_derivs = compute_derivs;
-      launch_hbond_rotamer<false, KernelOps, D, Real, Int>(
-          mgr, c, compute_derivs);
+      launch_hbond_rotamer<false, KernelOps, D>(mgr, c, compute_derivs);
       out = {sc.tensor, dV.tensor, disp.tensor};
     } else {
       TORCH_CHECK(false, "invalid nb_rot_fwd op_id");
@@ -923,7 +917,7 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
       c.dV_dcoords = dV.view;
       c.output_block_pair_energies = true;
       c.accumulate_derivs = true;
-      launch_hbond_rotamer<true, KernelOps, D, Real, Int>(mgr, c);
+      launch_hbond_rotamer<true, KernelOps, D>(mgr, c);
       out = dV.tensor;
     } else {
       TORCH_CHECK(false, "invalid nb_rot_bwd op_id");
