@@ -521,6 +521,8 @@
     <span class="n">BaseBoundEnergyTensors</span><span class="p">,</span>
     <span class="n">BaseScoringTensorParameters</span><span class="p">,</span>
     <span class="n">ScoreRecord</span><span class="p">,</span>
+    <span class="n">score_topology</span><span class="p">,</span>
+    <span class="n">TAKES_MOVABLE</span><span class="p">,</span>
     <span class="n">decode_tree</span> <span class="k">as</span> <span class="n">_decode_tree</span><span class="p">,</span>
     <span class="n">decompress_record_bytes</span> <span class="k">as</span> <span class="n">_decompress_record_bytes</span><span class="p">,</span>
     <span class="n">encode_tensor_record</span><span class="p">,</span>
@@ -892,6 +894,7 @@
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
     <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
     <span class="n">specs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
+    <span class="n">topology</span><span class="p">,</span>
     <span class="n">decode</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
     <span class="n">name</span> <span class="o">=</span> <span class="n">term</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span>
@@ -925,12 +928,14 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Incompatible common scoring layout"</span><span class="p">)</span>
         <span class="n">mod</span> <span class="o">=</span> <span class="n">TermWholePoseScoringModule</span><span class="p">(</span>
             <span class="n">name</span><span class="p">,</span>
-            <span class="n">_PoseInputs</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">decode</span><span class="p">(</span><span class="n">term</span><span class="p">[</span><span class="s2">"n_atoms"</span><span class="p">])),</span>
+            <span class="n">_PoseInputs</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">decode</span><span class="p">(</span><span class="n">term</span><span class="p">[</span><span class="s2">"n_atoms"</span><span class="p">]),</span> <span class="o">*</span><span class="n">topology</span><span class="p">),</span>
             <span class="n">args</span><span class="p">,</span>
             <span class="n">pose_fn</span><span class="p">,</span>
             <span class="n">term</span><span class="p">[</span><span class="s2">"cutoff"</span><span class="p">],</span>
             <span class="n">term</span><span class="p">[</span><span class="s2">"score_only_in_no_grad"</span><span class="p">],</span>
         <span class="p">)</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">TAKES_MOVABLE</span><span class="p">:</span>
+            <span class="n">mod</span><span class="o">.</span><span class="n">_movable_blocks_slot</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
         <span class="k">if</span> <span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
             <span class="n">mod</span><span class="o">.</span><span class="n">_static_tail_for_coords</span><span class="p">(</span>
                 <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
@@ -969,6 +974,16 @@
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Invalid scoring tensor reference"</span><span class="p">)</span>
 
     <span class="n">specs</span><span class="p">,</span> <span class="n">cshape</span> <span class="o">=</span> <span class="n">_term_specs</span><span class="p">(),</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">st</span><span class="p">[</span><span class="s2">"coordinate_shape"</span><span class="p">])</span>
+    <span class="n">topology</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">rotamers</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
+
+        <span class="n">ports</span><span class="p">,</span> <span class="n">conn</span><span class="p">,</span> <span class="n">sep</span> <span class="o">=</span> <span class="n">score_topology</span><span class="p">(</span><span class="n">st</span><span class="p">[</span><span class="s2">"terms"</span><span class="p">],</span> <span class="n">decode</span><span class="p">)</span>
+        <span class="n">conns</span> <span class="o">=</span> <span class="n">decode</span><span class="p">(</span><span class="n">conn</span><span class="p">)</span> <span class="k">if</span> <span class="n">conn</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">conns</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">sep</span><span class="p">:</span>
+            <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">decode</span><span class="p">(</span><span class="n">sep</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">],</span> <span class="n">ports</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
+            <span class="n">conns</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">topology</span> <span class="o">=</span> <span class="n">conns</span><span class="p">,</span> <span class="n">InterBlockBondsep</span><span class="p">(</span><span class="o">*</span><span class="nb">map</span><span class="p">(</span><span class="n">decode</span><span class="p">,</span> <span class="n">sep</span><span class="p">))</span> <span class="k">if</span> <span class="n">sep</span> <span class="k">else</span> <span class="kc">None</span>
     <span class="n">mods</span> <span class="o">=</span> <span class="p">[</span>
         <span class="n">_bind_one_term</span><span class="p">(</span>
             <span class="n">t</span><span class="p">,</span>
@@ -977,6 +992,7 @@
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
             <span class="n">specs</span><span class="o">=</span><span class="n">specs</span><span class="p">,</span>
+            <span class="n">topology</span><span class="o">=</span><span class="n">topology</span><span class="p">,</span>
             <span class="n">decode</span><span class="o">=</span><span class="n">decode</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">st</span><span class="p">[</span><span class="s2">"terms"</span><span class="p">]</span>
@@ -1030,7 +1046,7 @@
         <span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">share_blocks</span><span class="p">,</span>
     <span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_TensorOptHPlan</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_export_opth</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 
         <span class="n">base_sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1057,9 +1073,9 @@
                 <span class="n">orientation_score</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">opth_score_function</span><span class="p">(</span>
                     <span class="n">db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
                 <span class="p">)</span>
-            <span class="n">packing</span> <span class="o">=</span> <span class="n">_TensorOptHPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span>
+            <span class="n">packing</span> <span class="o">=</span> <span class="n">_export_opth</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">orientation_score</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">prepared</span><span class="o">=</span><span class="n">prepared</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">tensor_state</span><span class="p">()</span>
+            <span class="p">)</span>
         <span class="n">scoring</span> <span class="o">=</span> <span class="n">_export_scorer</span><span class="p">(</span>
             <span class="n">scorer</span><span class="p">,</span>
             <span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
@@ -1131,7 +1147,7 @@
         <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BoundEnergyTensors</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_OptHConformerPlan</span><span class="p">,</span> <span class="n">_TensorOptHPlan</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_BoundTensorOptH</span>
 
         <span class="n">score_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span> <span class="k">if</span> <span class="n">dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">dtype</span>
         <span class="k">if</span> <span class="n">score_dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">):</span>
@@ -1148,13 +1164,8 @@
         <span class="n">scorer</span><span class="p">,</span> <span class="n">cshape</span><span class="p">,</span> <span class="n">f64_b</span> <span class="o">=</span> <span class="n">_bind_scorer</span><span class="p">(</span><span class="n">st</span><span class="p">[</span><span class="s2">"scoring"</span><span class="p">],</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">score_dtype</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">WholePoseScoringModule</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Whole-pose tensor scorer expected"</span><span class="p">)</span>
-        <span class="n">pk</span><span class="p">,</span> <span class="n">opth</span> <span class="o">=</span> <span class="n">st</span><span class="p">[</span><span class="s2">"packing"</span><span class="p">],</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">pk</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">opth</span> <span class="o">=</span> <span class="n">_TensorOptHPlan</span><span class="p">(</span>
-                <span class="n">_OptHConformerPlan</span><span class="o">.</span><span class="n">from_state</span><span class="p">(</span><span class="n">pk</span><span class="p">[</span><span class="s2">"conformers"</span><span class="p">],</span> <span class="n">target</span><span class="p">),</span>
-                <span class="n">pk</span><span class="p">[</span><span class="s2">"scoring"</span><span class="p">],</span>
-                <span class="o">**</span><span class="n">_move_tensor_state</span><span class="p">(</span><span class="n">pk</span><span class="p">[</span><span class="s2">"topology"</span><span class="p">],</span> <span class="n">target</span><span class="p">),</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">parameters</span><span class="p">)</span>
+        <span class="n">pk</span> <span class="o">=</span> <span class="n">st</span><span class="p">[</span><span class="s2">"packing"</span><span class="p">]</span>
+        <span class="n">opth</span> <span class="o">=</span> <span class="n">_BoundTensorOptH</span><span class="p">(</span><span class="n">pk</span><span class="p">,</span> <span class="n">parameters</span><span class="p">)</span> <span class="k">if</span> <span class="n">pk</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="n">BoundEnergyTensors</span><span class="p">(</span>
             <span class="n">leaf</span><span class="p">,</span>
             <span class="n">opth</span><span class="p">,</span>
@@ -1285,7 +1296,8 @@
             <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">enable_grad</span><span class="p">():</span>
                 <span class="n">leaf_in</span> <span class="o">=</span> <span class="n">live</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
                 <span class="n">e</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="p">(</span><span class="n">leaf_in</span><span class="p">,</span> <span class="n">sum_terms</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">apply_weights</span><span class="o">=</span><span class="n">apply_weights</span><span class="p">)</span>
-                <span class="p">(</span><span class="n">g</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">sum</span><span class="p">(),</span> <span class="n">leaf_in</span><span class="p">)</span>
+                <span class="c1"># Reference-only and absent terms have no coordinate dependence.</span>
+                <span class="p">(</span><span class="n">g</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">sum</span><span class="p">(),</span> <span class="n">leaf_in</span><span class="p">,</span> <span class="n">materialize_grads</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
             <span class="k">return</span> <span class="p">(</span>
                 <span class="n">e</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span>
                 <span class="n">g</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">)</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span>

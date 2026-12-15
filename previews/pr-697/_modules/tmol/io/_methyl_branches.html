@@ -707,13 +707,18 @@
         <span class="k">return</span> <span class="p">[],</span> <span class="p">([]</span> <span class="k">if</span> <span class="n">return_permutations</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="n">heavies</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span>
+    <span class="c1"># Build uncached rows on the host and upload the whole batch together.</span>
+    <span class="n">index_device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span> <span class="k">if</span> <span class="n">prepared</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">device</span>
+    <span class="n">resolved</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="n">counts</span><span class="p">,</span> <span class="n">starts</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">signs</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
     <span class="n">offset</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">mapping</span><span class="p">,</span> <span class="n">plan</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span>
         <span class="nb">zip</span><span class="p">(</span><span class="n">heavies</span><span class="p">,</span> <span class="n">source_heavy_to_packed</span><span class="p">,</span> <span class="n">plans</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="p">):</span>
-        <span class="k">if</span> <span class="n">heavy</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">heavy</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Expected [n_heavy,3] angstrom coordinates"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">heavy</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="p">(</span><span class="n">mapping</span><span class="o">.</span><span class="n">numel</span><span class="p">(),</span> <span class="mi">3</span><span class="p">)</span> <span class="ow">or</span> <span class="n">mapping</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Expected [n_heavy,3] coordinates matching the source-heavy mapping"</span>
+            <span class="p">)</span>
         <span class="k">if</span> <span class="n">heavy</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">device</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"All batch heavy coordinate tensors must share a device"</span><span class="p">)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">prepared</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">prepared</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
@@ -721,8 +726,16 @@
             <span class="n">_validate_prepared_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">mapping</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">heavy</span><span class="p">))</span>
         <span class="k">if</span> <span class="n">plan</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">indices</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">indices</span> <span class="o">=</span> <span class="n">prepare_methyl_branch_indices</span><span class="p">(</span><span class="n">mapping</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">indices</span><span class="o">.</span><span class="n">rows</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">device</span> <span class="ow">or</span> <span class="n">indices</span><span class="o">.</span><span class="n">desired_sign</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">device</span><span class="p">:</span>
+                <span class="n">key</span> <span class="o">=</span> <span class="p">(</span><span class="nb">id</span><span class="p">(</span><span class="n">mapping</span><span class="p">),</span> <span class="nb">id</span><span class="p">(</span><span class="n">plan</span><span class="p">))</span>
+                <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">resolved</span><span class="p">:</span>
+                    <span class="n">resolved</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">prepare_methyl_branch_indices</span><span class="p">(</span>
+                        <span class="n">mapping</span><span class="p">,</span> <span class="n">plan</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">index_device</span>
+                    <span class="p">)</span>
+                <span class="n">indices</span> <span class="o">=</span> <span class="n">resolved</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">indices</span><span class="o">.</span><span class="n">rows</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">index_device</span>
+                <span class="ow">or</span> <span class="n">indices</span><span class="o">.</span><span class="n">desired_sign</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">index_device</span>
+            <span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"Prepared branch indices must be on the coordinate device"</span>
                 <span class="p">)</span>
@@ -741,7 +754,9 @@
         <span class="k">return</span> <span class="nb">list</span><span class="p">(</span><span class="n">heavies</span><span class="p">),</span> <span class="n">perms</span>
 
     <span class="n">coords</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">heavies</span><span class="p">))</span>
-    <span class="n">permutation</span> <span class="o">=</span> <span class="n">_methyl_permutation</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">rows</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">signs</span><span class="p">))</span>
+    <span class="n">permutation</span> <span class="o">=</span> <span class="n">_methyl_permutation</span><span class="p">(</span>
+        <span class="n">coords</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">rows</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">signs</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="n">result</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">coords</span><span class="p">[</span><span class="n">permutation</span><span class="p">]</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">counts</span><span class="p">))</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">return_permutations</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">result</span><span class="p">,</span> <span class="kc">None</span>
