@@ -662,7 +662,7 @@ void execute_dlpack_nb_candidates_typed(
     c.reach = Real(fattrs[r]);
     c.pair_counts = counts.view;
     c.pair_count_overflow = overflow.view;
-    launch_rotamer_pair_counts<KernelOps, D, Real, I>(mgr, c);
+    launch_rotamer_pairs<false, KernelOps, D, Real, I>(mgr, c);
     int64_t ov = KernelOps<D>::reduce(
         mgr, overflow.view.data(), 1, tmol::portable::plus_t<int64_t>());
     if (ov != 0)
@@ -692,7 +692,7 @@ void execute_dlpack_nb_candidates_typed(
     auto indices = OwnedPack<I, 2, D>::zeros({3, total});
     c.pair_offsets = offsets32.view;
     c.indices = indices.view;
-    launch_rotamer_pair_fill<KernelOps, D, Real, I>(mgr, c);
+    launch_rotamer_pairs<true, KernelOps, D, Real, I>(mgr, c);
     results.push_back(std::move(indices));
   }
   detail::sync_dlpack_cuda();

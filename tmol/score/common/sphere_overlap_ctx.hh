@@ -140,9 +140,9 @@ struct BlockSpheresFromRotCtxT {
   int max_n_blocks = {};
 };
 
-// Counting and filling the rotamer-pair list. One thread per candidate block
-// pair in both passes, so the two share a context; the fill pass additionally
-// reads the exclusive scan of the counts.
+// Counting and filling the rotamer-pair list. Each candidate block pair
+// uses one CUDA warp or one scalar worker. The fill pass also reads the
+// exclusive scan of the counts.
 template <template <typename, int> class View, typename Real, typename Int>
 struct RotPairListCtxT {
   View<Int, 2> pose_stack_block_type;
