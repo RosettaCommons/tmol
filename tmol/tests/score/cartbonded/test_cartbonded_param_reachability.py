@@ -37,6 +37,8 @@ def _rows(cartbonded):
     for res, params in cartbonded.residue_params.items():
         for group, natoms in GROUPS:
             for row in getattr(params, group):
+                if getattr(row, "K", None) == 0:  # disulfide placeholders
+                    continue
                 atoms = [
                     getattr(row, f"atm{i}")
                     for i in range(1, natoms + 1)
@@ -49,17 +51,22 @@ def _rows(cartbonded):
 PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
 
 
-def test_residue_parameters_name_atoms_in_a_matching_variant(default_database):
-    # Terminal patches add atoms, but distinct His tautomers and disulfide
-    # variants have their own parameters and cannot borrow each other's Hs.
+def test_residue_parameters_match_a_bonded_variant(default_database):
+    # A terminal patch may supply an atom, but distinct His tautomers and
+    # disulfide variants cannot borrow each other's hydrogens.
     variants = {}
     for rt in default_database.chemical.residues:
-        variants.setdefault(rt.base_name, []).append({a.name for a in rt.atoms})
+        bonds = {frozenset(b[:2]) for b in rt.bonds}
+        variants.setdefault(rt.base_name, []).append(bonds)
     for res, group, atoms in _rows(default_database.scoring.cartbonded):
-        if res not in variants:
+        if res == "wildcard" or INERT_ATOMS.intersection(atoms):
             continue
-        local = {a for a in atoms if not a.startswith(CROSS_RES_PREFIX)} - INERT_ATOMS
-        assert any(local <= names for names in variants[res]), (res, group, atoms)
+        if group == "improper_parameters":
+            pairs = [(atoms[2], atoms[i]) for i in (0, 1, 3)]
+        else:
+            pairs = zip(atoms, atoms[1:])
+        required = {frozenset(pair) for pair in pairs}
+        assert any(required <= bonds for bonds in variants[res]), (res, group, atoms)
 
 
 def test_cross_marked_atoms_form_a_trailing_run():
@@ -177,11 +184,13 @@ def test_real_pose_bonds_and_angles_are_parameterized():
     _assert_bonds_and_angles_parameterized(pbt, used, context.parameter_database)
 
 
-def test_n_terminal_proline_angles(default_database, fresh_default_packed_block_types):
+def test_default_bonds_and_angles_are_parameterized(
+    default_database, fresh_default_packed_block_types
+):
     pbt = fresh_default_packed_block_types
-    names = {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"}
-    used = {i for i, bt in enumerate(pbt.active_block_types) if bt.name in names}
-    assert len(used) == len(names)
+    used = {i for i, bt in enumerate(pbt.active_block_types) if bt.base_name != "HOH"}
+    names = {pbt.active_block_types[i].name for i in used}
+    assert {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"} <= names
     _assert_bonds_and_angles_parameterized(pbt, used, default_database)
 
 
@@ -198,6 +207,7 @@ def _assert_bonds_and_angles_parameterized(pbt, used, database):
     for i in sorted(used):
         block_type = pbt.active_block_types[i]
         virtual = set(block_type.properties.virtual)
+        virtual.update(a.name for a in block_type.atoms if a.atom_type == "Vrt")
         start = offsets[i] + type_offsets[i][0]
         for j in range(start, start + counts[i][0] + counts[i][1]):
             atoms = [block_type.atoms[a].name for a in subgraphs[j] if a >= 0]
