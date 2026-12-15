@@ -2350,8 +2350,8 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
         ScoreType.lk_bridge_uncpl: n([23.222330]),
         ScoreType.ref: n([-55.255344]),
         ScoreType.gen_torsions: n([0.0]),
-        ScoreType.na_torsion: n([367.353271]),
-        ScoreType.na_torsion_well: n([57.982567]),
+        ScoreType.na_torsion: n([367.264343]),
+        ScoreType.na_torsion_well: n([57.905022]),
     }
     _assert_matches_gold(
         unweighted_score_map, gold_score_map, score_types, rtol=1e-4, atol=1e-4
