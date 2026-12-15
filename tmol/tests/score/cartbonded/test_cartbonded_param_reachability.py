@@ -29,15 +29,16 @@ GROUPS = [
     ("hxltorsion_parameters", 4),
 ]
 
-# rows naming atoms that no fullatom residue type has (centroid, proline virtual
-# nitrogen, the other His tautomer's proton, CYD's absent HG)
-INERT_ATOMS = {"CEN", "NV", "HG", "HD1", "HE2", "Vrt", "CN"}
+# Centroid, virtual, and connection placeholders.
+INERT_ATOMS = {"CEN", "NV", "Vrt", "CN"}
 
 
 def _rows(cartbonded):
     for res, params in cartbonded.residue_params.items():
         for group, natoms in GROUPS:
             for row in getattr(params, group):
+                if getattr(row, "K", None) == 0:  # disulfide placeholders
+                    continue
                 atoms = [
                     getattr(row, f"atm{i}")
                     for i in range(1, natoms + 1)
@@ -48,6 +49,24 @@ def _rows(cartbonded):
 
 # groups the kernel resolves by joining one residue's path to the partner's
 PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
+
+
+def test_residue_parameters_match_a_bonded_variant(default_database):
+    # A terminal patch may supply an atom, but distinct His tautomers and
+    # disulfide variants cannot borrow each other's hydrogens.
+    variants = {}
+    for rt in default_database.chemical.residues:
+        bonds = {frozenset(b[:2]) for b in rt.bonds}
+        variants.setdefault(rt.base_name, []).append(bonds)
+    for res, group, atoms in _rows(default_database.scoring.cartbonded):
+        if res == "wildcard" or INERT_ATOMS.intersection(atoms):
+            continue
+        if group == "improper_parameters":
+            pairs = [(atoms[2], atoms[i]) for i in (0, 1, 3)]
+        else:
+            pairs = zip(atoms, atoms[1:])
+        required = {frozenset(pair) for pair in pairs}
+        assert any(required <= bonds for bonds in variants[res]), (res, group, atoms)
 
 
 def test_cross_marked_atoms_form_a_trailing_run():
@@ -158,8 +177,25 @@ def test_real_pose_bonds_and_angles_are_parameterized():
     pose_stack, context = pose_stack_from_atom_array(
         structure, device=device, return_context=True, optimize_hydrogens=False
     )
-    term = CartBondedEnergyTerm(param_db=context.parameter_database, device=device)
     pbt = pose_stack.packed_block_types
+    used = {int(i) for i in pose_stack.block_type_ind.flatten() if i >= 0}
+    names = {pbt.active_block_types[i].name for i in used}
+    assert {"DA:na5primephos", "RU:na5primephos"} <= names
+    _assert_bonds_and_angles_parameterized(pbt, used, context.parameter_database)
+
+
+def test_default_bonds_and_angles_are_parameterized(
+    default_database, fresh_default_packed_block_types
+):
+    pbt = fresh_default_packed_block_types
+    used = {i for i, bt in enumerate(pbt.active_block_types) if bt.base_name != "HOH"}
+    names = {pbt.active_block_types[i].name for i in used}
+    assert {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"} <= names
+    _assert_bonds_and_angles_parameterized(pbt, used, default_database)
+
+
+def _assert_bonds_and_angles_parameterized(pbt, used, database):
+    term = CartBondedEnergyTerm(param_db=database, device=pbt.device)
     ann = term.setup_packed_block_types(pbt)
     subgraphs = ann.cartbonded_subgraphs.cpu().numpy()
     offsets = ann.cartbonded_subgraph_offsets.cpu().numpy()
@@ -167,13 +203,11 @@ def test_real_pose_bonds_and_angles_are_parameterized():
     type_offsets = ann.cartbonded_subgraph_type_offsets.cpu().numpy()
     param_indices = ann.cartbonded_subgraph_param_indices.cpu().numpy()
 
-    used = {int(i) for i in pose_stack.block_type_ind.flatten() if i >= 0}
-    names = {pbt.active_block_types[i].name for i in used}
-    assert {"DA:na5primephos", "RU:na5primephos"} <= names
     missing = []
     for i in sorted(used):
         block_type = pbt.active_block_types[i]
         virtual = set(block_type.properties.virtual)
+        virtual.update(a.name for a in block_type.atoms if a.atom_type == "Vrt")
         start = offsets[i] + type_offsets[i][0]
         for j in range(start, start + counts[i][0] + counts[i][1]):
             atoms = [block_type.atoms[a].name for a in subgraphs[j] if a >= 0]
