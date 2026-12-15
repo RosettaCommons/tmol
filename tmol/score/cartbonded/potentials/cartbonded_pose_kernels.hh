@@ -32,34 +32,10 @@ namespace potentials {
 
 using tmol::portable::Vec;
 
-// Replaces Eigen's `(v.array() != -1).count()`.
-template <typename Int, int N>
-TMOL_DEVICE_FUNC Int count_real_atoms(Vec<Int, N> const& v) {
-  Int n = 0;
-  for (int i = 0; i < N; ++i) {
-    if (v[i] != -1) {
-      ++n;
-    }
-  }
-  return n;
-}
+using common::atom_local_to_global_indices;
+using common::count_real_atoms;
+using common::join_tail_head;
 
-// Replaces Eigen's runtime-sized comma-initializer
-// `dst.head(na + nb) << a.tail(na), b.head(nb);`.
-template <typename Int, int ND, int NA, int NB>
-TMOL_DEVICE_FUNC void join_tail_head(
-    Vec<Int, ND>& dst,
-    Vec<Int, NA> const& a,
-    Int na,
-    Vec<Int, NB> const& b,
-    Int nb) {
-  for (Int i = 0; i < na; ++i) {
-    dst[i] = a[NA - na + i];
-  }
-  for (Int i = 0; i < nb; ++i) {
-    dst[na + i] = b[i];
-  }
-}
 template <typename Real>
 using CoordQuad = tmol::portable::Mat<Real, 4, 3>;
 
@@ -70,19 +46,6 @@ TMOL_DEVICE_FUNC subgraph_type get_subgraph_type(Vec<Int, 4> subgraph) {
   if (subgraph[2] == -1 && subgraph[3] == -1) return subgraph_type::length;
   if (subgraph[3] == -1) return subgraph_type::angle;
   return subgraph_type::torsion;
-}
-
-template <typename Int, Int size>
-TMOL_DEVICE_FUNC Vec<Int, size> atom_local_to_global_indices(
-    Vec<Int, size> local_indices, Int offset) {
-  Vec<Int, size> global_indices;
-  for (int i = 0; i < size; i++) {
-    if (local_indices[i] != -1)
-      global_indices[i] = local_indices[i] + offset;
-    else
-      global_indices[i] = -1;
-  }
-  return global_indices;
 }
 
 // Get the atom ID for an atom index from a lookup table, preserving (-1)s
@@ -444,9 +407,6 @@ void cartbonded_pose_forward(
     TView<EnergyReal, 4, D> V,
     TView<Vec<GradReal, 3>, 2, D> dV_dx,
     TView<Real, 1, D> score_weights = {}) {
-  using tmol::score::common::get_connection_spanning_subgraphs_offset;
-  using tmol::score::common::get_n_connection_spanning_subgraphs;
-
   int const n_poses = first_rot_for_block.size(0);
   int const max_n_blocks = first_rot_for_block.size(1);
 

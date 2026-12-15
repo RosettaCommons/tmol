@@ -1,4 +1,5 @@
 import numpy
+import pytest
 import torch
 
 from tmol import pose_stack_from_file
@@ -80,6 +81,18 @@ def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device
     numpy.testing.assert_allclose(
         gold_vals, scores.cpu().detach().numpy(), atol=1e-3, rtol=0
     )
+
+
+def test_reject_incomplete_omega_table(ubq_pdb, default_database, torch_device):
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
+    term = BackboneTorsionEnergyTerm(param_db=default_database, device=torch_device)
+    term.setup_poses(pose)
+    term.setup_packed_block_types(pose.packed_block_types)
+    # Keep the dtype and rank valid but omit one table's grid parameters.
+    term.omega_table_params = term.omega_table_params[:-1]
+    scorer = term.render_whole_pose_scoring_module(pose)
+    with pytest.raises((ValueError, RuntimeError), match="buffer shape mismatch"):
+        scorer(pose.coords)
 
 
 class TestBackboneTorsionEnergyTerm(EnergyTermTestBase):

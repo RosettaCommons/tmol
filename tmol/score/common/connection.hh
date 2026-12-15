@@ -10,8 +10,49 @@ namespace tmol {
 namespace score {
 namespace common {
 
-const int MAX_PATHS_FROM_CONN = 13;
-const int NUM_INTER_RES_PATHS = 34;
+using portable::Vec;
+
+template <typename Int, int N>
+TMOL_DEVICE_FUNC Int count_real_atoms(Vec<Int, N> const& v) {
+  Int n = 0;
+  for (int i = 0; i < N; ++i) {
+    if (v[i] != -1) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+// Assemble a path from the reversed first block and the second block.
+template <typename Int, int ND, int NA, int NB>
+TMOL_DEVICE_FUNC void join_tail_head(
+    Vec<Int, ND>& dst,
+    Vec<Int, NA> const& a,
+    Int na,
+    Vec<Int, NB> const& b,
+    Int nb) {
+  for (Int i = 0; i < na; ++i) {
+    dst[i] = a[NA - na + i];
+  }
+  for (Int i = 0; i < nb; ++i) {
+    dst[na + i] = b[i];
+  }
+}
+
+template <typename Int, int size>
+TMOL_DEVICE_FUNC Vec<Int, size> atom_local_to_global_indices(
+    Vec<Int, size> local_indices, Int offset) {
+  // Retain -1 padding when converting to global coordinate indices.
+  Vec<Int, size> global_indices;
+  for (int i = 0; i < size; ++i)
+    global_indices[i] = local_indices[i] == -1 ? -1 : local_indices[i] + offset;
+  return global_indices;
+}
+
+inline constexpr int MAX_PATHS_FROM_CONN = 13;
+// One length and six angles precede the 27 torsions in the table below.
+inline constexpr int FIRST_TORSION_PATH = 1 + 6;
+inline constexpr int NUM_INTER_RES_PATHS = FIRST_TORSION_PATH + 27;
 
 enum subgraph_type { subgraph_length = 0, subgraph_angle, subgraph_torsion };
 
@@ -23,7 +64,7 @@ enum subgraph_type { subgraph_length = 0, subgraph_angle, subgraph_torsion };
 template <typename Int>
 TMOL_DEVICE_FUNC tuple<Int, Int, Int> get_connection_spanning_subgraph_indices(
     Int index) {
-  static const int CON_PATH_INDICES[][3] = {
+  static const int CON_PATH_INDICES[NUM_INTER_RES_PATHS][3] = {
       // Length
       {Int(subgraph_length), 0, 0},
 
@@ -69,39 +110,6 @@ TMOL_DEVICE_FUNC tuple<Int, Int, Int> get_connection_spanning_subgraph_indices(
       CON_PATH_INDICES[index][0],
       CON_PATH_INDICES[index][1],
       CON_PATH_INDICES[index][2]};
-}
-
-inline TMOL_DEVICE_FUNC int get_n_connection_spanning_subgraphs(
-    subgraph_type st) {
-  /// Return the number of connection-spanning (i.e. inter-residue) subgraphs
-  /// for each type of subgraph for the enumeration above, which is based
-  /// on the assumption that each atom has at most 4 connections.
-  switch (st) {
-    case subgraph_length: {
-      return 1;
-    }
-    case subgraph_angle: {
-      return 6;
-    }
-    case subgraph_torsion: {
-      return 27;
-    }
-  };
-}
-
-inline TMOL_DEVICE_FUNC int get_connection_spanning_subgraphs_offset(
-    subgraph_type st) {
-  switch (st) {
-    case subgraph_length: {
-      return 0;
-    }
-    case subgraph_angle: {
-      return 1;
-    }
-    case subgraph_torsion: {
-      return 6;
-    }
-  };
 }
 
 }  // namespace common

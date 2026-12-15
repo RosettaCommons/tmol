@@ -1205,6 +1205,13 @@ Define the shape and dtype contract once. Keep the computation with its
 owning module and bind both frontends to it. When extending an existing
 operation, reuse its dispatch and workspace layout.
 
+For bonded terms, bind the table shapes once in `tmol/kernels/score_bonded.hh`.
+Pass the same typed tables to whole-pose and sparse kernels. Resolve the
+pair and output slots in each launcher, then share the calculation as in
+`tmol/score/backbone_torsion/potentials/backbone_pair.hh`. For torsions
+across a connection, use the path table in `tmol/score/common/connection.hh`
+starting at `FIRST_TORSION_PATH`.
+
 For tiled block pairs, see `tmol/score/elec/potentials/elec_kernels.hh`.
 Keep one traversal and select energy, energy with derivatives or backward
 work with `PairEvaluationMode`. Use `BlockPair::load` in
