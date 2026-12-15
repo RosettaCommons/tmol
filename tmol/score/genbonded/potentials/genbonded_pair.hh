@@ -216,13 +216,15 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
     local_block_types[pos] = endpoint.type;
   }
 
-  // The Rosetta terms own a torsion whose two central atoms they both type.
-  // Positions 1 and 2 may be swapped below, but only with each other, so the
-  // test is the same before and after.
-  if (t.is_rosetta[local_block_types[1]][local_indices[1]]
-      && t.is_rosetta[local_block_types[2]][local_indices[2]]) {
+  // For 3+1 paths preparation leaves a zero bin on claimed local axes.
+  // For 2+2 the central pair still determines ownership.
+  int const bin = len_a == 3   ? t.bins[a.type][a.conn][ia + 1]
+                  : len_b == 3 ? t.bins[b.type][b.conn][ib + 1]
+                               : t.bins[a.type][a.conn][0];
+  if (bin == 0) return -1;
+  if (len_a == 2 && t.is_rosetta[a.type][local_indices[1]]
+      && t.is_rosetta[b.type][local_indices[2]])
     return -1;
-  }
   Int const source_bt = t.source_type[block_type1];
   bool const same_source_fragments = source_bt == t.source_type[block_type2]
                                      && source_bt != block_type1
@@ -267,9 +269,7 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
       hierarchy[1],
       hierarchy[2],
       hierarchy[3],
-      len_a == 3 ? t.bins[a.type][a.conn][ia + 1]
-                 : (len_b == 3 ? t.bins[b.type][b.conn][ib + 1]
-                               : t.bins[a.type][a.conn][0]),
+      bin,
       t.torsion_keys);
 }
 

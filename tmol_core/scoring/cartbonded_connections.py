@@ -1,4 +1,4 @@
-"""Pack explicit connection geometry and amide torsions across a sugar link."""
+"""Validate and pack explicit, connection-owned length/angle parameters."""
 
 import math
 
@@ -82,41 +82,8 @@ def _validated_rows(record, first, second):
     return rows
 
 
-def _glycosylated_amide_rows(block, conn, partner, remote, sign, residue_params):
-    """Extend the surviving planar amide torsions to the substituted N-H site.
-
-    The glycosylated N retains Rosetta ownership of its local carbonyl C-N
-    bond. Generic torsions therefore skip the 3+1 paths to the sugar, while
-    the local record can only name the remaining H. The twofold potential
-    has the same phase for substituents on opposite sides of the bond.
-    """
-    root = block.connections[conn].atom
-    site = block.atoms[block.atom_to_idx[root]]
-    if site.atom_type != "Nglyc" or site.genbonded_type != "Nad":
-        return
-    params = residue_params.get(block.name)
-    if params is None:
-        return
-    other = partner.atom_to_idx[partner.connections[remote].atom]
-    if (partner.atoms[other].genbonded_type or partner.atoms[other].atom_type) != "CS1":
-        return
-    for row in params.torsion_parameters:
-        if row.atm3 != root or row.k1 or row.k3 or not row.k2:
-            continue
-        names = (row.atm1, row.atm2, root, row.atm4)
-        if not all(n in block.atom_to_idx for n in names):
-            continue
-        local = [block.atom_to_idx[n] for n in names]
-        if block.atoms[local[3]].genbonded_type != "HN":
-            continue
-        path = [sign * (i + 1) for i in local[:3]] + [-sign * (other + 1)]
-        yield _canonical_path(path), (row.type, 0, row.k2, 0, 0, row.phi2, 0)
-
-
-def _compile_connection_parameters(
-    records, packed_block_types, first_parameter, residue_params=None
-):
-    """Sparse pair lookup plus compact local paths and bonded parameters.
+def _compile_connection_parameters(records, packed_block_types, first_parameter):
+    """Sparse pair lookup plus compact local paths and ordinary harmonic rows.
 
     Both orientations share one path/parameter span. A negative span count
     switches the two blocks; it does not reverse or rescale the potential.
@@ -139,15 +106,6 @@ def _compile_connection_parameters(
         conn2 = next(
             i for i, c in enumerate(second.connections) if c.name == record.connection2
         )
-        if residue_params is not None:
-            rows.update(
-                _glycosylated_amide_rows(first, conn1, second, conn2, 1, residue_params)
-            )
-            rows.update(
-                _glycosylated_amide_rows(
-                    second, conn2, first, conn1, -1, residue_params
-                )
-            )
         key = (index1, conn1, index2, conn2)
         reverse = (index2, conn2, index1, conn1)
         flipped = {

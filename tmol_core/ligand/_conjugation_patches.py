@@ -20,6 +20,7 @@ from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
 from tmol_core.ligand._icoor_tree import _signed_dihedral_angle
 from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
+from tmol_core.chemical.constants import CONJUGATION_PREFIX as CONNECTION_PREFIX
 from tmol_core.chemical import (
     Atom,
     ChiSamples,
@@ -31,8 +32,6 @@ from tmol_core.chemical import (
     VariantScope,
     VariantType,
 )
-
-CONNECTION_PREFIX = "conj_"
 
 # Generic staggered attachment grid; this is not a fitted distribution for
 # every glycosidic, amide or other conjugated bond.
