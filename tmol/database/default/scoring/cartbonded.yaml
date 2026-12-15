@@ -235,10 +235,10 @@ residue_params:
     torsion_parameters:
     - {atm1: CB, atm2: CG, atm3: ND2, atm4: HD21, k2: 8.638, phi2: -3.141592654410207}
     - {atm1: CB, atm2: CG, atm3: ND2, atm4: HD22, k2: 8.638, phi2: 3.141592653589793}
-    - {atm1: CB, atm2: CG, atm3: OD1, atm4: ND2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: OD1, atm2: CG, atm3: ND2, atm4: HD21, k2: 8.638, phi2: 3.141592653589793}
     - {atm1: OD1, atm2: CG, atm3: ND2, atm4: HD22, k2: 8.638, phi2: -3.141592654410207}
     improper_parameters:
+    - {atm1: CB, atm2: OD1, atm3: CG, atm4: ND2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: C, atm2: N, atm3: CA, atm4: CB, k1: 23.2183, phi1: 7.275892653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: CB, k1: 24.3509, phi1: 5.291292653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: HA, k1: 39.904, phi1: 1.074112653589793}
@@ -278,9 +278,9 @@ residue_params:
     - {atm1: N, atm2: CA, atm3: CEN, x0: 1.95108, K: 300}
     - {atm1: N, atm2: CA, atm3: HA, x0: 1.89368, K: 82.1568}
     - {atm1: OD1, atm2: CG, atm3: OD2, x0: 2.1509, K: 185.26}
-    torsion_parameters:
-    - {atm1: CB, atm2: CG, atm3: OD1, atm4: OD2, k2: 10.838, phi2: 3.141592653589793}
+    torsion_parameters: []
     improper_parameters:
+    - {atm1: CB, atm2: OD1, atm3: CG, atm4: OD2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: C, atm2: N, atm3: CA, atm4: CB, k1: 23.2183, phi1: 7.282892653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: CB, k1: 23.7846, phi1: 5.2869926535897935}
     - {atm1: N, atm2: C, atm3: CA, atm4: HA, k1: 39.904, phi1: 1.063072653589793}
@@ -461,10 +461,10 @@ residue_params:
     torsion_parameters:
     - {atm1: CG, atm2: CD, atm3: NE2, atm4: HE21, k2: 8.638, phi2: 9.424777961589793}
     - {atm1: CG, atm2: CD, atm3: NE2, atm4: HE22, k2: 8.638, phi2: 3.141592653589793}
-    - {atm1: CG, atm2: CD, atm3: OE1, atm4: NE2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: OE1, atm2: CD, atm3: NE2, atm4: HE21, k2: 8.638, phi2: 3.141592653589793}
     - {atm1: OE1, atm2: CD, atm3: NE2, atm4: HE22, k2: 8.638, phi2: -3.141592654410207}
     improper_parameters:
+    - {atm1: CG, atm2: OE1, atm3: CD, atm4: NE2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: C, atm2: N, atm3: CA, atm4: CB, k1: 27.7487, phi1: 7.290392653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: CB, k1: 31.7128, phi1: 5.281392653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: HA, k1: 39.904, phi1: 1.066952653589793}
@@ -513,9 +513,9 @@ residue_params:
     - {atm1: N, atm2: CA, atm3: CEN, x0: 1.9573, K: 300}
     - {atm1: N, atm2: CA, atm3: HA, x0: 1.89368, K: 82.1568}
     - {atm1: OE1, atm2: CD, atm3: OE2, x0: 2.15009, K: 185.26}
-    torsion_parameters:
-    - {atm1: CG, atm2: CD, atm3: OE1, atm4: OE2, k2: 10.838, phi2: 3.141592653589793}
+    torsion_parameters: []
     improper_parameters:
+    - {atm1: CG, atm2: OE1, atm3: CD, atm4: OE2, k2: 10.838, phi2: 3.141592653589793}
     - {atm1: C, atm2: N, atm3: CA, atm4: CB, k1: 28.8813, phi1: 7.288192653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: CB, k1: 31.7128, phi1: 5.281392653589793}
     - {atm1: N, atm2: C, atm3: CA, atm4: HA, k1: 39.904, phi1: 1.065052653589793}
@@ -1932,19 +1932,19 @@ residue_params:
     - {atm1: C5, atm2: C6, atm3: N6, atm4: H61, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N6, atm4: H62, k2: 20, phi2: 3.14159265358979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C8, atm2: N7, atm3: C5, atm4: C4, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: N6, k1: 80, phi1: 6.28318530758979}
     - {atm1: N1, atm2: C6, atm3: N6, atm4: H61, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C6, atm3: N6, atm4: H62, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N3, atm2: N1, atm3: C2, atm4: H2, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N3, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N9, k1: 80, phi1: 3.14159265358979}
     - {atm1: N9, atm2: C8, atm3: N7, atm4: C5, k1: 80, phi1: 3.14159265358979}
+    improper_parameters:
+    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: N6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N3, atm2: N1, atm3: C2, atm4: H2, k1: 80, phi1: 6.28318530758979}
     - {atm1: N9, atm2: N7, atm3: C8, atm4: H8, k1: 80, phi1: 6.28318530758979}
-    improper_parameters: []
     hxltorsion_parameters: []
   DC:
     length_parameters:
@@ -2037,20 +2037,20 @@ residue_params:
     torsion_parameters:
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
     - {atm1: C5, atm2: C4, atm3: N4, atm4: H41, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C4, atm3: N4, atm4: H42, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: N4, atm4: H41, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: N4, atm4: H42, k2: 20, phi2: 3.14159265358979}
-    - {atm1: N3, atm2: C5, atm3: C4, atm4: N4, k2: 20, phi2: 6.28318530758979}
-    improper_parameters: []
+    improper_parameters:
+    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
+    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N3, atm2: C5, atm3: C4, atm4: N4, k2: 20, phi2: 3.14159265358979}
     hxltorsion_parameters: []
   DG:
     length_parameters:
@@ -2152,28 +2152,28 @@ residue_params:
     - {atm1: OP2, atm2: P, atm3: OP1, x0: 2.08777, K: 80}
     - {atm1: P, atm2: O5', atm3: C5', x0: 2.10698, K: 80}
     torsion_parameters:
-    - {atm1: C2, atm2: C6, atm3: N1, atm4: H1, k2: 20, phi2: 6.28318530758979}
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: N9, atm3: C8, atm4: N7, k1: 80, phi1: 3.14159265358979}
     - {atm1: C5, atm2: C4, atm3: N9, atm4: C8, k1: 80, phi1: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C8, atm2: N7, atm3: C5, atm4: C4, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N2, atm4: H21, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N2, atm4: H22, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: O6, k2: 20, phi2: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: N2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C2, atm3: N2, atm4: H21, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C2, atm3: N2, atm4: H22, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N3, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N9, k1: 80, phi1: 3.14159265358979}
     - {atm1: N9, atm2: C8, atm3: N7, atm4: C5, k1: 80, phi1: 3.14159265358979}
+    improper_parameters:
+    - {atm1: C2, atm2: C6, atm3: N1, atm4: H1, k2: 20, phi2: 3.14159265358979}
+    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: O6, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: N2, k2: 20, phi2: 3.14159265358979}
     - {atm1: N9, atm2: N7, atm3: C8, atm4: H8, k1: 80, phi1: 6.28318530758979}
-    improper_parameters: []
     hxltorsion_parameters: []
   DT:
     length_parameters:
@@ -2271,19 +2271,19 @@ residue_params:
     - {atm1: OP2, atm2: P, atm3: OP1, x0: 2.08777, K: 80}
     - {atm1: P, atm2: O5', atm3: C5', x0: 2.1074, K: 80}
     torsion_parameters:
-    - {atm1: C2, atm2: C4, atm3: N3, atm4: H3, k2: 20, phi2: 6.28318530758979}
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C4, atm2: C6, atm3: C5, atm4: C7, k1: 80, phi1: 6.28318530758979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N3, atm2: C5, atm3: C4, atm4: O4, k2: 20, phi2: 6.28318530758979}
-    improper_parameters: []
+    improper_parameters:
+    - {atm1: C2, atm2: C4, atm3: N3, atm4: H3, k2: 20, phi2: 3.14159265358979}
+    - {atm1: C4, atm2: C6, atm3: C5, atm4: C7, k1: 80, phi1: 6.28318530758979}
+    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N3, atm2: C5, atm3: C4, atm4: O4, k2: 20, phi2: 3.14159265358979}
     hxltorsion_parameters: []
   wildcard:
     length_parameters:
@@ -2436,19 +2436,19 @@ residue_params:
     - {atm1: C5, atm2: C6, atm3: N6, atm4: H61, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N6, atm4: H62, k2: 20, phi2: 3.14159265358979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C8, atm2: N7, atm3: C5, atm4: C4, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: N6, k1: 80, phi1: 6.28318530758979}
     - {atm1: N1, atm2: C6, atm3: N6, atm4: H61, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C6, atm3: N6, atm4: H62, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N3, atm2: N1, atm3: C2, atm4: H2, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N3, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N9, k1: 80, phi1: 3.14159265358979}
     - {atm1: N9, atm2: C8, atm3: N7, atm4: C5, k1: 80, phi1: 3.14159265358979}
+    improper_parameters:
+    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: N6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N3, atm2: N1, atm3: C2, atm4: H2, k1: 80, phi1: 6.28318530758979}
     - {atm1: N9, atm2: N7, atm3: C8, atm4: H8, k1: 80, phi1: 6.28318530758979}
-    improper_parameters: []
     hxltorsion_parameters:
     - {atm1: HO2', atm2: O2', atm3: C2', atm4: C1', k1: 1.3, k2: 0.3, k3: 0.42}
   RC:
@@ -2544,20 +2544,20 @@ residue_params:
     torsion_parameters:
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
     - {atm1: C5, atm2: C4, atm3: N4, atm4: H41, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C4, atm3: N4, atm4: H42, k2: 20, phi2: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: N4, atm4: H41, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: N4, atm4: H42, k2: 20, phi2: 3.14159265358979}
-    - {atm1: N3, atm2: C5, atm3: C4, atm4: N4, k2: 20, phi2: 6.28318530758979}
-    improper_parameters: []
+    improper_parameters:
+    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
+    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N3, atm2: C5, atm3: C4, atm4: N4, k2: 20, phi2: 3.14159265358979}
     hxltorsion_parameters:
     - {atm1: HO2', atm2: O2', atm3: C2', atm4: C1', k1: 1.3, k2: 0.3, k3: 0.42}
   RG:
@@ -2662,28 +2662,28 @@ residue_params:
     - {atm1: OP2, atm2: P, atm3: OP1, x0: 2.08783, K: 80}
     - {atm1: P, atm2: O5', atm3: C5', x0: 2.10997, K: 80}
     torsion_parameters:
-    - {atm1: C2, atm2: C6, atm3: N1, atm4: H1, k2: 20, phi2: 6.28318530758979}
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: N9, atm3: C8, atm4: N7, k1: 80, phi1: 3.14159265358979}
     - {atm1: C5, atm2: C4, atm3: N9, atm4: C8, k1: 80, phi1: 3.14159265358979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C8, atm2: N7, atm3: C5, atm4: C4, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N2, atm4: H21, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N2, atm4: H22, k2: 20, phi2: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: O6, k2: 20, phi2: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: N2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C2, atm3: N2, atm4: H21, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C2, atm3: N2, atm4: H22, k2: 20, phi2: 3.14159265358979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N3, k1: 80, phi1: 6.28318530758979}
     - {atm1: N7, atm2: C5, atm3: C4, atm4: N9, k1: 80, phi1: 3.14159265358979}
     - {atm1: N9, atm2: C8, atm3: N7, atm4: C5, k1: 80, phi1: 3.14159265358979}
+    improper_parameters:
+    - {atm1: C2, atm2: C6, atm3: N1, atm4: H1, k2: 20, phi2: 3.14159265358979}
+    - {atm1: C8, atm2: C4, atm3: N9, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: O6, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: N2, k2: 20, phi2: 3.14159265358979}
     - {atm1: N9, atm2: N7, atm3: C8, atm4: H8, k1: 80, phi1: 6.28318530758979}
-    improper_parameters: []
     hxltorsion_parameters:
     - {atm1: HO2', atm2: O2', atm3: C2', atm4: C1', k1: 1.3, k2: 0.3, k3: 0.42}
   RU:
@@ -2775,18 +2775,18 @@ residue_params:
     - {atm1: OP2, atm2: P, atm3: OP1, x0: 2.08806, K: 80}
     - {atm1: P, atm2: O5', atm3: C5', x0: 2.11066, K: 80}
     torsion_parameters:
-    - {atm1: C2, atm2: C4, atm3: N3, atm4: H3, k2: 20, phi2: 6.28318530758979}
     - {atm1: C2, atm2: N3, atm3: C4, atm4: C5, k1: 80, phi1: 3.14159265358979}
     - {atm1: C4, atm2: C5, atm3: C6, atm4: N1, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
     - {atm1: C5, atm2: C6, atm3: N1, atm4: C2, k1: 80, phi1: 3.14159265358979}
-    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
     - {atm1: C6, atm2: N1, atm3: C2, atm4: N3, k1: 80, phi1: 3.14159265358979}
     - {atm1: N1, atm2: C2, atm3: N3, atm4: C4, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
-    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 6.28318530758979}
     - {atm1: N3, atm2: C4, atm3: C5, atm4: C6, k1: 80, phi1: 3.14159265358979}
-    - {atm1: N3, atm2: C5, atm3: C4, atm4: O4, k2: 20, phi2: 6.28318530758979}
-    improper_parameters: []
+    improper_parameters:
+    - {atm1: C2, atm2: C4, atm3: N3, atm4: H3, k2: 20, phi2: 3.14159265358979}
+    - {atm1: C4, atm2: C6, atm3: C5, atm4: H5, k1: 80, phi1: 6.28318530758979}
+    - {atm1: C6, atm2: C2, atm3: N1, atm4: C1', k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: C5, atm3: C6, atm4: H6, k1: 80, phi1: 6.28318530758979}
+    - {atm1: N1, atm2: N3, atm3: C2, atm4: O2, k2: 20, phi2: 3.14159265358979}
+    - {atm1: N3, atm2: C5, atm3: C4, atm4: O4, k2: 20, phi2: 3.14159265358979}
     hxltorsion_parameters:
     - {atm1: HO2', atm2: O2', atm3: C2', atm4: C1', k1: 1.3, k2: 0.3, k3: 0.42}

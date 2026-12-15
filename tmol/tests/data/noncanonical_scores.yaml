@@ -41,7 +41,7 @@ alpha_aa:
 dna:
   cart_angles: 42.5921
   cart_hxltorsions: 0.0
-  cart_impropers: 0.0
+  cart_impropers: 2.8172
   cart_lengths: 10.6323
   cart_torsions: 12.2192
   disulfide: 0.0
@@ -67,7 +67,7 @@ dna:
 nonstandard_aa:
   cart_angles: 68.561
   cart_hxltorsions: 1.3347
-  cart_impropers: 5.0961
+  cart_impropers: 5.1780
   cart_lengths: 262.8278
   cart_torsions: 3.8264
   disulfide: 0.0
@@ -93,7 +93,7 @@ nonstandard_aa:
 nonstandard_na:
   cart_angles: 151.0757
   cart_hxltorsions: 0.0
-  cart_impropers: 0.0
+  cart_impropers: 16.0967
   cart_lengths: 103.648
   cart_torsions: 12.911
   disulfide: 0.0
