@@ -293,9 +293,10 @@ bi_bii_weight_deriv(Real epsilon, Real zeta, Real weight) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real syn_weight_deriv(Real chi, Real& weight) {
-  Real wrapped = mod360(chi);
-  Real lower = sigmoid((wrapped - Real(20)) / Real(5));
-  Real upper = sigmoid((Real(100) - wrapped) / Real(5));
+  // Center the 20..100 degree window before wrapping, as in _syn_weight.
+  Real delta = wrap_degrees(chi - Real(60));
+  Real lower = sigmoid((Real(40) + delta) / Real(5));
+  Real upper = sigmoid((Real(40) - delta) / Real(5));
   weight = lower * upper;
   return lower * (Real(1) - lower) * upper / Real(5)
          - lower * upper * (Real(1) - upper) / Real(5);

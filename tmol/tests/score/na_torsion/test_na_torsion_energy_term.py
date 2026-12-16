@@ -9,7 +9,7 @@ from tmol.score.na_torsion._na_torsion_energy_term import (
     _na_torsion_subterms,
     _pose_subterms,
 )
-from tmol.score.na_torsion._params import _polymer_index
+from tmol.score.na_torsion._params import CHI, _polymer_index
 from tmol.score.na_torsion._potentials import _wrap_degrees
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
@@ -292,6 +292,30 @@ def test_native_degenerate_dihedral_has_finite_subgradient(dna_pdb, torch_device
 
     assert torch.isfinite(scores).all()
     assert torch.isfinite(gradient).all()
+
+
+def test_chi_gradient_across_zero(dna_pdb, torch_device):
+    """Cross 0 degrees with the base atom while holding the sugar ring fixed."""
+    term, pose = _term_and_pose(dna_pdb, torch_device)
+    scorer = term.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.double().clone()
+    _, _, indices, valid, *_ = pose.na_torsion_pose_params
+    assert valid[0, 0, CHI]
+    atoms = indices[0, 0, CHI]
+    a, b, c, _ = coords[0, atoms]
+    coords[0, atoms[3]] = c + (a - b)
+    normal = torch.linalg.cross(c - b, a - b)
+    direction = torch.zeros_like(coords)
+    direction[0, atoms[3]] = normal / normal.norm()
+
+    def scores(step):
+        x = coords + step * direction
+        return scorer(x), _reference_pose_scores(term, pose, x)
+
+    zero = coords.new_zeros((), requires_grad=True)
+    native, reference = scores(zero)
+    torch.testing.assert_close(native, reference, rtol=2e-5, atol=2e-3)
+    torch.autograd.gradcheck(scores, (zero,), eps=1e-5, atol=1e-4, rtol=1e-4)
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])

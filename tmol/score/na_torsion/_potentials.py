@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import torch
 
-from tmol_core.scoring.na_torsion import PUCKER_SLOTS
+from tmol_core.scoring.na_torsion import PUCKER_SLOTS, SYN_RANGE
 
 RAD = torch.pi / 180.0
 
@@ -98,5 +98,10 @@ def _bi_bii_weight(epsilon, zeta):
 
 def _syn_weight(chi, width=5.0):
     """Soft version of Rosetta's chi in (20, 100) syn window."""
-    chi = chi % 360.0
-    return torch.sigmoid((chi - 20.0) / width) * torch.sigmoid((100.0 - chi) / width)
+    lower, upper = SYN_RANGE
+    half_width = (upper - lower) / 2
+    # Wrap opposite the center so the two sigmoid tails meet at equal weight.
+    delta = _wrap_degrees(chi - (lower + upper) / 2)
+    return torch.sigmoid((half_width + delta) / width) * torch.sigmoid(
+        (half_width - delta) / width
+    )
