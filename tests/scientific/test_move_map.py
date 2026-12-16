@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 
 from tests.data import data_path
-from tmol_core.kinematics import n_movable_bond_dof_types, n_movable_jump_dof_types
+from tmol_core.kinematics import (
+    BondDOFTypes,
+    n_movable_bond_dof_types,
+    n_movable_jump_dof_types,
+)
 from tmol_core.runtime import get_runtime, to_numpy
 
 
@@ -50,8 +54,13 @@ def mm(api, pose):
 
 
 @pytest.fixture
-def jagged_mm(poses, api, device):
-    return api.MoveMap.from_pose_stack(poses(api, device, jagged=True))
+def jagged_pose(poses, api, device):
+    return poses(api, device, jagged=True)
+
+
+@pytest.fixture
+def jagged_mm(api, jagged_pose):
+    return api.MoveMap.from_pose_stack(jagged_pose)
 
 
 def _assert_layout(mm, pose):
@@ -242,3 +251,111 @@ def test_set_move_particular_atom_dofs2(mm):
     mask = np.zeros((2, 6, mm.max_n_atoms_per_block, 4), bool)
     mask[1, 0, 2, 3] = True
     _check_selection(mm, "atom_dof", mm.set_move_atom_dof_for_blocks, mask, mask)
+
+
+def _check_torsions_by_atom(backend, pose, edges, moves, count, expected):
+    mask, atoms, _, _ = backend.minimizer_map(pose, edges, moves)
+    assert mask.sum() == count
+    offsets = to_numpy(pose.block_coord_offset)
+    types = to_numpy(pose.block_type_ind)
+    lengths = to_numpy(pose.n_res_per_pose)
+    names = [[[] for _ in row] for row in types]
+    for index in atoms[mask[:, BondDOFTypes.phi_c]]:
+        i, atom = divmod(index, pose.max_n_pose_atoms)
+        j = np.searchsorted(offsets[i, : lengths[i]], atom, side="right") - 1
+        block = pose.packed_block_types.active_block_types[types[i, j]]
+        names[i][j].append(block.atoms[atom - offsets[i, j]].name)
+    assert [[" ".join(block) for block in row] for row in names] == expected
+
+
+# Chi torsions for the internal QIFVKT fragment.
+_QIFVKT = ["CB CG CD", "CB CG1", "CB CG", "CB", "CB CG CD CE", "CB OG1"]
+
+
+def test_minimizermap_construction_2_sixres_ubq_just_sc(
+    backend, pose, mm, ff_2ubq_6res_H
+):
+    mm.move_all_sc = True
+    _check_torsions_by_atom(backend, pose, ff_2ubq_6res_H, mm, 28, [_QIFVKT] * 2)
+
+
+def test_minimizermap_construction_2_sixres_ubq_just_bb(
+    backend, pose, mm, ff_2ubq_6res_H
+):
+    mm.move_all_mc = True
+    # Of 18 torsions per copy, lose the last omega, two jumps and the cutpoint.
+    backbone = ["N CA C", "C", "N CA C"] * 2
+    _check_torsions_by_atom(backend, pose, ff_2ubq_6res_H, mm, 28, [backbone] * 2)
+
+
+def _check_jumps(backend, pose, edges, moves):
+    moves.move_all_jumps = moves.move_all_named_torsions = True
+    mask, atoms, jumps, roots = backend.minimizer_map(pose, edges, moves)
+    expected = np.full((2, 6, 2), -1)
+    expected[:, 0] = [(4, 1), (1, 1)]
+    np.testing.assert_array_equal(jumps, expected)
+    np.testing.assert_array_equal(
+        roots, [[-1, 1, -1, -1, -1, -1], [-1, -1, -1, -1, 1, -1]]
+    )
+    # Each pose has 14 chi, 14 backbone and six DOFs per movable jump.
+    assert mask.sum() == 2 * (14 + 14 + 6 + 6 * moves.move_all_root_jumps)
+    offsets = to_numpy(pose.block_coord_offset)
+    types = to_numpy(pose.block_type_ind)
+    for i, (jump, root) in enumerate(((4, 1), (1, 4))):
+        for j, enabled in ((jump, True), (root, moves.move_all_root_jumps)):
+            block = pose.packed_block_types.active_block_types[types[i, j]]
+            ca = i * pose.max_n_pose_atoms + offsets[i, j] + block.atom_to_idx["CA"]
+            (node,) = np.flatnonzero(atoms == ca)
+            np.testing.assert_array_equal(mask[node, :6], enabled)
+
+
+def test_minimizermap_construction_2_sixres_ubq(backend, pose, mm, ff_2ubq_6res_H):
+    _check_jumps(backend, pose, ff_2ubq_6res_H, mm)
+
+
+def test_minimizermap_construction_2_sixres_ubq_root_jump_min(
+    backend, pose, mm, ff_2ubq_6res_H
+):
+    mm.move_all_root_jumps = True
+    _check_jumps(backend, pose, ff_2ubq_6res_H, mm)
+
+
+def test_minimizermap_construction_jagged_465_ubq(
+    backend, jagged_pose, jagged_mm, ff_3_jagged_ubq_465res_H
+):
+    jagged_mm.move_all_jumps = jagged_mm.move_all_named_torsions = True
+    mask, *_ = backend.minimizer_map(jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm)
+    assert mask.sum() == 27 + 36 + 6 * 3
+
+
+def test_minimizermap_construction_jagged_465_ubq_just_sc(
+    backend, jagged_pose, jagged_mm, ff_3_jagged_ubq_465res_H
+):
+    jagged_mm.move_all_sc = True
+    row = ["CB CG SD", *_QIFVKT[:5]]
+    expected = [row[:n] + [""] * (6 - n) for n in (4, 6, 5)]
+    _check_torsions_by_atom(
+        backend, jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm, 36, expected
+    )
+
+
+def test_minimizermap_construction_jagged_465_ubq_just_mc(
+    backend, jagged_pose, jagged_mm, ff_3_jagged_ubq_465res_H
+):
+    jagged_mm.move_all_mc = True
+    expected = [
+        ["CA C", "C", "N CA C", "", "", ""],
+        ["CA C", "C", "N CA C", "N CA C", "C", "N CA"],
+        ["CA C", "C", "N CA C", "N CA C", "", ""],
+    ]
+    _check_torsions_by_atom(
+        backend, jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm, 27, expected
+    )
+
+
+def test_minimizermap_construction_jagged_465_ubq_named_dofs(
+    backend, jagged_pose, jagged_mm, ff_3_jagged_ubq_465res_H
+):
+    jagged_mm.move_all_named_torsions = True
+    mask, *_ = backend.minimizer_map(jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm)
+    assert mask.sum() == 27 + 36

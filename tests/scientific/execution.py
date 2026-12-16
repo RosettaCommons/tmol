@@ -138,6 +138,49 @@ class Execution:
 
     numpy = staticmethod(to_numpy)
 
+    def minimizer_map(self, pose, edges, moves):
+        """Return the resolved mask and its atom, jump and root indices."""
+        if self.framework == "torch":
+            from tmol.kinematics._kinematics import (
+                MinimizerMap,
+                _construct_kin_module_data_for_pose,
+            )
+
+            data = _construct_kin_module_data_for_pose(
+                pose, self.module.from_numpy(edges)
+            )
+            mask = MinimizerMap(pose, data, moves).dof_mask
+            atoms = data.forest.id
+            jumps = data.pose_stack_atom_for_jump
+            roots = data.pose_stack_atom_for_root_jump
+        else:
+            api = self.api()
+            kin = api.kinematics.PoseStackKinematics(
+                pose, api.FoldForest.from_edges(edges)
+            )
+            mask = kin.resolve_move_map(moves)
+            atoms, jumps, roots = (
+                kin.atom_ids,
+                kin.atom_for_jump,
+                kin.atom_for_root_jump,
+            )
+        return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
+
+    def canonical_form(self, atoms, **options):
+        """Read prepared canonical fields using the active frontend's I/O path."""
+        if self.framework == "torch":
+            return (
+                self.api()
+                .io.canonical_form_from_biotite(atoms, device=self.device, **options)
+                .as_dict()
+            )
+
+        from tmol_jax.io.structure import canonical_form_from_biotite
+
+        fields = canonical_form_from_biotite(atoms, prepare_input=True, **options)
+        fields["res_not_connected"] = fields.pop("res_gap")
+        return fields
+
     def molecule(self, case, terms=("gen_torsions",)):
         mod = self.api()
         db = case.database(mod.ParameterDatabase.get_default())

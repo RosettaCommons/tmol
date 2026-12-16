@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-pytest_plugins = ("tests.data",)
+pytest_plugins = ("tests.data", "tests.fold_forests")
 
 LANES = ("torch-cpu", "torch-cuda", "torch-mps", "jax-cpu", "jax-cuda")
 

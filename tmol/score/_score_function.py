@@ -411,19 +411,6 @@ def _weighted_score_sum(weights: torch.Tensor, scores: torch.Tensor) -> torch.Te
     return torch.matmul(weights.to(dtype=scores.dtype, device=scores.device), scores)
 
 
-def _reusable_setup(fn):
-    """Keep cached parameters and annotations usable by later autograd calls."""
-
-    @functools.wraps(fn)
-    def setup(*args, **kwargs):
-        if not torch.is_inference_mode_enabled():
-            return fn(*args, **kwargs)
-        with torch.inference_mode(False), torch.no_grad():
-            return fn(*args, **kwargs)
-
-    return setup
-
-
 def _reduce_weighted_fused(
     score_lanes: torch.Tensor, weights: torch.Tensor, weight_range: tuple[int, int]
 ) -> torch.Tensor:
@@ -476,6 +463,19 @@ def _uses_builtin_ops(first, second, first_op, second_op) -> bool:
         and getattr(second, "term_score_poses", None) is second_op
         and not any(p.requires_grad for t in (first, second) for p in t.parameters())
     )
+
+
+def _reusable_setup(fn):
+    """Keep cached parameters and block annotations usable by later autograd calls."""
+
+    @functools.wraps(fn)
+    def setup(*args, **kwargs):
+        if not torch.is_inference_mode_enabled():
+            return fn(*args, **kwargs)
+        with torch.inference_mode(False), torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return setup
 
 
 class ScoreFunction(ScoreTermLifecycle):

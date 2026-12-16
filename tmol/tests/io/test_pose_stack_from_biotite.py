@@ -18,37 +18,6 @@ from tmol.io._pose_stack_from_biotite import (
 from tests.data import data_path
 
 
-def test_canonical_form_from_biotite_smoke(biotite_1r21, torch_device):
-    canonical_form_from_biotite(biotite_1r21, device=torch_device)
-
-
-@pytest.mark.parametrize("n_models", [1, 3, 23])
-def test_pose_stack_from_and_to_biotite_multiple_poses(
-    biotite_1r21, torch_device, n_models
-):
-    from tmol import beta2016_score_function
-
-    source = biotite_1r21[:n_models]
-    canonical = canonical_form_from_biotite(source, device=torch_device)
-    single = canonical_form_from_biotite(source[0], device=torch_device)
-    torch.testing.assert_close(canonical.coords[0], single.coords[0], equal_nan=True)
-    pose = pose_stack_from_atom_array(
-        source, device=torch_device, optimize_hydrogens=False
-    )
-    restored = atom_array_from_pose_stack(pose)
-    restored_coords = restored.coord
-    if restored_coords.ndim == 2:
-        restored_coords = restored_coords[None]
-    assert restored_coords.shape[0] == n_models
-    coords = pose.coords.detach().clone().requires_grad_()
-    scores = beta2016_score_function(
-        device=torch_device
-    ).render_whole_pose_scoring_module(pose)(coords)
-    scores.sum().backward()
-    assert torch.isfinite(scores).all()
-    assert torch.isfinite(coords.grad).all()
-
-
 def test_canonical_form_multipose_metadata_propagation(biotite_1r21, torch_device):
     import attr
     from tmol.io._pose_stack_from_biotite import (
