@@ -465,6 +465,19 @@ def _uses_builtin_ops(first, second, first_op, second_op) -> bool:
     )
 
 
+def _reusable_setup(fn):
+    """Keep cached parameters and block annotations usable by later autograd calls."""
+
+    @functools.wraps(fn)
+    def setup(*args, **kwargs):
+        if not torch.is_inference_mode_enabled():
+            return fn(*args, **kwargs)
+        with torch.inference_mode(False), torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return setup
+
+
 class ScoreFunction(ScoreTermLifecycle):
     """Weighted collection of energy terms rendered for a pose topology."""
 
@@ -494,6 +507,7 @@ class ScoreFunction(ScoreTermLifecycle):
     def _read_weight(self, channel):
         return self._weights[channel.value]
 
+    @_reusable_setup
     def _create_term_for_score_type(self, st):
         return ScoreTermFactory.create_term_for_score_type(
             st, self._param_db, device=self._device
@@ -677,6 +691,7 @@ class ScoreFunction(ScoreTermLifecycle):
         assert tuple(twin.all_score_types()) == score_types
         return twin
 
+    @_reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
         _check_same_device(("pose_stack", pose_stack), ("score function", self))
         terms = self.configured_terms()
