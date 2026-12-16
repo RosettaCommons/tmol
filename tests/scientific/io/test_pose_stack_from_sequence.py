@@ -1,53 +1,31 @@
-"""Tests for tmol.io create_pose_stack_from_sequences and extended_pose_stack_from_sequences."""
-
-from __future__ import annotations
+"""Build extended poses and inspect their named torsions."""
 
 import numpy
 import pytest
-import torch
 
-from tmol.chemical import ResidueTypeSet
-from tmol.io._pose_stack_from_sequence import (
+from tests.scientific.pose import block_type_names, real_coords
+from tmol_core.io.extended import (
     EXTENDED_BACKBONE_TORSIONS,
-    _create_pose_stack_from_sequences,
+    create_pose_stack_from_sequences,
 )
-from tmol import extended_pose_stack_from_sequences, get_torsion_names
-from tmol.pose import get_named_torsions
+from tmol_core.pose.query import get_named_torsions, get_torsion_names
 
 LIGAND_SMILES = "CCO"
 
 
-def block_names(pose_stack, pose):
-    pbt = pose_stack.packed_block_types
-    return [
-        pbt.active_block_types[int(bt_ind)].name
-        for bt_ind in pose_stack.block_type_ind64[pose]
-        if int(bt_ind) != -1
-    ]
-
-
-def real_coords(pose_stack, pose):
-    n_blocks = int((pose_stack.block_type_ind64[pose] != -1).sum())
-    last = n_blocks - 1
-    bt_ind = int(pose_stack.block_type_ind64[pose, last])
-    n_atoms = int(pose_stack.block_coord_offset64[pose, last]) + int(
-        pose_stack.packed_block_types.n_atoms[bt_ind]
-    )
-    return pose_stack.coords[pose, :n_atoms].cpu().numpy()
-
-
-def min_interatomic_distance(coords):
+def assert_separated_atoms(pose):
+    coords = real_coords(pose)
+    assert numpy.isfinite(coords).all()
     diff = coords[:, None, :] - coords[None, :, :]
     dist = numpy.linalg.norm(diff, axis=-1)
     numpy.fill_diagonal(dist, numpy.inf)
-    return dist.min()
+    assert dist.min() > 0.9
 
 
 def assert_backbone_is_ideal(pose_stack, pose):
     """Every polymer backbone torsion sits at its target value."""
     pbt = pose_stack.packed_block_types
-    for block in range(pose_stack.max_n_blocks):
-        bt_ind = int(pose_stack.block_type_ind64[pose, block])
+    for block, bt_ind in enumerate(pose_stack.block_type_ind[pose].tolist()):
         if bt_ind == -1:
             continue
         bt = pbt.active_block_types[bt_ind]
@@ -62,11 +40,11 @@ def assert_backbone_is_ideal(pose_stack, pose):
             assert abs(delta) < 1e-2, (bt.name, name, measured[name], target)
 
 
-def test_extended_pose_stack_protein_only(torch_device):
-    pose_stack = extended_pose_stack_from_sequences("ACDEFG", device=torch_device)
+def test_extended_pose_stack_protein_only(api, device):
+    pose_stack = api.extended_pose_stack_from_sequences("ACDEFG", device=device)
 
     assert pose_stack.n_poses == 1
-    assert block_names(pose_stack, 0) == [
+    assert block_type_names(pose_stack) == [
         "ALA:nterm",
         "CYS",
         "ASP",
@@ -75,20 +53,16 @@ def test_extended_pose_stack_protein_only(torch_device):
         "GLY:cterm",
     ]
 
-    coords = real_coords(pose_stack, 0)
-    assert numpy.isfinite(coords).all()
-    assert min_interatomic_distance(coords) > 0.9
+    assert_separated_atoms(pose_stack)
     assert_backbone_is_ideal(pose_stack, 0)
 
 
-def test_extended_pose_stack_dna_only(torch_device):
-    pose_stack = extended_pose_stack_from_sequences("acgt", device=torch_device)
+def test_extended_pose_stack_dna_only(api, device):
+    pose_stack = api.extended_pose_stack_from_sequences("acgt", device=device)
 
-    assert block_names(pose_stack, 0) == ["DA:na5prime", "DC", "DG", "DT:na3prime"]
+    assert block_type_names(pose_stack) == ["DA:na5prime", "DC", "DG", "DT:na3prime"]
 
-    coords = real_coords(pose_stack, 0)
-    assert numpy.isfinite(coords).all()
-    assert min_interatomic_distance(coords) > 0.9
+    assert_separated_atoms(pose_stack)
     assert_backbone_is_ideal(pose_stack, 0)
 
     # the ribose keeps the C2'-endo pucker carried by the icoors
@@ -99,23 +73,21 @@ def test_extended_pose_stack_dna_only(torch_device):
         assert pucker["delta"] == pytest.approx(143.0, abs=2.0)
 
 
-def test_extended_pose_stack_ligand_only(torch_device):
-    pose_stack = extended_pose_stack_from_sequences(
-        f"X({LIGAND_SMILES})", device=torch_device
+def test_extended_pose_stack_ligand_only(api, device):
+    pose_stack = api.extended_pose_stack_from_sequences(
+        f"X({LIGAND_SMILES})", device=device
     )
 
-    assert len(block_names(pose_stack, 0)) == 1
-    coords = real_coords(pose_stack, 0)
-    assert numpy.isfinite(coords).all()
-    assert min_interatomic_distance(coords) > 0.9
+    assert len(block_type_names(pose_stack)) == 1
+    assert_separated_atoms(pose_stack)
 
 
-def test_extended_pose_stack_protein_dna_and_ligand(torch_device):
-    pose_stack, context = extended_pose_stack_from_sequences(
-        f"ACD:acg:X({LIGAND_SMILES})", device=torch_device, return_context=True
+def test_extended_pose_stack_protein_dna_and_ligand(api, device):
+    pose_stack, context = api.extended_pose_stack_from_sequences(
+        f"ACD:acg:X({LIGAND_SMILES})", device=device, return_context=True
     )
 
-    names = block_names(pose_stack, 0)
+    names = block_type_names(pose_stack)
     assert names[:3] == ["ALA:nterm", "CYS", "ASP:cterm"]
     assert names[3:6] == ["DA:na5prime", "DC", "DG:na3prime"]
     assert names[6] == context.ligand_names[LIGAND_SMILES]
@@ -123,37 +95,35 @@ def test_extended_pose_stack_protein_dna_and_ligand(torch_device):
     # protein, nucleic acid and ligand each land in their own chain
     assert sorted(set(pose_stack.chain_id[0, :7].tolist())) == [0, 1, 2]
 
-    coords = real_coords(pose_stack, 0)
-    assert numpy.isfinite(coords).all()
-    assert min_interatomic_distance(coords) > 0.9
+    assert_separated_atoms(pose_stack)
     assert_backbone_is_ideal(pose_stack, 0)
 
 
-def test_extended_pose_stack_repeated_protein(torch_device):
-    pose_stack = extended_pose_stack_from_sequences(
-        ["ACDEFG"] * 10, device=torch_device
-    )
+def test_extended_pose_stack_repeated_protein(api, device):
+    pose_stack = api.extended_pose_stack_from_sequences(["ACDEFG"] * 10, device=device)
 
     assert pose_stack.n_poses == 10
+    names = block_type_names(pose_stack)
+    coords = real_coords(pose_stack)
     for pose in range(1, 10):
-        assert block_names(pose_stack, pose) == block_names(pose_stack, 0)
-        numpy.testing.assert_allclose(
-            real_coords(pose_stack, pose), real_coords(pose_stack, 0), atol=1e-5
-        )
+        assert block_type_names(pose_stack, pose) == names
+        numpy.testing.assert_allclose(real_coords(pose_stack, pose), coords, atol=1e-5)
 
 
-def test_extended_pose_stack_device(torch_device):
-    pose_stack = extended_pose_stack_from_sequences("ACD", device=torch_device)
-    assert pose_stack.coords.device.type == torch_device.type
-    assert pose_stack.coords.dtype == torch.float32
+def test_extended_pose_stack_device(api, backend, device):
+    pose_stack = api.extended_pose_stack_from_sequences("ACD", device=device)
+    assert pose_stack.coords.device == device
+    assert pose_stack.coords.dtype == backend.xp.float32
 
 
-def test_default_sequence_context_reuses_default_restype_set(torch_device):
-    _, context = _create_pose_stack_from_sequences(
-        "ACD", device=torch_device, return_context=True
+def test_default_sequence_context_reuses_default_restype_set(
+    device, default_restype_set
+):
+    _, context = create_pose_stack_from_sequences(
+        "ACD", device=device, return_context=True
     )
 
-    assert context.restype_set is ResidueTypeSet.get_default()
+    assert context.restype_set is default_restype_set
 
 
 PROTEIN_GOLD_TORSION_NAMES = {
@@ -210,23 +180,23 @@ RNA_GOLD_TORSION_NAMES = {
     ],
     ids=["protein", "dna", "rna"],
 )
-def test_get_torsion_names(seq, gold, torch_device):
+def test_get_torsion_names(seq, gold, device):
     # names come from the block type, so the zero-coordinate builder suffices
-    pose_stack = _create_pose_stack_from_sequences(seq, device=torch_device)
+    pose_stack = create_pose_stack_from_sequences(seq, device=device)
 
     got = {
         name: get_torsion_names(pose_stack, 0, block)
-        for block, name in enumerate(block_names(pose_stack, 0))
+        for block, name in enumerate(block_type_names(pose_stack))
     }
     assert got == gold
 
 
-def test_get_torsion_names_non_polymer(torch_device):
-    pose_stack = _create_pose_stack_from_sequences("A[HOH]", device=torch_device)
+def test_get_torsion_names_non_polymer(device):
+    pose_stack = create_pose_stack_from_sequences("A[HOH]", device=device)
     assert get_torsion_names(pose_stack, 0, 0) == []
 
 
-def test_get_torsion_names_rejects_absent_block(torch_device):
-    pose_stack = _create_pose_stack_from_sequences(["AAA", "AA"], device=torch_device)
+def test_get_torsion_names_rejects_absent_block(device):
+    pose_stack = create_pose_stack_from_sequences(["AAA", "AA"], device=device)
     with pytest.raises(ValueError, match="not a real block"):
         get_torsion_names(pose_stack, 1, 2)
