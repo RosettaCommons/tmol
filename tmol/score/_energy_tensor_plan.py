@@ -149,7 +149,10 @@ def _tensor_lk_ball(*args: Any):
     )
 
     c, p, (bp, nb) = args[:13], args[13:-2], args[-2:]
-    w = _gen_pose_waters(*c[:12], p[29], c[12], *p[:20])
+    # JAX records encode the absence of lockstep groups as False. Only
+    # per-term water placement needs the explicit per-block tensor.
+    groups = torch.full_like(c[4], -1) if p[29] is False else p[29]
+    w = _gen_pose_waters(*c[:12], groups, c[12], *p[:20])
     return _lk_ball_pose_score(
         *c, p[0], *p[20:22], *p[1:4], *p[22:29], w, bp, nb, p[30]
     )
@@ -528,15 +531,6 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
 
     _param_cls = ScoringTensorParameters
-
-    @staticmethod
-    @torch.no_grad()
-    def _pose_from_file(path, device):
-        from tmol.io._pose_stack_from_biotite import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
 
     @staticmethod
     def _host_state(state):

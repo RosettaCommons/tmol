@@ -308,6 +308,7 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestco
         pytestconfig.getoption("backend")
     )
     import tmol.score
+    from tmol_core.runtime import backend_for_device
 
     with jax.enable_x64():
         assert (
@@ -349,10 +350,11 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestco
                     return store.score_batch(keys, xs, seed=7)
 
                 many = _value_and_grad(module, device, score, batch)
-                if module is jax:
-                    _close(
-                        np.asarray(score(jax.device_put(tuple(batch), device))), many[0]
-                    )
+                backend = backend_for_device(device)
+                xs = [backend.from_numpy(x, device=device) for x in batch]
+                _close(backend.to_numpy(score(xs)), many[0])
+                terms = store.score_batch(keys, xs, seed=7, sum_terms=False)
+                _close(backend.to_numpy(terms).sum(axis=1), many[0])
             return one, many
 
         one, many = read(t_api, torch, t_dev, torch_root)

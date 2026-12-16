@@ -1371,14 +1371,6 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     _param_cls = ScoringTensorParameters
 
     @staticmethod
-    def _pose_from_file(path, device):
-        from tmol_jax.io import pose_stack_from_file
-
-        return pose_stack_from_file(
-            path, optimize_hydrogens=False, device=resolve_device(device)
-        )
-
-    @staticmethod
     def _export(*args):
         from tmol_jax.score._tensor_export import export_jax_pose_plan
 

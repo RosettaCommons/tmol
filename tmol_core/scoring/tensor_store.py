@@ -570,6 +570,13 @@ class BaseEnergyTensorPlan:
         self._default_device = _default_device
 
     @classmethod
+    def _pose_from_file(cls, path, device):
+        from tmol_core.io.structure_io import pose_stack_from_file
+
+        target = cls._param_cls._resolve_device(device)
+        return pose_stack_from_file(path, optimize_hydrogens=False, device=target)
+
+    @classmethod
     def from_file(
         cls,
         path: str | Path,
