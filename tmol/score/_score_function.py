@@ -1982,15 +1982,15 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         )
         return scores, indices
 
-    @staticmethod
-    def _dispatches(args):
-        # The fused term payload starts with near blocks, bond separation and atom counts.
-        return _iter_rotamer_dispatches(
-            args, args[16], args[-1], _PACK_ROTAMER_BLOCK_PAIR_WINDOW
-        )
-
     def iter_packing_dispatches(self, coords):
-        return self._dispatches(self._native_arguments(coords))
+        # Topology passes only need coordinates, residue indices and atom counts.
+        ljlk = self.ljlk_module
+        return _iter_rotamer_dispatches(
+            (coords.reshape(-1, 3), *ljlk.common_parameters),
+            ljlk.term_parameters[2],
+            self.block_neighbor_cutoff,
+            _PACK_ROTAMER_BLOCK_PAIR_WINDOW,
+        )
 
     def iter_packing_entries(self, coords, score_weights, *, topology_only):
         from tmol.score.ljlk.potentials._compiled import (
@@ -1999,8 +1999,9 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
 
         if score_weights.dtype != coords.dtype:
             score_weights = score_weights.to(dtype=coords.dtype)
-        na, empty = self._native_arguments(coords), score_weights.new_empty(0)
-        for dispatch in self._dispatches(na):
+        na = None if topology_only else self._native_arguments(coords)
+        empty = score_weights.new_empty(0)
+        for dispatch in self.iter_packing_dispatches(coords):
             for begin, count in packing_windows(
                 dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
             ):
