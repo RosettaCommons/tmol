@@ -1353,12 +1353,23 @@
     <span class="k">return</span> <span class="n">newreses</span><span class="p">,</span> <span class="n">newmarked</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_donor_patch_order</span><span class="p">(</span><span class="n">variant</span><span class="p">):</span>
+    <span class="c1"># Metal donors arrive on demand, possibly from earlier poses. Apply them</span>
+    <span class="c1"># in atom order after the ordinary patches, whose relative order matters.</span>
+    <span class="k">if</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">:</span>
+        <span class="n">first</span> <span class="o">=</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">first</span><span class="o">.</span><span class="n">kinematic</span> <span class="ow">and</span> <span class="n">first</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"metal_"</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">first</span><span class="o">.</span><span class="n">name</span>
+    <span class="k">return</span> <span class="s2">""</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_patch_residue</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">variants</span><span class="p">,</span> <span class="n">graph_builder</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Return res plus every variant form of it."""</span>
     <span class="c1"># resolve against the unpatched residue</span>
     <span class="c1">#   BY DESIGN ... a patch can never be made conditional on another</span>
     <span class="c1">#   patch having been applied</span>
     <span class="n">applicable</span> <span class="o">=</span> <span class="p">[</span><span class="n">v</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">variants</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">applies_to</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">res</span><span class="p">)]</span>
+    <span class="n">applicable</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="n">_donor_patch_order</span><span class="p">)</span>
 
     <span class="n">resvariants</span><span class="p">,</span> <span class="n">resvariantnames</span><span class="p">,</span> <span class="n">marked_atoms</span> <span class="o">=</span> <span class="p">[</span><span class="n">res</span><span class="p">],</span> <span class="p">[</span><span class="s2">""</span><span class="p">],</span> <span class="p">[[]]</span>
     <span class="n">done</span> <span class="o">=</span> <span class="kc">False</span>

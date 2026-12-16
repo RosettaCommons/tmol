@@ -2152,6 +2152,8 @@
     <span class="n">trunc</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">trunc</span><span class="p">,</span>
     <span class="n">sign</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">sign</span><span class="p">,</span>
     <span class="n">torsion</span><span class="o">=</span><span class="n">_constraint_torsion</span><span class="p">,</span>
+    <span class="n">cross</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">cross</span><span class="p">,</span>
+    <span class="n">atan2</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">atan2</span><span class="p">,</span>
 <span class="p">)</span>
 
 
@@ -2186,7 +2188,7 @@
 
 <div class="viewcode-block" id="ConstraintEnergyTerm">
 <a class="viewcode-back" href="../../../api/score_terms.html#tmol.score.ConstraintEnergyTerm">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">ConstraintEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">ConstraintEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">,</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">ConstraintFunctions</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Score coordinate and geometric constraints attached to a pose stack."""</span>
 
     <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"constraint"</span>
@@ -2199,23 +2201,8 @@
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">device</span>
 
+    <span class="n">_constraint_ops</span> <span class="o">=</span> <span class="n">_CONSTRAINT_OPS</span>
     <span class="n">get_torsion_angle_test</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_constraint_torsion</span><span class="p">)</span>
-    <span class="n">harmonic</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">:</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">harmonic</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">_CONSTRAINT_OPS</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">harmonic_coordinate</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">:</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">harmonic_coordinate</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">_CONSTRAINT_OPS</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">bounded</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">:</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">bounded</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">_CONSTRAINT_OPS</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">harmonic_angle</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">:</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">harmonic_angle</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">_CONSTRAINT_OPS</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">circular_harmonic</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">:</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">circularharmonic</span><span class="p">(</span><span class="n">atoms</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">_CONSTRAINT_OPS</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">circularharmonic</span> <span class="o">=</span> <span class="n">circular_harmonic</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_pose_score_term_function</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_constraint_pose_scores_positional</span>
@@ -2322,8 +2309,10 @@
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">ind</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">fn_rows</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">rows</span><span class="o">.</span><span class="n">numel</span><span class="p">():</span>
-                <span class="n">res</span> <span class="o">=</span> <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">[</span><span class="n">ind</span><span class="p">](</span>
-                    <span class="n">atom_coords</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>
+                <span class="n">res</span> <span class="o">=</span> <span class="n">_cphys</span><span class="o">.</span><span class="n">constraint_scores</span><span class="p">(</span>
+                    <span class="n">constraint_set</span><span class="o">.</span><span class="n">constraint_functions</span><span class="p">[</span><span class="n">ind</span><span class="p">],</span>
+                    <span class="n">atom_coords</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span>
+                    <span class="n">params</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span>
                 <span class="p">)</span>
                 <span class="n">scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">index_put</span><span class="p">((</span><span class="n">rows</span><span class="p">,),</span> <span class="n">res</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">scores</span><span class="o">.</span><span class="n">dtype</span><span class="p">))</span>
 
