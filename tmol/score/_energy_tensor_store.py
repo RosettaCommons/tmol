@@ -16,7 +16,7 @@ from tmol.score._energy_tensor_plan import (
     _AttachHeavyGrad,
     _resolve_torch_score_dtype,
 )
-from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
+from tmol_core.scoring.tensor_store import BaseEnergyTensorStore, run_batch_opth
 from tmol_core.io.methyl_branches import MethylBranch
 
 _exec_streams: dict[int, list[torch.cuda.Stream]] = {}
@@ -54,6 +54,35 @@ def _get_prefetch_stream(
                 threading.Lock(),
             )
         return _prefetch_streams[idx]
+
+
+def _normalize_methyl(keys, bounds, heavies, plans):
+    """Cache only host topology with each versioned plan, never the permutation."""
+    from tmol.io import normalize_methyl_branches_batch, prepare_methyl_branch_indices
+
+    unique = dict(zip(keys, bounds, strict=True))
+    cached = {k: b._methyl for k, b in unique.items()}
+    missing = {
+        k: b.source_heavy_to_packed
+        for k, b in unique.items()
+        if b._methyl is None or b._methyl[0] != plans[k]
+    }
+    if missing:
+        # Stage all new mappings in one transfer, including with the LRU disabled.
+        with torch.inference_mode(False):
+            flat = torch.cat(tuple(missing.values())).cpu()
+            rows = flat.split([len(m) for m in missing.values()])
+            for key, row in zip(missing, rows, strict=True):
+                plan = tuple(plans[key])
+                cached[key] = unique[key]._methyl = (
+                    plan,
+                    row,
+                    prepare_methyl_branch_indices(row, plan),
+                )
+    branches, maps, prepared = zip(*(cached[k] for k in keys), strict=True)
+    return normalize_methyl_branches_batch(
+        heavies, maps, branches, prepared=prepared, return_permutations=False
+    )[0]
 
 
 class EnergyTensorStore(BaseEnergyTensorStore):
@@ -126,8 +155,6 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         sum_terms: bool,
         apply_weights: bool,
     ) -> list[tuple[torch.Tensor, torch.Tensor | None]]:
-        from tmol.pack._tensor_opth import _run_batch_opth
-
         parallel = (
             self.device.type == "cuda"
             and sum_terms
@@ -153,7 +180,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             for b, h, stream in zip(bounds, heavies, streams, strict=True):
                 with torch.cuda.stream(stream):
                     comps.append(b._leaf(h.float(), _check_finite=False))
-            _run_batch_opth(bounds, comps, seeds, streams, self._pack_batch)
+            run_batch_opth(bounds, comps, seeds, self._pack_batch, streams=streams)
 
         results = []
         for i, (b, h, stream) in enumerate(zip(bounds, heavies, streams, strict=True)):
@@ -199,23 +226,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             is_padded_array=isinstance(heavy_coords, torch.Tensor),
         )
         if methyl_branches:
-            from tmol.io import normalize_methyl_branches_batch
-
-            # Stage each distinct mapping once even with the device cache disabled.
-            maps = {
-                k: b.source_heavy_to_packed
-                for k, b in zip(key_list, bounds, strict=True)
-            }
-            if self.device.type == "cuda":
-                flat = torch.cat(tuple(maps.values())).cpu()
-                sizes = [len(m) for m in maps.values()]
-                maps = dict(zip(maps, flat.split(sizes), strict=True))
-            heavies, _ = normalize_methyl_branches_batch(
-                heavies,
-                [maps[k] for k in key_list],
-                [methyl_branches[k] for k in key_list],
-                return_permutations=False,
-            )
+            heavies = _normalize_methyl(key_list, bounds, heavies, methyl_branches)
         results = self._score_batch(
             key_list,
             bounds,

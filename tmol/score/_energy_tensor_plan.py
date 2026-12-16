@@ -30,7 +30,6 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
 from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CLASSES, term_name
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
@@ -706,6 +705,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         _f64_gpu_bytes: int = 0,
     ) -> None:
         self._leaf = leaf
+        self._methyl = None
         self._opth = opth
         self.scorer = scorer
         self._hydrogen_mask = None
@@ -751,13 +751,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
 
-    def _apply_opth(self, coords, seed):
-        packed = self._opth(
-            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-        )
-        return self._rebuild_selected(coords, packed)
-
-    def _rebuild_selected(self, coords, packed):
+    def _rebuild_selected(self, coords, packed, pullbacks=None):
         from tmol._construction_ops import _gen_pose_leaf_atoms
 
         args = self._leaf.leaf_args
@@ -784,8 +778,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
         if completed is None:
             heavy = self._score_input(heavy, sum_terms)
             completed = self._leaf(heavy.float(), _check_finite=False)
-            if self._hydrogen_mask is not None:
-                completed = self._apply_opth(completed, seed)
+            completed = self._apply_opth(completed, seed)
 
         live = completed.to(self._score_dtype)
         if live.dtype == heavy.dtype == torch.float64:

@@ -13,11 +13,6 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import flat_chi_correction
-from tmol_core.pack.annealing import (
-    DEFAULT_ANNEAL_TRAJECTORIES,
-    validate_anneal_trajectories,
-)
-from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
@@ -46,8 +41,8 @@ from tmol_core.scoring.tensor_store import (
     is_zstd_tensor_record,
     ANNEAL_INPUTS,
     IG_INPUTS,
-    precompute_static_retained_ig,
-    opth_atom_layout,
+    BaseTensorOptH,
+    run_batch_opth,
     validate_opth_coords,
     read_record_numpy,
     write_tensor_record,
@@ -483,7 +478,7 @@ class _JaxOptHConformerPlan:
             platform=self.plat,
         )
 
-    def build_coords(self, coords: jax.Array) -> jax.Array:
+    def build(self, coords: jax.Array) -> jax.Array:
         validate_opth_coords(coords, self.coordinate_shape, self.device, jnp.float32)
         flat = coords.reshape(-1, 3)
         orig = dlpack_gather_rows(flat, self._orig_ids_tail, leading_zero=True)
@@ -918,170 +913,78 @@ class _JaxRotamerScorer:
         return indices, values
 
 
-class _JaxBoundOptH:
-    def __init__(
-        self, pk_state: dict[str, Any], parameters: ScoringTensorParameters
-    ) -> None:
+class _JaxBoundOptH(BaseTensorOptH):
+    _cat = staticmethod(jnp.concatenate)
+
+    def __init__(self, pk_state, parameters):
         self.device = dev = parameters.device
         self.plat = _device_platform(dev)
-        self.chunk_size = interaction_graph_chunk_size(self.plat)
-        self.conformers = _JaxOptHConformerPlan(pk_state["conformers"], dev)
-        self.scorer = _JaxRotamerScorer(
-            pk_state["scoring"], parameters, self.conformers.n_total
-        )
-
-        rot_idx, topo = pk_state["conformers"]["rotamer_indices"], pk_state["topology"]
-        self._rot_np = {k: np.asarray(rot_idx[k]) for k in IG_INPUTS}
-        ret = precompute_static_retained_ig(self._rot_np)
-        self._has_molten_blocks = ret["has_molten"]
-        self._max_n_rots = ret["max_n_rotamers_per_pose"]
+        conf = pk_state["conformers"]
+        self._prepare_topology(conf["rotamer_indices"], pk_state["topology"], self.plat)
         if self._has_molten_blocks:
-            self._layout = opth_atom_layout(
-                self._rot_np, rot_idx["coord_offset_for_rot"], topo
-            )
-            self._ig_prefix, self._ig_static_tail, self._anneal_prefix = _ig_tensors(
-                self._rot_np, ret, dev
+            self.conformers = _JaxOptHConformerPlan(conf, dev)
+            self.scorer = _JaxRotamerScorer(
+                pk_state["scoring"], parameters, self.conformers.n_total
             )
 
     @property
     def _owned_static_gpu_bytes(self) -> int:
-        if self.device.platform != "gpu" or not self._has_molten_blocks:
+        if self.plat != "cuda" or not self._has_molten_blocks:
             return 0
-        return sum(
-            int(t.nbytes)
-            for grp in (self._ig_prefix, self._ig_static_tail, self._anneal_prefix)
-            for t in grp
-        )
-
-    def _anneal_inputs(self, prefix, indices, values, tail, counts):
-        _, e1b, *neighbors, e2b = dlpack_build_ig(
-            (*prefix, indices, values, *tail),
-            bump_check=False,
-            chunk_size=self.chunk_size,
-        )
-        return (*counts, *neighbors, e1b, e2b)
+        prefix, tail, counts, _ = self._ig
+        return sum(t.nbytes for t in (*prefix, *tail, *counts))
 
     def _gather_chosen(
         self, rot_coords: jax.Array, top_assign_np: np.ndarray
     ) -> jax.Array:
         base, stride, slot = self._layout
-        src = base + stride * top_assign_np[0, slot]
+        src = base + stride * top_assign_np[slot]
         return dlpack_gather_rows(rot_coords, jax.device_put(src, self.device))[None]
 
-    def __call__(
-        self, coords: jax.Array, *, seed: int, n_anneal_trajectories: int
-    ) -> jax.Array:
-        if not self._has_molten_blocks:
-            return coords
-        n_traj = validate_anneal_trajectories(n_anneal_trajectories)
-        u64_seed = int(seed) & ((1 << 64) - 1)
-        rot_coords = self.conformers.build_coords(coords)
-        inds, vals = self.scorer.forward_sparse_entries(rot_coords)
-        anneal_args = self._anneal_inputs(
-            self._ig_prefix,
-            inds,
-            vals,
-            self._ig_static_tail,
-            (*self._anneal_prefix, *self._ig_static_tail[:3]),
+    def _anneal(self, graph, indices, values, seeds, trajectories):
+        prefix, tail, counts, max_rots = graph
+        _, e1b, *neighbors, e2b = dlpack_build_ig(
+            (*prefix, indices, values, *tail),
+            bump_check=False,
+            chunk_size=self.chunk_size,
         )
+        args = (*counts, *tail[:3], *neighbors, e1b, e2b)
         if self.plat == "cpu":
-            words = np.random.RandomState(u64_seed & 0xFFFFFFFF).randint(
+            words = np.random.RandomState(seeds[0] & 0xFFFFFFFF).randint(
                 0, 1 << 32, 2, dtype=np.uint64
             )
             _, assign = anneal_cpu(
-                *anneal_args,
+                *args,
                 chunk_size=self.chunk_size,
                 seed=(int(words[0]) << 32) | int(words[1]),
-                n_trajectories=n_traj,
+                n_trajectories=trajectories,
             )
         else:
-            p_seeds = jax.device_put(cuda_phase_seeds(u64_seed, 0), self.device)
+            rows = [cuda_phase_seeds(s & ((1 << 64) - 1), 0) for s in seeds]
+            phases = rows[0] if len(rows) == 1 else np.stack(rows)
             _, assign = dlpack_anneal(
-                (*anneal_args, p_seeds),
+                (*args, jax.device_put(phases, self.device)),
                 platform="cuda",
                 chunk_size=self.chunk_size,
-                max_rotamers=self._max_n_rots,
-                n_trajectories=n_traj,
+                max_rotamers=max_rots,
+                n_trajectories=trajectories,
             )
-        return self._gather_chosen(rot_coords, np.asarray(assign[:, 0, :], np.int32))
+        return np.asarray(assign[:, 0, :], np.int32)
 
+    @staticmethod
+    def _put_shifts(shifts, device):
+        return jax.device_put(tuple(shifts), device)
 
-def _ig_tensors(rot, retained, device):
-    """JAX native layout uses compact int32 counts and byte-packed int64 maps."""
-    prefix = tuple(np.asarray(rot[k], np.int32) for k in IG_INPUTS)
-    counts = tuple(np.asarray(retained[k], np.int32) for k in ANNEAL_INPUTS)
-    maps = ("fixed", "old_to_new_rot", "keep_rotamer", "keep_block")
-    tail = (*counts[3:], *(encode_i64(retained[k]) for k in maps))
-    return jax.device_put((prefix, tail, counts[:3]), device)
-
-
-def _batch_static_pack_jax(data, device):
-    rot, retained, shifts = data
-    prefix, tail, counts = _ig_tensors(rot, retained, device)
-    return (
-        prefix,
-        tail,
-        (*counts, *tail[:3]),
-        jax.device_put(tuple(shifts), device),
-        retained["max_n_rotamers_per_pose"],
-        retained["block_pose_counts"].tolist(),
-    )
-
-
-def _run_batch_opth_jax(bounds, coords_list, seeds, pack_batch, pullbacks):
-    molten_idx = [
-        i
-        for i, b in enumerate(bounds)
-        if b._opth is not None and b._opth._has_molten_blocks
-    ]
-    if not molten_idx:
-        return
-    active = [bounds[i]._opth for i in molten_idx]
-    first_o = active[0]
-    if len(active) == 1 or first_o.plat != "cuda":
-        for idx in molten_idx:
-            coords_list[idx] = bounds[idx]._optimize_unchecked(
-                coords_list[idx], seeds[idx], pullbacks[idx]
-            )
-        return
-
-    rot_coords_list, inds_list, vals_list = [], [], []
-    for o, idx in zip(active, molten_idx, strict=True):
-        rc = o.conformers.build_coords(coords_list[idx])
-        ii, vv = o.scorer.forward_sparse_entries(rc)
-        rot_coords_list.append(rc)
-        inds_list.append(ii)
-        vals_list.append(vv)
-
-    ig_prefix, ig_tail, anneal_prefix, shifts, max_rots_pose, mb_widths = pack_batch(
-        _batch_static_pack_jax, active
-    )
-    all_inds = jnp.concatenate(
-        [ii + shifts[m] if m > 0 else ii for m, ii in enumerate(inds_list)], axis=1
-    )
-    all_vals = jnp.concatenate(vals_list, axis=0)
-    anneal_args = first_o._anneal_inputs(
-        ig_prefix, all_inds, all_vals, ig_tail, anneal_prefix
-    )
-    seed_rows = np.stack(
-        [cuda_phase_seeds(int(seeds[i]) & ((1 << 64) - 1), 0) for i in molten_idx],
-        axis=0,
-    )
-    p_seeds = jax.device_put(np.ascontiguousarray(seed_rows), first_o.device)
-    _, assign = dlpack_anneal(
-        (*anneal_args, p_seeds),
-        platform="cuda",
-        chunk_size=first_o.chunk_size,
-        max_rotamers=max_rots_pose,
-        n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
-    )
-    assign_np = np.asarray(assign[:, 0, :], dtype=np.int32)
-    for m, idx in enumerate(molten_idx):
-        pk = active[m]._gather_chosen(
-            rot_coords_list[m], assign_np[m : m + 1, : mb_widths[m]]
-        )
-        coords_list[idx] = bounds[idx]._rebuild_selected(
-            coords_list[idx], pk, pullbacks[idx]
+    @staticmethod
+    def _ig_tensors(rot, retained, device):
+        """JAX uses compact int32 counts and byte-packed int64 maps."""
+        prefix = tuple(np.asarray(rot[k], np.int32) for k in IG_INPUTS)
+        counts = tuple(np.asarray(retained[k], np.int32) for k in ANNEAL_INPUTS)
+        maps = ("fixed", "old_to_new_rot", "keep_rotamer", "keep_block")
+        tail = (*counts[3:], *(encode_i64(retained[k]) for k in maps))
+        return (
+            *jax.device_put((prefix, tail, counts[:3]), device),
+            retained["max_n_rotamers_per_pose"],
         )
 
 
@@ -1586,21 +1489,11 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
 
     def optimize_hydrogens(self, coords: jax.Array, seed: int = 0) -> jax.Array:
         self._check_opth_layout(coords)
-        res = self._optimize_unchecked(coords, seed)
+        res = self._apply_opth(coords, seed)
         checked = () if res is coords else (res.reshape(-1, 3),)
         if not dlpack_all_finite(coords.reshape(-1, 3), *checked):
             raise ValueError("Nonfinite coordinates in tensor OptH")
         return res
-
-    def _optimize_unchecked(
-        self, coords: jax.Array, seed: int, pullbacks=None
-    ) -> jax.Array:
-        if self._hydrogen_mask is None:
-            return coords
-        packed = self._opth(
-            coords, seed=seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
-        )
-        return self._rebuild_selected(coords, packed, pullbacks)
 
     def _rebuild_selected(self, coords, packed, pullbacks):
         args = self._leaf.leaf_args
@@ -1726,7 +1619,7 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
             b._leaf(h.astype(jnp.float32), steps, _check_finite=False)
             for b, h, steps in zip(bounds, xs, pullbacks, strict=True)
         ]
-        _run_batch_opth_jax(bounds, completed, seeds, pack_batch, pullbacks)
+        run_batch_opth(bounds, completed, seeds, pack_batch, pullbacks=pullbacks)
         energies, gradients = [], []
         for b, h, comp, steps in zip(bounds, xs, completed, pullbacks, strict=True):
             e, g = b._score_completed(

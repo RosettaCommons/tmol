@@ -214,8 +214,14 @@ def normalize_methyl_branches_batch(
         return [], ([] if return_permutations else None)
 
     device = heavies[0].device
-    # Build uncached rows on the host and upload the whole batch together.
-    index_device = torch.device("cpu") if prepared is None else device
+    # Host-prepared rows can be concatenated before a single batch upload.
+    index_device = torch.device("cpu")
+    if prepared is not None:
+        index_device = next((p.rows.device for p in prepared if p is not None), device)
+        if index_device.type != "cpu" and index_device != device:
+            raise ValueError(
+                "Prepared branch indices must be on the host or coordinate device"
+            )
     resolved = {}
     counts, starts, rows, signs = [], [], [], []
     offset = 0

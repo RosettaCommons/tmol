@@ -420,6 +420,24 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         )
         _assert_energy_and_grad(actual, expected, xs)
 
+        # A resident plan can have multiple keys with different naming conventions.
+        opposite = (MethylBranch("VAL", ids, -1),)
+        with EnergyTensorStore.from_bound(
+            {"a": {}, "b": {}}, {"a": bound, "b": bound}
+        ) as hot:
+            branches = {"a": plan, "b": opposite}
+            with torch.inference_mode():
+                hot.score_batch(["b"], [b], methyl_branches=branches)
+            for x in (xs, xs.flip(0)):
+                actual = hot.score_batch(["a", "b"], x, methyl_branches=branches)
+                expected = torch.cat(
+                    [
+                        bound(normalize_methyl_branches(h, packed, p)[0])
+                        for h, p in zip(x, (plan, opposite), strict=True)
+                    ]
+                )
+                _assert_energy_and_grad(actual, expected, x)
+
     pdb_dir = tmp_path / "raw_pdbs"
     pdb_dir.mkdir()
     _write_crop(pdb_dir / "short_ubq.pdb", ubq_pdb, 5)

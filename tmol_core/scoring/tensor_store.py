@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import cache, lru_cache
 import fcntl
 import hashlib
@@ -22,6 +22,11 @@ from weakref import ref
 import numpy as np
 import zstandard
 
+from tmol_core.pack.annealing import (
+    DEFAULT_ANNEAL_TRAJECTORIES,
+    validate_anneal_trajectories,
+)
+from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
@@ -711,6 +716,12 @@ class BaseEnergyTensorPlan:
 class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
 
+    def _apply_opth(self, coords, seed, pullbacks=None):
+        if self._hydrogen_mask is None:
+            return coords
+        selected = self._opth(coords, seed=seed)
+        return self._rebuild_selected(coords, selected, pullbacks)
+
     def _check_opth_layout(self, coords):
         if isinstance(coords, self._tracers):
             raise ValueError("OptH coordinates differ from the prepared layout")
@@ -862,6 +873,82 @@ def opth_atom_layout(rot, coord_offsets, topology):
         np.maximum(movable.cumsum() - 1, 0)[blocks],
     )
     return layout
+
+
+class BaseTensorOptH:
+    """Static topology and annealing order shared by the two native adapters."""
+
+    _stream = staticmethod(nullcontext)
+
+    def _prepare_topology(self, rot, topology, platform):
+        self.chunk_size = interaction_graph_chunk_size(platform)
+        self._rot_np = {k: np.asarray(rot[k]) for k in IG_INPUTS}
+        retained = precompute_static_retained_ig(self._rot_np)
+        self._has_molten_blocks = retained["has_molten"]
+        if self._has_molten_blocks:
+            self._layout = opth_atom_layout(
+                self._rot_np, rot["coord_offset_for_rot"], topology
+            )
+            self._ig = self._ig_tensors(self._rot_np, retained, self.device)
+
+    def _entries(self, coords):
+        rot = self.conformers.build(coords)
+        return rot, *self.scorer.forward_sparse_entries(rot)
+
+    def __call__(
+        self, coords, *, seed, n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
+    ):
+        if not self._has_molten_blocks:
+            return coords
+        trajectories = validate_anneal_trajectories(n_anneal_trajectories)
+        rot, indices, values = self._entries(coords)
+        top = self._anneal(self._ig, indices, values, (seed,), trajectories)
+        return self._gather_chosen(rot, top[0])
+
+    @classmethod
+    def _batch_static(cls, data, device):
+        rot, retained, shifts = data
+        return cls._ig_tensors(rot, retained, device), cls._put_shifts(shifts, device)
+
+    def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
+        ig, shifts = pack_batch(self._batch_static, active)
+        shifted = [ii + shifts[m] if m else ii for m, ii in enumerate(indices)]
+        return self._anneal(
+            ig,
+            self._cat(shifted, axis=1),
+            self._cat(values),
+            seeds,
+            DEFAULT_ANNEAL_TRAJECTORIES,
+        )
+
+
+def run_batch_opth(bounds, coords, seeds, pack_batch, *, streams=None, pullbacks=None):
+    """Anneal movable poses together on CUDA and keep each pose's seed and frame."""
+    indices = [i for i, b in enumerate(bounds) if b._hydrogen_mask is not None]
+    if not indices:
+        return
+    active = [bounds[i]._opth for i in indices]
+    streams = [streams[i] for i in indices] if streams else [None] * len(indices)
+    first = active[0]
+    batch = len(active) > 1 and first.plat == "cuda"
+    if batch:
+        entries = []
+        for i, opth, stream in zip(indices, active, streams, strict=True):
+            with first._stream(stream):
+                entries.append(opth._entries(coords[i]))
+        rotamers, rows, values = zip(*entries, strict=True)
+        assignment = first._anneal_batch(
+            active, rows, values, [seeds[i] for i in indices], pack_batch, streams
+        )
+        del entries, rows, values
+    for m, i in enumerate(indices):
+        steps = None if pullbacks is None else pullbacks[i]
+        with first._stream(streams[m]):
+            if batch:
+                chosen = active[m]._gather_chosen(rotamers[m], assignment[m])
+                coords[i] = bounds[i]._rebuild_selected(coords[i], chosen, steps)
+            else:
+                coords[i] = bounds[i]._apply_opth(coords[i], seeds[i], steps)
 
 
 def sha256_file(path: Path) -> str:
