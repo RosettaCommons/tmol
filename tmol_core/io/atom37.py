@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy
 import biotite.structure
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.runtime import to_numpy
 
 
 class Atom37MappingError(ValueError):
@@ -123,6 +124,51 @@ class Atom37Routing:
     source_indices: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
     target_indices: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
     canonical_shape: tuple[int, int, int]
+
+
+def raise_malformed_atom37_triplets(malformed, has_infinity, routing):
+    """Report source token and slot for at most 20 invalid coordinate triplets."""
+    malformed = to_numpy(malformed)
+    if isinstance(routing, Atom37Routing):
+        poses, tokens, slots = (
+            indices[malformed] for indices in routing.source_indices
+        )
+    else:
+        poses, atoms = numpy.nonzero(malformed)
+        tokens, slots = (to_numpy(indices)[atoms] for indices in routing[:2])
+    infinite = to_numpy(has_infinity)[malformed]
+    details = [
+        f"pose={pose} token_id={token} atom37_slot={slot} "
+        f"({'contains infinity' if inf else 'partial NaN'})"
+        for pose, token, slot, inf in zip(poses[:20], tokens, slots, infinite)
+    ]
+    tail = f"; ... and {len(poses) - 20} more" if len(poses) > 20 else ""
+    raise Atom37MappingError(
+        "Malformed mapped Atom37 coordinate triplet(s): "
+        + "; ".join(details)
+        + tail
+        + ". Each mapped triplet must be wholly finite or exactly "
+        "[NaN, NaN, NaN] for a missing atom."
+    )
+
+
+def raise_missing_mainchain_coords(absent, required_mainchain_entries):
+    """Report missing atoms in mainchain order, then by pose."""
+    entries, poses = numpy.nonzero(to_numpy(absent).T)
+    missing = [
+        f"pose={pose} residue={required_mainchain_entries[entry][2]}"
+        for entry, pose in zip(entries[:20], poses)
+    ]
+    tail = f"; ... and {len(entries) - 20} more" if len(entries) > 20 else ""
+    raise Atom37MappingError(
+        "Required mainchain coordinates are missing from both usable "
+        "Atom37/Biotite coordinate sources: "
+        + "; ".join(missing)
+        + tail
+        + ". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "
+        "atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "
+        "are missing and never fall back to the reference."
+    )
 
 
 def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):

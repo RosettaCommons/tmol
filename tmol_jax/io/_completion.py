@@ -27,7 +27,6 @@ from tmol_core.io.missing_atoms import (
     BONDED_H_TOLERANCE,
     prepare_h_completion_metadata,
     prepare_hydrogen_parents,
-    prepare_leaf_atom_flags,
     prepare_leaf_icoor_metadata,
     validate_ligand_hydrogens,
 )
@@ -571,7 +570,7 @@ def _iterative_leaf_and_context_pass(
 
 
 def complete_missing_atoms(
-    pose, available, *, build_context=False, return_plan=False, packer_atoms=None
+    pose, available, flags, *, build_context=False, return_plan=False, packer_atoms=None
 ):
     if all(mask.all() for row in available for mask in row):
         return (pose, ()) if return_plan else pose
@@ -579,23 +578,30 @@ def complete_missing_atoms(
     missing = np.zeros((*pose.block_type_ind.shape, pbt.max_n_atoms), bool)
     flat_missing = np.zeros(pose.coords.shape[:2], bool)
     reserved = np.zeros_like(flat_missing)
+    targets = np.zeros_like(flat_missing) if build_context else None
     offsets, types = np.asarray(pose.block_coord_offset), np.asarray(
         pose.block_type_ind
     )
     for p, r, mask, sl in _iter_blocks(available, offsets):
         missing[p, r, : len(mask)] = flat_missing[p, sl] = ~mask
+        kind = types[p, r]
         if packer_atoms is not None:
-            reserved[p, sl] = ~mask & packer_atoms(pbt.active_block_types[types[p, r]])
+            reserved[p, sl] = ~mask & packer_atoms(pbt.active_block_types[kind])
+        if build_context:
+            # Ordinary leaves (including terminal O/OXT) use the same internal
+            # coordinates as differentiable replay. Conformers can supply a frame.
+            eligible = ~flags.is_leaf_atom[kind, : len(mask)]
+            if flags.has_conformer_frames:
+                eligible |= flags.conformer_atoms[kind, : len(mask)]
+            targets[p, sl] = ~mask & eligible & ~reserved[p, sl]
     if reserved.any():
         pose = pose.replace(
             coords=jnp.where(
                 jax.device_put(reserved, pose.device)[..., None], jnp.nan, pose.coords
             )
         )
-    if build_context:
-        coords, built, plans = prepare_context_completion(
-            pose, flat_missing, flat_missing & ~reserved
-        )
+    if build_context and targets.any():
+        coords, built, plans = prepare_context_completion(pose, flat_missing, targets)
         pose = pose.replace(coords=coords)
         flat_missing &= ~built
         for p, r, mask, sl in _iter_blocks(available, offsets):
@@ -604,9 +610,7 @@ def complete_missing_atoms(
             return (pose, plans) if return_plan else pose
     pending = reserved.copy()
     if reserved.any():
-        leaves = prepare_leaf_atom_flags(
-            pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-        ).is_leaf_atom
+        leaves = flags.is_leaf_atom
         for p, r, mask, sl in _iter_blocks(available, offsets):
             loc_res, loc_leaf = reserved[p, sl], leaves[types[p, r], : len(mask)]
             if np.any(loc_res & ~loc_leaf):

@@ -13,7 +13,7 @@ from tmol.io import (
     prepare_atom37_pose_builder,
 )
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.tests.io.test_pose_stack_from_atom37_and_topology import _atomized_atom37
+from tests.scientific.io.atom37 import atomized_atom37
 
 
 @pytest.fixture(params=["VAL", "LEU"])
@@ -48,7 +48,7 @@ def _swap(array):
 def test_methyl_construction_and_replay(
     methyl_array, torch_device, adapter, optimize, backprop
 ):
-    array, reference = _atomized_atom37(methyl_array, torch_device, n_poses=2)
+    array, reference = atomized_atom37(methyl_array, torch_device, n_poses=2)
     permutation = torch.as_tensor(_swap(array), device=torch_device)
     context = build_context_from_atom_array(array, device=torch_device)
     if adapter == "prepared":
@@ -172,7 +172,7 @@ def test_source_distinctions_exclude_automatic_naming(
     values[np.flatnonzero(array.atom_name == left)[0]] = 1
     array.set_annotation(annotation, values)
     context = build_context_from_atom_array(array, device=torch_device)
-    array, x = _atomized_atom37(array, torch_device)
+    array, x = atomized_atom37(array, torch_device)
     # Both orientations preserve authored labels for distinguished branches.
     for permutation in (np.arange(len(array)), _swap(array)):
         coords = x[:, permutation].clone()
@@ -192,7 +192,7 @@ def test_source_distinctions_exclude_automatic_naming(
 def test_construction_orientation_uses_roundoff_not_quality_cutoff(
     methyl_array, torch_device, volume
 ):
-    array, x = _atomized_atom37(methyl_array, torch_device)
+    array, x = atomized_atom37(methyl_array, torch_device)
     context = build_context_from_atom_array(array, device=torch_device)
     names = (
         ("CB", "CA", "CG1", "CG2")
@@ -241,7 +241,7 @@ def test_prepared_metadata_tracks_each_frames_source_atoms(methyl_array, torch_d
     methyl_array.set_annotation(
         "b_factor", np.arange(len(methyl_array), dtype=np.float32) + 10
     )
-    array, reference = _atomized_atom37(methyl_array, torch_device)
+    array, reference = atomized_atom37(methyl_array, torch_device)
     context = build_context_from_atom_array(array, device=torch_device)
     builder = prepare_atom37_pose_builder(array, context)
     for permutation in (_swap(array), np.arange(len(array)), _swap(array)):
@@ -263,7 +263,7 @@ def test_methyl_exchange_preserves_native_score_and_gradient(
 ):
     from tmol import beta2016_score_function
 
-    array, reference = _atomized_atom37(methyl_array, torch_device)
+    array, reference = atomized_atom37(methyl_array, torch_device)
     context = build_context_from_atom_array(array, device=torch_device)
     builder = prepare_atom37_pose_builder(array, context)
     permutation = torch.as_tensor(_swap(array), device=torch_device)

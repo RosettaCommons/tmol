@@ -84,11 +84,11 @@ def _canonical_metadata(pbt, co):
     if cached is not None and cached[0].matches(key):
         return cached[1:]
     prepared = prepare_canonical_selection(co, pbt.active_block_types, pbt.max_n_atoms)
-    leaves = prepare_leaf_atom_flags(
+    flags = prepare_leaf_atom_flags(
         pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-    ).is_leaf_atom
-    object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, leaves))
-    return prepared, leaves
+    )
+    object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, flags))
+    return prepared, flags
 
 
 def _canonical_rows(value, shape, default, name):
@@ -256,7 +256,8 @@ def pose_stack_from_canonical_form(
     selected, connections, coords, present, pbt, assignments = select_and_connect(
         co, pbt, cf, types, chain_indices, coords, present, gaps
     )
-    prepared, leaves = _canonical_metadata(pbt, co)
+    prepared, flags = _canonical_metadata(pbt, co)
+    leaves = flags.is_leaf_atom
     methyl_equiv = cf.get("methyl_branch_is_equivalent")
     if methyl_equiv is not None:
         methyl_equiv = np.take_along_axis(np.asarray(methyl_equiv, bool), order, axis=1)
@@ -331,6 +332,7 @@ def pose_stack_from_canonical_form(
     result, context_replay = complete_missing_atoms(
         result,
         masks,
+        flags,
         build_context=build_missing_context,
         return_plan=True,
         packer_atoms=packer_atoms,

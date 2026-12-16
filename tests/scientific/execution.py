@@ -207,6 +207,57 @@ class Execution:
             )
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
+    def atom37_pose(
+        self, coords, structure, context, *, adapter="direct", optimize=False
+    ):
+        """Construct an eager pose and a pullback for its packed coordinates."""
+        io = self.api().io
+        torch = self.framework == "torch"
+        x = coords.detach().requires_grad_() if torch else coords
+        builder = None
+        if adapter == "direct":
+            pose = io.pose_stack_from_atom37_and_topology(
+                x, structure, context, optimize_hydrogens=optimize
+            )
+        else:
+            assert adapter == "prepared"
+            builder = io.prepare_atom37_pose_builder(structure, context)
+            pose = (
+                builder(x, optimize_hydrogens=optimize)
+                if torch
+                else builder(x, opt_h=optimize)
+            )
+
+        def pullback(weights=None):
+            if weights is None:
+                weights = np.broadcast_to(
+                    to_numpy(pose.real_atoms)[..., None], pose.coords.shape
+                ).copy()
+            weights = self.array(weights, np.float32)
+            if torch:
+                assert pose.coords.requires_grad
+                (grad,) = self.module.autograd.grad(
+                    pose.coords, x, grad_outputs=weights
+                )
+            else:
+                # Trace only coordinate replay. Chemistry must be prepared eagerly.
+                plan = builder or io.prepare_atom37_pose_builder(structure, context)
+                bound = plan.prepare(x, opt_h=optimize)
+                actual, vjp = self.module.vjp(bound.coordinates, x)
+                np.testing.assert_allclose(
+                    to_numpy(actual),
+                    to_numpy(pose.coords),
+                    rtol=1.3e-6,
+                    atol=1e-5,
+                    equal_nan=False,
+                )
+                (grad,) = vjp(weights)
+            grad = to_numpy(grad)
+            assert np.isfinite(grad).all()
+            return grad
+
+        return pose, pullback
+
     def canonical_form(self, atoms, **options):
         """Read prepared canonical fields using the active frontend's I/O path."""
         if self.framework == "torch":

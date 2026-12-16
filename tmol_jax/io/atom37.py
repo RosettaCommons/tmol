@@ -14,6 +14,8 @@ from tmol_core.io.atom37 import (
     expand_host_canonical_template,
     prepare_atom37_biotite_topology,
     prepare_atom37_routing,
+    raise_malformed_atom37_triplets,
+    raise_missing_mainchain_coords,
 )
 from tmol_core.io.atomworks_encoding import (  # noqa: F401
     ATOMWORKS_NAME3S,
@@ -65,7 +67,7 @@ class _CoordinateReplay:
     ):
         self.pose = pose
         pbt = pose.packed_block_types
-        metadata, leaves = _canonical_metadata(pbt, ordering)
+        metadata, flags = _canonical_metadata(pbt, ordering)
         types, offsets = map(np.asarray, (pose.block_type_ind, pose.block_coord_offset))
         metal = getattr(pose, "_canonical_metal_replay", None)
         c_arr, p_arr, leaf_arr = build_atom37_replay_indices(
@@ -75,7 +77,7 @@ class _CoordinateReplay:
             pbt.active_block_types,
             pbt.max_n_atoms,
             metadata.bt_canonical_atom_ind_map,
-            leaves,
+            flags.is_leaf_atom,
             None if metal is None else metal[0],
         )
         observed = np.isfinite(np.asarray(canonical_coords)).all(-1)
@@ -311,12 +313,17 @@ class PreparedAtom37PoseBuilder:
             raise ValueError("prepare Atom37 chemistry outside JAX transformations")
         canonical = self._canonical_coords(example_coords)
         source = np.asarray(self._mapped_source(example_coords))
-        if not np.all(np.isfinite(source).all(-1) | np.isnan(source).all(-1)):
-            raise Atom37MappingError("mapped triplets must be wholly finite or all NaN")
+        malformed = ~(np.isfinite(source).all(-1) | np.isnan(source).all(-1))
+        if malformed.any():
+            raise_malformed_atom37_triplets(
+                malformed, np.isinf(source).any(-1), self.routing
+            )
         canonical_host = np.asarray(canonical)
-        for residue, atom, name in self.mainchain:
-            if not np.isfinite(canonical_host[:, residue, atom]).all():
-                raise Atom37MappingError(f"missing required mainchain atom {name}")
+        if self.mainchain:
+            residues, atoms, _ = zip(*self.mainchain)
+            absent = ~np.isfinite(canonical_host[:, residues, atoms]).all(-1)
+            if absent.any():
+                raise_missing_mainchain_coords(absent, self.mainchain)
         cf = expand_host_canonical_template(self.template, example_coords.shape[0])
         _apply_polymer_breaks(cf, self.context.canonical_ordering)
         cf.update(
