@@ -222,56 +222,31 @@ class TorchBackend(Backend):
         "tmol.optimization._minimizers", "KinematicMinimizer"
     )
 
-    def run_relax_cartesian_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
+    def move_map_from_pose(self, pose):
+        from tmol.kinematics._kinematics import MoveMap
+
+        return MoveMap.from_pose_stack(pose)
+
+    def run_relax_min(
+        self,
+        minimizer,
+        pose_stack,
+        sfxn,
+        *args,
+        verbose,
+        optimizer_kwargs=None,
+        max_iter=None,
+        **options,
     ):
         from tmol_core.relax import _resolve_graph_mode
 
-        opts: dict[str, object] = {"verbose": verbose}
-        if rtol is not None:
-            opts["rtol"] = rtol
-        if minimizer.max_iter is not None:
-            opts["max_iter"] = minimizer.max_iter
-        runner = minimizer.minimizer
+        runner = minimizer._minimizer_for(self)
         runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
+        settings = {"verbose": verbose, **(optimizer_kwargs or {})}
+        if max_iter is not None:
+            settings.setdefault("max_iter", max_iter)
         return runner(
-            pose_stack,
-            sfxn,
-            coord_mask=minimizer.move_map.coord_mask,
-            verbose=verbose,
-            optimizer_kwargs=opts,
-        )
-
-    def run_relax_kinematic_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
-    ):
-        from tmol.kinematics._kinematics import MoveMap as TorchMoveMap
-        from tmol_core.kinematics.fold_forest import FoldForest
-        from tmol_core.relax import (
-            KINEMATIC_RELAX_LBFGS_OPTIONS,
-            _resolve_graph_mode,
-            default_kinematic_relax_args,
-        )
-
-        move_map, fold_forest = default_kinematic_relax_args(
-            pose_stack,
-            minimizer.move_map,
-            minimizer.fold_forest,
-            TorchMoveMap,
-            FoldForest,
-        )
-        runner = minimizer.minimizer
-        runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
-        opts = dict(KINEMATIC_RELAX_LBFGS_OPTIONS, verbose=verbose)
-        if rtol is not None:
-            opts["rtol"] = rtol
-        return runner(
-            pose_stack,
-            sfxn,
-            fold_forest,
-            move_map,
-            verbose=verbose,
-            optimizer_kwargs=opts,
+            pose_stack, sfxn, *args, verbose=verbose, optimizer_kwargs=settings
         )
 
 

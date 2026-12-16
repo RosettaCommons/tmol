@@ -247,64 +247,21 @@ class JaxBackend(Backend):
         "tmol_jax.io.structure", "default_canonical_ordering"
     )
 
-    def run_relax_cartesian_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
-    ):
-        from tmol_jax.optimization import run_cart_min
+    def move_map_from_pose(self, pose):
+        from tmol_jax.kinematics import MoveMap
 
-        options = dict(minimizer.options)
-        if minimizer.max_iter is not None:
-            options.setdefault("max_iter", minimizer.max_iter)
-        if options.get("optimizer", "armijo") != "strong_wolfe" and rtol is not None:
-            options["optimizer_kwargs"] = {
-                **(options.pop("optimizer_kwargs", {}) or {}),
-                "rtol": rtol,
-            }
-        return run_cart_min(
-            pose_stack,
-            sfxn,
-            minimizer.move_map.coord_mask,
-            verbose=verbose,
-            cuda_graph=minimizer.cuda_graph,
-            **options,
-        )
+        return MoveMap.from_pose_stack(pose)
 
-    def run_relax_kinematic_min(
-        self, minimizer, pose_stack, sfxn, *, rtol=None, verbose=False
-    ):
-        from tmol_core.kinematics.fold_forest import FoldForest
-        from tmol_core.relax import (
-            KINEMATIC_RELAX_LBFGS_OPTIONS,
-            default_kinematic_relax_args,
-        )
-        from tmol_jax.kinematics import MoveMap as JaxMoveMap
-        from tmol_jax.optimization import run_kin_min
+    def run_relax_min(self, minimizer, pose_stack, sfxn, *args, **options):
+        from tmol_core.relax import CartesianRelaxMinimizer
+        from tmol_jax.optimization import run_cart_min, run_kin_min
 
-        move_map, fold_forest = default_kinematic_relax_args(
-            pose_stack,
-            minimizer.move_map,
-            minimizer.fold_forest,
-            JaxMoveMap,
-            FoldForest,
+        run = (
+            run_cart_min
+            if isinstance(minimizer, CartesianRelaxMinimizer)
+            else run_kin_min
         )
-        options = dict(minimizer.options)
-        if options.get("optimizer", "armijo") != "strong_wolfe":
-            conv = {
-                **KINEMATIC_RELAX_LBFGS_OPTIONS,
-                **(options.pop("optimizer_kwargs", {}) or {}),
-            }
-            if rtol is not None:
-                conv["rtol"] = rtol
-            options["optimizer_kwargs"] = conv
-        return run_kin_min(
-            pose_stack,
-            sfxn,
-            fold_forest,
-            move_map,
-            verbose=verbose,
-            cuda_graph=minimizer.cuda_graph,
-            **options,
-        )
+        return run(pose_stack, sfxn, *args, cuda_graph=minimizer.cuda_graph, **options)
 
 
 register_pytree_hook(lambda cls, f, u: jax.tree_util.register_pytree_node(cls, f, u))
