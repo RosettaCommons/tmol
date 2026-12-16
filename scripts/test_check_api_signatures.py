@@ -127,6 +127,12 @@ def _accept_breaks(repo: Path) -> None:
     assert main(["--root", str(repo), "--update"]) == 0
 
 
+def _release(repo: Path) -> None:
+    """Publish the entries, as ``towncrier build`` does: they leave changes/."""
+    for path in (repo / "changes").glob("+*.breaking.md"):
+        path.unlink()
+
+
 def test_snapshot_records_public_signatures(repo):
     lines = _snapshot(repo)
     assert lines == check_api_signatures.collect_signatures(repo)
@@ -272,6 +278,7 @@ def test_keyword_names_cannot_take_arguments_from_kwargs(repo, new, compatible):
         repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
     )
     _accept_breaks(repo)
+    _release(repo)  # otherwise undoing the / would revert the first break
     _edit(repo, "self, coords, /, **kwargs", f"self, {new}")
     assert main(["--root", str(repo)]) == 1
     recorded = (repo / SNAPSHOT).read_text()
@@ -406,6 +413,7 @@ def test_kwargs_break_is_explained(repo, capsys):
         repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
     )
     _accept_breaks(repo)
+    _release(repo)
     _edit(repo, "self, coords, /, **kwargs", "self, coords, **kwargs")
     assert main(["--root", str(repo)]) == 1
     # The / also made self positional-only, so it is named too.
@@ -505,8 +513,65 @@ def test_entry_for_a_signature_that_changes_again_needs_review(repo, capsys):
     assert entry["before"] == ["tmol.Thing.inherited(self, n: int) -> int"]
     assert entry["after"] == ["tmol.Thing.inherited(self, n: str) -> int"]
     assert entry["old_call"] == "`old(x)`"
-    assert "from float to str" in entry["change"]
+    # The change is described from the first form, as the release notes need.
+    assert "from int to str" in entry["change"]
     assert main(["--root", str(repo)]) == 1  # the refreshed entry is accepted
+    assert main(["--root", str(repo)]) == 0
+
+
+def test_compatible_edit_refreshes_the_entry(repo, capsys):
+    _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(repo)
+    _edit(
+        repo,
+        "def inherited(self, n: float)",
+        "def inherited(self, n: float, *, debug=False)",
+    )
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1  # the snapshot and entry to stage
+    out = capsys.readouterr().out
+    assert "refreshed the migration entry of tmol.Thing.inherited" in out
+    assert "extended: tmol.Thing.inherited" in out
+    entry = _entries(repo)["tmol.Thing.inherited"]
+    assert entry["before"] == ["tmol.Thing.inherited(self, n: int) -> int"]
+    assert entry["after"] == [
+        "tmol.Thing.inherited(self, n: float, *, debug=False) -> int"
+    ]
+    assert (entry["old_call"], entry["new_call"]) == ("`old(x)`", "`new(x)`")
+    assert "from int to float" in entry["change"]
+    assert main(["--root", str(repo)]) == 0
+
+
+@pytest.mark.parametrize(
+    "restored",
+    [
+        "def inherited(self, n: int)",
+        # compatible with what callers of the release use, so no break either
+        "def inherited(self, n: int, *, debug=False)",
+    ],
+)
+def test_restoring_a_signature_deletes_its_entry(repo, capsys, restored):
+    _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(repo)
+    _edit(repo, "def inherited(self, n: float)", restored)
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1  # the snapshot to stage
+    out = capsys.readouterr().out
+    assert "deleted the migration entry of restored tmol.Thing.inherited" in out
+    assert "restored: tmol.Thing.inherited" in out
+    assert _entries(repo) == {}
+    assert _snapshot(repo) == check_api_signatures.collect_signatures(repo)
+    assert main(["--root", str(repo)]) == 0
+
+
+def test_restoring_a_removed_signature_deletes_its_entry(repo, capsys):
+    method = "    def __call__(self, coords):\n        pass\n"
+    source = (repo / "tmol/_impl.py").read_text()
+    _edit(repo, method, "")
+    _accept_breaks(repo)
+    (repo / "tmol/_impl.py").write_text(source)
+    assert main(["--root", str(repo)]) == 1
+    assert _entries(repo) == {}
     assert main(["--root", str(repo)]) == 0
 
 
@@ -566,6 +631,60 @@ def test_base_mode_requires_entries_for_committed_breaks(git_repo, capsys):
             "change": "`tmol.Thing.inherited`: `n` takes a float",
         },
     )
+    assert main(["--root", str(git_repo), "--base", base]) == 0
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_base_mode_accepts_an_entry_refreshed_by_a_compatible_edit(git_repo):
+    base = _git(git_repo, "rev-parse", "HEAD")
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(git_repo)
+    _edit(
+        git_repo,
+        "def inherited(self, n: float)",
+        "def inherited(self, n: float, *, debug=False)",
+    )
+    main(["--root", str(git_repo)])
+    _commit(git_repo, "change twice")
+    assert main(["--root", str(git_repo), "--base", base]) == 0
+
+
+def test_base_mode_flags_entries_for_no_break(git_repo, capsys):
+    base = _git(git_repo, "rev-parse", "HEAD")
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(git_repo)
+    entry = (git_repo / "changes/+tmol.Thing.inherited.breaking.md").read_text()
+    _edit(git_repo, "def inherited(self, n: float)", "def inherited(self, n: int)")
+    main(["--root", str(git_repo)])
+    # An entry restored by hand after the hook deleted it.
+    (git_repo / "changes/+tmol.Thing.inherited.breaking.md").write_text(entry)
+    _commit(git_repo, "revert, keeping the entry")
+    capsys.readouterr()
+    assert main(["--root", str(git_repo), "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "for no break since" in out
+    assert "  tmol.Thing.inherited: changes/+tmol.Thing.inherited.breaking.md" in out
+
+    # Entries already on base, and other fragments, are not this branch's.
+    head = _git(git_repo, "rev-parse", "HEAD")
+    (git_repo / "changes/+notes.feature.md").write_text("A feature.\n")
+    _commit(git_repo, "a feature")
+    assert main(["--root", str(git_repo), "--base", head]) == 0
+
+
+def test_base_mode_accepts_a_revert_of_a_break_on_base(git_repo):
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(git_repo)
+    base = _commit(git_repo, "an earlier pull request's break")
+    _edit(git_repo, "def inherited(self, n: float)", "def inherited(self, n: int)")
+    main(["--root", str(git_repo)])
+    assert not (git_repo / "changes/+tmol.Thing.inherited.breaking.md").exists()
+    _commit(git_repo, "revert it")
     assert main(["--root", str(git_repo), "--base", base]) == 0
 
 

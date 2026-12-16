@@ -34,12 +34,15 @@ row of the release's migration table, giving an existing call and its
 replacement. For a break without one, the script writes the row with TODO in
 place of the calls. Once every break has a complete entry, the break is
 recorded like a compatible change. ``towncrier build`` publishes the entries in
-the release notes and removes them.
+the release notes and removes them. An entry describes the break from the
+signature it first recorded, the one callers of the last release use: a later
+compatible change refreshes it, and restoring that signature deletes it.
 
 ``--update`` rewrites SNAPSHOT without failing, but still only accepts breaks
 that have complete entries. ``--base REF`` checks committed history instead of
 the working tree: every break between REF's SNAPSHOT and the current one must
-have a complete entry, which catches a snapshot updated without the hook.
+have a complete entry, which catches a snapshot updated without the hook, and
+every entry added or changed since REF must belong to one of those breaks.
 """
 
 from __future__ import annotations
@@ -443,9 +446,10 @@ def _cells(row: str) -> list[str] | None:
 
 def _read_entry(root: Path, key: str) -> dict | None:
     path = _entry_path(root, key)
-    if not path.is_file():
-        return None
-    text = path.read_text()
+    return _parse_entry(path.read_text()) if path.is_file() else None
+
+
+def _parse_entry(text: str) -> dict:
     match = ENTRY_DATA.search(text)
     data = json.loads(match.group(1)) if match else {}
     cells = _cells(text[match.end() :] if match else text)
@@ -509,13 +513,57 @@ def _entry_problem(entry: dict | None, after: list[str]) -> str | None:
     return None
 
 
+REMOVED = "the public path no longer exists (COMPAT001)"
+
+
+def _reasons_since(before: list[str], after: list[str]) -> list[str]:
+    """Why ``after`` breaks calls written for ``before``; empty if it doesn't."""
+    return _group_reasons(before, after) if after else [REMOVED]
+
+
+def _reconcile_entries(root: Path, old, new, breaking) -> tuple[list, list]:
+    """Keep entries in step with signatures that changed again.
+
+    An entry describes a break from the signature it first recorded, its
+    ``before``, which is what callers of the last release used. A signature
+    that changed again and no longer breaks those calls was reverted, so its
+    entry is deleted. One that changed compatibly since the entry was written
+    keeps its calls, but its ``after`` and reasons are refreshed. Breaking
+    changes are left to ``_check_entries``, since their calls need a second
+    look. Returns the keys of the deleted and the refreshed entries.
+    """
+    dropped, refreshed = [], []
+    for key in sorted(old.keys() | new.keys()):
+        before_now, now = old.get(key, []), new.get(key, [])
+        entry = _read_entry(root, key) if before_now != now else None
+        if entry is None or "before" not in entry:
+            continue
+        reasons = _reasons_since(entry["before"], now)
+        if not reasons:
+            _entry_path(root, key).unlink()
+            dropped.append(key)
+        elif key not in breaking and entry.get("after") == before_now:
+            _write_entry(
+                root,
+                key,
+                {
+                    **entry,
+                    "cases": _cases(reasons),
+                    "after": now,
+                    "change": _change(key, reasons),
+                },
+            )
+            refreshed.append(key)
+    return dropped, refreshed
+
+
 def _breaks(recorded: list[str], current: list[str]):
     """{key: (before, after, reasons)} for each break between two snapshots."""
     breaking, _, removed, _ = compare(recorded, current)
     old, new = _group(recorded), _group(current)
     found = {key: (old[key], new[key], reasons) for key, reasons in breaking.items()}
     for key in removed:
-        found[key] = (old[key], [], ["the public path no longer exists (COMPAT001)"])
+        found[key] = (old[key], [], [REMOVED])
     return dict(sorted(found.items()))
 
 
@@ -534,13 +582,16 @@ def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
         pending.append(str(path))
         if write_templates and (entry is None or entry.get("after") != after):
             # A signature that changed again keeps its first recorded form and
-            # its calls, which need a second look.
+            # its calls, which need a second look; its reasons are from that
+            # first form, which is what callers of the last release use.
+            first = entry.get("before", before) if entry else before
+            reasons = _reasons_since(first, after) if entry else reasons
             _write_entry(
                 root,
                 key,
                 {
                     "cases": _cases(reasons),
-                    "before": entry.get("before", before) if entry else before,
+                    "before": first,
                     "after": after,
                     "old_call": entry["old_call"] if entry else "",
                     "new_call": entry["new_call"] if entry else "",
@@ -550,36 +601,78 @@ def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
     return pending
 
 
-def _check_base(root: Path, base: str) -> int:
-    """Every break between ``base``'s snapshot and the current one has an entry."""
+def _git_show(root: Path, ref: str, path: Path) -> str | None:
     shown = subprocess.run(
-        ["git", "show", f"{base}:{SNAPSHOT.as_posix()}"],
+        ["git", "show", f"{ref}:{path.as_posix()}"],
         cwd=root,
         capture_output=True,
         text=True,
     )
-    if shown.returncode != 0:
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _changed_entries(root: Path, base: str) -> dict[str, str]:
+    """{key: path} of entries added or changed since ``base``."""
+    names = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=AM", base, "--", str(ENTRIES)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    found = {}
+    for name in names:
+        match = re.fullmatch(rf"{ENTRIES.as_posix()}/\+(.+)\.breaking\.md", name)
+        if match is not None and ENTRY_DATA.search((root / name).read_text()):
+            found[match.group(1)] = name
+    return found
+
+
+def _check_base(root: Path, base: str) -> int:
+    """Every break between ``base``'s snapshot and the current one has an entry,
+    and every entry changed since ``base`` is for one of those breaks."""
+    shown = _git_show(root, base, SNAPSHOT)
+    if shown is None:
         print(f"{SNAPSHOT} does not exist at {base}; nothing to compare.")
         return 0
     recorded = [
-        line
-        for line in shown.stdout.splitlines()
-        if line.strip() and not line.startswith("#")
+        line for line in shown.splitlines() if line.strip() and not line.startswith("#")
     ]
     breaks = _breaks(recorded, read_snapshot(root))
-    if not breaks:
-        return 0
-    print(f"Breaking changes to public signatures since {base}:", end="")
-    pending = _check_entries(root, breaks, write_templates=False)
-    if pending:
+    # A break that restores the signature an entry at base was written for
+    # reverts that break; deleting the entry is the whole migration.
+    for key, (_, after, _) in list(breaks.items()):
+        text = None
+        if _read_entry(root, key) is None:
+            text = _git_show(root, base, _entry_path(Path(), key))
+        if text is not None and "before" in (entry := _parse_entry(text)):
+            if not _reasons_since(entry["before"], after):
+                del breaks[key]
+    stale = {k: p for k, p in _changed_entries(root, base).items() if k not in breaks}
+    failed = False
+    if breaks:
+        print(f"Breaking changes to public signatures since {base}:", end="")
+        pending = _check_entries(root, breaks, write_templates=False)
+        if pending:
+            print(
+                f"\n{len(pending)} break(s) since {base} lack a complete migration "
+                f"entry in {ENTRIES}/. Run the pre-commit hook locally to write "
+                "templates, fill them in, and commit them."
+            )
+            failed = True
+        else:
+            print(f"Every break has a complete migration entry in {ENTRIES}/.")
+    if stale:
+        print(f"\nMigration entries changed since {base} for no break since {base}:")
+        for key, path in sorted(stale.items()):
+            print(f"  {key}: {path}")
         print(
-            f"\n{len(pending)} break(s) since {base} lack a complete migration "
-            f"entry in {ENTRIES}/. Run the pre-commit hook locally to write "
-            "templates, fill them in, and commit them."
+            "Delete each one, or restore it if it belongs to a break that was "
+            "already released; the pre-commit hook deletes entries for "
+            "signatures that were restored."
         )
-        return 1
-    print(f"Every break has a complete migration entry in {ENTRIES}/.")
-    return 0
+        failed = True
+    return int(failed)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -606,6 +699,10 @@ def main(argv: list[str] | None = None) -> int:
     breaks = _breaks(recorded, current)
     _, extended, _, added = compare(recorded, current)
     old, new = _group(recorded), _group(current)
+    dropped, refreshed = _reconcile_entries(root, old, new, breaks)
+    reverted = [key for key in dropped if key in breaks]
+    for key in reverted:
+        del breaks[key]
 
     for key, (before, after, reasons) in breaks.items():
         _show("changed" if after else "removed", key, before, after, reasons)
@@ -622,20 +719,27 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
+    for key in dropped:
+        print(f"deleted the migration entry of restored {key}")
+    for key in refreshed:
+        print(f"refreshed the migration entry of {key}: {_entry_path(Path(), key)}")
     if args.update:
         write_snapshot(root, current)
         print(f"Wrote {len(current)} signatures to {SNAPSHOT}")
         return 0
-    if breaks or extended or added:
+    if breaks or extended or added or reverted:
         write_snapshot(root, current)
         for key in extended:
             _show("extended", key, old[key], new[key])
+        for key in reverted:
+            _show("restored", key, old[key], new.get(key, []))
         for key in added:
             _show("added", key, [], new[key])
         print(
             f"\nRecorded {len(breaks)} accepted breaking, {len(extended)} "
-            f"extended and {len(added)} new public signature(s) in {SNAPSHOT}; "
-            "stage it with your change.",
+            f"extended, {len(reverted)} restored and {len(added)} new public "
+            f"signature(s) in {SNAPSHOT}; stage it with your change"
+            + (f" and the changes in {ENTRIES}/." if dropped or refreshed else "."),
         )
         return 1
     return 0
