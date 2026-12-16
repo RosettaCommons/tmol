@@ -57,7 +57,7 @@ def test_bad_lookup_is_rejected_before_tensor_preparation(
         pytest.fail("derived tensor preparation reached before lookup validation")
 
     monkeypatch.setattr(
-        DunbrackParamResolver, "_create_nchi_for_table_set", unexpected_allocation
+        "tmol_core.scoring.dunbrack._library_nchi", unexpected_allocation
     )
     with pytest.raises(ValueError, match=message):
         DunbrackParamResolver.from_database(database, torch_device)

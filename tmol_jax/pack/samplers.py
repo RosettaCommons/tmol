@@ -138,12 +138,7 @@ class DunbrackChiSampler(ChiSampler):
 
     @staticmethod
     def _snapshot_tables(tables):
-        tables = copy.deepcopy(tables)
-        for mapping in (tables.scoring_db, tables.scoring_db_aux, tables.sampling_db):
-            for value in mapping.values():
-                if isinstance(value, np.ndarray):
-                    value.setflags(write=False)
-        return tables
+        return copy.deepcopy(tables).freeze_arrays()
 
     def _initialize(
         self, *, expanded_limit=DEFAULT_CHI_SAMPLE_LIMIT, limit=DEFAULT_CHI_SAMPLE_LIMIT

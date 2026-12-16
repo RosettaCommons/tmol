@@ -275,7 +275,11 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
 
         def write(api, device, root):
             poses = _poses(api, device)
-            api.score.EnergyTensorPlan.from_pose(poses["ubq"]).save(root / "ubq.bin")
+            # Include backbone torsions that the default OptH scorer omits.
+            api.score.EnergyTensorPlan.from_pose(
+                poses["ubq"],
+                orientation_score=api.beta2016_score_function(device=device),
+            ).save(root / "ubq.bin")
             api.score.EnergyTensorStore.from_poses(root, poses)
             return poses
 

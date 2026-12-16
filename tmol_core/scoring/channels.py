@@ -74,6 +74,17 @@ TERM_N_BODIES = MappingProxyType({k: n for k, (_, n, _) in _TERMS.items()})
 TERM_CHANNELS = MappingProxyType({k: lanes for k, (_, _, lanes) in _TERMS.items()})
 
 
+# Terms whose native kernels accept an explicit per-block mobility mask.
+MOVABLE_BLOCK_TERMS = frozenset(
+    ("backbone_torsion", "cartbonded", "dunbrack", "genbonded", "metal")
+)
+
+
+def term_name(key):
+    """Short name used by the rendered scorer and whole-pose plan."""
+    return TERM_CLASSES[key].removesuffix("EnergyTerm")
+
+
 # Shared channel groups used by both Torch and JAX nonbonded fusion & packing.
 FUSED_PAIR_CHANNEL_NAMES = (*TERM_CHANNELS["ljlk"], *TERM_CHANNELS["elec"])
 ONE_BODY_CHANNEL_NAMES = ("ref", "dunbrack_rot", "na_torsion")

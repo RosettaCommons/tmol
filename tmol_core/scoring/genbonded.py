@@ -351,8 +351,8 @@ class GenBondedPreparation:
         return intra_subgraphs, intra_params, hier_arr
 
     def prepare_packed(
-        self, block_types: Any, block_values: Any = None
-    ) -> dict[str, Any]:
+        self, block_types: Any, block_values: Any = None, *, max_n_conn=0
+    ) -> tuple[numpy.ndarray, ...]:
         """Pack native term arrays without attaching annotations to residues."""
         if block_values is None:
             block_values = [self.prepare_block(bt) for bt in block_types]
@@ -408,19 +408,16 @@ class GenBondedPreparation:
 
         # Slot zero describes the connection; later slots describe each path's
         # local central bond for 3+1 torsions, including its ring membership.
-        max_n_conns = max(
-            (len(bt.connections) for bt in block_types),
-            default=0,
+        ports = max(
+            1, max_n_conn, max((len(bt.connections) for bt in block_types), default=0)
         )
         conn_bond_bins = numpy.zeros(
-            (n_block_types, max(max_n_conns, 1), MAX_PATHS_FROM_CONNECTION + 1),
+            (n_block_types, ports, MAX_PATHS_FROM_CONNECTION + 1),
             dtype=numpy.int32,
         )
         # backbone_torsion claims the torsion across one connection by name, and
         # that bond can be mixed-typed, which atom types alone cannot detect.
-        conn_scored_elsewhere = numpy.zeros(
-            (n_block_types, max(max_n_conns, 1)), dtype=numpy.int32
-        )
+        conn_scored_elsewhere = numpy.zeros((n_block_types, ports), dtype=numpy.int32)
         for bt_idx, bt in enumerate(block_types):
             n_conns = len(bt.connections)
             for conn, paths in enumerate(bt.atom_paths_from_conn):

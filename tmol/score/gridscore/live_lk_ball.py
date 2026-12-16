@@ -7,10 +7,17 @@ from typing import Sequence
 
 import torch
 
+from tmol_core.scoring.lk_ball import LK_BALL_TYPE_FIELDS, lk_ball_type_columns
+
 from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.score.common._convert_float64 import _convert_float64
-from tmol.score._standard_terms import LKBallEnergyTerm
+from tmol.score._standard_terms import (
+    LKBallEnergyTerm,
+    _lk_ball_tiles,
+    _pbt_bond_args,
+    _water_torsions,
+)
 
 from ._common import (
     LiveData,
@@ -55,27 +62,11 @@ class LiveLKBallData(LiveData):
 
 def _pack_type_params(term: LKBallEnergyTerm) -> torch.Tensor:
     params = term.ljlk_param_resolver.type_params
-    # Match LKBallTypeParams: these columns hold precomputed factors, not the
-    # raw dgfree/lambda values. Compute in the live scorer's float64 precision.
-    lk_dgfree = params.lk_dgfree.to(dtype=torch.float64)
-    lk_lambda = params.lk_lambda.to(dtype=torch.float64)
-    return torch.stack(
-        tuple(
-            value.to(dtype=torch.float64)
-            for value in (
-                params.lj_radius,
-                -lk_dgfree / (2 * 5.56832799683 * lk_lambda),
-                1 / (lk_lambda * lk_lambda),
-                params.lk_volume,
-                params.is_donor,
-                params.is_hydroxyl,
-                params.is_polarh,
-                params.is_acceptor,
-                params.is_carbon_lk,
-            )
-        ),
-        dim=1,
-    ).contiguous()
+    fields = {
+        name: getattr(params, name).to(dtype=torch.float64)
+        for name in LK_BALL_TYPE_FIELDS
+    }
+    return torch.stack(lk_ball_type_columns(fields), dim=1).contiguous()
 
 
 def _generate_reference_waters(
@@ -109,25 +100,11 @@ def _generate_reference_waters(
         torch.full_like(pose_stack.block_type_ind, -1),
         pose_stack.max_n_rots_per_pose,
         pose_stack.inter_residue_connections,
-        pbt.n_atoms,
-        pbt.n_conn,
-        pbt.conn_atom,
-        pbt.n_all_bonds,
-        pbt.all_bonds,
-        pbt.atom_all_bond_ranges,
-        pbt.hbpbt_params.tile_n_donH,
-        pbt.hbpbt_params.tile_n_acc,
-        pbt.hbpbt_params.tile_donH_inds,
-        pbt.hbpbt_params.tile_donH_hvy_inds,
-        pbt.hbpbt_params.tile_which_donH_of_donH_hvy,
-        pbt.hbpbt_params.tile_acc_inds,
-        pbt.hbpbt_params.tile_acceptor_hybridization,
-        pbt.hbpbt_params.tile_acceptor_n_attached_H,
+        *_pbt_bond_args(pbt),
+        *_lk_ball_tiles(pbt.hbpbt_params),
         pbt.hbpbt_params.is_hydrogen,
         water_gen_global_params,
-        term.ljlk_param_resolver.global_params.lkb_water_tors_sp2,
-        term.ljlk_param_resolver.global_params.lkb_water_tors_sp3,
-        term.ljlk_param_resolver.global_params.lkb_water_tors_ring,
+        *_water_torsions(term.ljlk_param_resolver.global_params),
     ]
     _convert_float64(args)
     with torch.no_grad():
@@ -175,11 +152,9 @@ def _ligand_water_topology(
             atoms[polar_site, slot, :2] = torch.tensor((donor, hydrogen))
             params[polar_site, slot, 0] = water_dist
 
-    torsions = {
-        1: term.ljlk_param_resolver.global_params.lkb_water_tors_sp2,
-        2: term.ljlk_param_resolver.global_params.lkb_water_tors_sp3,
-        3: term.ljlk_param_resolver.global_params.lkb_water_tors_ring,
-    }
+    torsions = dict(
+        enumerate(_water_torsions(term.ljlk_param_resolver.global_params), start=1)
+    )
     acceptors = {}
     for tile in range(hb.tile_n_acc.shape[0]):
         for site in range(int(hb.tile_n_acc[tile])):

@@ -18,6 +18,7 @@ from tmol_core.pack.annealing import (
     validate_anneal_trajectories,
 )
 from tmol_core.pack.streaming import interaction_graph_chunk_size
+from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.plan import (
     PLAN_BONDED_SPECS,
     PLAN_SPATIAL,
@@ -798,8 +799,9 @@ class _JaxRotamerScorer:
                 add(sparse_bonded_scores, ((target, len(tw), params, 0.0), indices), tw)
             elif cname == "BackboneTorsion":
                 conns = dec(p[1], "i32")
+                upper_conn = dec(p[6], "i32")
                 _, indices = dlpack_rotamer_candidates(
-                    3, (c[9], c[3], conns, dec(p[8], "i32"), c[10], c[11]), n_outputs=2
+                    3, (c[9], c[3], conns, upper_conn, c[10], c[11]), n_outputs=2
                 )
                 params = (
                     *rot_head,
@@ -1247,7 +1249,7 @@ def _build_jax_plan_operands(
         payloads[PLAN_HBOND] = dec.hbond(args["HBond"], ports)
     for spec in PLAN_BONDED_SPECS:
         if term_mask & spec.bit:
-            name = spec.torch_classname
+            name = term_name(spec.key)
             p = args[name]
             payloads[spec.bit] = (
                 dec.pad(p[CONNECTION_INDEX[name] + 1], ports),

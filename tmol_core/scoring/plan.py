@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from tmol_core.scoring.channels import TERM_CHANNELS
+from tmol_core.scoring.channels import TERM_CHANNELS, term_name
 
 PLAN_LJLK_ELEC = 1 << 0
 PLAN_LK_BALL = 1 << 1
@@ -48,7 +48,6 @@ class PlanTermSpec:
     """Declarative metadata for one stock term eligible for WholePosePlan."""
 
     key: str
-    torch_classname: str
     bit: int
 
     @property
@@ -58,18 +57,18 @@ class PlanTermSpec:
 
 # Native weight order. HBond precedes LK-ball here and follows it in the payload.
 PLAN_TERM_SPECS = (
-    PlanTermSpec("ljlk", "LJLK", PLAN_LJLK_ELEC),
-    PlanTermSpec("elec", "Elec", PLAN_LJLK_ELEC),
-    PlanTermSpec("hbond", "HBond", PLAN_HBOND),
-    PlanTermSpec("lk_ball", "LKBall", PLAN_LK_BALL),
-    PlanTermSpec("cartbonded", "CartBonded", PLAN_CARTBONDED),
-    PlanTermSpec("dunbrack", "Dunbrack", PLAN_DUNBRACK),
-    PlanTermSpec("backbone_torsion", "BackboneTorsion", PLAN_BACKBONE),
-    PlanTermSpec("genbonded", "GenBonded", PLAN_GENBONDED),
-    PlanTermSpec("ref", "Ref", 0),
+    PlanTermSpec("ljlk", PLAN_LJLK_ELEC),
+    PlanTermSpec("elec", PLAN_LJLK_ELEC),
+    PlanTermSpec("hbond", PLAN_HBOND),
+    PlanTermSpec("lk_ball", PLAN_LK_BALL),
+    PlanTermSpec("cartbonded", PLAN_CARTBONDED),
+    PlanTermSpec("dunbrack", PLAN_DUNBRACK),
+    PlanTermSpec("backbone_torsion", PLAN_BACKBONE),
+    PlanTermSpec("genbonded", PLAN_GENBONDED),
+    PlanTermSpec("ref", 0),
 )
 PLAN_SPEC_BY_KEY = {spec.key: spec for spec in PLAN_TERM_SPECS}
-PLAN_SPEC_BY_CLASSNAME = {spec.torch_classname: spec for spec in PLAN_TERM_SPECS}
+PLAN_SPEC_BY_CLASSNAME = {term_name(spec.key): spec for spec in PLAN_TERM_SPECS}
 PLAN_BONDED_SPECS = tuple(
     spec for spec in PLAN_TERM_SPECS if spec.bit and not spec.bit & PLAN_SPATIAL
 )

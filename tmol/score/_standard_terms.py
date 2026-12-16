@@ -9,7 +9,6 @@ from typing import Any
 import weakref
 
 import attr
-import attrs
 import numpy
 import torch
 
@@ -33,10 +32,7 @@ from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import _coordinate_independent_score
 from tmol.score.common._stack_condense import _tile_subset_indices
 from tmol.score.disulfide._params import DisulfideGlobalParams
-from tmol.score.dunbrack._params import (
-    DunbrackParamResolver,
-    ScoringDunbrackDatabaseView,
-)
+from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.score.elec._params import ElecParamResolver
 from tmol.score.hbond._hbond_dependent_term import HBondDependentTerm
 from tmol.score.hbond._params import CompactedHBondDatabase
@@ -45,22 +41,24 @@ from tmol.score.lk_ball._params import (
     LKBallBlockTypeParams,
     LKBallPackedBlockTypesParams,
 )
-from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.scoring import constraints as _cphys
 from tmol_core.scoring.backbone_torsion import (  # noqa: F401
     BackboneTorsionBlockTypeParams,
+    BackboneTorsionPackedBlockTypesParams,
     invert_flags,
 )
 from tmol_core.scoring.cartbonded import (  # noqa: F401
     CROSS_RES_PREFIX,
     CartBondedBlockAnnotations,
+    CartBondedPackedData,
     CartBondedPreparation,
 )
 from tmol_core.scoring.count_pair import packed_ljlk_distances
 from tmol_core.scoring.disulfide import (
-    DisulfideParameter as _DisulfideParameter,
+    disulfide_parameter_columns,
+    has_disulfide,
     disulfide_connections,
     disulfide_parameter_signs,
     pack_disulfide_connections,
@@ -86,8 +84,15 @@ from tmol_core.scoring.genbonded import (  # noqa: F401
     _linear_centers,
 )
 from tmol_core.scoring.hbond import HBOND_TILE_FIELDS, LK_BALL_TILE_FIELDS
+from tmol_core.scoring.ljlk import (
+    LJLK_NATIVE_TYPE_FIELDS,
+    ljlk_global_columns,
+    ljlk_type_columns,
+)
 from tmol_core.scoring.lk_ball import (
+    LK_BALL_SCORING_FIELDS,
     LK_BALL_TYPE_FIELDS,
+    WATER_TORSION_FIELDS,
     native_lk_ball_global_parameters,
     native_lk_ball_type_parameters,
     native_water_gen_global_parameters,
@@ -120,6 +125,8 @@ def _dev_tensor(arr: numpy.ndarray, device: torch.device, dtype=None) -> torch.T
 
 _hbond_tiles = attrgetter(*HBOND_TILE_FIELDS)
 _lk_ball_tiles = attrgetter(*LK_BALL_TILE_FIELDS)
+_lk_ball_scoring_tiles = attrgetter(*LK_BALL_SCORING_FIELDS)
+_water_torsions = attrgetter(*WATER_TORSION_FIELDS)
 
 
 def _pbt_bond_args(pbt: PackedBlockTypes):
@@ -144,7 +151,7 @@ def _set_attrs(obj, mapping: dict[str, Any]):
 
 
 class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
-    _class_name, _term_key, _n_bodies = "LJLK", "ljlk", 2
+    _term_key = "ljlk"
     _rotamer_dispatch_key = "sphere_overlap"
     type_params: LJLKTypeParams
     global_params: LJLKGlobalParams
@@ -277,48 +284,13 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | float]:
         ann = self.setup_packed_block_types(pose_stack.packed_block_types)
-        tp, gp = self.type_params, self.global_params
-        dgfree, lam = tp.lk_dgfree.to(torch.float32), tp.lk_lambda.to(torch.float32)
-        type_params = torch.stack(
-            [
-                tp.lj_radius.to(torch.float32),
-                torch.sqrt(tp.lj_wdepth.to(torch.float32)),
-                dgfree,
-                lam,
-                *(
-                    getattr(tp, f).to(torch.float32)
-                    for f in (
-                        "lk_volume",
-                        "is_donor",
-                        "is_hydroxyl",
-                        "is_polarh",
-                        "is_acceptor",
-                        "is_carbon_lk",
-                        "is_hydrogen",
-                    )
-                ),
-                -dgfree / (2 * 5.56832799683 * lam),
-                1 / (lam * lam),
-            ],
-            dim=1,
-        )
-        dlin = (
-            gp.lj_dlin_sigma_factor_soft
-            if self.soft_repulsive
-            else gp.lj_dlin_sigma_factor
-        )
+        fields = {
+            name: getattr(self.type_params, name).to(torch.float32)
+            for name in LJLK_NATIVE_TYPE_FIELDS
+        }
+        type_params = torch.stack(ljlk_type_columns(fields, torch.sqrt), dim=1)
         global_params = torch.stack(
-            [
-                torch.atleast_1d(v.to(torch.float32))
-                for v in (
-                    gp.max_dis,
-                    dlin,
-                    gp.lj_hbond_dis,
-                    gp.lj_hbond_OH_donor_dis,
-                    gp.lj_hbond_hdis,
-                )
-            ],
-            dim=1,
+            ljlk_global_columns(self.global_params, self.soft_repulsive), dim=1
         )
         pbt = pose_stack.packed_block_types
         return [
@@ -354,7 +326,7 @@ class _PackedElecParameters:
 
 
 class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
-    _class_name, _term_key, _n_bodies = "Elec", "elec", 2
+    _term_key = "elec"
     _rotamer_dispatch_key = "sphere_overlap"
     _shared_rotamer_dispatch = True
     score_only_in_no_grad = True
@@ -525,7 +497,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
 
 
 class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
-    _class_name, _term_key, _n_bodies = "HBond", "hbond", 2
+    _term_key = "hbond"
     _rotamer_dispatch_key = "sphere_overlap"
     _shared_rotamer_dispatch = True
     tile_size: int = 32
@@ -764,7 +736,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
 
 class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
-    _class_name, _term_key, _n_bodies = "LKBall", "lk_ball", 2
+    _term_key = "lk_ball"
     _rotamer_dispatch_key = "sphere_overlap"
     _shared_rotamer_dispatch = True
     tile_size: int = HBondDependentTerm.tile_size
@@ -877,9 +849,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             *_lk_ball_tiles(hb),
             hb.is_hydrogen,
             self._lk_ball_water_gen_global_params,
-            gp.lkb_water_tors_sp2,
-            gp.lkb_water_tors_sp3,
-            gp.lkb_water_tors_ring,
+            *_water_torsions(gp),
         ]
         if common_args[0].dtype == torch.float64:
             _convert_float64(args)
@@ -895,10 +865,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             pbt.n_atoms,
             pbt.n_conn,
             pbt.conn_atom,
-            lk.tile_n_polar_atoms,
-            lk.tile_n_occluder_atoms,
-            lk.tile_pol_occ_inds,
-            lk.tile_lk_ball_params,
+            *_lk_ball_scoring_tiles(lk),
             pbt.bond_separation,
             self._lk_ball_global_params,
             self._max_dis,
@@ -989,30 +956,8 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 # ---------------------------------------------------------------------------
 
 
-@attrs.define(auto_attribs=True, slots=True, frozen=True)
-class CartBondedPackedBlockTypesAnnotations:
-    cartbonded_subgraphs: torch.Tensor
-    cartbonded_subgraph_offsets: torch.Tensor
-    cartbonded_subgraph_type_counts: torch.Tensor
-    cartbonded_subgraph_type_offsets: torch.Tensor
-    cartbonded_subgraph_param_indices: torch.Tensor
-    cartbonded_max_subgraphs_per_block: int
-    cartbonded_atom_unique_id_index: dict
-    atom_unique_ids: torch.Tensor
-    atom_wildcard_ids: torch.Tensor
-    atom_cross_ids: torch.Tensor
-    cartbonded_params_hash_keys: torch.Tensor
-    cartbonded_params_hash_values: torch.Tensor
-    connection_hash_keys: torch.Tensor
-    connection_spans: torch.Tensor
-    connection_paths: torch.Tensor
-    atom_is_rosetta: torch.Tensor
-    rosetta_typed: frozenset
-
-
 class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
-    _class_name, _term_key, _n_bodies = "CartBonded", "cartbonded", 2
-    _takes_movable_blocks = True
+    _term_key = "cartbonded"
     _exact_ops = _ExactScoreOps(1, lockstep=True)
     device: torch.device
 
@@ -1031,9 +976,6 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
             param_db.scoring.genbonded,
             settings=(self.device,),
         )
-        self._fragment_annotation_key = AnnotationKey.from_sources(
-            settings=(self.device,)
-        )
         self._ownership_annotation_key = AnnotationKey.from_sources(
             param_db.scoring.genbonded, settings=(self.device,)
         )
@@ -1049,40 +991,11 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
             lambda: self.prepare_block(block_type),
         )
 
-    def _ownership_mask(self, pbt, prepared=None):
-        return _get_or_store_annotation(
-            pbt,
-            "_cartbonded_ownership_annotation",
-            self._ownership_annotation_key,
-            lambda: torch.tensor(
-                (
-                    self.ownership_mask(pbt.active_block_types)
-                    if prepared is None
-                    else prepared
-                ),
-                dtype=torch.int32,
-                device=self.device,
-            ),
-        )
-
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
-    ) -> CartBondedPackedBlockTypesAnnotations:
+    ) -> CartBondedPackedData[torch.Tensor]:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        _get_or_store_annotation(
-            pbt,
-            "_cartbonded_fragment_annotation",
-            self._fragment_annotation_key,
-            lambda: torch.as_tensor(
-                numpy.asarray(
-                    [bt.is_ligand_fragment for bt in pbt.active_block_types],
-                    dtype=numpy.int32,
-                ),
-                device=self.device,
-            ),
-            attr="cartbonded_is_fragment",
-        )
 
         def build():
             host = self.prepare_packed(
@@ -1093,7 +1006,13 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
 
             def on_dev(name, val):
                 if name == "atom_is_rosetta":
-                    return self._ownership_mask(pbt, val)
+                    # Ownership is shared even when Cartesian parameters change.
+                    return _get_or_store_annotation(
+                        pbt,
+                        "_cartbonded_ownership_annotation",
+                        self._ownership_annotation_key,
+                        lambda: torch.from_numpy(val).to(self.device),
+                    )
                 if isinstance(val, numpy.ndarray):
                     if name in (
                         "atom_unique_ids",
@@ -1104,12 +1023,13 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
                     return torch.from_numpy(val).to(self.device)
                 return val
 
-            ann = CartBondedPackedBlockTypesAnnotations(
+            ann = CartBondedPackedData(
                 **{
                     f.name: on_dev(f.name, getattr(host, f.name))
-                    for f in attrs.fields(CartBondedPackedBlockTypesAnnotations)
+                    for f in attr.fields(CartBondedPackedData)
                 }
             )
+            pbt.cartbonded_is_fragment = ann.is_fragment
             pbt.cartbonded_atom_is_rosetta = ann.atom_is_rosetta
             return ann
 
@@ -1118,7 +1038,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
             "_cartbonded_annotation",
             self._packed_annotation_key,
             build,
-            fields=("cartbonded_atom_is_rosetta",),
+            fields=("cartbonded_atom_is_rosetta", "cartbonded_is_fragment"),
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
@@ -1127,21 +1047,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
         return [
             pose_stack.inter_residue_connections,
             pbt.atom_paths_from_conn,
-            a.atom_unique_ids,
-            a.atom_wildcard_ids,
-            a.atom_is_rosetta,
-            pbt.cartbonded_is_fragment,
-            a.atom_cross_ids,
-            a.connection_hash_keys,
-            a.connection_spans,
-            a.connection_paths,
-            a.cartbonded_params_hash_keys,
-            a.cartbonded_params_hash_values,
-            a.cartbonded_subgraphs,
-            a.cartbonded_subgraph_offsets,
-            a.cartbonded_subgraph_type_counts,
-            a.cartbonded_subgraph_type_offsets,
-            a.cartbonded_subgraph_param_indices,
+            *a.native_arrays(),
         ]
 
 
@@ -1168,8 +1074,7 @@ _GENBONDED_BLOCK_FIELDS = (
 
 
 class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
-    _class_name, _term_key, _n_bodies = "GenBonded", "genbonded", 2
-    _takes_movable_blocks = True
+    _term_key = "genbonded"
     score_only_in_no_grad = True
     _exact_ops = _ExactScoreOps(2, lockstep=True)
     device: torch.device
@@ -1227,7 +1132,9 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
             vals = (
                 tuple(
                     torch.from_numpy(a).to(device=self.device)
-                    for a in self.prepare_packed(bts, block_vals)
+                    for a in self.prepare_packed(
+                        bts, block_vals, max_n_conn=pbt.max_n_conn
+                    )
                 )
                 + inter
             )
@@ -1261,16 +1168,6 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
 # ---------------------------------------------------------------------------
 
 
-@attr.s(frozen=True, slots=True, auto_attribs=True)
-class BackboneTorsionPackedBlockTypesParams:
-    bt_rama_table: Tensor[torch.int32][:, 2]
-    bt_omega_table: Tensor[torch.int32][:, 2]
-    bt_lower_conn_ind: Tensor[torch.int32][:]
-    bt_upper_conn_ind: Tensor[torch.int32][:]
-    bt_is_pro: Tensor[torch.int32][:]
-    bt_backbone_torsion_atoms: Tensor[torch.int32][:, 12, 3]
-
-
 def _invert_flag(found, block_type_name):
     return invert_flags(
         found["invert_phi"].values, found["invert_psi"].values, block_type_name
@@ -1278,8 +1175,7 @@ def _invert_flag(found, block_type_name):
 
 
 class BackboneTorsionEnergyTerm(EnergyTerm):
-    _class_name, _term_key, _n_bodies = "BackboneTorsion", "backbone_torsion", 2
-    _takes_movable_blocks = True
+    _term_key = "backbone_torsion"
     _exact_ops = _ExactScoreOps(0, lockstep=True)
     device: torch.device
     param_resolver: BackboneTorsionParamResolver
@@ -1321,7 +1217,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
 
     def setup_packed_block_types(
         self, packed_block_types: PackedBlockTypes
-    ) -> BackboneTorsionPackedBlockTypesParams:
+    ) -> BackboneTorsionPackedBlockTypesParams[torch.Tensor]:
         super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
 
@@ -1330,7 +1226,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
                 [self.setup_block_type(bt) for bt in pbt.active_block_types]
             )
             return BackboneTorsionPackedBlockTypesParams(
-                **{k: torch.tensor(v, device=pbt.device) for k, v in host.items()}
+                *(torch.from_numpy(v).to(pbt.device) for v in host)
             )
 
         return _get_or_store_annotation(
@@ -1351,12 +1247,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             pose_stack.block_type_ind,
             pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
-            bp.bt_rama_table,
-            bp.bt_omega_table,
-            bp.bt_lower_conn_ind,
-            bp.bt_upper_conn_ind,
-            bp.bt_is_pro,
-            bp.bt_backbone_torsion_atoms,
+            *bp,
             self.rama_tables,
             self.rama_table_params,
             self.omega_tables,
@@ -1365,7 +1256,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
 
 
 class DisulfideEnergyTerm(EnergyTerm):
-    _class_name, _term_key, _n_bodies = "Disulfide", "disulfide", 2
+    _term_key = "disulfide"
     _exact_ops = _ExactScoreOps(4)
     device: torch.device
 
@@ -1432,26 +1323,17 @@ class DisulfideEnergyTerm(EnergyTerm):
         )
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
-        bti = pose_stack.block_type_ind64
-        dslf = pose_stack.packed_block_types.disulfide_conns[bti.clamp_min(0)]
-        return not bool(
-            (
-                dslf
-                & (pose_stack.inter_residue_connections[..., 0] >= 0)
-                & (bti >= 0).unsqueeze(-1)
-            ).any()
+        return not has_disulfide(
+            pose_stack.block_type_ind64,
+            pose_stack.inter_residue_connections,
+            pose_stack.packed_block_types.disulfide_conns,
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         values = torch.stack(
-            [
-                (
-                    torch.ones_like(self.global_params.shift)
-                    if p.attribute is None
-                    else getattr(self.global_params, p.attribute)
-                ).to(torch.float)
-                for p in _DisulfideParameter
-            ],
+            disulfide_parameter_columns(
+                self.global_params, torch.ones_like(self.global_params.shift)
+            ),
             dim=1,
         )
         pbt = pose_stack.packed_block_types
@@ -1465,8 +1347,7 @@ class DisulfideEnergyTerm(EnergyTerm):
 
 
 class DunbrackEnergyTerm(EnergyTerm):
-    _class_name, _term_key, _n_bodies = "Dunbrack", "dunbrack", 1
-    _takes_movable_blocks = True
+    _term_key = "dunbrack"
     score_only_in_no_grad = True
     _exact_ops = _ExactScoreOps(3)
     device: torch.device
@@ -1479,30 +1360,15 @@ class DunbrackEnergyTerm(EnergyTerm):
         self.global_params = DunbrackParamResolver.from_database(
             param_db.scoring.dun, device
         )
-        self.dunbrack_db = [
-            getattr(self.global_params.scoring_db, f.name)
-            for f in attr.fields(ScoringDunbrackDatabaseView)
-        ]
+        self.dunbrack_db = attr.astuple(
+            self.global_params.scoring_db, recurse=False, tuple_factory=list
+        )
         self.device = device
         self._block_annotation_key = AnnotationKey.from_sources(param_db.scoring.dun)
         self._annotation_key = AnnotationKey.from_sources(self.global_params)
-        self._table_indices = []
-        for name in (
-            "all_table_indices",
-            "rotameric_table_indices",
-            "semirotameric_table_indices",
-        ):
-            tbl = getattr(self.global_params, name)
-            if not tbl.index.is_unique:
-                raise ValueError("Dunbrack residue lookup names must be unique")
-            self._table_indices.append(dict(tbl["dun_table_name"].items()))
-        self._aux = {
-            f.name: getattr(self.global_params.scoring_db_aux, f.name).cpu().tolist()
-            for f in attr.fields(type(self.global_params.scoring_db_aux))
-        }
 
     def _create_block_attrs(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
-        return prepare_dunbrack_block(block_type, self._table_indices, self._aux)
+        return prepare_dunbrack_block(block_type, *self.global_params.block_parameters)
 
     def setup_block_type(self, block_type: RefinedResidueType) -> DunbrackBlockAttrs:
         super().setup_block_type(block_type)
@@ -1522,10 +1388,8 @@ class DunbrackEnergyTerm(EnergyTerm):
         pbt = packed_block_types
 
         def build():
-            for bt in pbt.active_block_types:
-                self.setup_block_type(bt)
             prep = pack_dunbrack_blocks(
-                [bt.dunbrack_attrs for bt in pbt.active_block_types]
+                [self.setup_block_type(bt) for bt in pbt.active_block_types]
             )
             return [_dev_tensor(v, self.device, torch.int32) for v in prep.values()]
 
@@ -1566,8 +1430,7 @@ class DunbrackEnergyTerm(EnergyTerm):
 
 
 class MetalCoordinationEnergyTerm(EnergyTerm, MetalCoordinationPreparation):
-    _class_name, _term_key, _n_bodies = "MetalCoordination", "metal", 2
-    _takes_movable_blocks = True
+    _term_key = "metal"
     _exact_ops = _ExactScoreOps(5)
 
     def __init__(
@@ -1626,20 +1489,9 @@ class MetalCoordinationEnergyTerm(EnergyTerm, MetalCoordinationPreparation):
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
+        arrays = self.setup_packed_block_types(pbt)
         self.check_donors(pose_stack)
-        return [
-            pose_stack.inter_residue_connections,
-            pbt.conn_atom,
-            pbt.metal_coordination_conn_metal,
-            pbt.metal_coordination_conn_virt,
-            pbt.metal_coordination_conn_key,
-            pbt.metal_coordination_site_params,
-            pbt.metal_coordination_fan_atoms,
-            pbt.metal_coordination_fan_params,
-            pbt.metal_coordination_bridge_internal_metal,
-            pbt.metal_coordination_bridge_internal_d0,
-            pbt.metal_coordination_bridge_params,
-        ]
+        return [pose_stack.inter_residue_connections, pbt.conn_atom, *arrays]
 
 
 class _RefAnnotationSource:
@@ -1647,7 +1499,7 @@ class _RefAnnotationSource:
 
 
 class RefEnergyTerm(EnergyTerm):
-    _class_name, _term_key, _n_bodies = "Ref", "ref", 1
+    _term_key = "ref"
     device: torch.device
 
     def __init__(
@@ -1817,7 +1669,7 @@ class _ConstraintScoringPlan:
 class ConstraintEnergyTerm(EnergyTerm):
     """Score coordinate and geometric constraints attached to a pose stack."""
 
-    _class_name, _term_key, _n_bodies = "Constraint", "constraint", 1
+    _term_key = "constraint"
     device: torch.device
 
     def __init__(

@@ -16,7 +16,7 @@ from tmol_core.io.tensor_plan import (
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.scoring.atom_types import atom_type_parameters
-from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
+from tmol_core.scoring.channels import TERM_CHANNELS, term_name
 from tmol_core.scoring.dunbrack_topology import (
     pack_dunbrack_blocks,
     prepare_dunbrack_block,
@@ -79,9 +79,9 @@ def _export_term_numpy(  # noqa: C901
     topology,
 ) -> dict[str, Any]:
     key = getattr(term, "_term_key", None)
-    if key not in TERM_CLASSES:
+    if key not in TERM_CHANNELS:
         raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
-    cname = TERM_CLASSES[key].removesuffix("EnergyTerm")
+    cname = term_name(key)
     db = sfxn.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
