@@ -49,9 +49,9 @@ def test_stock_term_contract(backend):
     from tmol_core.scoring import channels
 
     api = backend.api()
-    # Supply a database so changing weights leaves the cached preset untouched.
+    # Pass the database explicitly so the extra weight stays off Torch's cached scorer.
     score = api.beta2016_score_function(
-        param_db=api.ParameterDatabase.get_default(), device=backend.device
+        api.ParameterDatabase.get_default(), device=backend.device
     )
     score.set_weight(api.ScoreType.constraint, 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
