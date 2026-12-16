@@ -516,14 +516,13 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.annealing</span><span class="w"> </span><span class="kn">import</span> <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_pose</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">,</span> <span class="n">TERM_CLASSES</span><span class="p">,</span> <span class="n">term_name</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">BaseEnergyTensorPlan</span><span class="p">,</span>
     <span class="n">BaseBoundEnergyTensors</span><span class="p">,</span>
     <span class="n">BaseScoringTensorParameters</span><span class="p">,</span>
     <span class="n">ScoreRecord</span><span class="p">,</span>
     <span class="n">score_topology</span><span class="p">,</span>
-    <span class="n">TAKES_MOVABLE</span><span class="p">,</span>
     <span class="n">decode_tree</span> <span class="k">as</span> <span class="n">_decode_tree</span><span class="p">,</span>
     <span class="n">decompress_record_bytes</span> <span class="k">as</span> <span class="n">_decompress_record_bytes</span><span class="p">,</span>
     <span class="n">encode_tensor_record</span><span class="p">,</span>
@@ -532,6 +531,7 @@
     <span class="n">write_tensor_record</span><span class="p">,</span>
 <span class="p">)</span>
 
+<span class="n">_MOVABLE_NAMES</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="n">term_name</span><span class="p">,</span> <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">))</span>
 <span class="n">_Scalar</span> <span class="o">=</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span>
 <span class="n">_DTYPE_NAMES</span> <span class="o">=</span> <span class="s2">"bool uint8 int8 int16 int32 int64 float16 bfloat16 float32 float64"</span>
 <span class="n">_dtypes</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">torch</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_DTYPE_NAMES</span><span class="o">.</span><span class="n">split</span><span class="p">()}</span>
@@ -676,7 +676,6 @@
         <span class="n">_ljlk_rotamer_scores</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">_na_torsion_energy_term</span> <span class="k">as</span> <span class="n">na</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">TERM_CLASSES</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
         <span class="n">_eval_ref_energy_for_pose</span><span class="p">,</span>
         <span class="n">_eval_ref_energy_for_rotamers</span><span class="p">,</span>
@@ -976,7 +975,7 @@
             <span class="n">term</span><span class="p">[</span><span class="s2">"cutoff"</span><span class="p">],</span>
             <span class="n">term</span><span class="p">[</span><span class="s2">"score_only_in_no_grad"</span><span class="p">],</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">TAKES_MOVABLE</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_MOVABLE_NAMES</span><span class="p">:</span>
             <span class="n">mod</span><span class="o">.</span><span class="n">_movable_blocks_slot</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
         <span class="k">if</span> <span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span>
             <span class="n">mod</span><span class="o">.</span><span class="n">_static_tail_for_coords</span><span class="p">(</span>
@@ -1093,36 +1092,21 @@
         <span class="n">source</span><span class="p">,</span>
         <span class="n">scorer</span><span class="p">,</span>
         <span class="n">orientation_score</span><span class="p">,</span>
-        <span class="n">optimize_hydrogens</span><span class="p">,</span>
         <span class="n">share_blocks</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_export_opth</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
 
-        <span class="n">base_sfxn</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">scorer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">db</span> <span class="o">=</span> <span class="n">orientation_score</span><span class="o">.</span><span class="n">_param_db</span> <span class="k">if</span> <span class="n">orientation_score</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
-            <span class="n">base_sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-            <span class="c1"># Export requires all terms in one module, including on Apple Silicon.</span>
-            <span class="n">scorer</span> <span class="o">=</span> <span class="n">base_sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">ScoreFunction</span><span class="p">):</span>
+            <span class="c1"># Keep all terms in one module, including on Apple Silicon.</span>
+            <span class="n">scorer</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">_allow_mps_offload</span><span class="o">=</span><span class="kc">False</span>
             <span class="p">)</span>
         <span class="n">leaf</span> <span class="o">=</span> <span class="n">_TensorLeafPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
         <span class="n">packing</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="p">(</span>
-            <span class="n">optimize_hydrogens</span>
+            <span class="n">orientation_score</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="ow">and</span> <span class="p">(</span><span class="n">prepared</span> <span class="o">:=</span> <span class="n">PreparedOptHTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">flip_NHQ</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span><span class="o">.</span><span class="n">enabled</span>
         <span class="p">):</span>
-            <span class="k">if</span> <span class="n">orientation_score</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-                <span class="n">db</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">base_sfxn</span><span class="o">.</span><span class="n">_param_db</span>
-                    <span class="k">if</span> <span class="n">base_sfxn</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                    <span class="k">else</span> <span class="n">backend</span><span class="o">.</span><span class="n">default_param_db</span><span class="p">()</span>
-                <span class="p">)</span>
-                <span class="n">orientation_score</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">opth_score_function</span><span class="p">(</span>
-                    <span class="n">db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span>
-                <span class="p">)</span>
             <span class="n">packing</span> <span class="o">=</span> <span class="n">_export_opth</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">orientation_score</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">prepared</span><span class="o">=</span><span class="n">prepared</span>
             <span class="p">)</span>
