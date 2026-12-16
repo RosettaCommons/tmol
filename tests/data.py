@@ -42,6 +42,17 @@ def load_structure(directory, name):
     return read(data_path(directory, name), extra_fields=["occupancy", "b_factor"])
 
 
+@pytest.fixture(scope="session")
+def systems_bysize():
+    return {
+        40: read_text(data_path("pdb", "bysize_040_res_5uoi.pdb")),
+        75: read_text(data_path("pdb", "bysize_075_res_2mtq.pdb")),
+        150: read_text(data_path("pdb", "bysize_150_res_5yzf.pdb")),
+        300: read_text(data_path("pdb", "bysize_300_res_6f8b.pdb")),
+        600: read_text(data_path("pdb", "bysize_600_res_5m4a.pdb")),
+    }
+
+
 @pytest.fixture
 def biotite_1ubq():
     return load_structure("pdb", "1ubq.pdb")
