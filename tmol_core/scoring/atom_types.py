@@ -14,8 +14,16 @@ class AcceptorHybridization(IntEnum):
     ring = 3
 
 
-def atom_type_parameters(atom_types):
-    """Return ordered names and flags, with one explicit inert padding row."""
+def atom_type_parameters(atom_types, *, ordered_like=None):
+    """Return scoring names and flags in palette order, plus one inert padding row."""
+    if ordered_like is not None and ordered_like is not atom_types:
+        # Packed atom indices use the pose's order. Keep the scorer's parameter rows.
+        rows = {atom.name: atom for atom in atom_types}
+        if len(rows) != len(atom_types) or rows.keys() != {
+            atom.name for atom in ordered_like
+        }:
+            raise ValueError("scoring database atom types differ from pose chemistry")
+        atom_types = tuple(rows[atom.name] for atom in ordered_like)
     names = tuple(atom.name for atom in atom_types) + (None,)
     if len(set(names)) != len(names):
         raise ValueError("Chemical atom type names must be unique and non-null")

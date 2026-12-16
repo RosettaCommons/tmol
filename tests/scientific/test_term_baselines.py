@@ -1,11 +1,13 @@
 """Whole-pose and per-block regression scores against the original term baselines."""
 
-import biotite.structure as struc
+from functools import partial
+
 import numpy as np
 import pytest
 
 from tests.data import DATA, term_baseline
-from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
+from tests.scientific.score import pdb_pose, single_term
+from tmol_core.scoring.channels import TERM_CLASSES
 
 
 @pytest.fixture(
@@ -27,43 +29,13 @@ def term(request):
 
 @pytest.fixture
 def score(api, default_database, device, term):
-    score = api.ScoreFunction(default_database, device=device)
-    for channel in TERM_CHANNELS[term]:
-        score.set_weight(api.ScoreType[channel], 1.0)
-    return score
+    return single_term(api, default_database, device, term)
 
 
 @pytest.fixture
-def build_pose(api, backend, device, term):
+def build_pose(backend, term):
     path = DATA / "pdb" / ("3plc.pdb" if term == "disulfide" else "1ubq.pdb")
-
-    def build(*ranges):
-        if not ranges:
-            return api.pose_stack_from_file(
-                path,
-                device=device,
-                optimize_hydrogens=False,
-                missing_density_distance_threshold=0.0,
-            )
-        atoms = api.atom_array_from_file(path)
-        starts = struc.get_residue_starts(atoms, add_exclusive_stop=True)
-        parts = [atoms[starts[i] : starts[j]] for i, j in ranges]
-        # A cut in a peptide exposes a gap, not a new chemical terminus.
-        gaps = np.zeros((1, sum(j - i for i, j in ranges), 2), dtype=bool)
-        offset = 0
-        for i, j in ranges:
-            gaps[0, offset, 0] = i > 0
-            offset += j - i
-            gaps[0, offset - 1, 1] = True
-        return api.pose_stack_from_atom_array(
-            struc.concatenate(parts),
-            device=device,
-            res_not_connected=backend.array(gaps),
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-
-    return build
+    return partial(pdb_pose, backend, path)
 
 
 def _whole(score, pose, backend):

@@ -2,6 +2,7 @@
 
 import os
 from contextlib import nullcontext
+from functools import partial
 from unittest.mock import patch
 
 import numpy as np
@@ -413,6 +414,59 @@ class Execution:
         return tuple(st.name for st in channels), np.array(
             [float(self.score_function.get_weight(st)) for st in channels]
         )
+
+    def term_renderer(self, term, database, pose, *, block_pairs=False, rotamers=None):
+        """Set up once so the test can render the same term again after a database switch."""
+        from tmol_core.scoring.channels import TERM_CLASSES
+        from tests.scientific.score import single_term
+
+        torch = self.framework == "torch"
+        if torch:
+            from tmol import score
+
+            owner = getattr(score, TERM_CLASSES[term])(database, device=self.device)
+            for block in pose.packed_block_types.active_block_types:
+                owner.setup_block_type(block)
+            owner.setup_packed_block_types(pose.packed_block_types)
+            owner.setup_poses(pose)
+        else:
+            owner = single_term(self.api(), database, self.device, term)
+        if rotamers is not None:
+            options = {} if torch else dict(sum_terms=False, apply_weights=False)
+            return partial(
+                owner.render_rotamer_scoring_module, pose, rotamers, **options
+            )
+        render = (
+            owner.render_block_pair_scoring_module
+            if block_pairs
+            else owner.render_whole_pose_scoring_module
+        )
+        if torch:
+            return partial(render, pose)
+        return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
+
+    def rotamer_value_and_grad(self, scorer, coords):
+        """Keep sparse pair identities while differentiating a weighted sum."""
+
+        def weights(values):
+            return self.xp.linspace(
+                0.3,
+                1.7,
+                int(np.prod(values.shape)),
+                dtype=self.xp.float32,
+                device=self.device,
+            ).reshape(values.shape)
+
+        if self.framework == "torch":
+            x = coords.detach().requires_grad_()
+            values, indices = scorer(x)
+            (grad,) = self.module.autograd.grad((values * weights(values)).sum(), x)
+        else:
+            values, pullback, indices = self.module.vjp(
+                scorer.prepare(coords), coords, has_aux=True
+            )
+            (grad,) = pullback(weights(values).astype(values.dtype))
+        return tuple(map(to_numpy, (values, indices, grad)))
 
     def score_and_grad(self, pose, sfxn, **options):
         scorer = sfxn.render_whole_pose_scoring_module(pose, **options)
