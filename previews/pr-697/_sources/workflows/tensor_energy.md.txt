@@ -24,6 +24,9 @@ energy.sum().backward()
 assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 ```
 
+Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
+for the final energy and `orientation_score=` for the OptH search.
+
 To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.

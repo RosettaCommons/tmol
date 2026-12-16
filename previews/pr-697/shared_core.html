@@ -561,6 +561,10 @@ when the term supports both. See the <a class="reference internal" href="style_g
 <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. Declare the term’s outputs in kernel order.
 These orders can differ. For example, the backbone kernel returns <code class="docutils literal notranslate"><span class="pre">rama</span></code>
 before <code class="docutils literal notranslate"><span class="pre">omega</span></code>.</p></li>
+<li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
+<code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
+to load weights, apply options and manage active terms. Setting the last
+nonzero weight of a term to zero removes it from the scorer.</p></li>
 <li><p>For a changed kernel signature, update the shared argument layout and the
 bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
 and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
