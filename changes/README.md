@@ -4,6 +4,9 @@ Each pull request that changes what users see adds a fragment here. At release,
 `towncrier build` turns the fragments into `docs/release_notes/<version>.md` and
 deletes them. See "Release notes" in `docs/contributor_guide.md`.
 
+CI's "Release notes" check fails until a pull request adds a fragment, unless
+the pull request is labelled `skip-release-notes` (for internal changes).
+
 A fragment is named `<pull request>.<type>.md`, for example `712.feature.md`, or
 `+<name>.<type>.md` when it has no pull request number yet. It holds one or two
 sentences in Markdown, written for users.

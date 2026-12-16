@@ -122,7 +122,9 @@ call, its replacement and what changed:
 | `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` | `device` is keyword-only |
 ```
 
-Internal changes, such as refactors, tests and CI, need no fragment. Preview the
+The "Release notes" check on each pull request fails until the pull request adds
+a fragment. Internal changes, such as refactors, tests and CI, need none: label
+the pull request `skip-release-notes` and the check is skipped. Preview the
 notes for the pending fragments with:
 
 ```bash
@@ -138,8 +140,9 @@ towncrier build --draft --version NEXT
 3. Add a short introduction under the title of the new notes, edit the
    generated text where needed, and add the file to the release notes in
    `docs/index.rst`.
-4. Merge, then push the tag `vX.Y.Z`. The publish workflow uses the notes file
-   as the GitHub release text.
+4. Label the release pull request `skip-release-notes`, merge it, then push the
+   tag `vX.Y.Z`. The publish workflow uses the notes file as the GitHub release
+   text.
 
 ## API documentation
 
