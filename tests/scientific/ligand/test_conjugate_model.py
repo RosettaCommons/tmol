@@ -6,37 +6,12 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-from tmol import atom_array_from_file
-from tmol.ligand import prepare_ligands, ligand_smiles_from_atom_array
-from tmol_core.ligand._conjugate_model import (
-    _capped_conjugate_models,
-    _without_cross_bonds_to,
-)
+from tmol_core.io import atom_array_from_file
+from tmol_core.ligand import ligand_smiles_from_atom_array
+from tmol_core.ligand._conjugate_model import _capped_conjugate_models
 from tmol_core.ligand._detect import _dimorphite_protonate_smiles
-from tmol.tests.data import data_path
-from tests.scientific.pack.groups import FIXTURES
-
-
-def prepare_uncorrected_conjugate(array, **kwargs):
-    """Retain the disconnected baseline for explicit parameter-source comparisons."""
-    from tmol_core.ligand import _preparation
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            _preparation,
-            "_prepare_conjugate_params",
-            lambda array, db, ph, strict_ligands=True: (db, (), ()),
-        )
-        return prepare_ligands(array, **kwargs)
-
-
-@pytest.fixture(scope="module", params=sorted(FIXTURES))
-def conjugate_input(request):
-    array = atom_array_from_file(
-        data_path("covalent_fixtures", FIXTURES[request.param] + ".cif")
-    )
-    db, _ = prepare_ligands(array, seed=20250828)
-    return request.param, array, db
+from tests.data import data_path
+from tests.core.ligand._components import serine_bonded_to_boronate
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
@@ -117,10 +92,9 @@ def test_capped_group_identity_and_mmff_coverage(conjugate_input, duplicate):
     np.testing.assert_array_equal(array.coord[: len(original)], original.coord)
 
 
+@pytest.mark.parametrize("conjugate_input", ["biotin"], indirect=True)
 def test_two_lysine_anchors_keep_distinct_chemical_contexts(conjugate_input):
-    fixture, original, db = conjugate_input
-    if fixture != "biotin":
-        pytest.skip("This constructed two-anchor case extends the biotin fixture")
+    _, original, db = conjugate_input
     array = original.copy()
     (first_model,) = _capped_conjugate_models(array, db.chemical)
     first_nz = next(
@@ -192,13 +166,12 @@ def test_group_topology_is_independent_of_coordinates(conjugate_input):
             ) == ligand_smiles_from_atom_array(expected.atom_array, with_atom_map=True)
 
 
-def test_capped_generation_preserves_observed_stereochemistry(conjugate_input):
+def test_capped_generation_preserves_observed_stereochemistry(api, conjugate_input):
     from tmol_core.ligand._connection_params import (
         _parameterized_model,
         _model_identity,
         _generate_conjugate_connection_params,
     )
-    from tmol.ligand import nonstandard_residue_info_from_smiles_via_mol2
     from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
     _, array, database = conjugate_input
@@ -219,7 +192,7 @@ def test_capped_generation_preserves_observed_stereochemistry(conjugate_input):
             )
             assert model.molecule.GetNumConformers() == 0
             smiles = Chem.MolToSmiles(Chem.RemoveHs(mol), ignoreAtomMapNumbers=True)
-            info = nonstandard_residue_info_from_smiles_via_mol2(
+            info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
                 smiles, res_name="CONJ", protonate=False, seed=20250828
             )
             generated = _ligand_atom_array_to_rdkit_mol(info, keep_hydrogens=True)
@@ -258,13 +231,13 @@ def test_capped_generation_preserves_observed_stereochemistry(conjugate_input):
 @pytest.mark.parametrize(
     "fixture", ["6dmz_mod_d", "gamma_peptide_1gac", "na_rna_psu_1bzt"]
 )
-def test_declared_input_classes_resolve_prepared_polymer_types(fixture):
+def test_declared_input_classes_resolve_prepared_polymer_types(api, fixture):
     from tmol_core.ligand._connection_params import (
         _generate_conjugate_connection_params,
     )
 
     array = atom_array_from_file(data_path("ncaa_fixtures", fixture + ".cif"))
-    database, ordering = prepare_ligands(array, seed=20250828)
+    database, ordering = api.ligand.prepare_ligands(array, seed=20250828)
     assert any(
         r.io_equiv_class in array.res_name and r.io_equiv_class != r.name
         for r in database.chemical.residues
@@ -276,34 +249,9 @@ def test_declared_input_classes_resolve_prepared_polymer_types(fixture):
     assert _generate_conjugate_connection_params(array, database) == ()
 
 
-def _serine_bonded_to_boronate():
-    """A serine whose OG carries a boronic acid: tmol has no boron atom type."""
-    from biotite.structure.info import residue
-
-    serine = residue("SER")
-    serine = serine[serine.element != "H"]
-    serine.chain_id[:] = "A"
-    serine.res_id[:] = 1
-
-    boronate = serine[:3].copy()
-    boronate.atom_name = np.array(["B", "O1", "O2"])
-    boronate.element = np.array(["B", "O", "O"])
-    boronate.res_name[:] = "BXX"
-    boronate.res_id[:] = 2
-    boronate.hetero[:] = True
-    boronate.coord = serine.coord[serine.atom_name == "OG"] + np.array(
-        [[1.5, 0.0, 0.0], [2.2, 1.2, 0.0], [2.2, -1.2, 0.0]]
-    )
-    boronate.bonds = struc.BondList(3, np.array([[0, 1, 1], [0, 2, 1]]))
-
-    array = serine + boronate
-    og = int(np.flatnonzero(array.atom_name == "OG")[0])
-    boron = int(np.flatnonzero(array.element == "B")[0])
-    array.bonds.add_bond(og, boron, struc.BondType.SINGLE)
-    return array
-
-
-def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash():
+def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash(
+    default_database,
+):
     """A bonded residue preparation skipped must not escape as a bare ValueError.
 
     ``_ligand_unsupported_reason`` skips a boron ligand whatever the flag says,
@@ -312,12 +260,11 @@ def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash():
     strict preparation has to own that refusal and ``strict_ligands=False`` has
     to honour its own contract and drop the link.
     """
-    from tmol import ParameterDatabase
-    from tmol.ligand import LigandPreparationError
+    from tmol_core.ligand import LigandPreparationError
     from tmol_core.ligand._preparation import _prepare_conjugate_params
 
-    array = _serine_bonded_to_boronate()
-    param_db = ParameterDatabase.get_default()
+    array = serine_bonded_to_boronate()
+    param_db = default_database
 
     with pytest.raises(LigandPreparationError, match="covalently bonded but not"):
         _prepare_conjugate_params(array, param_db, 7.4, strict_ligands=True)
@@ -326,20 +273,6 @@ def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash():
         array, param_db, 7.4, strict_ligands=False
     )
     assert prepared is param_db and not records and not replacements
-
-
-def test_cutting_an_unprepared_partner_keeps_its_own_bonds():
-    """Only the bond across residues goes; the ligand's own chemistry is intact."""
-    array = _serine_bonded_to_boronate()
-    trimmed = _without_cross_bonds_to(array, {"BXX"})
-
-    def pairs(structure):
-        return {frozenset(bond[:2]) for bond in structure.bonds.as_array().tolist()}
-
-    og = int(np.flatnonzero(array.atom_name == "OG")[0])
-    boron = int(np.flatnonzero(array.element == "B")[0])
-    assert pairs(array) - pairs(trimmed) == {frozenset((og, boron))}
-    assert len(array) == len(trimmed)
 
 
 @pytest.mark.parametrize(
@@ -358,19 +291,18 @@ def test_cutting_an_unprepared_partner_keeps_its_own_bonds():
     ],
 )
 def test_a_polymer_port_links_only_to_the_complementary_port(
-    stem, expected, torch_device
+    api, device, stem, expected
 ):
     """Preparation and pose construction agree on which bonds are polymer links.
 
     A bond links two residues only from one's up port to the other's down port;
     anywhere else both ends are conjugation sites, in every copy.
     """
-    from tmol import pose_stack_from_atom_array
 
     array = atom_array_from_file(data_path("sweep_regressions", stem + ".cif.zst"))
-    pose = pose_stack_from_atom_array(
+    pose = api.pose_stack_from_atom_array(
         array,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=0,
         optimize_hydrogens=False,
@@ -380,32 +312,30 @@ def test_a_polymer_port_links_only_to_the_complementary_port(
     assert [types[i].name for i in blocks if i >= 0] == expected
 
 
-def test_incompatible_attachment_chemistry_names_both_sites():
+def test_incompatible_attachment_chemistry_names_both_sites(api):
     """5LNU A:403 KIK alkylates one lysine NZ (2 H kept) and is an enamine on
     another (1 H)."""
     array = atom_array_from_file(
         data_path("sweep_regressions", "kik_lysine_crosslink_5lnu.cif.zst")
     )
     with pytest.raises(ValueError, match="Incompatible conjugate chemistry") as exc:
-        prepare_ligands(array, seed=0)
+        api.ligand.prepare_ligands(array, seed=0)
     assert "A:98 NZ bonded to KIK C1 keeps 2 H" in str(exc.value)
     assert "A:166 NZ bonded to KIK C5 keeps 1 H" in str(exc.value)
 
 
-def test_a_ligand_holding_mercury_is_refused_as_a_metal_ligand():
+def test_a_ligand_holding_mercury_is_refused_as_a_metal_ligand(api, device):
     """CCD EMC (ethylmercury, found bonded to cysteines) holds Hg, which is a metal
     like any other, so its ligand is refused as one holding a metal."""
-    import torch
     from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
-    from tmol import pose_stack_from_atom_array
-    from tmol.ligand import LigandPreparationError
+    from tmol_core.ligand import LigandPreparationError
 
     ligand = atom_array_from_ccd_code("EMC")
     with pytest.raises(LigandPreparationError, match="metal atoms"):
-        pose_stack_from_atom_array(
+        api.pose_stack_from_atom_array(
             ligand[ligand.element != "H"],
-            device=torch.device("cpu"),
+            device=device,
             prepare_ligands=True,
             optimize_hydrogens=False,
         )

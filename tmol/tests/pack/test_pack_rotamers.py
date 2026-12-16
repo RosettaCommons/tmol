@@ -26,13 +26,13 @@ from tmol.pack import (
     build_rotamers,
     FixedAAChiSampler,
     IncludeCurrentSampler,
-    OptHSampler,
     create_dunbrack_sampler_from_database,
 )
 from tmol.pack._pack_rotamers import PackerEnergyTables
 from tmol.pack._pack_rotamers import _run_simulated_annealing
 from tmol.pack._pack_rotamers import _impose_top_rotamer_assignments
 from tmol.tests.data import data_path
+from tests.scientific.pack.opth import checked_ubiquitin_rotamers
 
 from tmol.score import ConstraintEnergyTerm
 from tmol.pack._pack_rotamers import (
@@ -123,47 +123,16 @@ def build_packer_energy_tables(
         ),
     )
 
-    # energy1b, chunk_pair_offset_for_block_pair, chunk_pair_offset, energy2b = (
-    #     build_interaction_graph(
-    #         chunk_size,
-    #         rotamer_set.n_rots_for_pose,
-    #         rotamer_set.rot_offset_for_pose,
-    #         rotamer_set.n_rots_for_block,
-    #         rotamer_set.rot_offset_for_block,
-    #         rotamer_set.pose_for_rot,
-    #         rotamer_set.block_type_ind_for_rot,
-    #         rotamer_set.block_ind_for_rot,
-    #         energies.indices().to(torch.int32),
-    #         energies.values(),
-    #     )
-    # )
-    # return PackerEnergyTables(
-    #     max_n_rotamers_per_pose=rotamer_set.max_n_rots_per_pose,
-    #     pose_n_res=pose_stack.n_res_per_pose,
-    #     pose_n_rotamers=rotamer_set.n_rots_for_pose,
-    #     pose_rotamer_offset=rotamer_set.rot_offset_for_pose,
-    #     nrotamers_for_res=rotamer_set.n_rots_for_block,
-    #     oneb_offsets=rotamer_set.rot_offset_for_block,
-    #     res_for_rot=rotamer_set.block_ind_for_rot,
-    #     chunk_size=chunk_size,
-    #     chunk_offset_offsets=chunk_pair_offset_for_block_pair,
-    #     chunk_offsets=chunk_pair_offset,
-    #     energy1b=energy1b,
-    #     energy2b=energy2b,
-    # )
 
-
-def run_pack_and_assert_scores(
-    pose_stack,
-    rotamer_set,
-    packer_energy_tables,
-    sfxn,
-    rotamer_for_nonmolten_block,
-    n_molten_blocks_per_pose,
-    bc_rot_offset_for_molten_block,
-    bc_rot_to_orig_rot,
-    bg_bg_energies,
-):
+def run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn, chunk_size=16):
+    (
+        rotamer_for_nonmolten_block,
+        n_molten_blocks_per_pose,
+        bc_rot_offset_for_molten_block,
+        bc_rot_to_orig_rot,
+        bg_bg_energies,
+        packer_energy_tables,
+    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn, chunk_size=chunk_size)
     scores, rotamer_assignments = _run_simulated_annealing(packer_energy_tables)
 
     # correct for some residues being ignored as part of the background
@@ -190,7 +159,6 @@ def get_packer_sfxn(default_database, torch_device):
     sfxn.set_weight(ScoreType.fa_ljrep, 0.55)
     sfxn.set_weight(ScoreType.fa_lk, 1.0)
     sfxn.set_weight(ScoreType.fa_elec, 1.0)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
     sfxn.set_weight(ScoreType.hbond, 1.0)
     sfxn.set_weight(ScoreType.lk_ball_iso, -0.38)
     sfxn.set_weight(ScoreType.lk_ball, 0.92)
@@ -242,26 +210,7 @@ def test_pack_rotamers(
     pose_stack, rotamer_set = build_rotamers(
         pose_stack, task, pose_stack.packed_block_types.chem_db
     )
-    (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        packer_energy_tables,
-    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn, chunk_size=chunk_size)
-
-    _, _ = run_pack_and_assert_scores(
-        pose_stack,
-        rotamer_set,
-        packer_energy_tables,
-        sfxn,
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-    )
+    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn, chunk_size=chunk_size)
 
 
 @pytest.mark.parametrize("bump_check", [False, True])
@@ -956,87 +905,12 @@ def test_fused_ljlk_elec_empty_table_gradient(monkeypatch):
     ]
 
 
-def test_pack_rotamers_optH(default_database, ubq_pdb, torch_device):
-    n_poses = 4
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    palette = PackerPalette()
-    task = PackerTask(pose_stack, palette)
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    task.add_conformer_sampler(OptHSampler())
-    task.add_conformer_sampler(FixedAAChiSampler())
-    task = SetPackerTask.from_packer_task(task)
+def test_pack_rotamers_optH(default_database, torch_device):
+    from tmol_core.backend import get_backend
 
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-
-    # NHQ flip rotamers must have chi either matching the input (~0 deg)
-    # or flipped by ~180 deg.
-    from tmol.numeric import coord_dihedrals as _cd
-
-    for i in range(task.allowed_bt_block_type.shape[0]):
-        pose_i = task.allowed_bt_pose[i].item()
-        block_i = task.allowed_bt_block[i].item()
-        orig_bt = task.per_block_orig_block_type[pose_i, block_i].item()
-        orig = pose_stack.packed_block_types.active_block_types[orig_bt]
-        assert hasattr(orig, "opth_sampler_cache")
-        cache = orig.opth_sampler_cache
-        if cache.nhq_chi_col >= 0:
-            a4 = cache.nhq_chi_4atoms
-            off = int(pose_stack.block_coord_offset[pose_i, block_i].item())
-            c = pose_stack.coords[pose_i][[off + int(a4[k]) for k in range(4)]].double()
-            input_chi = float(_cd(c[0:1], c[1:2], c[2:3], c[3:4])[0])
-            n_rots = int(rotamer_set.n_rots_for_block[pose_i, block_i].item())
-            rot_off = int(rotamer_set.rot_offset_for_block[pose_i, block_i].item())
-            for r in range(n_rots):
-                co = int(rotamer_set.coord_offset_for_rot[rot_off + r].item())
-                rc4 = rotamer_set.coords[[co + int(a4[k]) for k in range(4)]].double()
-                rot_chi = float(_cd(rc4[0:1], rc4[1:2], rc4[2:3], rc4[3:4])[0])
-                delta = math.degrees(rot_chi - input_chi)
-                delta = (delta + 180.0) % 360.0 - 180.0
-                # assert deltas are only 0 or 180
-                assert min(abs(delta), abs(abs(delta) - 180.0)) < 1.0, (
-                    f"res {block_i} ({orig.name3}) rot {r}: "
-                    f"unexpected NHQ chi delta {delta:.2f} deg"
-                )
-        else:
-            n_rots = int(rotamer_set.n_rots_for_block[pose_i, block_i].item())
-            assert cache.n_proton_samples == 0 or n_rots == cache.n_proton_samples + 1
-
-    (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        packer_energy_tables,
-    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn)
-    # bg_bg_energies, packer_energy_tables = build_packer_energy_tables(
-    #     pose_stack, rotamer_set, sfxn
-    # )
-    # _, _ = run_pack_and_assert_scores(
-    #     pose_stack, rotamer_set, packer_energy_tables, sfxn, bg_bg_energies
-    # )
-    _, _ = run_pack_and_assert_scores(
-        pose_stack,
-        rotamer_set,
-        packer_energy_tables,
-        sfxn,
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
+    pose, rotamers = checked_ubiquitin_rotamers(get_backend("torch"), torch_device)
+    run_pack_and_assert_scores(
+        pose, rotamers, get_packer_sfxn(default_database, torch_device)
     )
 
 
@@ -1155,31 +1029,7 @@ def test_pack_rotamers_w_empty_interaction_graph(
     pose_stack, rotamer_set = build_rotamers(
         pose_stack, task, pose_stack.packed_block_types.chem_db
     )
-    (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        packer_energy_tables,
-    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn)
-    # bg_bg_energies, packer_energy_tables = build_packer_energy_tables(
-    #     pose_stack, rotamer_set, sfxn
-    # )
-    _, _ = run_pack_and_assert_scores(
-        pose_stack,
-        rotamer_set,
-        packer_energy_tables,
-        sfxn,
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-    )
-    # run_pack_and_assert_scores(
-    #     pose_stack, rotamer_set, packer_energy_tables, sfxn, bg_bg_energies
-    # )
+    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn)
 
 
 def test_pack_rotamers_w_dslf(
@@ -1200,31 +1050,7 @@ def test_pack_rotamers_w_dslf(
     pose_stack, rotamer_set = build_rotamers(
         pose_stack, task, pose_stack.packed_block_types.chem_db
     )
-    (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        packer_energy_tables,
-    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn)
-    # bg_bg_energies, packer_energy_tables = build_packer_energy_tables(
-    #     pose_stack, rotamer_set, sfxn
-    # )
-    # run_pack_and_assert_scores(
-    #     pose_stack, rotamer_set, packer_energy_tables, sfxn, bg_bg_energies
-    # )
-    _, _ = run_pack_and_assert_scores(
-        pose_stack,
-        rotamer_set,
-        packer_energy_tables,
-        sfxn,
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-    )
+    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn)
 
 
 def test_pack_rotamers2(default_database, ubq_pdb, dun_sampler, torch_device):

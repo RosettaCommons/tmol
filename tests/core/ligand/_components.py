@@ -136,3 +136,28 @@ def nucleotide(code: str, drop=()):
 # authority: the file's own chem_comp_atom/chem_comp_bond, the component
 # dictionary, and nothing at all.
 TRUNCATED = ("B3K", 25, 4)
+
+
+def serine_bonded_to_boronate():
+    """A serine whose OG carries a boronic acid: tmol has no boron atom type."""
+    serine = info.residue("SER")
+    serine = serine[serine.element != "H"]
+    serine.chain_id[:] = "A"
+    serine.res_id[:] = 1
+
+    boronate = serine[:3].copy()
+    boronate.atom_name = numpy.array(["B", "O1", "O2"])
+    boronate.element = numpy.array(["B", "O", "O"])
+    boronate.res_name[:] = "BXX"
+    boronate.res_id[:] = 2
+    boronate.hetero[:] = True
+    boronate.coord = serine.coord[serine.atom_name == "OG"] + numpy.array(
+        [[1.5, 0.0, 0.0], [2.2, 1.2, 0.0], [2.2, -1.2, 0.0]]
+    )
+    boronate.bonds = struc.BondList(3, numpy.array([[0, 1, 1], [0, 2, 1]]))
+
+    array = serine + boronate
+    og = int(numpy.flatnonzero(array.atom_name == "OG")[0])
+    boron = int(numpy.flatnonzero(array.element == "B")[0])
+    array.bonds.add_bond(og, boron, struc.BondType.SINGLE)
+    return array

@@ -1,5 +1,7 @@
 """Run each scientific test once per selected frontend and device."""
 
+from functools import cache
+
 import pytest
 
 
@@ -83,3 +85,15 @@ def conformer_execution(api):
     executor = import_module(f"{api.__name__}.ligand._conformer_generation")
     with use_conformer_execution(executor):
         yield executor
+
+
+@pytest.fixture(scope="module")
+def metal_builders():
+    from .io.metal_fixtures import build_metal_fixture
+
+    return cache(build_metal_fixture)
+
+
+@pytest.fixture
+def metal_fixture(metal_builders, api, device):
+    return metal_builders(api, device)
