@@ -474,23 +474,14 @@ def _calculate_packer_energies(
             device_entries, chunk_size, graph_inputs
         )
     else:
-        wide_cuda = (
-            pose_stack.device.type == "cuda"
-            and energy_values.dtype == torch.float32
-            and not task.bump_check
-        )
         graph_result = _build_interaction_graph(
             task.bump_check,
             chunk_size,
             graph_inputs,
             energy_indices,
-            energy_values.to(torch.float64) if wide_cuda else energy_values,
+            energy_values,
             n_unique,
         )
-        if wide_cuda:
-            graph_result = tuple(
-                v.float() if i in (9, 10, 15) else v for i, v in enumerate(graph_result)
-            )
     (
         max_n_bc_rots_t,
         n_molten,

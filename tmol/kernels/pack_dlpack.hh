@@ -35,7 +35,6 @@ void execute_dlpack_build_ig_typed(
     int64_t bump_check,
     int64_t chunk_size,
     bool i64_as_u8) {
-  using namespace pack::compiled;
   using I = int32_t;
   Views<D> in{in_span};
   auto n_rots_pose = in.template v<I, 1>(0, {-1});
@@ -84,95 +83,20 @@ void execute_dlpack_build_ig_typed(
       throw std::invalid_argument(
           "sparse entries cannot join distinct alternatives of one block");
   }
-  auto keep_rot = OwnedPack<int64_t, 1, D>::full(
-      {rots}, bump_check ? int64_t(0) : int64_t(1));
-  if (bump_check) {
-    auto canon_inds = OwnedPack<I, 2, D>::empty({3, n_entries});
-    auto ci_v = canon_inds.view;
-    LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-          int p = sparse_inds[0][idx];
-          int r1 = sparse_inds[1][idx], r2 = sparse_inds[2][idx];
-          bool swap = blk_for_rot[r1] > blk_for_rot[r2];
-          ci_v[0][idx] = p;
-          ci_v[1][idx] = swap ? r2 : r1;
-          ci_v[2][idx] = swap ? r1 : r2;
-        });
-    auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, I, OwnedPack>(
-        mgr,
-        int(chunk_size),
-        n_rots_blk,
-        rot_off_blk,
-        pose_for_rot,
-        blk_for_rot,
-        canon_inds.view,
-        sparse_e,
-        int64_t(0));
-    launch_ig_keep_rotamers<KernelOps, D>(
-        mgr,
-        pose_for_rot,
-        blk_for_rot,
-        std::get<0>(bounds).view,
-        std::get<1>(bounds).view,
-        keep_rot.view);
-  }
-
-  auto ret = compute_retained_topology<D, I, OwnedPack>(
+  // Arbitrary sparse entries can contain duplicate pairs in either order.
+  auto [ret, graph, bg, e1b, e2b] = build_complete_ig<D, Real, I, OwnedPack>(
       mgr,
+      int(chunk_size),
+      bump_check,
+      0,
+      true,
+      rot_off_pose,
       n_rots_blk,
       rot_off_blk,
-      rot_off_pose,
       pose_for_rot,
       blk_for_rot,
-      keep_rot.view);
-  auto graph = build_ig_chunk_graph<D, I, OwnedPack>(
-      mgr, int(chunk_size), sparse_inds, keep_rot.view, ret);
-
-  int64_t n_kept = ret.n_kept_rotamers;
-  int64_t n_2b = graph.n_2b;
-  auto bg = OwnedPack<Real, 1, D>::zeros({poses});
-  auto e1b = OwnedPack<Real, 1, D>::zeros({n_kept});
-  auto e2b = OwnedPack<Real, 1, D>::zeros({n_2b});
-  auto accumulate = [&](auto& background, auto& one_body, auto& two_body) {
-    accumulate_build_ig_entries(
-        mgr,
-        int(chunk_size),
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret,
-        graph,
-        background.view,
-        one_body.view,
-        two_body.view);
-  };
-  constexpr bool use_wide = (D == Device::CUDA && std::is_same_v<Real, float>);
-  if constexpr (use_wide) {
-    auto w_bg = OwnedPack<double, 1, D>::zeros({poses});
-    auto w_1b = OwnedPack<double, 1, D>::zeros({n_kept});
-    auto w_2b = OwnedPack<double, 1, D>::zeros({n_2b});
-    accumulate(w_bg, w_1b, w_2b);
-    float *db = bg.view.data(), *d1 = e1b.view.data(), *d2 = e2b.view.data();
-    const double *sb = w_bg.view.data(), *s1 = w_1b.view.data(),
-                 *s2 = w_2b.view.data();
-    int n_tot_d = score::common::checked_dispatch_size(
-        poses + n_kept + n_2b, "build_ig wide cast");
-    LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
-          int64_t idx = i;
-          if (idx < poses)
-            db[idx] = float(sb[idx]);
-          else if (idx < poses + n_kept)
-            d1[idx - poses] = float(s1[idx - poses]);
-          else
-            d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
-        });
-  } else {
-    accumulate(bg, e1b, e2b);
-  }
+      sparse_inds,
+      sparse_e);
 
   detail::sync_dlpack_cuda();
   out_ptrs[0] = std::move(ret.block_pose_counts).release_dlpack(i64_as_u8);

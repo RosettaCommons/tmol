@@ -1745,51 +1745,24 @@ inline std::vector<Tensor> pack_build_ig_typed(
     const std::vector<Tensor>& a) {
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
-  using namespace pack::compiled;
   TView<Int, 1, D> n_rots_for_pose = TCAST(a[0]);
-  TView<Int, 1, D> rot_offset_for_pose = TCAST(a[1]);
-  TView<Int, 2, D> n_rots_for_block = TCAST(a[2]);
-  TView<Int, 2, D> rot_offset_for_block = TCAST(a[3]);
-  TView<Int, 1, D> pose_for_rot = TCAST(a[4]);
-  TView<int32_t, 1, D> block_ind_for_rot = TCAST(a[5]);
-  TView<int32_t, 2, D> sparse_inds = TCAST(a[6]);
-  TView<Real, 1, D> sparse_energies = TCAST(a[7]);
-  int const chunk_size = int(chunk_size_in);
   int const n_poses = int(n_rots_for_pose.size(0));
-  int const n_rotamers = int(pose_for_rot.size(0));
-  int const max_n_blocks = int(n_rots_for_block.size(1));
-  int64_t const n_unique =
-      n_unique_entries < 0 ? sparse_inds.size(1) : n_unique_entries;
-
-  auto keep_rot_tp =
-      TPack<int64_t, 1, D>::full({n_rotamers}, bump_check ? 0 : 1);
-  if (bump_check) {
-    auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, Int, TPack>(
-        mgr,
-        chunk_size,
-        n_rots_for_block,
-        rot_offset_for_block,
-        pose_for_rot,
-        block_ind_for_rot,
-        sparse_inds,
-        sparse_energies,
-        n_unique);
-    launch_ig_keep_rotamers<KernelOps, D>(
-        mgr,
-        pose_for_rot,
-        block_ind_for_rot,
-        std::get<0>(bounds).view,
-        std::get<1>(bounds).view,
-        keep_rot_tp.view);
-  }
-  auto ret = kernels::compute_retained_topology<D, Int, TorchPack>(
-      mgr,
-      n_rots_for_block,
-      rot_offset_for_block,
-      rot_offset_for_pose,
-      pose_for_rot,
-      block_ind_for_rot,
-      keep_rot_tp.view);
+  // Preserve native precision for bump-checked tables. Otherwise sum CUDA
+  // duplicates in double and round once, without widening the input table.
+  auto [ret, graph, bg_tp, e1_tp, e2_tp] =
+      kernels::build_complete_ig<D, Real, Int, TorchPack>(
+          mgr,
+          int(chunk_size_in),
+          bump_check,
+          n_unique_entries,
+          !bump_check,
+          TCAST(a[1]),
+          TCAST(a[2]),
+          TCAST(a[3]),
+          TCAST(a[4]),
+          TCAST(a[5]),
+          TCAST(a[6]),
+          TCAST(a[7]));
   int64_t const max_bc_pose = int64_t(
       KernelOps<D>::reduce(
           mgr,
@@ -1797,25 +1770,6 @@ inline std::vector<Tensor> pack_build_ig_typed(
           n_poses,
           tmol::portable::maximum_t<Int>()));
   auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
-
-  auto graph = kernels::build_ig_chunk_graph<D, Int, TorchPack>(
-      mgr, chunk_size, sparse_inds, keep_rot_tp.view, ret);
-
-  auto bg_tp = TPack<Real, 1, D>::zeros({n_poses});
-  auto e1_tp = TPack<Real, 1, D>::zeros({ret.n_kept_rotamers});
-  auto e2_tp = TPack<Real, 1, D>::zeros({graph.n_2b});
-  kernels::accumulate_build_ig_entries<D, Real, Real, Int, TorchPack>(
-      mgr,
-      chunk_size,
-      sparse_inds,
-      sparse_energies,
-      block_ind_for_rot,
-      keep_rot_tp.view,
-      ret,
-      graph,
-      bg_tp.view,
-      e1_tp.view,
-      e2_tp.view);
 
   return {
       max_bc_tp.tensor,

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
@@ -479,6 +481,114 @@ void accumulate_build_ig_entries(
         score::common::accumulate<D, AccReal>::add(e2b[ij + a.entry(b)], val);
         score::common::accumulate<D, AccReal>::add(e2b[ji + b.entry(a)], val);
       });
+}
+
+// Only the tensor adapters know how to validate, allocate and export
+// buffers. Pruning, topology, energy accumulation and rounding are shared.
+template <
+    Device D,
+    typename Real,
+    typename I,
+    template <typename, size_t, Device> class Pack>
+auto build_complete_ig(
+    ContextManager& mgr,
+    int chunk_size,
+    bool bump_check,
+    int64_t n_unique,
+    bool wide_cuda,
+    TView<I, 1, D> rot_off_pose,
+    TView<I, 2, D> n_rots_blk,
+    TView<I, 2, D> rot_off_blk,
+    TView<I, 1, D> pose_for_rot,
+    TView<int32_t, 1, D> blk_for_rot,
+    TView<int32_t, 2, D> sparse_inds,
+    TView<Real, 1, D> sparse_e) {
+  using namespace pack::compiled;
+  int64_t const poses = n_rots_blk.size(0);
+  int64_t const rots = pose_for_rot.size(0);
+  auto keep_rot =
+      Pack<int64_t, 1, D>::full({rots}, bump_check ? int64_t(0) : int64_t(1));
+  if (bump_check) {
+    auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, I, Pack>(
+        mgr,
+        chunk_size,
+        n_rots_blk,
+        rot_off_blk,
+        pose_for_rot,
+        blk_for_rot,
+        sparse_inds,
+        sparse_e,
+        n_unique);
+    launch_ig_keep_rotamers<KernelOps, D>(
+        mgr,
+        pose_for_rot,
+        blk_for_rot,
+        std::get<0>(bounds).view,
+        std::get<1>(bounds).view,
+        keep_rot.view);
+  }
+
+  auto ret = compute_retained_topology<D, I, Pack>(
+      mgr,
+      n_rots_blk,
+      rot_off_blk,
+      rot_off_pose,
+      pose_for_rot,
+      blk_for_rot,
+      keep_rot.view);
+  auto graph = build_ig_chunk_graph<D, I, Pack>(
+      mgr, chunk_size, sparse_inds, keep_rot.view, ret);
+
+  int64_t const n_kept = ret.n_kept_rotamers;
+  int64_t const n_2b = graph.n_2b;
+  auto bg = Pack<Real, 1, D>::zeros({poses});
+  auto e1b = Pack<Real, 1, D>::zeros({n_kept});
+  auto e2b = Pack<Real, 1, D>::zeros({n_2b});
+  auto accumulate = [&](auto& background, auto& one_body, auto& two_body) {
+    accumulate_build_ig_entries(
+        mgr,
+        chunk_size,
+        sparse_inds,
+        sparse_e,
+        blk_for_rot,
+        keep_rot.view,
+        ret,
+        graph,
+        background.view,
+        one_body.view,
+        two_body.view);
+  };
+  if (wide_cuda && D == Device::CUDA && std::is_same_v<Real, float>) {
+    auto w_bg = Pack<double, 1, D>::zeros({poses});
+    auto w_1b = Pack<double, 1, D>::zeros({n_kept});
+    auto w_2b = Pack<double, 1, D>::zeros({n_2b});
+    accumulate(w_bg, w_1b, w_2b);
+    Real *db = bg.view.data(), *d1 = e1b.view.data(), *d2 = e2b.view.data();
+    const double *sb = w_bg.view.data(), *s1 = w_1b.view.data(),
+                 *s2 = w_2b.view.data();
+    int n_tot_d = score::common::checked_dispatch_size(
+        poses + n_kept + n_2b, "build_ig wide cast");
+    LAUNCH_BOX_128;
+    KernelOps<D>::template forall_independent<launch_t>(
+        mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
+          int64_t idx = i;
+          if (idx < poses)
+            db[idx] = float(sb[idx]);
+          else if (idx < poses + n_kept)
+            d1[idx - poses] = float(s1[idx - poses]);
+          else
+            d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
+        });
+  } else {
+    accumulate(bg, e1b, e2b);
+  }
+
+  return std::make_tuple(
+      std::move(ret),
+      std::move(graph),
+      std::move(bg),
+      std::move(e1b),
+      std::move(e2b));
 }
 
 template <Device D, template <typename, size_t, Device> class Pack>

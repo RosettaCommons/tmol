@@ -117,6 +117,25 @@ def test_interaction_graph_empty_pose_offsets(
     assert graph[3].tolist() == expected_offsets
 
 
+def test_bump_pruning_accepts_both_pair_directions(torch_device):
+    # Partial chunks on both ends, a duplicate, and one pruned rotamer.
+    layout = graph_metadata([[5, 3, 1]], torch_device)
+    indices, values = score_entries(layout, [(0, 0, 1), (0, 1, 2)])
+    values[0] += 10
+    indices = torch.cat((indices, indices[:, -1:]), dim=1)
+    values = torch.cat((values, values[-1:]))
+
+    def build(pairs):
+        return _build_interaction_graph(True, 2, layout, pairs, values, n_unique=0)
+
+    expected = build(indices)
+    assert 0 not in expected[8].tolist()
+    reversed_pairs = indices.clone()
+    reversed_pairs[1:, :-1] = indices[[2, 1], :-1]
+    for actual, reference in zip(build(reversed_pairs), expected, strict=True):
+        torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
 def staged_graph(metadata, term_entries, chunk_size):
     device = metadata[0].device
     return build_streaming_interaction_graph(
