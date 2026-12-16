@@ -7,6 +7,7 @@ from tmol import PoseStackBuilder, pose_stack_from_file
 from tmol.pack._datatypes import PackerEnergyTables
 from tmol.pack._simulated_annealing import _run_simulated_annealing
 from tmol.pack.compiled._compiled import _build_interaction_graph
+from tmol_core.pack.correlation import interaction_graph_inputs
 from tmol.pack import RotamerSet
 from tmol.utility._cumsum import _exclusive_cumsum1d
 
@@ -417,33 +418,31 @@ def test_csr_interaction_graph_exact_reference(torch_device, interacting_blocks)
     result = _build_interaction_graph(
         False,
         2,
-        1,
-        torch.tensor([n_rots], dtype=torch.int64, device=torch_device),
-        torch.tensor([0], dtype=torch.int64, device=torch_device),
-        torch.full(
-            (1, n_blocks),
-            rots_per_block,
-            dtype=torch.int64,
-            device=torch_device,
+        (
+            torch.tensor([n_rots], dtype=torch.int64, device=torch_device),
+            torch.tensor([0], dtype=torch.int64, device=torch_device),
+            torch.full(
+                (1, n_blocks),
+                rots_per_block,
+                dtype=torch.int64,
+                device=torch_device,
+            ),
+            torch.arange(
+                0,
+                n_rots,
+                rots_per_block,
+                dtype=torch.int64,
+                device=torch_device,
+            ).unsqueeze(0),
+            torch.zeros(n_rots, dtype=torch.int64, device=torch_device),
+            torch.arange(
+                n_blocks, dtype=torch.int32, device=torch_device
+            ).repeat_interleave(rots_per_block),
         ),
-        torch.arange(
-            0,
-            n_rots,
-            rots_per_block,
-            dtype=torch.int64,
-            device=torch_device,
-        ).unsqueeze(0),
-        torch.zeros(n_rots, dtype=torch.int64, device=torch_device),
-        torch.zeros(n_rots, dtype=torch.int64, device=torch_device),
-        torch.arange(
-            n_blocks, dtype=torch.int32, device=torch_device
-        ).repeat_interleave(rots_per_block),
         torch.tensor(sparse_indices, dtype=torch.int32, device=torch_device).transpose(
             0, 1
         ),
         torch.tensor(sparse_values, dtype=torch.float32, device=torch_device),
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     (
         _,
@@ -525,18 +524,9 @@ def test_build_interaction_graph(ubq_ig, torch_device):
     ) = _build_interaction_graph(
         True,
         chunk_size,
-        torch.max(rotamer_set.block_type_ind_for_rot) + 1,
-        rotamer_set.n_rots_for_pose,
-        rotamer_set.rot_offset_for_pose,
-        rotamer_set.n_rots_for_block,
-        rotamer_set.rot_offset_for_block,
-        rotamer_set.pose_for_rot,
-        rotamer_set.block_type_ind_for_rot,
-        rotamer_set.block_ind_for_rot,
+        interaction_graph_inputs(rotamer_set),
         sparse_indices,
         energies,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     chunk_pair_offset_for_block_pair = dense_block_pair_offsets(
         1,
@@ -684,18 +674,9 @@ def test_build_multi_pose_interaction_graph(ubq_ig, torch_device):
     ) = _build_interaction_graph(
         True,
         chunk_size,
-        torch.max(rotamer_set.block_type_ind_for_rot) + 1,
-        rotamer_set.n_rots_for_pose,
-        rotamer_set.rot_offset_for_pose,
-        rotamer_set.n_rots_for_block,
-        rotamer_set.rot_offset_for_block,
-        rotamer_set.pose_for_rot,
-        rotamer_set.block_type_ind_for_rot,
-        rotamer_set.block_ind_for_rot,
+        interaction_graph_inputs(rotamer_set),
         sparse_indices,
         energies,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     chunk_pair_offset_for_block_pair = dense_block_pair_offsets(
         2,
@@ -843,18 +824,9 @@ def test_run_single_pose_simA(ubq_ig, torch_device):
     ) = _build_interaction_graph(
         False,
         chunk_size,
-        torch.max(rotamer_set.block_type_ind_for_rot) + 1,
-        rotamer_set.n_rots_for_pose,
-        rotamer_set.rot_offset_for_pose,
-        rotamer_set.n_rots_for_block,
-        rotamer_set.rot_offset_for_block,
-        rotamer_set.pose_for_rot,
-        rotamer_set.block_type_ind_for_rot,
-        rotamer_set.block_ind_for_rot,
+        interaction_graph_inputs(rotamer_set),
         sparse_indices,
         energies,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     orig_n_res = rotamer_set.n_rots_for_block.shape[1]
     n_eliminated_res = torch.sum(rotamer_for_nonmolten_block != -1)
@@ -923,18 +895,9 @@ def test_run_two_poses_simA(ubq_ig, torch_device):
     ) = _build_interaction_graph(
         False,
         chunk_size,
-        torch.max(rotamer_set.block_type_ind_for_rot) + 1,
-        rotamer_set.n_rots_for_pose,
-        rotamer_set.rot_offset_for_pose,
-        rotamer_set.n_rots_for_block,
-        rotamer_set.rot_offset_for_block,
-        rotamer_set.pose_for_rot,
-        rotamer_set.block_type_ind_for_rot,
-        rotamer_set.block_ind_for_rot,
+        interaction_graph_inputs(rotamer_set),
         sparse_indices,
         energies,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     orig_n_res = rotamer_set.n_rots_for_block.shape[1]
     n_eliminated_res0 = torch.sum(rotamer_for_nonmolten_block[0, :] != -1)
@@ -989,18 +952,16 @@ def test_no_bump_graph_takes_more_blocks_than_a_block_pair_table_indexes(
         return _build_interaction_graph(
             bump_check,
             16,
-            1,
-            torch.tensor([n_blocks], dtype=torch.int64, device=torch_device),
-            torch.tensor([0], dtype=torch.int64, device=torch_device),
-            torch.ones((1, n_blocks), dtype=torch.int64, device=torch_device),
-            torch.arange(n_blocks, dtype=torch.int64, device=torch_device)[None],
-            torch.zeros(n_blocks, dtype=torch.int64, device=torch_device),
-            torch.zeros(n_blocks, dtype=torch.int64, device=torch_device),
-            torch.arange(n_blocks, dtype=torch.int32, device=torch_device),
+            (
+                torch.tensor([n_blocks], dtype=torch.int64, device=torch_device),
+                torch.tensor([0], dtype=torch.int64, device=torch_device),
+                torch.ones((1, n_blocks), dtype=torch.int64, device=torch_device),
+                torch.arange(n_blocks, dtype=torch.int64, device=torch_device)[None],
+                torch.zeros(n_blocks, dtype=torch.int64, device=torch_device),
+                torch.arange(n_blocks, dtype=torch.int32, device=torch_device),
+            ),
             torch.empty((3, 0), dtype=torch.int32, device=torch_device),
             torch.empty(0, dtype=torch.float32, device=torch_device),
-            -1,  # the table is coalesced: every key distinct
-            False,
         )
 
     assert len(build(False)) == 16

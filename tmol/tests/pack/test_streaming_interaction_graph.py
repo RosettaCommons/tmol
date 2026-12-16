@@ -3,13 +3,12 @@ import itertools
 import pytest
 import torch
 
+from tmol_core.pack.streaming import build_streaming_interaction_graph
+from tmol.pack.compiled import _compiled
 from tmol.pack.compiled._compiled import (
-    _accumulate_interaction_graph_entries,
     _build_interaction_graph,
-    _finalize_interaction_graph_chunk_topology,
     _finalize_interaction_graph_topology,
     _initialize_interaction_graph_topology,
-    _note_interaction_graph_chunk_topology,
     _note_interaction_graph_topology,
     _pack_anneal,
 )
@@ -42,21 +41,12 @@ def graph_metadata(counts, device):
         n_rots_for_block,
         rot_offset_for_block,
         torch.tensor(pose_for_rot, dtype=torch.int64, device=device),
-        torch.zeros(offset, dtype=torch.int64, device=device),
         torch.tensor(block_ind_for_rot, dtype=torch.int32, device=device),
     )
 
 
 def score_entries(metadata, edges, *, duplicate=False):
-    (
-        _,
-        _,
-        n_rots_for_block,
-        rot_offset_for_block,
-        _,
-        _,
-        _,
-    ) = metadata
+    n_rots_for_block, rot_offset_for_block = metadata[2:4]
     entries = []
     values = []
     for pose, pose_counts in enumerate(n_rots_for_block.tolist()):
@@ -118,12 +108,9 @@ def test_interaction_graph_empty_pose_offsets(
     graph = _build_interaction_graph(
         False,
         32,
-        1,
-        *metadata,
+        metadata,
         torch.empty((3, 0), dtype=torch.int32, device=torch_device),
         torch.empty(0, dtype=torch.float32, device=torch_device),
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     assert graph[0].item() == max(expected_counts)
     assert graph[2].tolist() == expected_counts
@@ -132,86 +119,14 @@ def test_interaction_graph_empty_pose_offsets(
 
 def staged_graph(metadata, term_entries, chunk_size):
     device = metadata[0].device
-    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=device)
-    empty_values = torch.empty(0, dtype=torch.float32, device=device)
-    base = list(
-        _build_interaction_graph(
-            False,
-            chunk_size,
-            1,
-            *metadata,
-            empty_indices,
-            empty_values,
-            -1,  # the table is coalesced: every key distinct
-            False,
-        )
-    )
-    topology = list(
-        _initialize_interaction_graph_topology(metadata[2], base[4], empty_values)
-    )
-    for indices, values in term_entries:
-        (topology[0],) = _note_interaction_graph_topology(
-            metadata[6],
-            topology[1],
-            topology[0],
-            indices,
-            values,
-        )
-    chunk_topology = list(
-        _finalize_interaction_graph_topology(
-            chunk_size,
-            base[4],
-            topology[0],
-            empty_values,
-        )
-    )
-    for indices, values in term_entries:
-        (chunk_topology[4],) = _note_interaction_graph_chunk_topology(
-            chunk_size,
-            metadata[2],
-            metadata[3],
-            metadata[6],
-            topology[1],
-            base[4],
-            chunk_topology[0],
-            chunk_topology[1],
-            chunk_topology[3],
-            chunk_topology[4],
-            indices,
-            values,
-        )
-    base[11:14] = chunk_topology[:3]
-    base[14:16] = _finalize_interaction_graph_chunk_topology(
+    return build_streaming_interaction_graph(
+        lambda *, topology_only: ((None, idx, val) for idx, val in term_entries),
+        metadata,
         chunk_size,
-        base[4],
-        chunk_topology[0],
-        chunk_topology[1],
-        chunk_topology[2],
-        chunk_topology[3],
-        chunk_topology[4],
-        empty_values,
+        torch.empty((3, 0), dtype=torch.int32, device=device),
+        torch.empty(0, dtype=torch.float32, device=device),
+        _compiled,
     )
-    for indices, values in term_entries:
-        base[9], base[10], base[15] = _accumulate_interaction_graph_entries(
-            chunk_size,
-            metadata[2],
-            metadata[3],
-            metadata[6],
-            topology[1],
-            base[7],
-            base[4],
-            base[5],
-            base[11],
-            base[12],
-            base[13],
-            base[14],
-            base[9],
-            base[10],
-            base[15],
-            indices,
-            values,
-        )
-    return tuple(base)
 
 
 @pytest.mark.parametrize(
@@ -261,12 +176,9 @@ def test_streaming_graph_matches_existing(torch_device, counts, edges, duplicate
     existing = _build_interaction_graph(
         False,
         2,
-        1,
-        *metadata,
+        metadata,
         coalesced.indices().to(torch.int32),
         coalesced.values(),
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
 
     for index, (actual, expected) in enumerate(zip(streamed, existing)):
@@ -334,12 +246,9 @@ def test_streaming_graph_on_cuda_preserves_assignments_and_rng_advancement():
     existing = _build_interaction_graph(
         False,
         2,
-        1,
-        *metadata,
+        metadata,
         coalesced.indices().to(torch.int32),
         coalesced.values(),
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
 
     torch.manual_seed(520)
@@ -363,18 +272,15 @@ def test_chunk_topology_scales_with_observed_block_edges(torch_device):
     base = _build_interaction_graph(
         False,
         32,
-        1,
-        *metadata,
+        metadata,
         torch.empty((3, 0), dtype=torch.int32, device=torch_device),
         empty_values,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
     block_adjacency, orig_block_to_molten = _initialize_interaction_graph_topology(
         metadata[2], base[4], empty_values
     )
     (block_adjacency,) = _note_interaction_graph_topology(
-        metadata[6],
+        metadata[-1],
         orig_block_to_molten,
         block_adjacency,
         indices,
@@ -438,8 +344,7 @@ def test_streaming_graph_on_cuda_bounds_memory_by_one_layout():
         SyntheticScorer(),
         torch.empty(0, device=device),
         32,
-        (1, *metadata),
-        False,
+        metadata,
     )
     torch.cuda.synchronize()
     peak_delta = torch.cuda.max_memory_allocated() - allocated_before
@@ -469,7 +374,7 @@ def test_cuda_streaming_accumulates_small_terms_before_final_rounding():
 
     for _ in range(3):
         graph = _build_streaming_interaction_graph(
-            SyntheticScorer(), torch.empty(0, device=device), 32, (1, *metadata), False
+            SyntheticScorer(), torch.empty(0, device=device), 32, metadata
         )
         assert all(graph[i].dtype == torch.float32 for i in (9, 10, 15))
         torch.testing.assert_close(

@@ -20,6 +20,7 @@ from tmol import (
     beta2016_score_function,
 )
 from tmol.pack.compiled._compiled import _build_interaction_graph
+from tmol_core.pack.correlation import interaction_graph_inputs
 from tmol.pack import (
     SetPackerTask,
     build_rotamers,
@@ -61,7 +62,6 @@ def setup_pose_stack_and_task(poses, torch_device, dun_sampler):
 def build_packer_energy_tables(
     pose_stack, rotamer_set, sfxn, chunk_size=16, raw_entries=False, bump_check=True
 ):
-    pbt = pose_stack.packed_block_types
     rotamer_scoring_module = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
     if raw_entries:
         energy_indices, energy_values = rotamer_scoring_module.forward_sparse_entries(
@@ -94,21 +94,11 @@ def build_packer_energy_tables(
     ) = _build_interaction_graph(
         bump_check,
         chunk_size,
-        pbt.n_types,
-        rotamer_set.n_rots_for_pose,
-        rotamer_set.rot_offset_for_pose,
-        rotamer_set.n_rots_for_block,
-        rotamer_set.rot_offset_for_block,
-        rotamer_set.pose_for_rot,
-        rotamer_set.block_type_ind_for_rot,
-        rotamer_set.block_ind_for_rot,
+        interaction_graph_inputs(rotamer_set),
         energy_indices,
         energy_values,
-        -1,  # the table is coalesced: every key distinct
-        False,
     )
 
-    # what else??!
     return (
         rotamer_for_nonmolten_block,
         n_molten_blocks_per_pose,

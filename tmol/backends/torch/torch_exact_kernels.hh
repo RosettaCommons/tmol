@@ -1751,9 +1751,9 @@ inline std::vector<Tensor> pack_build_ig_typed(
   TView<Int, 2, D> n_rots_for_block = TCAST(a[2]);
   TView<Int, 2, D> rot_offset_for_block = TCAST(a[3]);
   TView<Int, 1, D> pose_for_rot = TCAST(a[4]);
-  TView<int32_t, 1, D> block_ind_for_rot = TCAST(a[6]);
-  TView<int32_t, 2, D> sparse_inds = TCAST(a[7]);
-  TView<Real, 1, D> sparse_energies = TCAST(a[8]);
+  TView<int32_t, 1, D> block_ind_for_rot = TCAST(a[5]);
+  TView<int32_t, 2, D> sparse_inds = TCAST(a[6]);
+  TView<Real, 1, D> sparse_energies = TCAST(a[7]);
   int const chunk_size = int(chunk_size_in);
   int const n_poses = int(n_rots_for_pose.size(0));
   int const n_rotamers = int(pose_for_rot.size(0));
@@ -2458,7 +2458,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
     int64_t chunk_size_in,
     int64_t n_unique_entries,
     const std::vector<Tensor>& a) {
-  return dispatch_float_ret<D>(a[8], [&](auto r) {
+  return dispatch_float_ret<D>(a.back(), [&](auto r) {
     return pack_build_ig_typed<D, decltype(r)>(
         bump_check, chunk_size_in, n_unique_entries, a);
   });

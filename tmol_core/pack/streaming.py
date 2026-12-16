@@ -167,22 +167,21 @@ def build_streaming_interaction_graph(
     empty_indices,
     empty_values,
     execution,
-    verbose=False,
 ):
     """Replay bounded pages for block support, chunk support, then energies.
 
     ``iter_entries(topology_only=...)`` returns fresh ordered (term, indices,
     values) pages on every call. Execution provides the seven native graph
-    functions with their existing positional ABI. It must accumulate energy
-    pages additively, preserving duplicate entries and transpose symmetry.
+    functions. Sum energy pages in order, preserving duplicate entries and
+    transpose symmetry.
     The caller disables autodiff retention for this inference-only operation.
     """
-    n_rots_for_block, rot_offset_for_block = graph_inputs[3:5]
+    n_rots_for_block, rot_offset_for_block = graph_inputs[2:4]
     block_ind_for_rot = graph_inputs[-1]
     # An empty table establishes the kept/fixed numbering without score storage.
     base = list(
         execution._build_interaction_graph(
-            False, chunk_size, *graph_inputs, empty_indices, empty_values, -1, verbose
+            False, chunk_size, graph_inputs, empty_indices, empty_values
         )
     )
     block_adjacency, orig_block_to_molten = (
