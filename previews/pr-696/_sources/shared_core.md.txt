@@ -30,6 +30,10 @@ formula and keep the precision of their input arrays.
   `tmol_core/scoring/channels.py`. Declare the term's outputs in kernel order.
   These orders can differ. For example, the backbone kernel returns `rama`
   before `omega`.
+- For changes to term metadata, update `ScoreTerm` and the registry in
+  `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
+  to load weights, apply options and manage active terms. Setting the last
+  nonzero weight of a term to zero removes it from the scorer.
 - For a changed kernel signature, update the shared argument layout and the
   bindings that pass it. The frontend files `tmol/score/_standard_terms.py`
   and `tmol_jax/score/terms.py` handle device placement, caching and dispatch.
