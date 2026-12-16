@@ -3,7 +3,7 @@
 import math
 import numpy
 from tmol_core.pack.chi import apply_chi_sample_budget, chi_depths
-from tmol_core.scoring.na_torsion import PUCKER_SLOTS, _block_type_params
+from tmol_core.scoring.na_torsion import _block_type_params
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
 # expansion of its fitted chi gaussians
@@ -120,60 +120,24 @@ def proton_combinations(proton_chi):
 
 def na_sampling_pucker(coords, rings, valid, temperature):
     """Return the highest-weight sugar pucker slot per row, or -1 if incomplete."""
-    coords = numpy.asarray(coords)
-    rings = numpy.asarray(rings, dtype=numpy.int64)
-    valid = numpy.asarray(valid, dtype=bool)
-    n_rows = rings.shape[0]
-    if n_rows == 0:
-        return numpy.empty(0, dtype=numpy.int64)
+    from tmol_core.runtime import backend_for_array, to_numpy
+    from tmol_core.scoring.na_torsion_reference import pucker_weights
 
-    dtype = (
-        coords.dtype
-        if coords.dtype in (numpy.float32, numpy.float64)
-        else numpy.float32
-    )
-    temp = dtype.type(temperature)
-    eps = dtype.type(1e-9)
-    half = dtype.type(0.5)
-    neg_two = dtype.type(-2.0)
-    one = dtype.type(1.0)
-
-    safe_rings = numpy.where(valid, rings, 0)
-    ring = numpy.where(
-        valid[..., None], coords[safe_rings].astype(dtype, copy=False), dtype.type(0.0)
-    )
-
-    def unit(v):
-        mag = numpy.sqrt((v * v).sum(axis=-1, keepdims=True))
-        return v / numpy.maximum(mag, eps)
-
-    plane = numpy.empty((n_rows, 5), dtype=dtype)
-    exxo = numpy.empty((n_rows, 5), dtype=dtype)
-    for rot in range(5):
-        a0 = ring[:, rot]
-        a1 = ring[:, (rot + 1) % 5]
-        a2 = ring[:, (rot + 2) % 5]
-        a3 = ring[:, (rot + 3) % 5]
-        a4 = ring[:, (rot + 4) % 5]
-        normal = unit(numpy.cross(a1 - a0, a2 - a1))
-        plane[:, rot] = numpy.abs((normal * unit(a3 - a2)).sum(axis=-1))
-        exxo[:, rot] = (normal * unit(a4 - (a3 + a0) * half)).sum(axis=-1)
-
-    min_plane = plane.min(axis=1, keepdims=True)
-    rot_w = numpy.exp(-(plane - min_plane) / temp)
-    rot_w = rot_w / rot_w.sum(axis=1, keepdims=True)
-    # Evaluate the sigmoid without overflowing for low temperatures.
-    z = neg_two * exxo / temp
-    exp = numpy.exp(-numpy.abs(z))
-    endo = numpy.where(z >= 0, one, exp) / (one + exp)
-
-    weights = numpy.empty((n_rows, 10), dtype=dtype)
-    for rot in range(5):
-        weights[:, PUCKER_SLOTS[rot]] = rot_w[:, rot] * endo[:, rot]
-        weights[:, PUCKER_SLOTS[rot + 5]] = rot_w[:, rot] * (one - endo[:, rot])
-
-    best = numpy.argmax(weights, axis=1).astype(numpy.int64)
-    return numpy.where(valid.all(axis=1), best, numpy.int64(-1))
+    if isinstance(rings, numpy.ndarray):
+        indices = numpy.where(valid, rings, 0)
+        if isinstance(coords, numpy.ndarray):
+            xyz = coords[indices]
+        else:
+            be = backend_for_array(coords)
+            xyz = be.to_numpy(
+                coords[be.from_numpy(indices, device=be.device_of(coords))]
+            )
+        where = numpy.where
+    else:
+        where = backend_for_array(coords).where
+        xyz = coords[where(valid, rings, 0)]
+    best = pucker_weights(xyz, temperature).argmax(-1)
+    return to_numpy(where(valid.all(-1), best, -1), dtype=numpy.int64)
 
 
 def na_chi_counts(

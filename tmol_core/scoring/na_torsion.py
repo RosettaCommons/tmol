@@ -32,14 +32,6 @@ BASE_FOR_NAME3 = {
 UNKNOWN_BASE_REFERENCE = {"dna": "DX", "rna": "RX"}
 N_PUCKER = 10
 
-# Rotation r leaves atom (r + 4) % 5 at the apex. Parameter slots 0-4
-# alternate endo/exo starting at C1'-endo, slots 5-9 take the opposite face.
-PUCKER_SLOTS = tuple(
-    apex + (0 if apex % 2 == exo else 5)
-    for exo in (False, True)
-    for apex in (4, 0, 1, 2, 3)
-)
-
 # pucker states on the C3'-endo side; the rest are south
 NORTH_PUCKERS = (0, 1, 2, 3, 4)
 

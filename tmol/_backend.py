@@ -56,6 +56,13 @@ class TorchBackend(Backend):
     broadcast_to = staticmethod(torch.broadcast_to)
     clip_min = staticmethod(lambda arr, minimum: arr.clamp_min(minimum))
     where = staticmethod(torch.where)
+    amin = staticmethod(torch.amin)
+    cross = staticmethod(torch.linalg.cross)
+    atan2 = staticmethod(torch.atan2)
+    sin = staticmethod(torch.sin)
+    sqrt = staticmethod(torch.sqrt)
+    sigmoid = staticmethod(torch.sigmoid)
+    softmax = staticmethod(torch.softmax)
     sum = staticmethod(
         lambda arr, axis=None: arr.sum() if axis is None else arr.sum(dim=axis)
     )

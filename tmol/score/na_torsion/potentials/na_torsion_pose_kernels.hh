@@ -293,7 +293,7 @@ bi_bii_weight_deriv(Real epsilon, Real zeta, Real weight) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real syn_weight_deriv(Real chi, Real& weight) {
-  // Center the 20..100 degree window before wrapping, as in _syn_weight.
+  // Center the 20..100 degree window before wrapping the angle.
   Real delta = wrap_degrees(chi - Real(60));
   Real lower = sigmoid((Real(40) + delta) / Real(5));
   Real upper = sigmoid((Real(40) - delta) / Real(5));
