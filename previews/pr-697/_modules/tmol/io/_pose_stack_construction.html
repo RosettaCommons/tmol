@@ -508,7 +508,10 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._array</span><span class="w"> </span><span class="kn">import</span> <span class="n">NDArray</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._functional</span><span class="w"> </span><span class="kn">import</span> <span class="n">_validate_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.types._torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_selection</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_canonical_variants_host</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.canonical_selection</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">resolve_canonical_variants_host</span><span class="p">,</span>
+    <span class="n">validate_canonical_coordinate_shape</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.metal_detection</span><span class="w"> </span><span class="kn">import</span> <span class="n">declared_metal_sites</span><span class="p">,</span> <span class="n">plan_metal_redetection</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.metal_geometry</span><span class="w"> </span><span class="kn">import</span> <span class="n">_unit</span>
 
@@ -620,13 +623,7 @@
             <span class="n">atom_b_factor</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="k">if</span> <span class="n">res_types</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"pose_stack_from_canonical_form: no recognized residues found in input. "</span>
-            <span class="s2">"Check that residue names match entries in the CanonicalOrdering and that "</span>
-            <span class="s2">"the structure was parsed via biotite (HETATM records are supported) rather "</span>
-            <span class="s2">"than the internal PDB parser (ATOM records only)."</span>
-        <span class="p">)</span>
+    <span class="n">validate_canonical_coordinate_shape</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="n">res_types</span><span class="o">.</span><span class="n">device</span>
 

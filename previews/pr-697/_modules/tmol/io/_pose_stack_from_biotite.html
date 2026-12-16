@@ -561,7 +561,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.polymer_gaps</span><span class="w"> </span><span class="kn">import</span> <span class="n">filter_disconnected_bonds</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_export</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_biotite_from_canonical_form_impl</span><span class="p">,</span>
-    <span class="n">_renumbered_for_cif</span> <span class="k">as</span> <span class="n">_core_renumbered_for_cif</span><span class="p">,</span>
     <span class="n">atom_array_from_pose_stack</span> <span class="k">as</span> <span class="n">_core_atom_array_from_pose_stack</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.structure_io</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
@@ -580,7 +579,6 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._fragmentation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FragmentedLigandPoseMapping</span>
 
 <span class="n">_MAX_PREPARED_BATCH_SIZES</span> <span class="o">=</span> <span class="mi">4</span>
-<span class="n">RESIDUE_ANNOTATIONS</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"hetero"</span><span class="p">,</span> <span class="s2">"is_polymer"</span><span class="p">,</span> <span class="s2">"chain_type"</span><span class="p">)</span>
 <span class="n">_filter_supported_atoms_and_connectivity</span> <span class="o">=</span> <span class="p">(</span>
     <span class="n">_structure_context</span><span class="o">.</span><span class="n">_filter_supported_atoms_and_connectivity</span>
 <span class="p">)</span>
@@ -1473,10 +1471,6 @@
 
 
 <span class="c1"># ---- Biotite / Atom37 / AtomWorks / File / Sequence adapters ----</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_renumbered_for_cif</span><span class="p">(</span><span class="n">structure</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">_core_renumbered_for_cif</span><span class="p">(</span><span class="n">structure</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_validate_atom37_coords</span><span class="p">(</span>
