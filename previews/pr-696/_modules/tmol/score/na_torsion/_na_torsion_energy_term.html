@@ -489,9 +489,9 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_params</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">NA_BLOCK_FIELDS</span><span class="p">,</span>
+    <span class="n">NA_NATIVE_PARAMETER_FIELDS</span><span class="p">,</span>
     <span class="n">NA_SCALAR_ATTRIBUTE_FIELDS</span><span class="p">,</span>
     <span class="n">NA_TABLE_FIELDS</span><span class="p">,</span>
-    <span class="n">NA_WEIGHT_FIELDS</span><span class="p">,</span>
     <span class="n">pack_na_block_parameters</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_topology</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_na_torsion_topology</span>
@@ -513,7 +513,9 @@
     <span class="n">NaTorsionParams</span><span class="p">,</span>
     <span class="n">_block_type_params</span><span class="p">,</span>
     <span class="n">_polymer_index</span><span class="p">,</span>
-    <span class="n">TORSION_NAMES</span><span class="p">,</span>
+    <span class="n">BACKBONE_TORSIONS</span><span class="p">,</span>
+    <span class="n">CHI</span><span class="p">,</span>
+    <span class="n">SUGAR_TORSIONS</span><span class="p">,</span>
     <span class="n">TORSION_IND</span><span class="p">,</span>
     <span class="n">SYN_MEAN</span><span class="p">,</span>
 <span class="p">)</span>
@@ -528,16 +530,18 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
 
-<span class="n">N_TORSION</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">TORSION_NAMES</span><span class="p">)</span>
-<span class="n">ALPHA</span><span class="p">,</span> <span class="n">BETA</span><span class="p">,</span> <span class="n">GAMMA</span><span class="p">,</span> <span class="n">DELTA</span><span class="p">,</span> <span class="n">EPSILON</span><span class="p">,</span> <span class="n">ZETA</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">5</span>
-<span class="n">CHI</span> <span class="o">=</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"chi1"</span><span class="p">]</span>
-<span class="n">SUGAR_SLOTS</span> <span class="o">=</span> <span class="p">(</span><span class="n">DELTA</span><span class="p">,</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu4"</span><span class="p">],</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu0"</span><span class="p">],</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu1"</span><span class="p">])</span>
+<span class="n">ALPHA</span><span class="p">,</span> <span class="n">BETA</span><span class="p">,</span> <span class="n">GAMMA</span><span class="p">,</span> <span class="n">DELTA</span><span class="p">,</span> <span class="n">EPSILON</span><span class="p">,</span> <span class="n">ZETA</span> <span class="o">=</span> <span class="nb">map</span><span class="p">(</span>
+    <span class="n">TORSION_IND</span><span class="o">.</span><span class="fm">__getitem__</span><span class="p">,</span> <span class="n">BACKBONE_TORSIONS</span>
+<span class="p">)</span>
+<span class="n">SUGAR_SLOTS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">TORSION_IND</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">SUGAR_TORSIONS</span><span class="p">)</span>
 
 
 <span class="n">_BLOCK_ATTRS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="sa">f</span><span class="s2">"na_torsion_</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">NA_BLOCK_FIELDS</span><span class="p">)</span>
 <span class="n">_block_parameters</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">_BLOCK_ATTRS</span><span class="p">)</span>
 <span class="n">_subterm_parameters</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">NA_TABLE_FIELDS</span><span class="p">,</span> <span class="o">*</span><span class="n">NA_SCALAR_ATTRIBUTE_FIELDS</span><span class="p">)</span>
-<span class="n">_weights</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">NA_WEIGHT_FIELDS</span><span class="p">)</span>
+<span class="n">_native_parameters</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span>
+    <span class="o">*</span><span class="n">NA_NATIVE_PARAMETER_FIELDS</span><span class="p">,</span> <span class="o">*</span><span class="n">NA_SCALAR_ATTRIBUTE_FIELDS</span>
+<span class="p">)</span>
 
 
 <div class="viewcode-block" id="NaTorsionEnergyTerm">
@@ -671,13 +675,11 @@
         <span class="k">return</span> <span class="p">[</span>
             <span class="n">has_na</span><span class="p">,</span>
             <span class="o">*</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">na_torsion_pose_params</span><span class="p">,</span>
-            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">subterm_attributes</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-            <span class="o">*</span><span class="n">_weights</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">),</span>
+            <span class="o">*</span><span class="n">_native_parameters</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">),</span>
         <span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">subterm_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Arguments of na_torsion_subterms, which the eval functions take</span>
-<span class="sd">        first and then follow with the harmonic subterm weights."""</span>
+<span class="w">        </span><span class="sd">"""Inputs to the differentiable reference implementation."""</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="k">return</span> <span class="p">[</span>
             <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
@@ -692,7 +694,7 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="nb">bool</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Resolve candidate torsion atom indices once when rendering."""</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="n">indices</span> <span class="o">=</span> <span class="n">_rotamer_indices</span><span class="p">(</span>
+        <span class="n">base</span><span class="p">,</span> <span class="n">is_na</span><span class="p">,</span> <span class="n">torsions</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">torsion_ok</span><span class="p">,</span> <span class="n">rings</span><span class="p">,</span> <span class="n">ring_ok</span><span class="p">,</span> <span class="n">prev</span> <span class="o">=</span> <span class="n">_rotamer_indices</span><span class="p">(</span>
             <span class="n">rotamer_set</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="p">,</span>
             <span class="n">rotamer_set</span><span class="o">.</span><span class="n">pose_for_rot</span><span class="p">,</span>
             <span class="n">rotamer_set</span><span class="o">.</span><span class="n">block_ind_for_rot</span><span class="p">,</span>
@@ -703,49 +705,32 @@
             <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
             <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="p">[</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">get_score_term_attributes</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span> <span class="o">*</span><span class="n">indices</span><span class="p">]</span></div>
+        <span class="k">return</span> <span class="p">[</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pose_has_na</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
+            <span class="n">base</span><span class="p">,</span>
+            <span class="n">is_na</span><span class="p">,</span>
+            <span class="n">torsions</span><span class="p">,</span>
+            <span class="n">torsion_ok</span><span class="p">,</span>
+            <span class="n">rings</span><span class="p">,</span>
+            <span class="n">ring_ok</span><span class="p">,</span>
+            <span class="n">prev</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_native_parameters</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">),</span>
+        <span class="p">]</span></div>
 
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_eval_na_torsion_for_pose</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Evaluate nucleic-acid torsion energies for packed rotamer coordinates."""</span>
-    <span class="n">rot_coords</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="n">has_na</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">]</span>
-    <span class="n">pose_topo</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">:</span><span class="mi">21</span><span class="p">]</span>
-    <span class="n">block_coord_offset</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">26</span><span class="p">]</span>
-    <span class="n">energy_tables</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">28</span><span class="p">:</span><span class="mi">40</span><span class="p">]</span>
-    <span class="n">pucker_temp</span><span class="p">,</span> <span class="n">bin_blend</span><span class="p">,</span> <span class="n">w_bb</span><span class="p">,</span> <span class="n">w_chi</span><span class="p">,</span> <span class="n">w_sugar</span><span class="p">,</span> <span class="n">output_bp</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">40</span><span class="p">:</span><span class="mi">46</span><span class="p">]</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">has_na</span><span class="p">,</span> <span class="n">base</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">,</span> <span class="n">output_bp</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:]</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">has_na</span><span class="p">:</span>
-        <span class="n">zero</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-            <span class="n">block_coord_offset</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">rot_coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">rot_coords</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">_finish</span><span class="p">((</span><span class="n">zero</span><span class="p">,</span> <span class="n">zero</span><span class="p">),</span> <span class="n">output_bp</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">rot_coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_bp</span><span class="p">:</span>
+        <span class="n">scores</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="o">*</span><span class="n">base</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span>
+    <span class="k">elif</span> <span class="ow">not</span> <span class="n">output_bp</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">):</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_na_torsion_pose_score</span>
 
-        <span class="k">return</span> <span class="n">_na_torsion_pose_score</span><span class="p">(</span>
-            <span class="n">rot_coords</span><span class="p">,</span>
-            <span class="o">*</span><span class="n">pose_topo</span><span class="p">,</span>
-            <span class="o">*</span><span class="n">energy_tables</span><span class="p">,</span>
-            <span class="n">w_bb</span><span class="p">,</span>
-            <span class="n">w_chi</span><span class="p">,</span>
-            <span class="n">w_sugar</span><span class="p">,</span>
-            <span class="n">pucker_temp</span><span class="p">,</span>
-            <span class="n">bin_blend</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="n">e_bb</span><span class="p">,</span> <span class="n">e_chi</span><span class="p">,</span> <span class="n">e_sugar</span><span class="p">,</span> <span class="n">e_well</span> <span class="o">=</span> <span class="n">_pose_subterms</span><span class="p">(</span>
-        <span class="n">rot_coords</span><span class="p">,</span> <span class="o">*</span><span class="n">pose_topo</span><span class="p">,</span> <span class="o">*</span><span class="n">energy_tables</span><span class="p">,</span> <span class="n">pucker_temp</span><span class="p">,</span> <span class="n">bin_blend</span>
-    <span class="p">)</span>
-    <span class="n">poly</span> <span class="o">=</span> <span class="n">_polymer_index</span><span class="p">(</span><span class="n">pose_topo</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
-    <span class="n">harmonic</span> <span class="o">=</span> <span class="n">w_bb</span><span class="p">[</span><span class="n">poly</span><span class="p">]</span> <span class="o">*</span> <span class="n">e_bb</span> <span class="o">+</span> <span class="n">w_chi</span><span class="p">[</span><span class="n">poly</span><span class="p">]</span> <span class="o">*</span> <span class="n">e_chi</span> <span class="o">+</span> <span class="n">w_sugar</span><span class="p">[</span><span class="n">poly</span><span class="p">]</span> <span class="o">*</span> <span class="n">e_sugar</span>
-    <span class="n">zero</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">harmonic</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_finish</span><span class="p">(</span>
-        <span class="p">(</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pose_topo</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">harmonic</span><span class="p">,</span> <span class="n">zero</span><span class="p">),</span>
-            <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pose_topo</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">e_well</span><span class="p">,</span> <span class="n">zero</span><span class="p">),</span>
-        <span class="p">),</span>
-        <span class="n">output_bp</span><span class="p">,</span>
-    <span class="p">)</span>
+        <span class="k">return</span> <span class="n">_na_torsion_pose_score</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">base</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">scores</span> <span class="o">=</span> <span class="n">_na_entry_scores</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">base</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="o">*</span><span class="n">base</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">diag_embed</span><span class="p">(</span><span class="n">scores</span><span class="p">)</span> <span class="k">if</span> <span class="n">output_bp</span> <span class="k">else</span> <span class="n">scores</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)),</span> <span class="kc">None</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_uaids</span><span class="p">(</span>
@@ -1053,45 +1038,15 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_eval_na_torsion_for_rotamers</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
-    <span class="n">rot_coords</span><span class="p">,</span> <span class="n">pose_ind_for_rot</span><span class="p">,</span> <span class="n">bt_for_rot</span><span class="p">,</span> <span class="n">n_rots_for_pose</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-        <span class="n">args</span><span class="p">[</span><span class="mi">6</span><span class="p">],</span>
-        <span class="n">args</span><span class="p">[</span><span class="mi">7</span><span class="p">],</span>
-        <span class="n">args</span><span class="p">[</span><span class="mi">8</span><span class="p">],</span>
-    <span class="p">)</span>
-    <span class="n">has_na</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">]</span>
-    <span class="n">energy_tables</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">29</span><span class="p">:</span><span class="mi">41</span><span class="p">]</span>
-    <span class="n">pucker_temp</span><span class="p">,</span> <span class="n">bin_blend</span><span class="p">,</span> <span class="n">w_bb</span><span class="p">,</span> <span class="n">w_chi</span><span class="p">,</span> <span class="n">w_sugar</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">41</span><span class="p">:</span><span class="mi">46</span><span class="p">]</span>
-    <span class="n">rot_base</span><span class="p">,</span> <span class="n">rot_is_na</span><span class="p">,</span> <span class="n">rot_tor</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">rot_tor_ok</span><span class="p">,</span> <span class="n">rot_ring</span><span class="p">,</span> <span class="n">rot_ring_ok</span><span class="p">,</span> <span class="n">rot_prev</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span>
-        <span class="mi">46</span><span class="p">:</span><span class="mi">54</span>
-    <span class="p">]</span>
-    <span class="n">output_bp</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">54</span><span class="p">]</span>
+    <span class="n">rot_coords</span><span class="p">,</span> <span class="n">pose_ind_for_rot</span><span class="p">,</span> <span class="n">n_rots_for_pose</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">6</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">8</span><span class="p">]</span>
+    <span class="n">has_na</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">,</span> <span class="n">output_bp</span> <span class="o">=</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">:]</span>
     <span class="n">device</span><span class="p">,</span> <span class="n">dtype</span> <span class="o">=</span> <span class="n">rot_coords</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">rot_coords</span><span class="o">.</span><span class="n">dtype</span>
-    <span class="n">n_rots</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="n">bt_for_rot</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">n_rots_for_pose</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">has_na</span><span class="p">:</span>
-        <span class="n">score</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">score</span> <span class="o">=</span> <span class="n">_na_rotamer_score</span><span class="p">(</span>
-            <span class="n">rot_coords</span><span class="p">,</span>
-            <span class="o">*</span><span class="p">(</span>
-                <span class="n">t</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span>
-                    <span class="n">rot_base</span><span class="p">,</span>
-                    <span class="n">rot_is_na</span><span class="p">,</span>
-                    <span class="n">rot_tor</span><span class="p">,</span>
-                    <span class="n">rot_tor_ok</span><span class="p">,</span>
-                    <span class="n">rot_ring</span><span class="p">,</span>
-                    <span class="n">rot_ring_ok</span><span class="p">,</span>
-                    <span class="n">rot_prev</span><span class="p">,</span>
-                <span class="p">)</span>
-            <span class="p">),</span>
-            <span class="o">*</span><span class="n">energy_tables</span><span class="p">,</span>
-            <span class="n">w_bb</span><span class="p">,</span>
-            <span class="n">w_chi</span><span class="p">,</span>
-            <span class="n">w_sugar</span><span class="p">,</span>
-            <span class="n">pucker_temp</span><span class="p">,</span>
-            <span class="n">bin_blend</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="n">n_rots</span><span class="p">,</span> <span class="n">n_poses</span> <span class="o">=</span> <span class="n">pose_ind_for_rot</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">n_rots_for_pose</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">_na_entry_scores</span><span class="p">(</span><span class="n">rot_coords</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">has_na</span>
+        <span class="k">else</span> <span class="n">rot_coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="n">n_rots</span><span class="p">))</span>
+    <span class="p">)</span>
     <span class="k">if</span> <span class="n">output_bp</span><span class="p">:</span>
         <span class="n">rot_ind</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n_rots</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">score</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">pose_ind_for_rot</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span> <span class="n">rot_ind</span><span class="p">,</span> <span class="n">rot_ind</span><span class="p">])</span>
@@ -1100,14 +1055,24 @@
     <span class="k">return</span> <span class="n">out</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">0</span><span class="p">,),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_finish</span><span class="p">(</span><span class="n">scores</span><span class="p">,</span> <span class="n">output_block_pair_energies</span><span class="p">):</span>
-    <span class="n">stacked</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">scores</span><span class="p">)</span>  <span class="c1"># (score type, pose, block)</span>
-    <span class="k">if</span> <span class="n">output_block_pair_energies</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">diag_embed</span><span class="p">(</span><span class="n">stacked</span><span class="p">),</span> <span class="kc">None</span>
-    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">stacked</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">),</span> <span class="kc">None</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_na_entry_scores</span><span class="p">(</span>
+    <span class="n">coords</span><span class="p">,</span> <span class="n">base</span><span class="p">,</span> <span class="n">is_na</span><span class="p">,</span> <span class="n">torsions</span><span class="p">,</span> <span class="n">torsion_ok</span><span class="p">,</span> <span class="n">rings</span><span class="p">,</span> <span class="n">ring_ok</span><span class="p">,</span> <span class="n">prev</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Score each block or rotamer separately with the native entry kernel.</span>
+
+<span class="sd">    Atom and previous-block indices are already flat. Treating every entry</span>
+<span class="sd">    as one row preserves cross-residue derivatives and skips pose reduction.</span>
+<span class="sd">    """</span>
+    <span class="n">topology</span> <span class="o">=</span> <span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">is_na</span><span class="p">,</span> <span class="n">torsions</span><span class="p">,</span> <span class="n">torsion_ok</span><span class="p">,</span> <span class="n">rings</span><span class="p">,</span> <span class="n">ring_ok</span><span class="p">,</span> <span class="n">prev</span><span class="p">)</span>
+    <span class="n">rows</span> <span class="o">=</span> <span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">base</span><span class="o">.</span><span class="n">numel</span><span class="p">(),</span> <span class="mi">1</span><span class="p">,</span> <span class="o">*</span><span class="n">t</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="n">base</span><span class="o">.</span><span class="n">ndim</span> <span class="p">:])</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">topology</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span>
+        <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">params</span><span class="p">[:</span><span class="o">-</span><span class="mi">2</span><span class="p">]</span>
+    <span class="p">):</span>
+        <span class="k">return</span> <span class="n">_NativeNaEntryScore</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">rows</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_na_entry_score_torch</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="n">rows</span><span class="p">,</span> <span class="o">*</span><span class="n">params</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_na_rotamer_score_torch</span><span class="p">(</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_na_entry_score_torch</span><span class="p">(</span>
     <span class="n">coords</span><span class="p">,</span>
     <span class="n">base</span><span class="p">,</span>
     <span class="n">is_na</span><span class="p">,</span>
@@ -1119,7 +1084,7 @@
     <span class="o">*</span><span class="n">parameters</span><span class="p">,</span>
 <span class="p">):</span>
     <span class="c1"># Reuse the whole-pose gather and portable equations for higher derivatives</span>
-    <span class="c1"># and devices without a native NA kernel. One row represents one candidate.</span>
+    <span class="c1"># and devices without a native NA kernel.</span>
     <span class="p">(</span>
         <span class="o">*</span><span class="n">energy_params</span><span class="p">,</span>
         <span class="n">weight_bb</span><span class="p">,</span>
@@ -1149,7 +1114,7 @@
     <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">is_na</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">),</span> <span class="n">score</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">score</span><span class="p">))</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">_NativeNaRotamerScore</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_NativeNaEntryScore</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_na_torsion_native_score</span>
@@ -1164,7 +1129,7 @@
         <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span><span class="p">,</span> <span class="o">*</span><span class="n">ctx</span><span class="o">.</span><span class="n">constants</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">():</span>
             <span class="c1"># Preserve higher coordinate derivatives through the portable path.</span>
-            <span class="n">score</span> <span class="o">=</span> <span class="n">_na_rotamer_score_torch</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span>
+            <span class="n">score</span> <span class="o">=</span> <span class="n">_na_entry_score_torch</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span>
             <span class="n">gradient</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span>
                 <span class="n">score</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">grad_output</span><span class="p">,</span> <span class="n">create_graph</span><span class="o">=</span><span class="kc">True</span>
             <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
@@ -1173,14 +1138,6 @@
 
             <span class="n">gradient</span> <span class="o">=</span> <span class="n">_na_torsion_native_score</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="n">grad_output</span><span class="p">,</span> <span class="kc">True</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
         <span class="k">return</span> <span class="p">(</span><span class="n">gradient</span><span class="p">,)</span> <span class="o">+</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span> <span class="o">*</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_na_rotamer_score</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="s2">"cuda"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span>
-        <span class="n">value</span><span class="o">.</span><span class="n">requires_grad</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">]</span> <span class="k">if</span> <span class="n">value</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span>
-    <span class="p">):</span>
-        <span class="k">return</span> <span class="n">_NativeNaRotamerScore</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_na_rotamer_score_torch</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span>
 </pre></div>
 
                 </article>
