@@ -105,6 +105,21 @@ def _minimize_torch(pose, score, options):
     return initial, closure().detach(), network.pose_stack_from_dofs()
 
 
+def torch_pdb_pose(pdb, device):
+    from tmol.io._canonical import (
+        _canonical_form_from_pdb,
+        _default_canonical_ordering,
+        _default_packed_block_types,
+    )
+    from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+
+    co = _default_canonical_ordering()
+    fields = _canonical_form_from_pdb(co, pdb, device)
+    return _pose_stack_from_canonical_form(
+        co, _default_packed_block_types(device), *fields
+    )
+
+
 def setup_torch_term(name, database, pose):
     """Set up a raw Torch term, including all pose and palette annotations."""
     from tmol import score
@@ -338,6 +353,38 @@ class Execution:
             return grad
 
         return pose, pullback
+
+    def canonical_pdb_pose(self, pdb):
+        """Use each frontend's PDB parser and canonical pose constructor."""
+        if self.framework == "jax":
+            return self.api().io.pose_stack_from_pdb(
+                pdb, missing_density_distance_threshold=0.0
+            )
+        return torch_pdb_pose(pdb, self.device)
+
+    def pdb_atom_ids(self, pdb):
+        """Read chain, residue number, residue name and atom name in file order."""
+        if self.framework == "jax":
+            records = self.api().io.parse_pdb(pdb)
+            fields = ("chain_id", "res_num", "res_name", "atom_name")
+        else:
+            from tmol.io._canonical import _parse_pdb
+
+            records = _parse_pdb(pdb)
+            fields = ("chain", "resi", "resn", "atomn")
+        return zip(*(records[key] for key in fields), strict=True)
+
+    def pdb_text(self, pose):
+        if self.framework == "jax":
+            from io import StringIO
+
+            out = StringIO()
+            self.api().io.write_pose_stack_pdb(pose, out)
+            return out.getvalue()
+
+        from tmol.io._canonical import _atom_records_from_pose_stack, _to_pdb
+
+        return _to_pdb(_atom_records_from_pose_stack(pose))
 
     def canonical_form(self, atoms, **options):
         """Read prepared canonical fields using the active frontend's I/O path."""

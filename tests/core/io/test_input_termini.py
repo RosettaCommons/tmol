@@ -5,7 +5,10 @@ import pytest
 from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
 from tests.data import data_path
-from tmol_core.chemical.default import default_patched_chemical_database
+from tmol_core.chemical.default import (
+    default_canonical_ordering,
+    default_patched_chemical_database,
+)
 from tmol_core.io import atom_array_from_file
 from tmol_core.io.input_termini import (
     EXPLICIT_TERMINI,
@@ -127,3 +130,25 @@ def test_pdb_explicit_connection_does_not_erase_supplied_terminus(tmp_path):
     )
     with pytest.raises(ValueError, match="Stated terminus.*THR/N -- A:273:ASP/C"):
         atom_array_from_file(path)
+
+
+_DNA = ("DA", "DC", "DG", "DT")
+_NA_MAINCHAIN = ("P", "O5'", "C5'", "C4'", "C3'", "O3'")
+
+
+@pytest.mark.parametrize("name3s", [_DNA, ("A", "C", "G", "U")])
+def test_na_restypes_in_canonical_ordering(name3s):
+    co = default_canonical_ordering()
+    for name in name3s:
+        assert name in co.restype_io_equiv_classes
+        assert co.restypes_mainchain_atoms[name] == _NA_MAINCHAIN
+        assert name in co.restypes_default_termini_mapping
+
+
+def test_dna_five_prime_phosphate_is_not_required():
+    co = default_canonical_ordering()
+    for name in _DNA:
+        assert co.restypes_mainchain_atoms[name][0] == "P"
+        assert co.restypes_required_mainchain_atoms[name] == _NA_MAINCHAIN[1:]
+    for name in ("ALA", "GLY", "PRO"):
+        assert co.restypes_required_mainchain_atoms[name] == ("N", "CA", "C")
