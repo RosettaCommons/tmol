@@ -1,19 +1,11 @@
-import numpy
+"""Torch module, higher-order autograd, and CUDA graph contracts."""
+
 import pytest
 import torch
 
+from tests.scientific.execution import setup_torch_term
 from tmol import ParameterDatabase, pose_stack_from_file
 from tmol.score import NaTorsionEnergyTerm
-from tmol.score.na_torsion._na_torsion_energy_term import (
-    _native_parameters,
-    _subterm_parameters,
-)
-from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER
-from tmol_core.scoring.na_torsion_reference import (
-    _wrap_degrees,
-    na_torsion_scores,
-    na_torsion_subterms,
-)
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 
@@ -24,12 +16,10 @@ def _term_and_pose(pdb, torch_device):
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    term = NaTorsionEnergyTerm(ParameterDatabase.get_default(), device=torch_device)
-    for bt in ps.packed_block_types.active_block_types:
-        term.setup_block_type(bt)
-    term.setup_packed_block_types(ps.packed_block_types)
-    term.setup_poses(ps)
-    return term, ps
+    return (
+        setup_torch_term("NaTorsionEnergyTerm", ParameterDatabase.get_default(), ps),
+        ps,
+    )
 
 
 def test_smoke(default_database, torch_device):
@@ -49,110 +39,6 @@ def test_interaction_only_omits_diagonal_na_torsions(dna_pdb, torch_device):
         pose_stack.max_n_blocks,
         pose_stack.max_n_blocks,
     )
-
-
-@pytest.mark.parametrize(
-    "fixture,names,n_scored",
-    [
-        ("dna_pdb", ("DA", "DC", "DG", "DT"), 24),  # 1BNA is 2 x 12 nt
-        ("rna_pdb", ("RA", "RC", "RG", "RU"), 42),  # 3ZP8 chain A
-    ],
-)
-def test_all_na_block_types_are_scoreable(
-    fixture, names, n_scored, request, torch_device
-):
-    """Every nucleotide type including the terminus variants must score; the 5'
-    patch drops P, which removes alpha and beta but must not disable the
-    residue."""
-    term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    pbt = ps.packed_block_types
-    scoreable = {
-        bt.name
-        for bt, b in zip(pbt.active_block_types, pbt.na_torsion_base.tolist())
-        if b >= 0
-    }
-    for base in names:
-        for suffix in ("", ":na5prime", ":na3prime", ":na5prime:na3prime"):
-            assert base + suffix in scoreable
-
-    real = ps.block_type_ind64[0] >= 0
-    bases = pbt.na_torsion_base.to(torch.int64)[ps.block_type_ind64[0].clamp_min(0)]
-    assert int((bases[real] >= 0).sum()) == n_scored
-
-
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
-def test_scores_na_and_ignores_protein(fixture, request, ubq_pdb, torch_device):
-    term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    na = term.render_whole_pose_scoring_module(ps)(ps.coords)
-    assert na.shape == (2, 1)  # harmonic and well score types
-    assert torch.isfinite(na).all()
-    assert bool((na > 0).all())
-
-    term, ps = _term_and_pose(ubq_pdb, torch_device)
-    protein = term.render_whole_pose_scoring_module(ps)(ps.coords)
-    assert float(protein.sum()) == 0.0
-
-
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
-@pytest.mark.parametrize("n_poses", [1, 3, 7])
-def test_stacked_poses_scale_linearly(n_poses, fixture, request, torch_device):
-    """Identical poses must give exactly n times the single-pose energy.
-
-    Guards the uaid resolution, whose reshapes have to keep pose and block as
-    separate dimensions; collapsing them still broadcasts at a single pose.
-    """
-    from tmol import PoseStackBuilder
-
-    term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    one = term.render_whole_pose_scoring_module(ps1)(ps1.coords)
-
-    psn = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
-    term.setup_packed_block_types(psn.packed_block_types)
-    term.setup_poses(psn)
-    scores = term.render_whole_pose_scoring_module(psn)(psn.coords)
-
-    assert scores.shape == (2, n_poses)
-    numpy.testing.assert_allclose(
-        scores.detach().cpu().numpy(),
-        one.detach().cpu().numpy().repeat(n_poses, axis=1),
-        rtol=1e-5,
-    )
-
-
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
-@pytest.mark.parametrize("n_poses", [1, 3])
-@pytest.mark.parametrize("per_block", [False, True])
-def test_native_scores_and_gradients_match_reference(
-    n_poses, fixture, per_block, request, torch_device
-):
-    """Use distinct upstream weights to check cross-block and cross-pose indexing."""
-    from tmol import PoseStackBuilder
-
-    term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
-    term.setup_packed_block_types(ps.packed_block_types)
-    term.setup_poses(ps)
-    coords = ps.coords.detach().requires_grad_(True)
-    reference = na_torsion_scores(
-        coords.reshape(-1, 3),
-        *ps.na_torsion_pose_params,
-        *_native_parameters(term.params),
-    )
-    if per_block:
-        pairs = term.render_block_pair_scoring_module(ps)(coords)
-        native = pairs.diagonal(dim1=-2, dim2=-1)
-        torch.testing.assert_close(pairs, torch.diag_embed(native))
-    else:
-        native = term.render_whole_pose_scoring_module(ps)(coords)
-        reference = reference.sum(-1)
-    weights = torch.linspace(
-        -1.2, 0.7, native.numel(), dtype=coords.dtype, device=torch_device
-    ).reshape_as(native)
-    (reference_grad,) = torch.autograd.grad(reference, coords, weights)
-    (native_grad,) = torch.autograd.grad(native, coords, weights)
-
-    torch.testing.assert_close(native, reference, rtol=2e-5, atol=2e-3)
-    torch.testing.assert_close(native_grad, reference_grad, rtol=5e-4, atol=5e-2)
 
 
 def test_block_pair_higher_derivatives(dna_pdb, torch_device):
@@ -197,33 +83,6 @@ def test_trainable_table_gradient(dna_pdb, torch_device):
     torch.testing.assert_close(whole, blocks)
 
 
-@pytest.mark.parametrize("per_block", [False, True])
-def test_native_degenerate_dihedral_has_finite_subgradient(
-    dna_pdb, torch_device, per_block
-):
-    term, pose = _term_and_pose(dna_pdb, torch_device)
-    coords = pose.coords.detach().clone()
-    _, _, torsion_indices, torsion_ok, *_ = pose.na_torsion_pose_params
-    pose_index, block, torsion = torch.nonzero(torsion_ok, as_tuple=False)[0]
-    atoms = torsion_indices[pose_index, block, torsion]
-    coords.view(-1, 3)[atoms] = torch.tensor(
-        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
-        device=torch_device,
-    )
-    coords.requires_grad_(True)
-
-    scorer = (
-        term.render_block_pair_scoring_module(pose)
-        if per_block
-        else term.render_whole_pose_scoring_module(pose)
-    )
-    scores = scorer(coords)
-    (gradient,) = torch.autograd.grad(scores.sum(), coords)
-
-    assert torch.isfinite(scores).all()
-    assert torch.isfinite(gradient).all()
-
-
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
 def test_native_cuda_pose_scoring_is_graph_capture_safe(
     fixture, request, default_database, torch_device
@@ -259,88 +118,6 @@ def test_native_cuda_pose_scoring_is_graph_capture_safe(
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
-def test_subterms_sum_to_the_totals(fixture, request, torch_device):
-    term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    base, mask = ps.na_torsion_pose_params[:2]
-    bb, chi, sugar, well = na_torsion_subterms(
-        ps.coords.reshape(-1, 3),
-        *ps.na_torsion_pose_params,
-        *_subterm_parameters(term.params),
-    )
-    p = term.params
-    poly = base.clamp_min(0) // N_BASE_PER_POLYMER
-    harmonic = (
-        p.weight_bb[poly] * bb + p.weight_chi[poly] * chi + p.weight_sugar[poly] * sugar
-    )
-    total = term.render_whole_pose_scoring_module(ps)(ps.coords)
-
-    for row, combined in enumerate((harmonic, well)):
-        numpy.testing.assert_allclose(
-            float(torch.where(mask, combined, torch.zeros_like(combined)).sum()),
-            float(total[row]),
-            rtol=1e-5,
-        )
-    for sub in (bb, chi, sugar, well):
-        assert bool((sub > 0).any())
-
-
-def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, torch_device):
-    """The include-current rotamer of each DNA block must reproduce that
-    block's pose energy, including the backbone torsions that reach into the
-    neighboring nucleotide's background coordinates."""
-    from tmol import PackerPalette, PackerTask
-    from tmol.pack import SetPackerTask
-    from tmol.pack import build_rotamers
-    from tmol.pack import IncludeCurrentSampler
-    from tmol import ScoreFunction
-    from tmol import ScoreType
-
-    ps = pose_stack_from_file(
-        protein_dna_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = ScoreFunction(ParameterDatabase.get_default(), device=torch_device)
-    sfxn.set_weight(ScoreType.na_torsion, 1.0)
-    sfxn.set_weight(ScoreType.na_torsion_well, 1.0)
-
-    task = PackerTask(ps, PackerPalette())
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    ps, rotamer_set = build_rotamers(
-        ps, SetPackerTask.from_packer_task(task), ps.packed_block_types.chem_db
-    )
-
-    rotamer_scorer = sfxn.render_rotamer_scoring_module(ps, rotamer_set)
-    per_rot_sparse = rotamer_scorer(rotamer_set.coords).coalesce()
-    if torch_device.type == "cuda":
-        # Gradient-enabled and inference scores must agree.
-        eager = rotamer_scorer(
-            rotamer_set.coords.detach().clone().requires_grad_(True)
-        ).coalesce()
-        torch.testing.assert_close(per_rot_sparse.indices(), eager.indices())
-        torch.testing.assert_close(
-            per_rot_sparse.values(), eager.values(), rtol=2e-5, atol=2e-3
-        )
-    per_rot = per_rot_sparse.to_dense()
-    per_block = sfxn.render_block_pair_scoring_module(ps)(ps.coords)
-
-    pose = rotamer_set.pose_for_rot.to(torch.int64)
-    block = rotamer_set.block_ind_for_rot.to(torch.int64)
-    rot = torch.arange(pose.shape[0], device=torch_device)
-    dna = per_block[pose, block, block] > 0
-    assert int(dna.sum()) > 0
-
-    numpy.testing.assert_allclose(
-        per_rot[pose, rot, rot][dna].detach().cpu().numpy(),
-        per_block[pose, block, block][dna].detach().cpu().numpy(),
-        rtol=1e-3,
-        atol=1e-3,
-    )
-
-
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 def test_gradcheck(fixture, request, torch_device):
     term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
     module = term.render_whole_pose_scoring_module(ps)
@@ -355,12 +132,6 @@ def test_gradcheck(fixture, request, torch_device):
 
     # eps must be small for this input structure (very large curvature)
     torch.autograd.gradcheck(f, (head,), eps=1e-6, atol=1e-4, rtol=1e-3)
-
-
-@pytest.mark.parametrize("delta", [-180.0, -179.9, 0.0, 179.9, 180.0, 360.0])
-def test_wrap_degrees_range(delta):
-    w = float(_wrap_degrees(torch.tensor(delta)))
-    assert -180.0 <= w < 180.0
 
 
 @pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])

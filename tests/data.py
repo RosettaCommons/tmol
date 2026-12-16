@@ -48,6 +48,29 @@ def ubq_pdb():
 
 
 @pytest.fixture(scope="session")
+def dna_pdb():
+    # 1BNA, the Dickerson dodecamer: two DNA chains, no protein.
+    # Waters stripped and hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "1bna.pdb"))
+
+
+@pytest.fixture(scope="session")
+def rna_pdb():
+    # 3ZP8, the full-length hammerhead ribozyme: chain A residues 2-43, a
+    # single 42-nt RNA strand. The 5' GDP cap, the sodium ions, waters, and
+    # chain B (which carries a 2'-O-methyl C and a deoxy C) are stripped.
+    # Hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "3zp8.pdb"))
+
+
+@pytest.fixture(scope="session")
+def protein_dna_pdb():
+    # 1YSA, the GCN4 bZIP dimer bound to DNA: two DNA chains and two protein
+    # chains. Waters stripped and hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "1ysa.pdb"))
+
+
+@pytest.fixture(scope="session")
 def systems_bysize():
     return {
         40: read_text(data_path("pdb", "bysize_040_res_5uoi.pdb")),

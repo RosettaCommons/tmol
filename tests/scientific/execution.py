@@ -451,6 +451,40 @@ class Execution:
             return partial(render, pose)
         return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
 
+    def compile_reference(self, fn):
+        """Keep a long array reference in a single JAX computation."""
+        return self.module.jit(fn) if self.framework == "jax" else fn
+
+    def na_torsion_inputs(self, score, pose):
+        """Read the actual palette, topology and tables passed to the native scorer."""
+        pbt = pose.packed_block_types
+        (term,) = score.all_terms()
+        if self.framework == "torch":
+            params = term.get_score_term_attributes(pose)[1:]
+            return to_numpy(pbt.na_torsion_base), params
+
+        from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+        from tmol_jax.score.terms import na_block_parameters
+
+        state = term.setup_for_pose_stack(pose)
+        scalars = [float(state.attributes[key]) for key in NA_SCALAR_ATTRIBUTE_FIELDS]
+        return na_block_parameters(pbt)["base"], (*state.parameters, *scalars)
+
+    def sparse_scores(self, scorer, coords):
+        """Return weighted sparse entries, checking the Torch CUDA inference path."""
+        if self.framework == "jax":
+            values, indices = scorer(coords)
+        else:
+            sparse = scorer(coords).coalesce()
+            values, indices = sparse.values(), sparse.indices()
+            if self.device.type == "cuda":
+                eager = scorer(coords.detach().clone().requires_grad_()).coalesce()
+                self.module.testing.assert_close(indices, eager.indices())
+                self.module.testing.assert_close(
+                    values, eager.values(), rtol=2e-5, atol=2e-3
+                )
+        return to_numpy(values), to_numpy(indices)
+
     def rotamer_value_and_grad(self, scorer, coords, *, weight_end=1.7):
         """Keep sparse pair identities while differentiating a weighted sum."""
         if self.framework == "torch":
