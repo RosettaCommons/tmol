@@ -104,17 +104,10 @@ void disulfide_rotamer_fill_native(
       return;
     }
     int const n_energies = n_energies_for_rot[rot_ind1];
-    if (upper_rot_ind >= n_energies) {
-      // either n_energies is 0 because this rotamer has
-      // no RPEs to evaluate or we have some upper neighbor
-      // energies to calculate, but fewer than the maximum
-      // and thus we are "of the end" of the list.
-      return;
-    }
+    if (upper_rot_ind >= n_energies) return;
 
     int const block_type1 = block_type_ind_for_rot[rot_ind1];
 
-    int const offset_for_conn = 0;
     for (int conn_ind1 = 0; conn_ind1 < max_n_conns; conn_ind1++) {
       if (disulfide_conns[block_type1][conn_ind1]) {
         int const block_ind2 =
@@ -149,15 +142,7 @@ void disulfide_rotamer_fill_native(
           conns_for_dispatch_indices[1][sparse_index] = conn_ind2;
           break;
         } else {
-          // this code is only reachable if we have some block
-          // type wherein there are two or more disulfides -- imagine
-          // something like valine but two sulfurs instead of two methyls
-          // -- and residue i has disulfide bonds to both residues
-          // j and k; so we evaluate i's rotamer's energies with j's
-          // rotamers and also and i's rotamer's energies with k's
-          // rotamers. Well, we have walked off the end of the list for
-          // residue j, so we must instead go to the next connection
-          // for residue k.
+          // Continue with the next disulfide connection on this block.
           local_rot_ind2 -= n_rots2;
         }
       }
@@ -177,7 +162,6 @@ void disulfide_rotamer_score_native(
     ContextManager& mgr,
     TView<Vec<Real, 3>, 1, D> rot_coords,
     TView<Int, 1, D> rot_coord_offset,
-    TView<Int, 1, D> block_ind_for_rot,
     TView<Int, 1, D> block_type_ind_for_rot,
     TView<bool, 2, D> disulfide_conns,
     TView<Int, 3, D> block_type_atom_downstream_of_conn,
@@ -189,65 +173,20 @@ void disulfide_rotamer_score_native(
     TView<Real, 2, D> dTdV) {
   LAUNCH_BOX_32;
   auto eval_energies = ([=] TMOL_DEVICE_FUNC(int dispatch_ind) {
-    int const pose_ind = dispatch_indices[0][dispatch_ind];
-    int const rot_ind1 = dispatch_indices[1][dispatch_ind];
-    int const rot_ind2 = dispatch_indices[2][dispatch_ind];
-
-    int const block_ind1 = block_ind_for_rot[rot_ind1];
-    int const block_ind2 = block_ind_for_rot[rot_ind2];
-    int const block_type1 = block_type_ind_for_rot[rot_ind1];
-    int const block_type2 = block_type_ind_for_rot[rot_ind2];
-
-    // one parameter row per block type; a d-amino acid's row carries
-    //    negated dihedral means
-    const auto& params1 = global_params[block_type1];
-    const auto& params2 = global_params[block_type2];
-
-    int atom_offset1 = rot_coord_offset[rot_ind1];
-    int atom_offset2 = rot_coord_offset[rot_ind2];
-    int conn_ind1 = conns_for_dispatch_indices[0][dispatch_ind];
-    int conn_ind2 = conns_for_dispatch_indices[1][dispatch_ind];
-
-    // We are scoring only one connection!
-
-    // Skip if the other end isn't capable of a disulfide
-    // bond -- imagine a CYS with a chemical bond to some
-    // kind of funky group; it could happen!
-    if (!disulfide_conns[block_type2][conn_ind2]) {
-      return;
-    }
-
-    // Get the 6 atoms that we need for the disulfides
-    auto block1_CA_ind =
-        atom_offset1
-        + block_type_atom_downstream_of_conn[block_type1][conn_ind1][2];
-    auto block1_CB_ind =
-        atom_offset1
-        + block_type_atom_downstream_of_conn[block_type1][conn_ind1][1];
-    auto block1_S_ind =
-        atom_offset1
-        + block_type_atom_downstream_of_conn[block_type1][conn_ind1][0];
-    auto block2_S_ind =
-        atom_offset2
-        + block_type_atom_downstream_of_conn[block_type2][conn_ind2][0];
-    auto block2_CB_ind =
-        atom_offset2
-        + block_type_atom_downstream_of_conn[block_type2][conn_ind2][1];
-    auto block2_CA_ind =
-        atom_offset2
-        + block_type_atom_downstream_of_conn[block_type2][conn_ind2][2];
-
-    // Calculate score and derivatives and put them in the out tensors
+    int const rot1 = dispatch_indices[1][dispatch_ind];
+    int const rot2 = dispatch_indices[2][dispatch_ind];
+    if (rot1 < 0 || rot2 < 0) return;
+    int const type1 = block_type_ind_for_rot[rot1];
+    int const type2 = block_type_ind_for_rot[rot2];
+    int const c1 = conns_for_dispatch_indices[0][dispatch_ind];
+    int const c2 = conns_for_dispatch_indices[1][dispatch_ind];
+    if (type1 < 0 || type2 < 0 || !disulfide_conns[type2][c2]) return;
     accumulate_disulfide<Real, D>(
         rot_coords,
-        block1_CA_ind,
-        block1_CB_ind,
-        block1_S_ind,
-        block2_S_ind,
-        block2_CB_ind,
-        block2_CA_ind,
-        params1,
-        params2,
+        {type1, c1, rot_coord_offset[rot1]},
+        {type2, c2, rot_coord_offset[rot2]},
+        block_type_atom_downstream_of_conn,
+        global_params,
         dV_dx,
         Backward ? dTdV[0][dispatch_ind] : Real(1),
         Backward ? nullptr : &V[0][dispatch_ind]);

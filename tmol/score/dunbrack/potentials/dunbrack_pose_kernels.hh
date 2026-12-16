@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/connection.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/geom.hh>
 #include <tmol/score/common/launch_box_macros.hh>
@@ -147,7 +148,6 @@ void dunbrack_pose(
   int const n_rots = rot_coord_offset.size(0);
   int const max_n_blocks = first_rot_for_block.size(1);
 
-  int const max_n_conns = pose_stack_inter_block_connections.size(2);
   constexpr int DIH_N_ATOMS = 4;
   // Table dimensions are checked in bind_dunbrack_tables.
   assert(first_rot_block_type.size(0) == n_poses);
@@ -169,18 +169,13 @@ void dunbrack_pose(
         OutRank == 2 ? block_type_ind_for_rot[ind]
                      : first_rot_block_type[pose_index][block_index];
     if (block_type_index < 0) return;  // Padded block.
-    auto region_is_frozen = ([=] TMOL_DEVICE_FUNC(int p, int b) {
-      if (movable_blocks.size(0) == 0) return false;
-      if (movable_blocks[p][b] != 0) return false;
-      for (int c = 0; c < max_n_conns; ++c) {
-        int const nb = pose_stack_inter_block_connections[p][b][c][0];
-        if (nb >= 0 && movable_blocks[p][nb] != 0) return false;
-      }
-      return true;
-    });
-    if (OutRank == 4 && region_is_frozen(pose_index, block_index)) {
+    if (OutRank == 4
+        && common::region_is_frozen(
+            movable_blocks,
+            pose_stack_inter_block_connections,
+            pose_index,
+            block_index))
       return;
-    }
 
     int const rotamer_index =
         OutRank == 2 ? ind : first_rot_for_block[pose_index][block_index];

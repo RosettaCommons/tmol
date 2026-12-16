@@ -283,13 +283,8 @@ auto exact_pose_typed(
       auto views = detail::disulfide_views<D, Real>(a);
       return run(
           1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              disulfide_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              disulfide_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, energy, grad);
-            }
+            disulfide_pose<Backward, KernelOps, D, Real, I>(
+                p..., output_block_pair, energy, grad);
           });
     }
     case OP_METAL: {
@@ -299,13 +294,8 @@ auto exact_pose_typed(
           std::make_tuple(tv<I, 2, D>(a.at(22))));
       return run(
           1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              metal_coordination_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              metal_coordination_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, compute_derivs, energy, grad);
-            }
+            metal_coordination_pose<Backward, KernelOps, D, Real, I>(
+                p..., output_block_pair, compute_derivs, energy, grad);
           });
     }
     default:
@@ -578,7 +568,6 @@ std::vector<Tensor> exact_rotamer_forward_typed(
           mgr,
           rot_coords,
           rot_coord_offset,
-          block_ind_for_rot,
           block_type_ind_for_rot,
           dconns,
           down,
@@ -795,7 +784,6 @@ Tensor exact_rotamer_backward_typed(
           mgr,
           rot_coords,
           rot_coord_offset,
-          block_ind_for_rot,
           block_type_ind_for_rot,
           dconns,
           down,
