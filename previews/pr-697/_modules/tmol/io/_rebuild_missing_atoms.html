@@ -491,14 +491,12 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._canonical</span><span class="w"> </span><span class="kn">import</span> <span class="n">CanonicalOrdering</span><span class="p">,</span> <span class="n">_canonical_form_from_pose_stack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_construction</span><span class="w"> </span><span class="kn">import</span> <span class="n">_declared_metal_sites</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_find_metal_geometries</span><span class="p">,</span>
-    <span class="n">_place_site_virtuals</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._canonical_details</span><span class="w"> </span><span class="kn">import</span> <span class="n">_place_site_virtuals</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io.details._missing_atoms</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_build_missing_by_context</span><span class="p">,</span>
     <span class="n">_build_missing_leaf_atoms</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.metal_detection</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_metal_geometries</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.pose_stack</span><span class="w"> </span><span class="kn">import</span> <span class="n">PoseStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 
@@ -560,7 +558,7 @@
         <span class="p">)</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="nb">tuple</span><span class="p">(</span><span class="n">canonical</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
-            <span class="n">canonical</span><span class="o">.</span><span class="n">res_types</span><span class="p">,</span>
+            <span class="n">canonical</span><span class="o">.</span><span class="n">res_types</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
             <span class="n">selected</span><span class="p">,</span>
             <span class="n">packed_indices</span><span class="p">,</span>
             <span class="n">declared</span><span class="p">,</span>
@@ -680,11 +678,11 @@
         <span class="p">)</span>
         <span class="n">packed_now</span> <span class="o">=</span> <span class="n">pack</span><span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">))</span>
         <span class="n">coordinates</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="n">selected</span><span class="p">]</span> <span class="o">=</span> <span class="n">packed_now</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="n">packed_indices</span><span class="p">]</span>
-        <span class="n">_</span><span class="p">,</span> <span class="n">assignments</span> <span class="o">=</span> <span class="n">_find_metal_geometries</span><span class="p">(</span>
+        <span class="n">_</span><span class="p">,</span> <span class="n">assignments</span> <span class="o">=</span> <span class="n">find_metal_geometries</span><span class="p">(</span>
             <span class="n">ordering</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">chem_db</span><span class="p">,</span>
             <span class="n">res_types</span><span class="p">,</span>
-            <span class="n">coordinates</span><span class="p">,</span>
+            <span class="k">lambda</span><span class="p">:</span> <span class="n">coordinates</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
             <span class="n">declared_sites</span><span class="o">=</span><span class="n">declared</span><span class="p">,</span>
             <span class="n">required_donors</span><span class="o">=</span><span class="n">required</span><span class="p">,</span>
             <span class="n">find_additional</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
