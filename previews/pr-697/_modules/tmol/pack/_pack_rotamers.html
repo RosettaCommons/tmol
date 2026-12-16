@@ -515,7 +515,7 @@
     <span class="n">DEFAULT_ANNEAL_TRAJECTORIES</span><span class="p">,</span>
     <span class="n">validate_anneal_trajectories</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="n">_ROTAMER_LAYOUT_FIELDS</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="n">interaction_graph_inputs</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.input_completion</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_input_completion_task</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.pose_imposition</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">build_imposition_pose</span><span class="p">,</span>
@@ -784,6 +784,7 @@
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">t1</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
+    <span class="n">stream_ig</span> <span class="o">=</span> <span class="n">_should_stream_interaction_graph</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">concrete</span><span class="p">)</span>
     <span class="p">(</span>
         <span class="n">energy_tables</span><span class="p">,</span>
         <span class="n">rot_nonmolten</span><span class="p">,</span>
@@ -795,7 +796,7 @@
         <span class="n">t2</span><span class="p">,</span>
         <span class="n">t3</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">=</span> <span class="n">_calculate_packer_energies</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">concrete</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span>
+        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">concrete</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span> <span class="n">stream_ig</span><span class="o">=</span><span class="n">stream_ig</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
@@ -806,12 +807,7 @@
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">t5</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
-    <span class="n">ctx</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">_should_stream_interaction_graph</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">concrete</span><span class="p">)</span>
-        <span class="k">else</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">nullcontext</span><span class="p">()</span>
-    <span class="p">)</span>
-    <span class="k">with</span> <span class="n">ctx</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span> <span class="k">if</span> <span class="n">stream_ig</span> <span class="k">else</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">nullcontext</span><span class="p">():</span>
         <span class="n">new_pose</span> <span class="o">=</span> <span class="n">_impose_top_rotamer_assignments</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="p">,</span>
             <span class="n">rotamer_set</span><span class="p">,</span>
@@ -897,103 +893,80 @@
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_calculate_packer_energies</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_complete_graph_entries</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamers</span><span class="p">,</span> <span class="n">scorer</span><span class="p">,</span> <span class="n">bump_check</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return indices, values, unique prefix length and optional group mapping."""</span>
+    <span class="n">coords</span> <span class="o">=</span> <span class="n">rotamers</span><span class="o">.</span><span class="n">coords</span>
+    <span class="n">groups</span> <span class="o">=</span> <span class="n">rotamers</span><span class="o">.</span><span class="n">correlated_groups</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">groups</span> <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">bump_check</span> <span class="k">else</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">nullcontext</span><span class="p">():</span>
+            <span class="n">indices</span><span class="p">,</span> <span class="n">values</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">forward_sparse_entries</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span>
+
+    <span class="c1"># Use a known distinct prefix directly. Only the duplicate tail needs</span>
+    <span class="c1"># serial accumulation when the CPU builds an offloaded graph.</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">groups</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="s2">"unique_prefix_nnz"</span><span class="p">):</span>
+        <span class="n">indices</span><span class="p">,</span> <span class="n">values</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">forward_sparse_entries</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">scorer</span><span class="o">.</span><span class="n">unique_prefix_nnz</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">indices</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">unique_prefix_nnz</span><span class="p">,</span> <span class="kc">None</span>
+        <span class="n">energies</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sparse_coo_tensor</span><span class="p">(</span>
+            <span class="n">indices</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">values</span><span class="o">.</span><span class="n">device</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">energies</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+    <span class="n">collapse</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">groups</span><span class="p">:</span>
+        <span class="n">grouped</span> <span class="o">=</span> <span class="n">_collapse_group_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamers</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">grouped</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">collapse</span> <span class="o">=</span> <span class="n">grouped</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="n">energies</span> <span class="o">=</span> <span class="n">_collapse_group_energies</span><span class="p">(</span><span class="n">energies</span><span class="p">,</span> <span class="o">*</span><span class="n">grouped</span><span class="p">)</span>
+    <span class="n">energies</span> <span class="o">=</span> <span class="n">energies</span><span class="o">.</span><span class="n">coalesce</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">energies</span><span class="o">.</span><span class="n">indices</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span> <span class="n">energies</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">collapse</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_calculate_packer_energies</span><span class="p">(</span>
+    <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">stream_ig</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">):</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_interaction_graph</span>
 
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
     <span class="n">rsm</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_rotamer_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">)</span>
-    <span class="n">stream_ig</span> <span class="o">=</span> <span class="n">_should_stream_interaction_graph</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
-    <span class="n">n_unique</span><span class="p">,</span> <span class="n">device_entries</span><span class="p">,</span> <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
-
-    <span class="k">if</span> <span class="n">stream_ig</span><span class="p">:</span>
-        <span class="k">pass</span>
-    <span class="k">elif</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">correlated_groups</span><span class="p">:</span>
-        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span> <span class="k">else</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">nullcontext</span><span class="p">():</span>
-            <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span> <span class="o">=</span> <span class="n">rsm</span><span class="o">.</span><span class="n">forward_sparse_entries</span><span class="p">(</span>
-                <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span>
-            <span class="p">)</span>
-    <span class="k">elif</span> <span class="p">(</span>
-        <span class="nb">hasattr</span><span class="p">(</span><span class="n">rsm</span><span class="p">,</span> <span class="s2">"forward_device_entries"</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">correlated_groups</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span>
-    <span class="p">):</span>
-        <span class="n">device_entries</span> <span class="o">=</span> <span class="n">rsm</span><span class="o">.</span><span class="n">forward_device_entries</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
-    <span class="k">elif</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">rsm</span><span class="p">,</span> <span class="s2">"unique_prefix_nnz"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">correlated_groups</span><span class="p">:</span>
-        <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span> <span class="o">=</span> <span class="n">rsm</span><span class="o">.</span><span class="n">forward_sparse_entries</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
-        <span class="n">n_unique</span> <span class="o">=</span> <span class="n">rsm</span><span class="o">.</span><span class="n">unique_prefix_nnz</span>
-        <span class="k">if</span> <span class="n">n_unique</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">energies</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sparse_coo_tensor</span><span class="p">(</span>
-                <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span><span class="p">,</span> <span class="n">rsm</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">energy_values</span><span class="o">.</span><span class="n">device</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">coalesce</span><span class="p">()</span>
-            <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span><span class="p">,</span> <span class="n">n_unique</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">energies</span><span class="o">.</span><span class="n">indices</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-                <span class="n">energies</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span>
-                <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
-            <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">energies</span> <span class="o">=</span> <span class="n">rsm</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
-        <span class="n">unique_prefix</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">rsm</span><span class="p">,</span> <span class="s2">"unique_prefix_nnz"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">unique_prefix</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">energies</span> <span class="o">=</span> <span class="n">energies</span><span class="o">.</span><span class="n">coalesce</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">stream_ig</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">stream_ig</span> <span class="o">=</span> <span class="n">_should_stream_interaction_graph</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+    <span class="n">collapse</span> <span class="o">=</span> <span class="n">device_entries</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">stream_ig</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="nb">hasattr</span><span class="p">(</span><span class="n">rsm</span><span class="p">,</span> <span class="s2">"forward_device_entries"</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">correlated_groups</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span>
+            <span class="ow">and</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cuda"</span>
+        <span class="p">):</span>
+            <span class="n">device_entries</span> <span class="o">=</span> <span class="n">rsm</span><span class="o">.</span><span class="n">forward_device_entries</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">n_unique</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">unique_prefix</span><span class="p">)</span>
-        <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">energies</span><span class="o">.</span><span class="n">_indices</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">energies</span><span class="o">.</span><span class="n">_values</span><span class="p">(),</span>
-        <span class="p">)</span>
-
-    <span class="n">collapsed</span> <span class="o">=</span> <span class="n">_collapse_group_rotamers</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">correlated_groups</span>
-    <span class="p">)</span>
-    <span class="k">if</span> <span class="n">collapsed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">collapse</span><span class="p">,</span> <span class="n">group_of_rot</span><span class="p">,</span> <span class="n">conformer_of_rot</span> <span class="o">=</span> <span class="n">collapsed</span>
-        <span class="n">energies</span> <span class="o">=</span> <span class="n">_collapse_group_energies</span><span class="p">(</span>
-            <span class="n">energies</span><span class="p">,</span> <span class="n">collapse</span><span class="p">,</span> <span class="n">group_of_rot</span><span class="p">,</span> <span class="n">conformer_of_rot</span>
-        <span class="p">)</span>
-        <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span><span class="p">,</span> <span class="n">n_unique</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">energies</span><span class="o">.</span><span class="n">indices</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
-            <span class="n">energies</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span>
-            <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">graph_src</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-            <span class="nb">getattr</span><span class="p">(</span><span class="n">collapse</span><span class="p">,</span> <span class="s2">"compact_"</span> <span class="o">+</span> <span class="n">f</span><span class="p">)</span> <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">_ROTAMER_LAYOUT_FIELDS</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">collapse</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="n">graph_src</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="n">f</span><span class="p">)</span> <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">_ROTAMER_LAYOUT_FIELDS</span><span class="p">)</span>
+            <span class="n">energy_indices</span><span class="p">,</span> <span class="n">energy_values</span><span class="p">,</span> <span class="n">n_unique</span><span class="p">,</span> <span class="n">collapse</span> <span class="o">=</span> <span class="n">_complete_graph_entries</span><span class="p">(</span>
+                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="p">,</span> <span class="n">rsm</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span>
+            <span class="p">)</span>
 
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">t2</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
     <span class="n">chunk_size</span> <span class="o">=</span> <span class="n">_interaction_graph_chunk_size</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">graph_inputs</span> <span class="o">=</span> <span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_types</span><span class="p">,</span> <span class="o">*</span><span class="n">graph_src</span><span class="p">)</span>
+    <span class="n">graph_inputs</span> <span class="o">=</span> <span class="n">interaction_graph_inputs</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="n">collapse</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">stream_ig</span><span class="p">:</span>
         <span class="n">graph_result</span> <span class="o">=</span> <span class="n">_build_streaming_interaction_graph</span><span class="p">(</span>
-            <span class="n">rsm</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span><span class="p">,</span> <span class="n">verbose</span>
+            <span class="n">rsm</span><span class="p">,</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span>
         <span class="p">)</span>
     <span class="k">elif</span> <span class="n">device_entries</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">graph_result</span> <span class="o">=</span> <span class="n">_build_device_interaction_graph</span><span class="p">(</span>
-            <span class="n">device_entries</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span><span class="p">,</span> <span class="n">verbose</span>
+            <span class="n">device_entries</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span>
         <span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="n">wide_cuda</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
-            <span class="ow">and</span> <span class="n">energy_values</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span>
-        <span class="p">)</span>
         <span class="n">graph_result</span> <span class="o">=</span> <span class="n">_build_interaction_graph</span><span class="p">(</span>
             <span class="n">task</span><span class="o">.</span><span class="n">bump_check</span><span class="p">,</span>
             <span class="n">chunk_size</span><span class="p">,</span>
-            <span class="o">*</span><span class="n">graph_inputs</span><span class="p">,</span>
+            <span class="n">graph_inputs</span><span class="p">,</span>
             <span class="n">energy_indices</span><span class="p">,</span>
-            <span class="n">energy_values</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span> <span class="k">if</span> <span class="n">wide_cuda</span> <span class="k">else</span> <span class="n">energy_values</span><span class="p">,</span>
+            <span class="n">energy_values</span><span class="p">,</span>
             <span class="n">n_unique</span><span class="p">,</span>
-            <span class="n">verbose</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">wide_cuda</span><span class="p">:</span>
-            <span class="n">graph_result</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">v</span><span class="o">.</span><span class="n">float</span><span class="p">()</span> <span class="k">if</span> <span class="n">i</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">15</span><span class="p">)</span> <span class="k">else</span> <span class="n">v</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">graph_result</span><span class="p">)</span>
-            <span class="p">)</span>
     <span class="p">(</span>
         <span class="n">max_n_bc_rots_t</span><span class="p">,</span>
         <span class="n">n_molten</span><span class="p">,</span>
@@ -1089,7 +1062,7 @@
 
 
 <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_build_device_interaction_graph</span><span class="p">(</span><span class="n">entries</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span><span class="p">,</span> <span class="n">verbose</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_build_device_interaction_graph</span><span class="p">(</span><span class="n">entries</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span><span class="p">):</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_compiled</span> <span class="k">as</span> <span class="n">compiled</span>
 
     <span class="n">device</span> <span class="o">=</span> <span class="n">entries</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">entries</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
@@ -1101,7 +1074,6 @@
             <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span>
             <span class="n">_DeviceSplitGraphExecution</span><span class="p">(</span><span class="n">compiled</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span>
-            <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="p">)</span>
     <span class="n">base</span><span class="p">[</span><span class="mi">9</span><span class="p">]</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="mi">9</span><span class="p">]</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
@@ -1110,7 +1082,7 @@
 
 <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_streaming_interaction_graph</span><span class="p">(</span>
-    <span class="n">rotamer_scoring_module</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span><span class="p">,</span> <span class="n">verbose</span>
+    <span class="n">rotamer_scoring_module</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">graph_inputs</span>
 <span class="p">):</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.compiled</span><span class="w"> </span><span class="kn">import</span> <span class="n">_compiled</span> <span class="k">as</span> <span class="n">compiled</span>
 
@@ -1133,7 +1105,6 @@
         <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
         <span class="n">execution</span><span class="p">,</span>
-        <span class="n">verbose</span><span class="p">,</span>
     <span class="p">)</span>
 </pre></div>
 
