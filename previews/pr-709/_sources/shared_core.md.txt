@@ -16,6 +16,30 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 | Optimization | Native segmented Armijo transitions, L-BFGS / strong-Wolfe policies, `tmol_core.relax` FastRelax protocol | Array storage and framework objectives |
 | Structure I/O | Biotite/AtomWorks readers & writers, protonation, ligand prep/fragmentation, Atom37 routing, optH planning, `py3Dmol` view | Tensor assembly and differentiable replay |
 
+## Changing a score term
+
+Start in `tmol_core/scoring/<term>.py` for parameter lookup, validation,
+topology and native argument order. For example, change the LJ/LK coefficient
+calculation in `ljlk.py` once. PyTorch, JAX and grid scoring use the same
+formula and keep the precision of their input arrays.
+
+- For an energy or derivative, edit the shared kernel in
+  `tmol/score/<term>/potentials/`. Check both whole-pose and rotamer scoring
+  when the term supports both. See the [kernel guide](style_guide.md#native-kernels-and-backend-architecture).
+- For a new output, append its public index before the sentinel in
+  `tmol_core/scoring/channels.py`. Declare the term's outputs in kernel order.
+  These orders can differ. For example, the backbone kernel returns `rama`
+  before `omega`.
+- For a changed kernel signature, update the shared argument layout and the
+  bindings that pass it. The frontend files `tmol/score/_standard_terms.py`
+  and `tmol_jax/score/terms.py` handle device placement, caching and dispatch.
+  Keep the chemistry in the shared preparation step.
+
+A PyTorch-only checkout can run the stock term checks and the scientific
+scoring tests with `TMOL_TEST_BACKENDS=torch-cpu pytest tests/scientific/test_scoring_and_ad.py`.
+With both frontends available, use `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu` for
+the same tests.
+
 ## Core invariants
 
 - Shared C++/CUDA kernels accept typed views (`TView`) and caller-owned

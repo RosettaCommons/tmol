@@ -483,10 +483,18 @@
                 <article class="bd-article">
                   
   <h1>Source code for tmol.score.na_torsion._na_torsion_energy_term</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_params</span><span class="w"> </span><span class="kn">import</span> <span class="n">pack_na_block_parameters</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_topology</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_na_torsion_topology</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Sequence</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">attrgetter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_params</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">NA_BLOCK_FIELDS</span><span class="p">,</span>
+    <span class="n">NA_SCALAR_ATTRIBUTE_FIELDS</span><span class="p">,</span>
+    <span class="n">NA_TABLE_FIELDS</span><span class="p">,</span>
+    <span class="n">NA_WEIGHT_FIELDS</span><span class="p">,</span>
+    <span class="n">pack_na_block_parameters</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion_topology</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_na_torsion_topology</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack</span><span class="w"> </span><span class="kn">import</span> <span class="n">RotamerSet</span>
@@ -526,6 +534,12 @@
 <span class="n">SUGAR_SLOTS</span> <span class="o">=</span> <span class="p">(</span><span class="n">DELTA</span><span class="p">,</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu4"</span><span class="p">],</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu0"</span><span class="p">],</span> <span class="n">TORSION_IND</span><span class="p">[</span><span class="s2">"nu1"</span><span class="p">])</span>
 
 
+<span class="n">_BLOCK_ATTRS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="sa">f</span><span class="s2">"na_torsion_</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">NA_BLOCK_FIELDS</span><span class="p">)</span>
+<span class="n">_block_parameters</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">_BLOCK_ATTRS</span><span class="p">)</span>
+<span class="n">_subterm_parameters</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">NA_TABLE_FIELDS</span><span class="p">,</span> <span class="o">*</span><span class="n">NA_SCALAR_ATTRIBUTE_FIELDS</span><span class="p">)</span>
+<span class="n">_weights</span> <span class="o">=</span> <span class="n">attrgetter</span><span class="p">(</span><span class="o">*</span><span class="n">NA_WEIGHT_FIELDS</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="NaTorsionEnergyTerm">
 <a class="viewcode-back" href="../../../../api/score_terms.html#tmol.score.NaTorsionEnergyTerm">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">NaTorsionEnergyTerm</span><span class="p">(</span><span class="n">EnergyTerm</span><span class="p">):</span>
@@ -554,7 +568,7 @@
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,)</span>
         <span class="p">)</span>
 
-    <span class="n">_class_name</span><span class="p">,</span> <span class="n">_term_key</span><span class="p">,</span> <span class="n">_n_bodies</span> <span class="o">=</span> <span class="s2">"NaTorsion"</span><span class="p">,</span> <span class="s2">"na_torsion"</span><span class="p">,</span> <span class="mi">2</span>
+    <span class="n">_term_key</span> <span class="o">=</span> <span class="s2">"na_torsion"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">setup_block_type</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">block_type</span><span class="p">:</span> <span class="n">RefinedResidueType</span>
@@ -573,22 +587,15 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">packed_block_types</span><span class="p">)</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">packed_block_types</span>
-        <span class="n">fields</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="s2">"na_torsion_base"</span><span class="p">,</span>
-            <span class="s2">"na_torsion_uaids"</span><span class="p">,</span>
-            <span class="s2">"na_torsion_ring"</span><span class="p">,</span>
-            <span class="s2">"na_torsion_down"</span><span class="p">,</span>
-        <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">():</span>
             <span class="n">packed</span> <span class="o">=</span> <span class="n">pack_na_block_parameters</span><span class="p">(</span>
                 <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">setup_block_type</span><span class="p">(</span><span class="n">bt</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">]</span>
             <span class="p">)</span>
             <span class="n">vals</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">packed</span><span class="p">[</span><span class="n">k</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"base"</span><span class="p">,</span> <span class="s2">"uaids"</span><span class="p">,</span> <span class="s2">"ring"</span><span class="p">,</span> <span class="s2">"down"</span><span class="p">)</span>
+                <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">packed</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
             <span class="p">)</span>
-            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">fields</span><span class="p">,</span> <span class="n">vals</span><span class="p">):</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">_BLOCK_ATTRS</span><span class="p">,</span> <span class="n">vals</span><span class="p">):</span>
                 <span class="nb">setattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">vals</span>
 
@@ -597,7 +604,7 @@
             <span class="s2">"_na_torsion_annotation"</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_packed_annotation_key</span><span class="p">,</span>
             <span class="n">build</span><span class="p">,</span>
-            <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">,</span>
+            <span class="n">fields</span><span class="o">=</span><span class="n">_BLOCK_ATTRS</span><span class="p">,</span>
             <span class="n">bindings</span><span class="o">=</span><span class="nb">tuple</span><span class="p">((</span><span class="n">bt</span><span class="p">,</span> <span class="s2">"na_torsion_params"</span><span class="p">)</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">),</span>
         <span class="p">)</span>
 
@@ -610,10 +617,7 @@
             <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
             <span class="n">params</span> <span class="o">=</span> <span class="n">_pose_indices</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind_for_rot</span><span class="p">,</span>
-                <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_base</span><span class="p">,</span>
-                <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_uaids</span><span class="p">,</span>
-                <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_ring</span><span class="p">,</span>
-                <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_down</span><span class="p">,</span>
+                <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
                 <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
                 <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
                 <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
@@ -663,44 +667,24 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="nb">bool</span><span class="p">]:</span>
-        <span class="n">p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span>
         <span class="n">has_na</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pose_has_na</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
         <span class="k">return</span> <span class="p">[</span>
             <span class="n">has_na</span><span class="p">,</span>
             <span class="o">*</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">na_torsion_pose_params</span><span class="p">,</span>
             <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">subterm_attributes</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">weight_bb</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">weight_chi</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">weight_sugar</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_weights</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">),</span>
         <span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">subterm_attributes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Arguments of na_torsion_subterms, which the eval functions take</span>
 <span class="sd">        first and then follow with the harmonic subterm weights."""</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-        <span class="n">p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span>
         <span class="k">return</span> <span class="p">[</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_base</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_uaids</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_ring</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_down</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_coord_offset</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">backbone_means</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">backbone_sdev</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">sugar_means</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">chi_means</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">sdev_sugar</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">sdev_chi</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">well_pucker</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">well_alpha_gamma</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">well_bibii_pucker</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">well_alphanext_bibii</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">well_chi_syn</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">is_north</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">pucker_temperature</span><span class="p">,</span>
-            <span class="n">p</span><span class="o">.</span><span class="n">bin_blend_sdev</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_subterm_parameters</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">),</span>
         <span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_rotamer_score_term_attributes</span><span class="p">(</span>
@@ -717,10 +701,7 @@
             <span class="n">rotamer_set</span><span class="o">.</span><span class="n">first_rot_block_type</span><span class="p">,</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="n">pbt</span><span class="o">.</span><span class="n">atom_downstream_of_conn</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_base</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_uaids</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_ring</span><span class="p">,</span>
-            <span class="n">pbt</span><span class="o">.</span><span class="n">na_torsion_down</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">_block_parameters</span><span class="p">(</span><span class="n">pbt</span><span class="p">),</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="p">[</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">get_score_term_attributes</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">),</span> <span class="o">*</span><span class="n">indices</span><span class="p">]</span></div>
 
