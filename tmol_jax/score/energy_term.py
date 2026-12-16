@@ -4,19 +4,31 @@ import jax
 import jax.numpy as jnp
 
 from tmol_core.cache import AnnotationKey, PreparationCache
-from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CHANNELS
+from tmol_core.scoring.channels import (
+    ScoreTerm,
+    TERM_CHANNELS,
+    TERM_FOR_CHANNEL,
+    TERM_N_BODIES,
+)
+from tmol_core.scoring.plan import SPATIAL_TERMS
+from .score_types import ScoreType
 
 
-class EnergyTerm:
+class EnergyTerm(ScoreTerm):
     """Terms return unweighted channels; ScoreFunction applies their weights."""
 
-    _term_key = None
+    _score_type = ScoreType
     _is_stock = False
-    _is_spatial = False
 
     @property
-    def _supports_movable_blocks(self):
-        return self._term_key in MOVABLE_BLOCK_TERMS
+    def _is_spatial(self):
+        return self._term_key in SPATIAL_TERMS
+
+    def n_bodies(self):
+        if self._term_key is None:
+            # Legacy custom terms only need to declare their score channels.
+            return TERM_N_BODIES[TERM_FOR_CHANNEL[self.score_types_provided()[0].name]]
+        return super().n_bodies()
 
     def __init__(self, param_db):
         self.param_db = param_db
@@ -45,16 +57,10 @@ class EnergyTerm:
             settings=(pose.coords.shape, pose.coords.dtype, pose.coords.device),
         )
 
-    def set_options(self, options):
-        """Configure supported term-specific rendering options."""
-
     @classmethod
     def score_types_provided(cls):
-        if cls._term_key is None:
-            raise NotImplementedError
-        from .score_types import ScoreType
-
-        return [ScoreType[name] for name in TERM_CHANNELS[cls._term_key]]
+        """Keep the original JAX spelling for callers and custom terms."""
+        return cls.score_types()
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
         return {}

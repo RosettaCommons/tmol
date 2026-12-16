@@ -72,7 +72,12 @@ _TERMS = {
 TERM_CLASSES = MappingProxyType({k: name for k, (name, _, _) in _TERMS.items()})
 TERM_N_BODIES = MappingProxyType({k: n for k, (_, n, _) in _TERMS.items()})
 TERM_CHANNELS = MappingProxyType({k: lanes for k, (_, _, lanes) in _TERMS.items()})
-
+TERM_FOR_CHANNEL = MappingProxyType(
+    {channel: key for key, names in TERM_CHANNELS.items() for channel in names}
+)
+NATIVE_CHANNEL_ORDER = MappingProxyType(
+    {name: i for i, name in enumerate(TERM_FOR_CHANNEL)}
+)
 
 # Terms whose native kernels accept an explicit per-block mobility mask.
 MOVABLE_BLOCK_TERMS = frozenset(
@@ -85,8 +90,50 @@ def term_name(key):
     return TERM_CLASSES[key].removesuffix("EnergyTerm")
 
 
-# Shared channel groups used by both Torch and JAX nonbonded fusion & packing.
-FUSED_PAIR_CHANNEL_NAMES = (*TERM_CHANNELS["ljlk"], *TERM_CHANNELS["elec"])
+class ScoreTerm:
+    """Common contract for a stock term. Frontends supply their ScoreType enum."""
+
+    _score_type: type[Enum]
+    _term_key: str | None = None
+    _class_name: str | None = None
+    _n_bodies: int | None = None
+    _takes_movable_blocks: bool | None = None
+
+    @classmethod
+    def class_name(cls) -> str:
+        if cls._class_name is not None:
+            return cls._class_name
+        if cls._term_key is None:
+            raise NotImplementedError
+        return term_name(cls._term_key)
+
+    @classmethod
+    def score_types(cls) -> list[Enum]:
+        if cls._term_key is None:
+            raise NotImplementedError
+        return [cls._score_type[name] for name in TERM_CHANNELS[cls._term_key]]
+
+    def n_bodies(self) -> int:
+        if self._n_bodies is not None:
+            return self._n_bodies
+        if self._term_key is None:
+            raise NotImplementedError
+        return TERM_N_BODIES[self._term_key]
+
+    def takes_movable_blocks(self) -> bool:
+        if self._takes_movable_blocks is not None:
+            return self._takes_movable_blocks
+        return self._term_key in MOVABLE_BLOCK_TERMS
+
+    def set_options(self, options: dict) -> None:
+        """Terms with configurable parameters override this hook."""
+
+
+# Kernel argument order for fused nonbonded scoring and packing.
+FUSED_PAIR_TERMS = ("ljlk", "elec")
+FUSED_PAIR_CHANNEL_NAMES = tuple(
+    name for key in FUSED_PAIR_TERMS for name in TERM_CHANNELS[key]
+)
 ONE_BODY_CHANNEL_NAMES = ("ref", "dunbrack_rot", "na_torsion")
 
 

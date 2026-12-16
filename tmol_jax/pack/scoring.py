@@ -32,20 +32,7 @@ from tmol_jax.score._execution import restore_pytree_operands, split_pytree_oper
 from tmol_jax.score._native import hbond_neighbor_reach, workspace_sizes
 from tmol_jax.score.constraint import _prepare_geometric_constraints
 from tmol_jax.score.score_types import ScoreType
-from tmol_jax.score.terms import (
-    BackboneTorsionEnergyTerm,
-    CartBondedEnergyTerm,
-    DisulfideEnergyTerm,
-    DunbrackEnergyTerm,
-    GenBondedEnergyTerm,
-    MetalCoordinationEnergyTerm,
-    RefEnergyTerm,
-    na_packed_state,
-    prepare_hbond,
-    prepare_independent_nonbonded,
-    prepare_lk_ball,
-    prepare_nonbonded,
-)
+from tmol_jax.score.terms import na_packed_state, prepare_hbond, prepare_nonbonded
 
 _S = jax.ShapeDtypeStruct
 _PRECISE_TARGETS = frozenset(
@@ -259,46 +246,36 @@ def _rot_head(rot):
     )
 
 
-def prepare_rotamer_nonbonded(
-    pose, rotamers, database, *, electrostatic=False, soft_repulsive=False, weights=None
-):
-    validate_rotamer_context(pose, rotamers)
+def _prepare_nonbonded(pose, rotamers, term, *, weights=None):
     common = _rot_common(rotamers)
-    with jax.default_device(pose.device):
-        if weights is not None:
-            st = prepare_nonbonded(pose, database, soft_repulsive=soft_repulsive)
-            tgt = "tmol_rotamer_nonbonded_weighted" + (
-                "_precise" if pose.device.platform == "gpu" else ""
-            )
-            return (
-                tgt,
-                1,
-                (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
-                st.reach,
-            )
-        tgt, ch, params, reach, _ = prepare_independent_nonbonded(
-            pose, database, electrostatic=electrostatic, soft_repulsive=soft_repulsive
+    if weights is not None:
+        st = prepare_nonbonded(pose, term.param_db, soft_repulsive=term.soft_repulsive)
+        tgt = "tmol_rotamer_nonbonded_weighted" + (
+            "_precise" if pose.device.platform == "gpu" else ""
         )
+        return (
+            tgt,
+            1,
+            (*common, *st.parameters[5:], jnp.asarray(weights, pose.coords.dtype)),
+            st.reach,
+        )
+    tgt, ch, params, reach, _ = term.setup_for_pose_stack(pose)
     tgt = tgt.replace("tmol_", "tmol_rotamer_", 1)
-    if electrostatic and pose.device.platform == "gpu":
+    if term._term_key == "elec" and pose.device.platform == "gpu":
         tgt += "_precise"
     return (tgt, ch, (*common, *params[5:]), reach)
 
 
-def prepare_rotamer_hbond(pose, rotamers, database):
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        params = prepare_hbond(pose, database, rotamers=rotamers)
-    return "tmol_rotamer_hbond", 1, params, hbond_neighbor_reach()
+def _prepare_hbond(pose, rotamers, term):
+    params = prepare_hbond(pose, term.param_db, rotamers=rotamers)
+    return "tmol_rotamer_hbond", len(term.score_types()), params, hbond_neighbor_reach()
 
 
-def prepare_rotamer_lk_ball(pose, rotamers, database):
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        params, reach, _ = prepare_lk_ball(pose, database)
+def _prepare_lk_ball(pose, rotamers, term):
+    params, reach, _ = term.setup_for_pose_stack(pose)
     return (
         "tmol_rotamer_lk_ball",
-        4,
+        len(term.score_types()),
         (
             rotamers.coord_offset_for_rot,
             rotamers.pose_for_rot,
@@ -313,23 +290,20 @@ def prepare_rotamer_lk_ball(pose, rotamers, database):
     )
 
 
-def prepare_rotamer_backbone(pose, rotamers, database, *, term=None):
-    validate_rotamer_context(pose, rotamers)
-    term = BackboneTorsionEnergyTerm(database) if term is None else term
-    with jax.default_device(pose.device):
-        params = term.setup_for_pose_stack(pose).parameters
-        _, indices = dlpack_rotamer_candidates(
-            3,
-            (
-                rotamers.n_rots_for_block,
-                rotamers.first_rot_block_type,
-                pose.inter_residue_connections,
-                params[8],
-                rotamers.rot_offset_for_block,
-                rotamers.group_for_block,
-            ),
-            n_outputs=2,
-        )
+def _prepare_backbone(pose, rotamers, term):
+    params = term.setup_for_pose_stack(pose).parameters
+    _, indices = dlpack_rotamer_candidates(
+        3,
+        (
+            rotamers.n_rots_for_block,
+            rotamers.first_rot_block_type,
+            pose.inter_residue_connections,
+            params[8],
+            rotamers.rot_offset_for_block,
+            rotamers.group_for_block,
+        ),
+        n_outputs=2,
+    )
     params = (
         *_rot_head(rotamers),
         *params[3:],
@@ -340,11 +314,10 @@ def prepare_rotamer_backbone(pose, rotamers, database, *, term=None):
     tgt = "tmol_rotamer_backbone" + (
         "_precise" if pose.device.platform == "gpu" else ""
     )
-    return (tgt, 2, params, 0.0), indices
+    return (tgt, len(term.score_types()), params, 0.0), indices
 
 
-def connected_candidates(pose, rotamers):
-    validate_rotamer_context(pose, rotamers)
+def _connected_candidates(pose, rotamers):
     if isinstance(rotamers.coords, jax.core.Tracer):
         raise TypeError("dynamic connected candidates must be prepared outside jit")
     conns = pose.inter_residue_connections
@@ -365,19 +338,10 @@ def connected_candidates(pose, rotamers):
     )
 
 
-def prepare_rotamer_bonded(
-    pose, rotamers, database, *, cartesian=False, term=None, candidates=None
-):
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        cls = CartBondedEnergyTerm if cartesian else GenBondedEnergyTerm
-        term = cls(database) if term is None else term
-        params, _ = term.setup_for_pose_stack(
-            pose, **({} if cartesian else {"include_empty": True})
-        )
-        owners, indices = (
-            connected_candidates(pose, rotamers) if candidates is None else candidates
-        )
+def _prepare_bonded(pose, rotamers, term, *, candidates):
+    opts = {"include_empty": True} if term._term_key == "genbonded" else {}
+    params, _ = term.setup_for_pose_stack(pose, **opts)
+    owners, indices = candidates
     params = (
         rotamers.coord_offset_for_rot,
         rotamers.block_ind_for_rot,
@@ -387,8 +351,8 @@ def prepare_rotamer_bonded(
         owners,
     )
     return (
-        "tmol_rotamer_cartbonded" if cartesian else "tmol_rotamer_genbonded",
-        5 if cartesian else 1,
+        f"tmol_rotamer_{term._term_key}",
+        len(term.score_types()),
         params,
         0.0,
     ), indices
@@ -398,47 +362,49 @@ def sparse_bonded_scores(coords, state):
     return sparse_nonbonded_values(coords, state[0], state[1]), state[1]
 
 
-def prepare_rotamer_connection(pose, rotamers, database, *, metal=False):
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        cls = MetalCoordinationEnergyTerm if metal else DisulfideEnergyTerm
-        params = cls(database).setup_for_pose_stack(pose, include_empty=True)
-        params = (
-            *_rot_head(rotamers),
-            *params[3:],
-            rotamers.block_ind_for_rot,
-            rotamers.pose_for_rot,
-            rotamers.block_type_ind_for_rot,
-            rotamers.n_rots_for_block,
+def _prepare_connection(pose, rotamers, term):
+    params = term.setup_for_pose_stack(pose, include_empty=True)
+    params = (
+        *_rot_head(rotamers),
+        *params[3:],
+        rotamers.block_ind_for_rot,
+        rotamers.pose_for_rot,
+        rotamers.block_type_ind_for_rot,
+        rotamers.n_rots_for_block,
+    )
+    count_params = _cast_float_params(params, rotamers.coords.dtype)
+    family = term._term_key
+    target = f"tmol_{family}_rotamer_topology"
+    # Rotamer counts vary with the coordinates at each packing step.
+    # Run the existing handlers eagerly without compiling each new shape.
+    counts = dlpack_call_ffi(
+        target,
+        (rotamers.coords, *count_params, rotamers.group_for_block),
+        wide_shape(rotamers.n_rotamers_total),
+        attrs=_ffi_attrs(),
+    )
+    host = read_i64(counts).reshape(-1)
+    total, largest = int(host.sum()), int(host.max(initial=0))
+    offsets = jax.device_put(
+        encode_i64(np.cumsum(host, dtype=np.int64) - host), pose.device
+    )
+    extent = rotamers.n_rotamers_total * largest
+    if max(total, largest, extent) > np.iinfo(np.int32).max:
+        raise OverflowError(
+            "connection candidate dispatch exceeds native int32 capacity"
         )
-        count_params = _cast_float_params(params, rotamers.coords.dtype)
-        family = "metal" if metal else "disulfide"
-        target = f"tmol_{family}_rotamer_topology"
-        # Rotamer counts vary with the coordinates at each packing step.
-        # Run the existing handlers eagerly without compiling each new shape.
-        counts = dlpack_call_ffi(
-            target,
-            (rotamers.coords, *count_params, rotamers.group_for_block),
-            wide_shape(rotamers.n_rotamers_total),
-            attrs=_ffi_attrs(),
-        )
-        host = read_i64(counts).reshape(-1)
-        total, largest = int(host.sum()), int(host.max(initial=0))
-        offsets = jax.device_put(
-            encode_i64(np.cumsum(host, dtype=np.int64) - host), pose.device
-        )
-        extent = rotamers.n_rotamers_total * largest
-        if max(total, largest, extent) > np.iinfo(np.int32).max:
-            raise OverflowError(
-                "connection candidate dispatch exceeds native int32 capacity"
-            )
-        indices, identities = dlpack_call_ffi(
-            target,
-            (rotamers.coords, *count_params, counts, offsets, rotamers.group_for_block),
-            (i32_shape(3, total), i32_shape(3 if metal else 2, total)),
-            attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
-        )
-    return (f"tmol_rotamer_{family}", 1, (*params, identities), 0.0), indices
+    indices, identities = dlpack_call_ffi(
+        target,
+        (rotamers.coords, *count_params, counts, offsets, rotamers.group_for_block),
+        (i32_shape(3, total), i32_shape(3 if family == "metal" else 2, total)),
+        attrs=_ffi_attrs(1, extra={"extent": largest, "width": extent}),
+    )
+    return (
+        f"tmol_rotamer_{family}",
+        len(term.score_types()),
+        (*params, identities),
+        0.0,
+    ), indices
 
 
 def sparse_connection_scores(coords, state):
@@ -464,13 +430,10 @@ jax.tree_util.register_pytree_node(
 )
 
 
-def prepare_rotamer_dunbrack(pose, rotamers, database, *, term=None):
-    validate_rotamer_context(pose, rotamers)
-    term = DunbrackEnergyTerm(database) if term is None else term
-    with jax.default_device(pose.device):
-        params = term.setup_for_pose_stack(
-            pose, additional_block_types=(rotamers.block_type_ind_for_rot,)
-        ).parameters
+def _prepare_dunbrack(pose, rotamers, term):
+    params = term.setup_for_pose_stack(
+        pose, additional_block_types=(rotamers.block_type_ind_for_rot,)
+    ).parameters
     if params:
         params = (
             *_rot_head(rotamers),
@@ -551,20 +514,18 @@ def _na_topology(arguments):
     )
 
 
-def prepare_rotamer_na_torsion(pose, rotamers, database):
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        meta, tables = na_packed_state(pose.packed_block_types, database, pose.device)
-        base, prev, is_na, tors, _, tor_ok, rings, ring_ok = _na_topology(
-            (
-                rotamers.block_type_ind_for_rot,
-                rotamers.pose_for_rot,
-                rotamers.block_ind_for_rot,
-                *_rot_head(rotamers),
-                pose.inter_residue_connections,
-                *meta,
-            )
+def _prepare_na_torsion(pose, rotamers, term):
+    meta, tables = na_packed_state(pose.packed_block_types, term.param_db, pose.device)
+    base, prev, is_na, tors, _, tor_ok, rings, ring_ok = _na_topology(
+        (
+            rotamers.block_type_ind_for_rot,
+            rotamers.pose_for_rot,
+            rotamers.block_ind_for_rot,
+            *_rot_head(rotamers),
+            pose.inter_residue_connections,
+            *meta,
         )
+    )
     return (
         (base, is_na, tors, tor_ok, rings, ring_ok, prev, *tables.parameters),
         tuple(tables.attributes.items()),
@@ -592,39 +553,36 @@ def sparse_na_torsion_scores(coords, state):
     )
 
 
-def prepare_rotamer_constraints(pose, rotamers, database=None):
-    del database
-    validate_rotamer_context(pose, rotamers)
-    with jax.default_device(pose.device):
-        cs = pose.constraint_set or ConstraintSet.create_empty(
-            pose.n_poses, device=pose.device
+def _prepare_constraints(pose, rotamers, term):
+    cs = pose.constraint_set or ConstraintSet.create_empty(
+        pose.n_poses, device=pose.device
+    )
+    if not isinstance(cs, ConstraintSet):
+        raise TypeError("sparse constraints require a JAX ConstraintSet")
+    _prepare_geometric_constraints(pose, cs)
+    if np.any(np.asarray(cs.constraint_num_unique_blocks) > 2):
+        raise NotImplementedError(
+            "sparse constraints spanning more than two blocks are not supported"
         )
-        if not isinstance(cs, ConstraintSet):
-            raise TypeError("sparse constraints require a JAX ConstraintSet")
-        _prepare_geometric_constraints(pose, cs)
-        if np.any(np.asarray(cs.constraint_num_unique_blocks) > 2):
-            raise NotImplementedError(
-                "sparse constraints spanning more than two blocks are not supported"
-            )
-        _, sources, atoms, indices = dlpack_rotamer_candidates(
-            4,
-            (
-                cs.constraint_atoms,
-                cs.constraint_num_unique_blocks,
-                cs.constraint_unique_blocks,
-                rotamers.coord_offset_for_rot,
-                rotamers.n_rots_for_block,
-                rotamers.rot_offset_for_block,
-                rotamers.group_for_block,
-            ),
-            n_outputs=4,
-        )
-        fns = np.asarray(cs.constraint_function_inds)[np.asarray(sources)]
-        groups = tuple(
-            (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32))
-            for i, fn in enumerate(cs.constraint_functions)
-            if np.any(fns == i)
-        )
+    _, sources, atoms, indices = dlpack_rotamer_candidates(
+        4,
+        (
+            cs.constraint_atoms,
+            cs.constraint_num_unique_blocks,
+            cs.constraint_unique_blocks,
+            rotamers.coord_offset_for_rot,
+            rotamers.n_rots_for_block,
+            rotamers.rot_offset_for_block,
+            rotamers.group_for_block,
+        ),
+        n_outputs=4,
+    )
+    fns = np.asarray(cs.constraint_function_inds)[np.asarray(sources)]
+    groups = tuple(
+        (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32))
+        for i, fn in enumerate(cs.constraint_functions)
+        if np.any(fns == i)
+    )
     return (groups, sources, atoms, cs.constraint_params), indices.T
 
 
@@ -644,40 +602,40 @@ def sparse_constraint_scores(coords, state, parameters=None):
     return values[None, :], indices
 
 
-_EXECUTION = {
-    ScoreType.fa_ljatr: (prepare_rotamer_nonbonded, sparse_nonbonded_values, True),
-    ScoreType.fa_elec: (
-        partial(prepare_rotamer_nonbonded, electrostatic=True),
-        sparse_nonbonded_values,
-        True,
-    ),
-    ScoreType.hbond: (prepare_rotamer_hbond, sparse_hbond_values, True),
-    ScoreType.lk_ball_iso: (prepare_rotamer_lk_ball, sparse_lk_ball_values, True),
-    ScoreType.cart_lengths: (
-        partial(prepare_rotamer_bonded, cartesian=True),
-        sparse_bonded_scores,
-        False,
-    ),
-    ScoreType.gen_torsions: (prepare_rotamer_bonded, sparse_bonded_scores, False),
-    ScoreType.rama: (prepare_rotamer_backbone, sparse_bonded_scores, False),
-    ScoreType.disulfide: (prepare_rotamer_connection, sparse_connection_scores, False),
-    ScoreType.metal_coordination: (
-        partial(prepare_rotamer_connection, metal=True),
-        sparse_connection_scores,
-        False,
-    ),
-    ScoreType.dunbrack_rot: (prepare_rotamer_dunbrack, sparse_dunbrack_scores, False),
-    ScoreType.na_torsion: (prepare_rotamer_na_torsion, sparse_na_torsion_scores, False),
-    ScoreType.constraint: (
-        prepare_rotamer_constraints,
-        sparse_constraint_scores,
-        False,
-    ),
-}
+def _prepare_reference(pose, rotamers, term):
+    types = np.asarray(rotamers.block_type_ind_for_rot)
+    poses = np.asarray(rotamers.pose_for_rot)
+    ids = np.arange(types.shape[0], dtype=np.int32)
+    return jax.device_put(
+        (
+            term.block_type_values(pose.packed_block_types)[None, types],
+            np.stack((poses, ids, ids)),
+        ),
+        pose.device,
+    )
 
 
 def _reference(coords, state):
     return state[0].astype(coords.dtype), state[1]
+
+
+# Only the adapter functions are local. Channel order and spatial eligibility
+# come from the same term and plan as whole-pose scoring.
+_EXECUTION = {
+    "ljlk": (_prepare_nonbonded, sparse_nonbonded_values),
+    "elec": (_prepare_nonbonded, sparse_nonbonded_values),
+    "hbond": (_prepare_hbond, sparse_hbond_values),
+    "lk_ball": (_prepare_lk_ball, sparse_lk_ball_values),
+    "cartbonded": (_prepare_bonded, sparse_bonded_scores),
+    "genbonded": (_prepare_bonded, sparse_bonded_scores),
+    "backbone_torsion": (_prepare_backbone, sparse_bonded_scores),
+    "disulfide": (_prepare_connection, sparse_connection_scores),
+    "metal": (_prepare_connection, sparse_connection_scores),
+    "dunbrack": (_prepare_dunbrack, sparse_dunbrack_scores),
+    "na_torsion": (_prepare_na_torsion, sparse_na_torsion_scores),
+    "constraint": (_prepare_constraints, sparse_constraint_scores),
+    "ref": (_prepare_reference, _reference),
+}
 
 
 def _cast_float_params(params, dtype):
@@ -812,95 +770,46 @@ class RotamerScorer:
         self.score_types = tuple(score_function.all_score_types())
         self.sum_terms, self.apply_weights = sum_terms, apply_weights
         self.shape = rotamers.coords.shape
-        entries, entry_w_host, bonded_candidates, fused_added = [], [], None, False
-        fuse = (
-            sum_terms
-            and apply_weights
-            and bool(score_function.get_weight(ScoreType.fa_elec))
-            and any(score_function.get_weight(st) for st in _PAIR_TYPES[:3])
+        entries, entry_w_host, bonded_candidates = [], [], None
+        fused = (
+            score_function._fused_nonbonded_terms()
+            if sum_terms and apply_weights
+            else ()
         )
+        # Validate once above. Every preparation uses the same pose and device.
         with jax.default_device(pose.device):
-            for term in score_function.terms:
+            for term in score_function.configured_terms():
+                key = term._term_key
+                if fused and key == "elec":
+                    continue
+                prepare, evaluate = _EXECUTION[key]
                 provided = tuple(term.score_types_provided())
-                weights = tuple(score_function.get_weight(st) for st in provided)
-                if not any(weights):
-                    continue
-                first = provided[0]
-                if fuse and first in (ScoreType.fa_ljatr, ScoreType.fa_elec):
-                    if fused_added:
-                        continue
-                    fused_added = True
-                    state = prepare_rotamer_nonbonded(
-                        pose,
-                        rotamers,
-                        score_function.param_db,
-                        weights=tuple(
-                            score_function.get_weight(st) for st in _PAIR_TYPES
-                        ),
-                        soft_repulsive=score_function._options.get("soft_rep", False),
+                opts = {}
+                if fused and key == "ljlk":
+                    opts["weights"] = tuple(
+                        score_function.get_weight(st) for st in _PAIR_TYPES
                     )
-                    w_arr = jax.device_put(
-                        np.asarray([1.0], dtype=score_function.weight_dtype),
-                        device=pose.device,
-                    )
-                    entries.append(
-                        (
-                            (ScoreType.fa_ljatr,),
-                            (0,),
-                            w_arr,
-                            sparse_nonbonded_values,
-                            state,
-                            True,
-                        )
-                    )
-                    entry_w_host.append((1.0,))
-                    continue
-                selected = tuple(
-                    i for i, st in enumerate(provided) if st in self.score_types
-                )
-                if provided == (ScoreType.ref,):
-                    ref = RefEnergyTerm(score_function.param_db)
-                    ref.set_options(score_function._options)
-                    bti, poses = (
-                        np.asarray(rotamers.block_type_ind_for_rot),
-                        np.asarray(rotamers.pose_for_rot),
-                    )
-                    ids = np.arange(bti.shape[0], dtype=np.int32)
-                    state = jax.device_put(
-                        (
-                            np.asarray(ref.block_type_values(pose.packed_block_types))[
-                                None, bti
-                            ],
-                            np.stack((poses, ids, ids)),
-                        ),
-                        rotamers.block_type_ind_for_rot.device,
-                    )
-                    evaluate, spatial = _reference, False
+                    provided, selected, w_tuple = provided[:1], (0,), (1.0,)
                 else:
-                    prepare, evaluate, spatial = _EXECUTION[first]
-                    opts = {}
-                    if first == ScoreType.fa_ljatr:
-                        opts["soft_repulsive"] = score_function._options.get(
-                            "soft_rep", False
-                        )
-                    if first in (
-                        ScoreType.dunbrack_rot,
-                        ScoreType.cart_lengths,
-                        ScoreType.gen_torsions,
-                        ScoreType.rama,
-                    ):
-                        opts["term"] = term
-                    if first in (ScoreType.cart_lengths, ScoreType.gen_torsions):
-                        if bonded_candidates is None:
-                            bonded_candidates = connected_candidates(pose, rotamers)
-                        opts["candidates"] = bonded_candidates
-                    state = prepare(pose, rotamers, score_function.param_db, **opts)
-                w_tuple = tuple(float(weights[i]) for i in selected)
+                    weights = tuple(score_function.get_weight(st) for st in provided)
+                    if not any(weights):
+                        continue
+                    selected = tuple(
+                        i for i, st in enumerate(provided) if st in self.score_types
+                    )
+                    w_tuple = tuple(float(weights[i]) for i in selected)
+                if prepare is _prepare_bonded:
+                    if bonded_candidates is None:
+                        bonded_candidates = _connected_candidates(pose, rotamers)
+                    opts["candidates"] = bonded_candidates
+                state = prepare(pose, rotamers, term, **opts)
                 sel_w = jax.device_put(
                     np.asarray(w_tuple, dtype=score_function.weight_dtype),
                     device=pose.device,
                 )
-                entries.append((provided, selected, sel_w, evaluate, state, spatial))
+                entries.append(
+                    (provided, selected, sel_w, evaluate, state, term._is_spatial)
+                )
                 entry_w_host.append(w_tuple)
         self.entries = tuple(entries)
         self._entry_weights_host = tuple(entry_w_host)

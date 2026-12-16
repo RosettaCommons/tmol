@@ -384,7 +384,7 @@ def independent_nonbonded_energy(coords, state, *, neighbors=None):
 
 
 class _IndependentNonbondedTerm(EnergyTerm):
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: state.reach)
 
 
@@ -544,7 +544,7 @@ def hbond_energy(coords, params, *, precise=False, neighbors=None):
 
 class HBondEnergyTerm(EnergyTerm):
     _term_key = "hbond"
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: hbond_neighbor_reach())
 
     def setup_for_pose_stack(self, pose_stack, pbt=None):
@@ -645,7 +645,7 @@ def lk_ball_energy(coords, state, weights=None, *, neighbors=None):
 
 class LKBallEnergyTerm(EnergyTerm):
     _term_key = "lk_ball"
-    _is_stock = _is_spatial = True
+    _is_stock = True
     _reach = staticmethod(lambda state: state[1])
 
     @classmethod
