@@ -27,3 +27,39 @@ def distinct_proteins(api, systems_bysize, device):
         )
         for nres in (40, 75, 150)
     ]
+
+
+def assert_all_source_connections(pose, array):
+    """Compare every inter-residue bond by residue and atom identity."""
+    import biotite.structure as struc
+    import numpy as np
+
+    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    assert int((pose.block_type_ind >= 0).sum()) == len(starts) - 1
+    atom_res = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
+    expected = {
+        frozenset(
+            (
+                (int(atom_res[a]), str(array.atom_name[a])),
+                (int(atom_res[b]), str(array.atom_name[b])),
+            )
+        )
+        for a, b, _ in array.bonds.as_array()
+        if atom_res[a] != atom_res[b]
+    }
+    types = [
+        pose.packed_block_types.active_block_types[int(i)]
+        for i in to_numpy(pose.block_type_ind[0])
+    ]
+    actual = {
+        frozenset(
+            (
+                (block, types[block].connections[conn].atom),
+                (partner, types[partner].connections[port].atom),
+            )
+        )
+        for block, row in enumerate(to_numpy(pose.inter_residue_connections[0]))
+        for conn, (partner, port) in enumerate(row)
+        if partner >= 0
+    }
+    assert actual == expected

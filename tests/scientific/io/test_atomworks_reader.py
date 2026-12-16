@@ -1,87 +1,37 @@
 """Exercise shared parsing through chemical preparation and minimization."""
 
-from pathlib import Path
-
 import biotite.structure as struc
 import numpy as np
 import pytest
-import torch
 
+from tests.core.io.atomworks import write_halogen_cif
+from tests.data import DATA, read_text
+from tests.scientific.execution import score_and_minimize
 from tests.scientific.ligand.preparation import residue_charges
-from tmol import atom_array_from_file, pose_stack_from_file, beta2016_score_function
+from tests.scientific.pose import (
+    assert_all_source_connections,
+    block_type_names,
+    real_coords,
+)
+from tmol_core.io import atom_array_from_file
+from tmol_core.ligand import LigandPreparationError
+from tmol_core.runtime import to_numpy
 
 pytest.importorskip("atomworks")
 
-DATA = Path(__file__).parents[1] / "data"
+
+def _assert_finite_score(backend, pose, database=None):
+    sfxn = backend.api().beta2016_score_function(device=pose.device, param_db=database)
+    energy, grad = backend.score_and_grad(pose, sfxn)
+    assert np.isfinite(energy).all()
+    assert np.isfinite(grad).all()
 
 
-def _write_halogen_cif(
-    tmp_path,
-    source_charge: str,
-    component_charge: str | None = "-1",
-    *,
-    res_name: str = "QHX",
-    atom_name: str = "X1",
-    element: str = "Cl",
-) -> Path:
-    """Write an isolated atom with independently authored charge fields."""
-    charge_column = "_chem_comp_atom.charge\n" if component_charge is not None else ""
-    charge_value = f"{component_charge} " if component_charge is not None else ""
-    path = tmp_path / f"{res_name}_{source_charge}_{component_charge}.cif"
-    path.write_text(f"""data_halogen
-_entry.id halogen
-_entity.id 1
-_entity.type non-polymer
-loop_
-_chem_comp.id
-_chem_comp.name
-_chem_comp.type
-_chem_comp.formula
-{res_name} 'synthetic atom' NON-POLYMER '{element}'
-loop_
-_chem_comp_atom.comp_id
-_chem_comp_atom.atom_id
-_chem_comp_atom.type_symbol
-{charge_column}_chem_comp_atom.pdbx_aromatic_flag
-_chem_comp_atom.pdbx_leaving_atom_flag
-_chem_comp_atom.pdbx_model_Cartn_x_ideal
-_chem_comp_atom.pdbx_model_Cartn_y_ideal
-_chem_comp_atom.pdbx_model_Cartn_z_ideal
-{res_name} {atom_name} {element} {charge_value}N N 0.0 0.0 0.0
-loop_
-_atom_site.group_PDB
-_atom_site.type_symbol
-_atom_site.label_atom_id
-_atom_site.label_alt_id
-_atom_site.label_comp_id
-_atom_site.label_asym_id
-_atom_site.label_entity_id
-_atom_site.label_seq_id
-_atom_site.pdbx_PDB_ins_code
-_atom_site.auth_seq_id
-_atom_site.auth_comp_id
-_atom_site.auth_asym_id
-_atom_site.auth_atom_id
-_atom_site.id
-_atom_site.B_iso_or_equiv
-_atom_site.occupancy
-_atom_site.pdbx_formal_charge
-_atom_site.Cartn_x
-_atom_site.Cartn_y
-_atom_site.Cartn_z
-_atom_site.pdbx_PDB_model_num
-HETATM {element} {atom_name} . {res_name} A 1 . ? 1 {res_name} A {atom_name} 1 10.0 1.0 {source_charge} 1.0 2.0 3.0 1
-""")
-    return path
-
-
-def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
+def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb, api, backend, device):
     from biotite.structure.io import pdbx
-    from tmol import atom_array_from_pose_stack, pose_stack_from_file
 
-    device = torch.device("cpu")
-    source = atom_array_from_pose_stack(
-        pose_stack_from_file(
+    source = api.atom_array_from_pose_stack(
+        api.pose_stack_from_file(
             ubq_pdb,
             device=device,
             optimize_hydrogens=False,
@@ -95,44 +45,27 @@ def test_file_hydrogen_policy_through_scoring(tmp_path, ubq_pdb):
     path = tmp_path / "hydrogens.cif"
     file.write(path)
     array = atom_array_from_file(path)
-    selected = (
-        (array.res_id == source.res_id[index])
-        & (array.atom_name == source.atom_name[index])
-        & (array.chain_id == source.chain_id[index])
-    )
-    np.testing.assert_allclose(
-        array.coord[selected], source.coord[index][None], atol=0.001
-    )
-    pose = pose_stack_from_file(path, device=device, optimize_hydrogens=False)
-    restored = atom_array_from_pose_stack(pose)
-    selected = (
-        (restored.res_id == source.res_id[index])
-        & (restored.atom_name == source.atom_name[index])
-        & (restored.chain_id == source.chain_id[index])
-    )
-    np.testing.assert_allclose(
-        restored.coord[selected], source.coord[index][None], atol=0.001
-    )
-    coords = pose.coords.detach().clone().requires_grad_()
-    energy = beta2016_score_function(device=device).render_whole_pose_scoring_module(
-        pose
-    )(coords)
-    energy.sum().backward()
-    assert torch.isfinite(energy).all()
-    assert torch.isfinite(coords.grad).all()
+    pose = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
+    for result in (array, api.atom_array_from_pose_stack(pose)):
+        selected = (
+            (result.res_id == source.res_id[index])
+            & (result.atom_name == source.atom_name[index])
+            & (result.chain_id == source.chain_id[index])
+        )
+        np.testing.assert_allclose(
+            result.coord[selected], source.coord[index][None], atol=0.001
+        )
+    _assert_finite_score(backend, pose)
 
 
 @pytest.mark.parametrize(
     "source_charge,should_fail", [("0", True), ("-1", False), ("?", False)]
 )
 def test_isolated_halogen_charge_provenance(
-    tmp_path, source_charge: str, should_fail: bool
+    tmp_path, api, device, source_charge: str, should_fail: bool
 ) -> None:
     """Reject authored neutral halogen without overriding source or CCD charge."""
-    from tmol import pose_stack_from_atom_array
-    from tmol.ligand import LigandPreparationError
-
-    path = _write_halogen_cif(tmp_path, source_charge)
+    path = write_halogen_cif(tmp_path, source_charge)
     source = atom_array_from_file(path)
     assert source.entity_id.tolist() == ["1"]
     assert source.tmol_polymer_entity.tolist() == [False]
@@ -154,86 +87,33 @@ def test_isolated_halogen_charge_provenance(
                 r"Correct the source.*params_files.*strict_ligands=False"
             ),
         ):
-            pose_stack_from_atom_array(
+            api.pose_stack_from_atom_array(
                 source,
-                device=torch.device("cpu"),
+                device=device,
                 prepare_ligands=True,
                 ligand_seed=17,
                 optimize_hydrogens=False,
             )
     else:
-        pose, context = pose_stack_from_atom_array(
+        pose, context = api.pose_stack_from_atom_array(
             source,
-            device=torch.device("cpu"),
+            device=device,
             prepare_ligands=True,
             ligand_seed=17,
             optimize_hydrogens=False,
             return_context=True,
         )
-        block_type = pose.packed_block_types.active_block_types[
-            int(pose.block_type_ind[0, 0])
-        ]
+        block_type = pose.block_type(0, 0)
         assert set(block_type.atom_to_idx) == {"X1"}
         assert sum(
             residue_charges(context.parameter_database, block_type).values()
         ) == (pytest.approx(-1, abs=1e-3))
-        assert torch.isfinite(pose.coords[pose.real_atoms]).all()
+        assert np.isfinite(real_coords(pose)).all()
 
     assert source.get_annotation_categories() == list(before)
     for name, values in before.items():
         np.testing.assert_array_equal(source.get_annotation(name), values)
     np.testing.assert_array_equal(source.bonds.as_array(), bonds_before)
-
-
-@pytest.mark.parametrize("source_charge", ["?", "0"])
-def test_author_renumbering_preserves_component_chemistry(tmp_path, source_charge):
-    from atomworks.io.utils.io_utils import read_any
-
-    file = read_any(DATA / "sweep_regressions" / "renumbered_chloride_4eu8.cif.zst")
-    site = file.block["atom_site"]
-    chloride = site["label_comp_id"].as_array(str) == "CL"
-    charges = site["pdbx_formal_charge"].as_array(str)
-    charges[chloride] = source_charge
-    site["pdbx_formal_charge"] = charges
-    path = tmp_path / "renumbered.cif"
-    file.write(path)
-
-    with pytest.warns(UserWarning, match="Renumbering chain"):
-        source = atom_array_from_file(path)
-    ions = source[source.res_name == "CL"]
-    assert len(ions) == 4
-    assert ions.charge.tolist() == ([0] * 4 if source_charge == "0" else [-1] * 4)
-    assert ions.tmol_source_formal_charge.tolist() == [source_charge] * 4
-    assert ions.tmol_formal_charge_specified.tolist() == [True] * 4
-    assert source._custom_ccd_registry["CL"].charge.tolist() == [-1]
-
-
-@pytest.mark.parametrize(
-    "res_name,atom_name,element,expected_charge",
-    [("XE", "XE", "Xe", 0), ("CL", "CL", "Cl", -1)],
-)
-def test_ccd_isolated_atom_charge_provenance(
-    tmp_path,
-    res_name: str,
-    atom_name: str,
-    element: str,
-    expected_charge: int,
-) -> None:
-    """Treat neutral and charged CCD formal-charge fields as authoritative."""
-    source = atom_array_from_file(
-        _write_halogen_cif(
-            tmp_path,
-            "?",
-            None,
-            res_name=res_name,
-            atom_name=atom_name,
-            element=element,
-        )
-    )
-
-    assert source.charge.tolist() == [expected_charge]
-    assert source.tmol_source_formal_charge.tolist() == ["?"]
-    assert source.tmol_formal_charge_specified.tolist() == [True]
 
 
 @pytest.mark.parametrize(
@@ -245,7 +125,7 @@ def test_ccd_isolated_atom_charge_provenance(
     ],
 )
 def test_deposited_charge_its_bonded_atom_cannot_carry_is_ignored(
-    fixture, atom, torch_device
+    fixture, atom, api, device
 ):
     """1MHK states a bromide's -1 on a Br bonded to a uridine C5, 3ZLP a
     carboxylate's -1 as +1 and 7TJM +7 on a carboxylate O; the pH decides them."""
@@ -255,13 +135,13 @@ def test_deposited_charge_its_bonded_atom_cannot_carry_is_ignored(
 
     assert array.charge[site].tolist() == [0]
     assert array.tmol_formal_charge_specified[site].tolist() == [False]
-    pose = pose_stack_from_file(
-        path, device=torch_device, prepare_ligands=True, optimize_hydrogens=False
+    pose = api.pose_stack_from_file(
+        path, device=device, prepare_ligands=True, optimize_hydrogens=False
     )
-    assert torch.isfinite(pose.coords).all()
+    assert np.isfinite(to_numpy(pose.coords)).all()
 
 
-def test_declared_disulfides_sharing_a_sulfur_keep_the_nearest(torch_device, recwarn):
+def test_declared_disulfides_sharing_a_sulfur_keep_the_nearest(api, device, recwarn):
     """6CNB declares CYS L:51 in disulfides to L:34 (2.90 A) and L:48 (2.48 A)."""
     path = DATA / "sweep_regressions" / "shared_disulfide_sulfur_6cnb.cif.zst"
     array = atom_array_from_file(path)
@@ -274,8 +154,8 @@ def test_declared_disulfides_sharing_a_sulfur_keep_the_nearest(torch_device, rec
 
     assert pairs == {(48, 51)}
     assert any("L:34-L:51" in str(w.message) for w in recwarn)
-    pose = pose_stack_from_file(path, device=torch_device, optimize_hydrogens=False)
-    assert torch.isfinite(pose.coords).all()
+    pose = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
+    assert np.isfinite(to_numpy(pose.coords)).all()
 
 
 @pytest.mark.parametrize(
@@ -287,7 +167,7 @@ def test_declared_disulfides_sharing_a_sulfur_keep_the_nearest(torch_device, rec
     ],
 )
 def test_residues_occupying_one_site_keep_one(
-    fixture, names, kept, dropped, torch_device
+    fixture, names, kept, dropped, api, device
 ):
     """8A7K models Mn and Mg at half occupancy on each site, and 1P4K two
     half-occupied GOL its struct_conn bonds to each other, without altloc ids;
@@ -298,31 +178,29 @@ def test_residues_occupying_one_site_keep_one(
     read = set(array.res_id[np.isin(array.res_name, names)].tolist())
 
     assert kept <= read and not dropped & read
-    pose = pose_stack_from_file(
-        path, device=torch_device, prepare_ligands=True, optimize_hydrogens=False
+    pose = api.pose_stack_from_file(
+        path, device=device, prepare_ligands=True, optimize_hydrogens=False
     )
-    assert torch.isfinite(pose.coords).all()
+    assert np.isfinite(to_numpy(pose.coords)).all()
 
 
-def test_alternate_chains_load_by_assembly(torch_device):
-    from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
-
+def test_alternate_chains_load_by_assembly(api, device):
     path = DATA / "sweep_regressions" / "alternate_polymer_chains_1gtv.cif.zst"
     array = atom_array_from_file(path)
     assert set(array.chain_id[array.is_polymer]) == {"A", "B"}
     for assembly_id in ("1", "2"):
-        pose, context = pose_stack_from_file(
+        pose, context = api.pose_stack_from_file(
             path,
-            device=torch_device,
+            device=device,
             assembly_id=assembly_id,
             prepare_ligands=True,
             optimize_hydrogens=False,
             return_context=True,
         )
-        _score_and_minimize(pose, context)
+        score_and_minimize(pose, context)
 
 
-def test_label_chains_sharing_an_author_site_keep_one_residue(torch_device):
+def test_label_chains_sharing_an_author_site_keep_one_residue(backend, api, device):
     path = DATA / "sweep_regressions" / "shared_author_site_3bln.cif.zst"
     with pytest.warns(UserWarning, match="one residue per site"):
         array = atom_array_from_file(path)
@@ -331,21 +209,21 @@ def test_label_chains_sharing_an_author_site_keep_one_residue(torch_device):
     assert len(set(array.atom_name[site])) == site.sum() == 8
     assert set(array.res_id[array.res_name == "MRD"]) == {145, 146}
 
-    pose, context = pose_stack_from_file(
+    pose, context = api.pose_stack_from_file(
         path,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         optimize_hydrogens=False,
         return_context=True,
     )
-    coords = pose.coords.detach().clone().requires_grad_()
-    energy = beta2016_score_function(
-        device=torch_device, param_db=context.parameter_database
-    ).render_whole_pose_scoring_module(pose)(coords)
-    energy.sum().backward()
-    assert torch.isfinite(coords).all()
-    assert torch.isfinite(energy).all()
-    assert torch.isfinite(coords.grad).all()
+    assert np.isfinite(to_numpy(pose.coords)).all()
+    _assert_finite_score(backend, pose, context.parameter_database)
+
+
+def _source_coords(pose, xyz, block, names):
+    atom_ids = pose.block_type(0, block).atom_to_idx
+    indices = [atom_ids[name] for name in names]
+    return xyz[int(pose.block_coord_offset[0, block]) + np.asarray(indices)]
 
 
 @pytest.mark.parametrize(
@@ -365,33 +243,23 @@ def test_label_chains_sharing_an_author_site_keep_one_residue(torch_device):
         "atomworks_regressions/missing_phosphate_rna_5w1i.cif",
     ],
 )
-def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device):
-    import biotite.structure as struc
-    from tmol.tests.io.test_atomworks_corpus_regressions import (
-        _assert_all_source_connections,
-        _score_and_minimize,
-    )
-
-    pose, context = pose_stack_from_file(
+def test_shared_parser_builds_and_scores_general_chemistry(fixture, api, device):
+    pose, context = api.pose_stack_from_file(
         DATA / fixture,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=20260909,
         optimize_hydrogens=False,
         return_context=True,
     )
+    xyz = to_numpy(pose.coords[0])
     array = atom_array_from_file(DATA / fixture)
     array = array[array.res_name != "HOH"]
     if "1tqh" in fixture or "4hbt" in fixture:
         residues = list(struc.residue_iter(array))
         unresolved = np.array([not np.isfinite(r.coord).any() for r in residues])
-        # AtomWorks also restores wholly unresolved protein residues.
-        # Their absence from the constructed pose must not hide observed atoms.
-        expected = 0
-        assert int(unresolved.sum()) == expected
-        keep = np.repeat(~unresolved, [len(r) for r in residues])
-        assert not array.hetero[~keep].any()
-        array = array[keep]
+        # No wholly unresolved residues may be dropped from these structures.
+        assert not unresolved.any()
     if "1xj9" in fixture:
         from collections import Counter
 
@@ -424,20 +292,15 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
         cytidine = cytidine[~leaving]
         missing = ~np.isfinite(cytidine.coord).all(-1)
         assert set(cytidine.atom_name[missing]) == {"P", "OP1", "OP2"}
-        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
-        offset = int(pose.block_coord_offset[0, 1])
-        indices = [offset + bt.atom_to_idx[str(name)] for name in cytidine.atom_name]
-        actual = pose.coords[0, indices].detach().cpu().numpy()
+        actual = _source_coords(pose, xyz, 1, cytidine.atom_name)
         np.testing.assert_array_equal(actual[~missing], cytidine.coord[~missing])
         assert np.isfinite(actual[missing]).all()
-    _assert_all_source_connections(pose, array)
+    assert_all_source_connections(pose, array)
     if "/na_" in fixture:
         # Capping must displace only terminal oxygen, preserving both retained
         # phosphate oxygens and their supplied coordinates in the final pose.
         for i, residue in enumerate(struc.residue_iter(array)):
-            bt = pose.packed_block_types.active_block_types[
-                int(pose.block_type_ind[0, i])
-            ]
+            bt = pose.block_type(0, i)
             offset = int(pose.block_coord_offset[0, i])
             for name in ("OP1", "OP2"):
                 observed = residue[
@@ -446,7 +309,7 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
                 if len(observed):
                     assert name in bt.atom_to_idx
                     np.testing.assert_allclose(
-                        pose.coords[0, offset + bt.atom_to_idx[name]].detach().cpu(),
+                        xyz[offset + bt.atom_to_idx[name]],
                         observed.coord[0],
                         atol=1e-6,
                     )
@@ -471,19 +334,13 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
         )
         for bi, residue in enumerate(struc.residue_iter(array)):
             if residue.res_name[0] == "4PA":
-                bt = pose.packed_block_types.active_block_types[
-                    int(pose.block_type_ind[0, bi])
-                ]
+                bt = pose.block_type(0, bi)
                 assert "conj_CAI" in bt.connection_to_cidx
-                offset = int(pose.block_coord_offset[0, bi])
-                indices = [offset + bt.atom_to_idx[str(n)] for n in residue.atom_name]
                 np.testing.assert_array_equal(
-                    pose.coords[0, indices].detach().cpu(), residue.coord
+                    _source_coords(pose, xyz, bi, residue.atom_name), residue.coord
                 )
     if "4js1" in fixture or "4hbt" in fixture:
-
-        # charge is the input chemistry; names are the prepared type, and
-        #    phosphate is prepared at pH 7.4 as HPO4(2-)
+        # The input phosphate carries -3. Its prepared form at pH 7.4 is HPO4(2-).
         ion, names, charge = (
             ("PO4", {"P", "O1", "O2", "O3", "O4", "HO2"}, -3)
             if "4js1" in fixture
@@ -492,16 +349,14 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
         for bi, residue in enumerate(struc.residue_iter(array)):
             if residue.res_name[0] != ion:
                 continue
-            bt = pose.packed_block_types.active_block_types[
-                int(pose.block_type_ind[0, bi])
-            ]
+            bt = pose.block_type(0, bi)
             assert set(bt.atom_to_idx) == names
             if ion == "PO4":
                 from rdkit import Chem
 
-                from tmol.ligand import ligand_smiles_from_atom_array
-
-                generated_smiles = ligand_smiles_from_atom_array(residue, res_name=ion)
+                generated_smiles = api.ligand.ligand_smiles_from_atom_array(
+                    residue, res_name=ion
+                )
                 generated = Chem.MolFromSmiles(generated_smiles)
                 assert generated_smiles == "O=P([O-])([O-])[O-]"
                 assert Chem.GetFormalCharge(generated) == charge
@@ -511,14 +366,12 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
             assert np.isfinite(
                 list(residue_charges(context.parameter_database, bt).values())
             ).all()
-            offset = int(pose.block_coord_offset[0, bi])
-            indices = [offset + bt.atom_to_idx[str(n)] for n in residue.atom_name]
             np.testing.assert_array_equal(
-                pose.coords[0, indices].detach().cpu(), residue.coord
+                _source_coords(pose, xyz, bi, residue.atom_name), residue.coord
             )
     if "4gxy" in fixture:
         nucleotide = next(struc.residue_iter(array))
-        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+        bt = pose.block_type(0, 0)
         assert bt.base_name == "GTP"
         assert {connection.name for connection in bt.connections} == {"up"}
         aliases = {alias.alt_name: alias.name for alias in bt.atom_aliases}
@@ -528,50 +381,15 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
         assert sum(elements[atom.atom_type] == "P" for atom in bt.atoms) == 3
         missing = ~np.isfinite(nucleotide.coord).all(-1)
         assert set(nucleotide.atom_name[missing]) == {"PG", "O1G", "O2G", "O3G"}
-        indices = [
-            bt.atom_to_idx[aliases.get(str(name), str(name))]
-            for name in nucleotide.atom_name
-        ]
-        actual = pose.coords[0, indices].detach().cpu().numpy()
+        names = [aliases.get(name, name) for name in nucleotide.atom_name]
+        actual = _source_coords(pose, xyz, 0, names)
         np.testing.assert_array_equal(actual[~missing], nucleotide.coord[~missing])
         assert np.isfinite(actual[missing]).all()
-    _score_and_minimize(pose, context, max_iter=100)
+    score_and_minimize(pose, context, max_iter=100)
 
 
-@pytest.mark.parametrize("state", ["HD1", "HE2", "both", "none"])
-def test_reader_preserves_observed_histidine_tautomer_evidence(tmp_path, state):
-    from biotite.structure import info
-    from biotite.structure.io import pdbx
-
-    source = info.residue("HIS")
-    source.chain_id[:] = "A"
-    source.res_id[:] = 1
-    removed = {"HD1": ["HE2"], "HE2": ["HD1"], "both": [], "none": ["HD1", "HE2"]}[
-        state
-    ]
-    source = source[~np.isin(source.atom_name, removed)]
-    file = pdbx.CIFFile()
-    pdbx.set_structure(file, source)
-    path = tmp_path / "histidine.cif"
-    file.write(path)
-    parsed = atom_array_from_file(path)
-    for name in ("HD1", "HE2"):
-        observed = source.atom_name == name
-        retained = parsed.atom_name == name
-        assert bool(retained.any()) == bool(observed.any())
-        if observed.any():
-            np.testing.assert_allclose(
-                parsed.coord[retained], source.coord[observed], atol=0.001
-            )
-
-
-def test_pdb_modified_polymer_preserves_chain_and_scores(tmp_path, torch_device):
+def test_pdb_modified_polymer_preserves_chain_and_scores(tmp_path, api, device):
     from biotite.structure.io import pdb
-    from tmol import atom_array_from_file, pose_stack_from_file
-    from tmol.tests.io.test_atomworks_corpus_regressions import (
-        _assert_all_source_connections,
-        _score_and_minimize,
-    )
 
     source = atom_array_from_file(DATA / "ncaa_fixtures/phosphopeptide_5ema.cif")
     source = source[
@@ -582,16 +400,15 @@ def test_pdb_modified_polymer_preserves_chain_and_scores(tmp_path, torch_device)
     path = tmp_path / "phosphopeptide.pdb"
     file.write(path)
     observed = file.get_structure(model=1)
-    raw = atom_array_from_file(path)
-    np.testing.assert_array_equal(raw.coord, observed.coord)
-    assert raw.bonds is not None  # Preserve any authored CONECT records.
     array = atom_array_from_file(path)
+    np.testing.assert_array_equal(array.coord, observed.coord)
+    assert array.bonds is not None  # Preserve any authored CONECT records.
     assert set(array.chain_id) == set(source.chain_id)
     assert np.all(array.tmol_polymer_entity)
     assert set(array.res_name) == set(source.res_name)
-    pose, context = pose_stack_from_file(
+    pose, context = api.pose_stack_from_file(
         path,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         return_context=True,
         ligand_seed=17,
@@ -604,48 +421,30 @@ def test_pdb_modified_polymer_preserves_chain_and_scores(tmp_path, torch_device)
     assert sum(row.charge for row in charges if row.res == "SEP") == pytest.approx(
         -2, abs=1e-3
     )
-    _assert_all_source_connections(pose, array)
-    for start in np.flatnonzero(
-        np.r_[True, observed.res_id[1:] != observed.res_id[:-1]]
-    ):
-        resid = observed.res_id[start]
-        block = np.flatnonzero(pose.pdb_info.residue_labels[0] == resid)[0]
-        bt = pose.packed_block_types.active_block_types[
-            int(pose.block_type_ind[0, block])
-        ]
-        selected = observed.res_id == resid
-        offset = int(pose.block_coord_offset[0, block])
-        actual = pose.coords[
-            0, [offset + bt.atom_to_idx[name] for name in observed.atom_name[selected]]
-        ]
+    assert_all_source_connections(pose, array)
+    xyz = to_numpy(pose.coords[0])
+    for residue in struc.residue_iter(observed):
+        block = np.flatnonzero(pose.pdb_info.residue_labels[0] == residue.res_id[0])[0]
         np.testing.assert_array_equal(
-            actual.detach().cpu().numpy(), observed.coord[selected]
+            _source_coords(pose, xyz, block, residue.atom_name), residue.coord
         )
-    _score_and_minimize(pose, context, max_iter=20)
+    score_and_minimize(pose, context, max_iter=20)
 
 
 def test_known_and_unknown_chemistry_share_file_contract(
-    tmp_path, monkeypatch, torch_device
+    tmp_path, monkeypatch, api, device
 ):
     """MOL2 preparation makes atom-only PDB/CIF sufficient for scoring."""
     from biotite.structure.io import pdb, pdbx
-    from tmol import (
-        atom_array_from_file,
-        pose_stack_from_file,
-        pose_stack_from_atom_array,
-    )
-    from tmol.ligand import prepare_ligand_from_mol2
-    from tmol.ligand import write_params_from_mol2
-    from tmol.ligand import nonstandard_residue_info_from_mol2
-    from tmol.ligand import LigandPreparationError
-    from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
-    import tmol.ligand._preparation as preparation
+    from tmol_core.ligand import _preparation as preparation
 
     mol2 = DATA / "protein_ligand_test/ace.lig.mol2"
-    source = nonstandard_residue_info_from_mol2(mol2, res_name="ZZQ").atom_array
+    source = api.ligand.nonstandard_residue_info_from_mol2(
+        mol2, res_name="ZZQ"
+    ).atom_array
     params_path = tmp_path / "ligand.tmol"
-    param_db, _ = prepare_ligand_from_mol2(mol2, res_name="ZZQ", seed=17)
-    write_params_from_mol2(mol2, params_path, res_name="ZZQ", seed=17)
+    param_db, _ = api.ligand.prepare_ligand_from_mol2(mol2, res_name="ZZQ", seed=17)
+    api.ligand.write_params_from_mol2(mol2, params_path, res_name="ZZQ", seed=17)
     declared_bonds = source.bonds
     source.bonds = None
 
@@ -675,9 +474,9 @@ def test_known_and_unknown_chemistry_share_file_contract(
             with pytest.raises(
                 LigandPreparationError, match="ZZQ.*chemical bond orders"
             ):
-                pose_stack_from_atom_array(
+                api.pose_stack_from_atom_array(
                     untyped,
-                    device=torch_device,
+                    device=device,
                     prepare_ligands=True,
                     optimize_hydrogens=False,
                 )
@@ -686,43 +485,39 @@ def test_known_and_unknown_chemistry_share_file_contract(
             array = atom_array_from_file(path)
             np.testing.assert_allclose(array.coord, source.coord, atol=0.001)
             assert list(array.atom_name) == list(source.atom_name)
-            pose, context = pose_stack_from_file(
+            pose, context = api.pose_stack_from_file(
                 path,
-                device=torch_device,
+                device=device,
                 prepare_ligands=True,
                 param_db=param_db,
                 optimize_hydrogens=False,
                 return_context=True,
             )
-            _score_and_minimize(pose, context, max_iter=10)
-            reloaded, reloaded_context = pose_stack_from_file(
+            score_and_minimize(pose, context, max_iter=10)
+            reloaded, reloaded_context = api.pose_stack_from_file(
                 path,
-                device=torch_device,
+                device=device,
                 ligand_params_files=[str(params_path)],
                 optimize_hydrogens=False,
                 return_context=True,
             )
-            _score_and_minimize(reloaded, reloaded_context, max_iter=1)
+            score_and_minimize(reloaded, reloaded_context, max_iter=1)
         with pytest.raises(LigandPreparationError, match="ZZQ.*chemical bond orders"):
-            pose_stack_from_atom_array(
+            api.pose_stack_from_atom_array(
                 array,
-                device=torch_device,
+                device=device,
                 prepare_ligands=True,
                 optimize_hydrogens=False,
             )
 
 
-def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
+def test_pdb_link_records_reach_the_pose(tmp_path, api, device):
     """A PDB's LINK records are bonds, and its HETATM residues keep their numbers.
 
     1HZY cropped around the two Zn of chain A, with LINK and no CONECT records; its
     HETATM records list ZN 401 and 402 before FMT 369, which carbamylates LYS 169.
     """
     import re
-
-    import biotite.structure as struc
-    import zstandard
-    from tmol import atom_array_from_file, pose_stack_from_file
 
     fixture = DATA / "sweep_regressions" / "zn_link_records_1hzy.pdb.zst"
     coordination, single = struc.BondType.COORDINATION, struc.BondType.SINGLE
@@ -771,7 +566,7 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
     ]
 
     # A LINK longer than a covalent bond, or to a symmetry mate, is no bond.
-    text = zstandard.decompress(fixture.read_bytes()).decode()
+    text = read_text(fixture)
     hydrogen_bond = (
         "LINK         OD1 ASP A 301                 O   HOH A 876     1555   1555  2.60"
     )
@@ -782,9 +577,9 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
     extra.write_text(text.replace("LINK", f"{hydrogen_bond}\n{symmetry_mate}\nLINK", 1))
     assert read_links(extra)[1] == found
 
-    pose = pose_stack_from_file(
+    pose = api.pose_stack_from_file(
         fixture,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=17,
         optimize_hydrogens=False,
@@ -792,11 +587,12 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
     labels = pose.pdb_info.residue_labels[0]
     joined = set()
     types = pose.packed_block_types.active_block_types
+    connections = to_numpy(pose.inter_residue_connections[0])
     for block, index in enumerate(pose.block_type_ind[0].tolist()):
         block_type = types[index]
         backbone = {block_type.up_connection_ind, block_type.down_connection_ind}
         for connection in range(len(block_type.connections)):
-            other = int(pose.inter_residue_connections[0, block, connection, 0])
+            other = connections[block, connection, 0]
             if connection not in backbone and other >= 0:
                 joined.add(frozenset((int(labels[block]), int(labels[other]))))
     # The pose drops the waters; every other link joins two blocks.
@@ -816,14 +612,10 @@ def test_pdb_link_records_reach_the_pose(tmp_path, torch_device):
         ("kgq_alternates_4m8y", [201, 202], {"KGQ"}),
     ],
 )
-def test_pdb_keeps_one_alternate_per_linked_group(
-    fixture, res_ids, names, torch_device
-):
+def test_pdb_keeps_one_alternate_per_linked_group(fixture, res_ids, names, api, device):
     """Alternates written as separate residues are read as one: no heavy atoms of
     two residues overlap."""
     from scipy.spatial import cKDTree
-
-    from tmol import atom_array_from_file, pose_stack_from_file
 
     path = DATA / "sweep_regressions" / f"{fixture}.pdb.zst"
     array = atom_array_from_file(path)
@@ -833,54 +625,28 @@ def test_pdb_keeps_one_alternate_per_linked_group(
     residue = struc.get_all_residue_positions(heavy)
     pairs = cKDTree(heavy.coord).query_pairs(1.2, output_type="ndarray")
     assert (residue[pairs[:, 0]] == residue[pairs[:, 1]]).all()
-    pose = pose_stack_from_file(
+    pose = api.pose_stack_from_file(
         path,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=0,
         optimize_hydrogens=False,
     )
-    assert torch.isfinite(pose.coords).all()
+    assert np.isfinite(to_numpy(pose.coords)).all()
 
 
-def test_coordinate_only_pdb_keeps_its_caps_in_the_chain(torch_device):
+def test_coordinate_only_pdb_keeps_its_caps_in_the_chain(api, device):
     """1COI with its coordinates only, no LINK or CONECT records: the HETATM caps
     ACE A:0 and NH2 A:30 bond to GLU A:1 N and GLY A:29 C, so they stay in chain A."""
-    from tmol import pose_stack_from_file
 
     fixture = DATA / "sweep_regressions" / "capped_peptide_1coi.pdb.zst"
-    pose = pose_stack_from_file(
+    pose = api.pose_stack_from_file(
         fixture,
-        device=torch_device,
+        device=device,
         prepare_ligands=True,
         ligand_seed=0,
         optimize_hydrogens=False,
     )
-    types = pose.packed_block_types.active_block_types
-    names = [types[i].name for i in pose.block_type_ind64[0].tolist() if i >= 0]
+    names = [name for name in block_type_names(pose) if name is not None]
     assert names[:2] == ["ACE", "GLU"]
     assert names[-3:] == ["GLY", "NH2", "SO4"]
-
-
-def test_pdb_without_element_columns_preserves_atom_identities(ubq_pdb):
-    import io
-
-    lines = ubq_pdb.splitlines()
-    without_elements = "\n".join(
-        line[:76] if line.startswith(("ATOM  ", "HETATM")) else line for line in lines
-    )
-    expected = atom_array_from_file(io.StringIO(ubq_pdb), file_format="pdb")
-    actual = atom_array_from_file(io.StringIO(without_elements), file_format="pdb")
-    for annotation in (
-        "atom_name",
-        "res_name",
-        "res_id",
-        "chain_id",
-        "ins_code",
-        "element",
-    ):
-        np.testing.assert_array_equal(
-            actual.get_annotation(annotation), expected.get_annotation(annotation)
-        )
-    np.testing.assert_array_equal(actual.coord, expected.coord)
-    np.testing.assert_array_equal(actual.bonds.as_array(), expected.bonds.as_array())

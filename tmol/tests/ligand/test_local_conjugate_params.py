@@ -122,12 +122,12 @@ def test_corrected_attachment_pose_charge_geometry_and_gradient(
     assert torch.isfinite(values).all() and torch.isfinite(gradient).all()
     if parameter_source == "generator-ideals":
         from tmol.io import build_context_from_atom_array
-        from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
+        from tests.scientific.execution import score_and_minimize
 
         context = build_context_from_atom_array(
             array, device=torch_device, param_db=corrected
         )
-        _score_and_minimize(pose, context)
+        score_and_minimize(pose, context)
 
 
 def test_terminal_and_internal_n_alkylation_workflow(torch_device, tmp_path):

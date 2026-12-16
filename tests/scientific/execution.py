@@ -52,6 +52,58 @@ def both_backends(lanes):
     return torch, tmol.get_backend("torch"), t_dev, jax, tj, j_dev
 
 
+def score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
+    """Check finite gradients and strict per-pose energy descent with Armijo."""
+    from tmol_core.backend import get_backend
+    from tmol_core.runtime import backend_name_for_object
+
+    framework = backend_name_for_object(pose)
+    api = get_backend(framework)
+    assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
+    score = api.beta2016_score_function(
+        device=pose.device, param_db=context.parameter_database
+    )
+    options = dict(max_iter=max_iter, fixed_iterations=fixed_iterations)
+    if framework == "jax":
+        evaluate = score.render_whole_pose_scoring_module(pose).value_and_grad()
+        initial, grad = evaluate(pose.coords)
+        assert np.isfinite(to_numpy(grad)).all()
+        relaxed = api.run_cart_min(pose, score, optimizer_kwargs=options)
+        final, grad = evaluate(relaxed.coords)
+        assert np.isfinite(to_numpy(grad)).all()
+    else:
+        initial, final, relaxed = _minimize_torch(pose, score, options)
+    assert np.isfinite(to_numpy(initial)).all() and np.isfinite(to_numpy(final)).all()
+    assert np.all(to_numpy(final) < to_numpy(initial))
+    return initial, relaxed
+
+
+def _minimize_torch(pose, score, options):
+    """Check every Torch optimizer evaluation, including line search trials."""
+    import torch
+    from tmol.optimization._sfxn_modules import CartesianSfxnNetwork
+    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+    network = CartesianSfxnNetwork(score, pose)
+    initial = network().detach()
+    optimizer = LBFGS_Armijo(
+        network.parameters(),
+        segment_ids=network.segment_ids,
+        **options,
+    )
+
+    def closure():
+        optimizer.zero_grad()
+        energy = network()
+        energy.sum().backward()
+        assert torch.isfinite(energy).all()
+        assert torch.isfinite(network.masked_coords.grad).all()
+        return energy
+
+    optimizer.step(closure)
+    return initial, closure().detach(), network.pose_stack_from_dofs()
+
+
 class Execution:
     def __init__(self, name):
         self.framework, device = name.split("-")

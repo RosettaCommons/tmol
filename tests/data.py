@@ -43,6 +43,11 @@ def load_structure(directory, name):
 
 
 @pytest.fixture(scope="session")
+def ubq_pdb():
+    return read_text(data_path("pdb", "1ubq.pdb"))
+
+
+@pytest.fixture(scope="session")
 def systems_bysize():
     return {
         40: read_text(data_path("pdb", "bysize_040_res_5uoi.pdb")),
