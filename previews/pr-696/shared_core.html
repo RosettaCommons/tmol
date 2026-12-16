@@ -644,28 +644,29 @@ python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span
 </section>
 <section id="writing-a-shared-test">
 <h2>Writing a shared test<a class="headerlink" href="#writing-a-shared-test" title="Link to this heading">#</a></h2>
-<p>Put a normal pytest function in <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_*.py</span></code>. Pytest selects
-the active frontend and default device for each case, even if the test has no
-fixture arguments. Resolve the API <strong>inside the test</strong> so it follows that choice.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.backend</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_backend</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">test_rama_weight</span><span class="p">():</span>
-    <span class="n">api</span> <span class="o">=</span> <span class="n">get_backend</span><span class="p">()</span>
-    <span class="n">score</span> <span class="o">=</span> <span class="n">api</span><span class="o">.</span><span class="n">ScoreFunction</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">())</span>
+<p>Put scientific checks under <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>. Each pytest case runs on
+every selected frontend and device. Request <code class="docutils literal notranslate"><span class="pre">api</span></code> for the active frontend and
+<code class="docutils literal notranslate"><span class="pre">default_database</span></code> for its parameter database. For example, this check runs
+unchanged on PyTorch and JAX.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">test_rama_weight</span><span class="p">(</span><span class="n">api</span><span class="p">,</span> <span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="n">api</span><span class="o">.</span><span class="n">ScoreFunction</span><span class="p">(</span><span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">score</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
     <span class="k">assert</span> <span class="nb">float</span><span class="p">(</span><span class="n">score</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">))</span> <span class="o">==</span> <span class="mf">0.5</span>
 </pre></div>
 </div>
-<p>For array or gradient checks, request the optional <code class="docutils literal notranslate"><span class="pre">backend</span></code> fixture. Use
-<code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare arrays and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code>
-to get NumPy energies and coordinate gradients. Keep framework imports and
-autodiff details in <code class="docutils literal notranslate"><span class="pre">tests/scientific/execution.py</span></code>. A module-level import
-from a specific frontend will stay bound to that frontend in every case.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/scientific
-pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
-pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
-pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu<span class="w"> </span>-v
+<p>Tests without fixture arguments also run on each backend. Call
+<code class="docutils literal notranslate"><span class="pre">tmol_core.backend.get_backend()</span></code> inside the test or helper. Module-level
+frontend imports stay bound to the same API across cases.</p>
+<p>For array or gradient checks, request <code class="docutils literal notranslate"><span class="pre">backend</span></code>. Use <code class="docutils literal notranslate"><span class="pre">backend.array(values)</span></code>
+to place inputs on the selected device, <code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare
+results and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code> to get NumPy energies and
+coordinate gradients. The term regression tests in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_term_baselines.py</span></code> use the same reference files for
+both frontends. Keep framework imports and autodiff details in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/execution.py</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu<span class="w"> </span>-v
 </pre></div>
 </div>
 <p>The default matrix includes <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code>, <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code>
