@@ -1,11 +1,24 @@
-"""Plain-torch reference for the metal_coordination kernel."""
+"""Independent reference for the metal_coordination kernel."""
 
 from itertools import combinations
 
 import numpy
-import torch
 
-from tmol.database.chemical import _ideal_distances, _metal_table
+from tmol_core.runtime import to_numpy
+from tmol_core.chemical import _ideal_distances, _metal_table
+
+
+def global_index(pose_stack, pose, block, atom):
+    return int(pose_stack.block_coord_offset[pose, block]) + atom
+
+
+def _donor_keys(param_db, pbt):
+    radii = _metal_table()["donor_radii"]
+    return {
+        at.name: at.name if at.name in radii else at.element
+        for db in (param_db.chemical, pbt.chem_db)
+        for at in db.atom_types
+    }
 
 
 def restraints(param_db, pose_stack):
@@ -17,16 +30,10 @@ def restraints(param_db, pose_stack):
     ion_for_atom_type = {ion["atom_type"]: ion for ion in table["ions"]}
     donor_radii = table["donor_radii"]
     vertices_for = {g["name"]: g["vertices"] for g in table["geometries"]}
-    atom_types = {at.name: at for at in param_db.chemical.atom_types}
     pbt = pose_stack.packed_block_types
-    atom_types.update({at.name: at for at in pbt.chem_db.atom_types})
-
-    def donor_key(atom_type_name):
-        at = atom_types[atom_type_name]
-        return at.name if at.name in donor_radii else at.element
-
-    bt_inds = pose_stack.block_type_ind64.cpu().numpy()
-    irc = pose_stack.inter_residue_connections64.cpu().numpy()
+    donor_keys = _donor_keys(param_db, pbt)
+    bt_inds = to_numpy(pose_stack.block_type_ind)
+    irc = to_numpy(pose_stack.inter_residue_connections)
     site_rows, site_params, fan_rows, fan_params = [], [], [], []
     for pose, block in zip(*numpy.nonzero(bt_inds >= 0)):
         bt = pbt.active_block_types[bt_inds[pose, block]]
@@ -43,7 +50,7 @@ def restraints(param_db, pose_stack):
                     continue
                 other = pbt.active_block_types[bt_inds[pose, partner]]
                 donor = other.atom_to_idx[other.connections[partner_conn].atom]
-                key = donor_key(other.atoms[donor].atom_type)
+                key = donor_keys[other.atoms[donor].atom_type]
                 site_rows.append(
                     (pose, block, metal, virts[k] if virts else -1, partner, donor)
                 )
@@ -97,23 +104,26 @@ def restraints(param_db, pose_stack):
     return site_rows, site_params, fan_rows, fan_params
 
 
-def site_energies(metal, donor, virt, has_virt, params):
+def _norm(v):
+    return (v * v).sum(-1) ** 0.5
+
+
+def site_energies(xp, metal, donor, virt, has_virt, params):
     """Radial, lateral and well-depth energy per site."""
-    d0, depth, radial_sd, lateral_sd = params.unbind(-1)
+    d0, depth, radial_sd, lateral_sd = (params[..., i] for i in range(4))
     delta = donor - metal
-    r = torch.linalg.norm(delta, dim=-1)
-    radial = ((r - d0) / radial_sd) ** 2
-    ray = torch.where(has_virt.unsqueeze(-1), virt - metal, delta)
-    u = ray / torch.linalg.norm(ray, dim=-1, keepdim=True)
-    off_ray = delta - (delta * u).sum(-1, keepdim=True).clamp_min(0) * u
+    radial = ((_norm(delta) - d0) / radial_sd) ** 2
+    ray = xp.where(has_virt[..., None], virt - metal, delta)
+    u = ray / _norm(ray)[..., None]
+    projection = (delta * u).sum(-1)
+    off_ray = delta - xp.where(projection >= 0, projection, 0.0)[..., None] * u
     lateral = (off_ray * off_ray).sum(-1) / lateral_sd**2
-    return radial + torch.where(has_virt, lateral, torch.zeros_like(lateral)) + depth
+    return radial + xp.where(has_virt, lateral, 0.0) + depth
 
 
 def fan_energies(a, b, params):
     """Harmonic on each metal-virtual and virtual-virtual separation."""
-    l0, sd = params.unbind(-1)
-    return ((torch.linalg.norm(a - b, dim=-1) - l0) / sd) ** 2
+    return ((_norm(a - b) - params[..., 0]) / params[..., 1]) ** 2
 
 
 def bridges(param_db, pose_stack):
@@ -121,16 +131,10 @@ def bridges(param_db, pose_stack):
     different blocks sharing a donor through a filled site or an internal satisfier.
     """
     params = param_db.scoring.metal_coordination
-    donor_radii = _metal_table()["donor_radii"]
-    atom_types = {at.name: at for at in param_db.chemical.atom_types}
     pbt = pose_stack.packed_block_types
-    atom_types.update({at.name: at for at in pbt.chem_db.atom_types})
-    bt_inds = pose_stack.block_type_ind64.cpu().numpy()
+    donor_keys = _donor_keys(param_db, pbt)
+    bt_inds = to_numpy(pose_stack.block_type_ind)
     site_rows, site_params, _, _ = restraints(param_db, pose_stack)
-
-    def donor_key(atom_type_name):
-        at = atom_types[atom_type_name]
-        return at.name if at.name in donor_radii else at.element
 
     # (pose, donor block, donor atom) -> [(metal block, metal atom, ideal distance)]
     metals_on = {}
@@ -153,7 +157,7 @@ def bridges(param_db, pose_stack):
     width = numpy.radians(params.global_parameters.bridge_width)
     for (pose, dblock, datom), metals in metals_on.items():
         bt = pbt.active_block_types[bt_inds[pose, dblock]]
-        floor = params.bridge_floor(donor_key(bt.atoms[datom].atom_type))
+        floor = params.bridge_floor(donor_keys[bt.atoms[datom].atom_type])
         if not floor:
             continue
         for (b1, m1, d1), (b2, m2, d2) in combinations(metals, 2):
@@ -164,59 +168,61 @@ def bridges(param_db, pose_stack):
     return rows, row_params
 
 
-def bridge_energies(a, b, params):
+def bridge_energies(xp, a, b, params):
     """One-sided wall on the separation of two bridged metals."""
-    d1, d2, floor, width = params.unbind(-1)
-    wall = torch.sqrt(d1 * d1 + d2 * d2 - 2 * d1 * d2 * torch.cos(floor))
-    sd = d1 * d2 * torch.sin(floor) / wall * width
-    short_by = (wall - torch.linalg.norm(a - b, dim=-1)).clamp_min(0)
-    return (short_by / sd) ** 2
+    d1, d2, floor, width = (params[..., i] for i in range(4))
+    wall = xp.sqrt(d1 * d1 + d2 * d2 - 2 * d1 * d2 * xp.cos(floor))
+    sd = d1 * d2 * xp.sin(floor) / wall * width
+    short_by = wall - _norm(a - b)
+    return (xp.where(short_by >= 0, short_by, 0.0) / sd) ** 2
 
 
-def block_pair_energies(param_db, pose_stack, coords):
-    """[n_poses, n_blocks, n_blocks] energies, upper triangle."""
-    site_rows, site_params, fan_rows, fan_params = restraints(param_db, pose_stack)
-    n_poses, max_n_blocks = pose_stack.block_type_ind64.shape
-    out = torch.zeros(
-        (n_poses, max_n_blocks, max_n_blocks), dtype=coords.dtype, device=coords.device
-    )
-    offsets = pose_stack.block_coord_offset64.to(coords.device)
+def block_pair_energies(xp, param_db, pose_stack, coords):
+    """Differentiate the reference equations using the selected array library."""
+    sites, site_params, fans, fan_params = restraints(param_db, pose_stack)
+    n_poses, n_blocks = pose_stack.block_type_ind.shape
+    offsets = to_numpy(pose_stack.block_coord_offset)
+    options = {"device": pose_stack.coords.device}
+    out = xp.zeros((n_poses, n_blocks, n_blocks), dtype=coords.dtype, **options)
 
     def atom(pose, block, at):
         return coords[pose, offsets[pose, block] + at]
 
-    def rows(values):
-        return torch.tensor(values, dtype=torch.int64, device=coords.device)
-
     def params(values):
-        # parameters are stored in single precision, as the kernel reads them
-        return torch.tensor(values, dtype=torch.float32).to(coords)
+        # The kernel stores parameters in single precision.
+        return xp.asarray(
+            numpy.asarray(values, numpy.float32), dtype=coords.dtype, **options
+        )
 
-    if site_rows:
-        pose, mblock, matom, vatom, dblock, datom = rows(site_rows).unbind(1)
-        e = site_energies(
-            atom(pose, mblock, matom),
-            atom(pose, dblock, datom),
-            atom(pose, mblock, vatom.clamp_min(0)),
-            vatom >= 0,
+    def add(out, pose, a, b, values):
+        indices = tuple(
+            xp.asarray(i, **options)
+            for i in (pose, numpy.minimum(a, b), numpy.maximum(a, b))
+        )
+        if hasattr(out, "at"):
+            return out.at[indices].add(values)
+        return out.index_put(indices, values, accumulate=True)
+
+    if sites:
+        p, mb, ma, va, db, da = numpy.asarray(sites).T
+        values = site_energies(
+            xp,
+            atom(p, mb, ma),
+            atom(p, db, da),
+            atom(p, mb, numpy.maximum(va, 0)),
+            xp.asarray(va >= 0, **options),
             params(site_params),
         )
-        lo, hi = torch.minimum(mblock, dblock), torch.maximum(mblock, dblock)
-        out = out.index_put((pose, lo, hi), e, accumulate=True)
-    if fan_rows:
-        pose, block, a, b = rows(fan_rows).unbind(1)
-        e = fan_energies(
-            atom(pose, block, a),
-            atom(pose, block, b),
-            params(fan_params),
+        out = add(out, p, mb, db, values)
+    if fans:
+        p, block, a, b = numpy.asarray(fans).T
+        values = fan_energies(atom(p, block, a), atom(p, block, b), params(fan_params))
+        out = add(out, p, block, block, values)
+    rows, bridge_params = bridges(param_db, pose_stack)
+    if rows:
+        p, b1, m1, b2, m2 = numpy.asarray(rows).T
+        values = bridge_energies(
+            xp, atom(p, b1, m1), atom(p, b2, m2), params(bridge_params)
         )
-        out = out.index_put((pose, block, block), e, accumulate=True)
-    bridge_rows, bridge_params = bridges(param_db, pose_stack)
-    if bridge_rows:
-        pose, b1, m1, b2, m2 = rows(bridge_rows).unbind(1)
-        e = bridge_energies(
-            atom(pose, b1, m1), atom(pose, b2, m2), params(bridge_params)
-        )
-        lo, hi = torch.minimum(b1, b2), torch.maximum(b1, b2)
-        out = out.index_put((pose, lo, hi), e, accumulate=True)
+        out = add(out, p, b1, b2, values)
     return out

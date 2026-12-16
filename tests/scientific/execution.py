@@ -120,6 +120,13 @@ class Execution:
     def coords(self):
         return self.numpy(self.pose.coords)
 
+    @property
+    def xp(self):
+        return self.module.numpy if self.framework == "jax" else self.module
+
+    def double_precision(self):
+        return self.module.enable_x64() if self.framework == "jax" else nullcontext()
+
     def array(self, values, dtype=None):
         """Transfer fixture values without narrowing 64-bit inputs on JAX."""
         from tmol_core.runtime import get_runtime
@@ -197,13 +204,22 @@ class Execution:
         scorer = sfxn.render_whole_pose_scoring_module(pose, **options)
         return self.scorer_value_and_grad(scorer, pose.coords)
 
-    def scorer_value_and_grad(self, scorer, coords):
+    def scorer_value_and_grad(self, scorer, coords, *, allow_constant=False):
+        """Return all outputs and the coordinate gradient of their sum."""
         if self.framework == "torch":
             x = coords.detach().requires_grad_()
             val = scorer(x)
-            (grad,) = self.module.autograd.grad(val.sum(), x)
-        else:
+            if allow_constant and not val.requires_grad:
+                grad = self.module.zeros_like(x)
+            else:
+                (grad,) = self.module.autograd.grad(
+                    val.sum(), x, materialize_grads=allow_constant
+                )
+        elif hasattr(scorer, "value_and_grad"):
             val, grad = scorer.value_and_grad()(coords)
+        else:
+            val, pullback = self.module.vjp(scorer, coords)
+            (grad,) = pullback(self.xp.ones_like(val))
         return to_numpy(val), to_numpy(grad)
 
     def assert_ligand_minimizes(self, pose, database):
@@ -290,8 +306,7 @@ class Execution:
                 )
             )
 
-        ctx = self.module.enable_x64() if self.framework == "jax" else nullcontext()
-        with ctx:
+        with self.double_precision():
             numeric = (score_f64(x + delta) - score_f64(x - delta)) / (2.0 * step)
         analytic = (gradients * direction).sum(axis=(-2, -1))
         np.testing.assert_allclose(analytic, numeric, rtol=rtol, atol=atol)

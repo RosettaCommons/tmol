@@ -114,33 +114,6 @@ def test_donor_forms_accumulate_and_stack():
     assert block_type_names(stacked)[: zinc.max_n_blocks] == block_type_names(zinc)
 
 
-@pytest.mark.parametrize("stem", ["sf4_ferredoxin_2fdn", "sf4_ferredoxin_1fdn"])
-def test_cluster_sites_face_their_donors_in_either_naming(
-    built, stem, default_database
-):
-    # 2FDN names its cubane atoms in the mirror sense of the SF4 template,
-    #    1FDN in the same sense; every free site must face its own cysteine
-    from tmol.tests.score.metal.metal_oracle import restraints
-
-    pose_stack, _ = built(stem)
-    site_rows, _, fan_rows, fan_params = restraints(default_database, pose_stack)
-    xyz = pose_stack.coords[0].double()
-    offset = pose_stack.block_coord_offset64[0]
-
-    def at(block, atom):
-        return xyz[offset[block] + atom]
-
-    assert len(site_rows) == 8
-    for _, metal_block, metal, virt, donor_block, donor in site_rows:
-        m = at(metal_block, metal)
-        ray = at(metal_block, virt) - m
-        ray = ray / ray.norm()
-        delta = at(donor_block, donor) - m
-        assert float((delta - (delta @ ray) * ray).norm()) < 1.0
-    for (_, block, a, b), (l0, _) in zip(fan_rows, fan_params):
-        assert abs(float((at(block, a) - at(block, b)).norm()) - l0) < 0.3
-
-
 def test_written_pdb_has_no_virtual_atoms(built, tmp_path):
     pose_stack, _ = built("zn_tetrahedral_3ks3")
     path = tmp_path / "out.pdb"

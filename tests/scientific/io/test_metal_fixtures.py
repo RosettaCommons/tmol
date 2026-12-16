@@ -13,25 +13,12 @@ from .metal_fixtures import (
     EXPECTED_ZINC_DONORS,
     FIXTURE_DIR,
     block_type_names,
-    build_metal_fixture,
     labeled_metal_bonds,
     metal_bonds,
     residue_index,
     residue_key,
     zinc_with_declared_bonds,
 )
-
-
-@pytest.fixture(scope="module")
-def builders():
-    return {}
-
-
-@pytest.fixture
-def built(builders, backend, api, device):
-    if backend.name not in builders:
-        builders[backend.name] = build_metal_fixture(api, device)
-    return builders[backend.name]
 
 
 @pytest.mark.parametrize("charge, name", [(2, "FE2"), (3, "FE")])
@@ -73,8 +60,8 @@ def test_a_ligand_named_with_a_colon_coordinates_and_keeps_its_name(api, device)
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_metal_geometry_selects_the_block_type(built, stem):
-    pose_stack, _ = built(stem)
+def test_metal_geometry_selects_the_block_type(metal_fixture, stem):
+    pose_stack, _ = metal_fixture(stem)
     spec = EXPECTED[stem]
     names = {}
     for res, bt_index in enumerate(pose_stack.block_type_ind[0].tolist()):
@@ -89,8 +76,8 @@ def test_metal_geometry_selects_the_block_type(built, stem):
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_detected_donors_match_expected(built, stem):
-    pose_stack, (co, res_types, assignments) = built(stem)
+def test_detected_donors_match_expected(metal_fixture, stem):
+    pose_stack, (co, res_types, assignments) = metal_fixture(stem)
     spec = EXPECTED[stem]
     found = {}
     for (pose, res), got in assignments:
@@ -114,9 +101,11 @@ def test_detected_donors_match_expected(built, stem):
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_every_donor_is_built_in_a_form_that_can_donate(built, stem, default_database):
+def test_every_donor_is_built_in_a_form_that_can_donate(
+    metal_fixture, stem, default_database
+):
     # a histidine coordinating through NE2 must be HIS_D, a cysteine CYS_DEP
-    pose_stack, (co, res_types, assignments) = built(stem)
+    pose_stack, (co, res_types, assignments) = metal_fixture(stem)
     donor_type = {
         at.name for at in default_database.chemical.atom_types if at.is_metal_donor
     }
@@ -131,15 +120,15 @@ def test_every_donor_is_built_in_a_form_that_can_donate(built, stem, default_dat
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_every_atom_is_built(backend, built, stem):
+def test_every_atom_is_built(backend, metal_fixture, stem):
     # site virtuals have no frame of their own; they must still be placed
-    pose_stack, _ = built(stem)
+    pose_stack, _ = metal_fixture(stem)
     assert numpy.isfinite(backend.numpy(pose_stack.coords)).all()
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_every_donor_is_connected_to_its_metal(built, stem):
-    pose_stack, (co, res_types, assignments) = built(stem)
+def test_every_donor_is_connected_to_its_metal(metal_fixture, stem):
+    pose_stack, (co, res_types, assignments) = metal_fixture(stem)
     pbt = pose_stack.packed_block_types
     irc = pose_stack.inter_residue_connections64
     for (pose, metal), got in assignments:
@@ -158,10 +147,10 @@ def test_every_donor_is_connected_to_its_metal(built, stem):
 
 
 @pytest.mark.parametrize("stem", EXPECTED)
-def test_metal_is_reached_by_a_jump(built, stem):
+def test_metal_is_reached_by_a_jump(metal_fixture, stem):
     # metal bonds close on the tree instead of building it, so the ion keeps
     #    its rigid-body freedom
-    pose_stack, (_, _, assignments) = built(stem)
+    pose_stack, (_, _, assignments) = metal_fixture(stem)
     ff = FoldForest.reasonable_fold_forest(pose_stack)
     edges = ff.edges[0, : ff.n_edges[0]].tolist()
     jumps = {int(EdgeType.jump), int(EdgeType.root_jump)}
@@ -205,9 +194,9 @@ def test_a_stated_thiol_hydrogen_keeps_the_cysteine_off_the_metal(api, device):
 
 
 def test_exported_structure_rebuilds_the_same_coordination(
-    api, device, built, tmp_path
+    api, device, metal_fixture, tmp_path
 ):
-    pose_stack, (co, _, _) = built("zn_tetrahedral_3ks3")
+    pose_stack, (co, _, _) = metal_fixture("zn_tetrahedral_3ks3")
     structure = api.atom_array_from_pose_stack(pose_stack, co)
     assert list(structure.atom_name[structure.res_name == "ZN"]) == ["ZN"]
     cif = pdbx.CIFFile()
@@ -237,13 +226,13 @@ def test_exported_structure_rebuilds_the_same_coordination(
         ("mg_three_prime_2g8f", ("A", 301), (("B", 6), "O3'")),
     ],
 )
-def test_terminus_patched_atom_coordinates_a_metal(built, stem, metal, donor):
-    pose_stack, _ = built(stem)
+def test_terminus_patched_atom_coordinates_a_metal(metal_fixture, stem, metal, donor):
+    pose_stack, _ = metal_fixture(stem)
     assert (metal, *donor) in labeled_metal_bonds(pose_stack)
 
 
-def test_declared_bond_beyond_cutoff_is_kept(api, device, built):
-    pose_stack, _ = built("zn_tetrahedral_3ks3")
+def test_declared_bond_beyond_cutoff_is_kept(api, device, metal_fixture):
+    pose_stack, _ = metal_fixture("zn_tetrahedral_3ks3")
     structure, zinc = zinc_with_declared_bonds([], struc.BondType.ANY)
     # the nearest backbone carbonyl, well past the detection cutoff
     carbonyl = numpy.flatnonzero(
@@ -327,3 +316,31 @@ def test_a_donor_whose_given_state_cannot_coordinate_is_left_uncoordinated(
     ]
     assert labeled_metal_bonds(pose_stack) == {(("A", 301), ("A", 24), "O")}
     assert "cannot coordinate a metal at ['OH']" in caplog.text
+
+
+@pytest.mark.parametrize("stem", ["sf4_ferredoxin_2fdn", "sf4_ferredoxin_1fdn"])
+def test_cluster_sites_face_their_donors_in_either_naming(
+    metal_fixture, stem, default_database
+):
+    # 2FDN names its cubane atoms in the mirror sense of the SF4 template,
+    #    1FDN in the same sense; every free site must face its own cysteine
+    from tests.scientific.score.metal_oracle import restraints
+    from tmol_core.runtime import to_numpy
+
+    pose_stack, _ = metal_fixture(stem)
+    site_rows, _, fan_rows, fan_params = restraints(default_database, pose_stack)
+    xyz = to_numpy(pose_stack.coords[0], numpy.float64)
+    offset = to_numpy(pose_stack.block_coord_offset[0])
+
+    def at(block, atom):
+        return xyz[offset[block] + atom]
+
+    assert len(site_rows) == 8
+    for _, metal_block, metal, virt, donor_block, donor in site_rows:
+        m = at(metal_block, metal)
+        ray = at(metal_block, virt) - m
+        ray = ray / numpy.linalg.norm(ray)
+        delta = at(donor_block, donor) - m
+        assert numpy.linalg.norm(delta - (delta @ ray) * ray) < 1.0
+    for (_, block, a, b), (l0, _) in zip(fan_rows, fan_params):
+        assert abs(numpy.linalg.norm(at(block, a) - at(block, b)) - l0) < 0.3
