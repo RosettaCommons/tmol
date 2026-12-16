@@ -570,10 +570,25 @@ bindings that pass it. The frontend files <code class="docutils literal notransl
 and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
 Keep the chemistry in the shared preparation step.</p></li>
 </ul>
+<section id="which-scoring-paths-share-the-math">
+<h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
+<p>The two frontends use the same CPU/CUDA energies and first coordinate
+derivatives for the 25 channels in <code class="docutils literal notranslate"><span class="pre">beta2016.sfxn</span></code>. Reference energies come
+from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>. For nucleic-acid torsions, Torch block-pair
+and rotamer scoring use the same native kernel with one row per entry. Keep
+the differentiable Torch reference in sync when changing this potential.
+It supports higher derivatives, trainable tables and devices without a
+native kernel. The tests compare per-block energies and gradients against it.</p>
+<p>For a built-in constraint, define the formula and declare its atom and
+parameter counts in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/constraints.py</span></code>. Both frontends inherit
+<code class="docutils literal notranslate"><span class="pre">ConstraintFunctions</span></code>. For example, <code class="docutils literal notranslate"><span class="pre">harmonic_angle</span></code> takes three atoms, with
+the second at the vertex, and a target and standard deviation in radians.
+A collapsed arm gives zero angle and zero coordinate derivative.</p>
 <p>A PyTorch-only checkout can run the stock term checks and the scientific
 scoring tests with <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code>.
 With both frontends available, use <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span></code> for
 the same tests.</p>
+</section>
 </section>
 <section id="core-invariants">
 <h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
@@ -734,7 +749,10 @@ for cross-frontend scientific parity.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
 </ul>
