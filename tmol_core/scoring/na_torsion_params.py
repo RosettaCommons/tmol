@@ -118,7 +118,7 @@ def prepare_na_torsion_parameters(database):
     )
 
 
-NA_NATIVE_PARAMETER_FIELDS = (
+NA_TABLE_FIELDS = (
     "backbone_means",
     "backbone_sdev",
     "sugar_means",
@@ -131,23 +131,19 @@ NA_NATIVE_PARAMETER_FIELDS = (
     "well_alphanext_bibii",
     "well_chi_syn",
     "is_north",
-    "weight_bb",
-    "weight_chi",
-    "weight_sugar",
 )
+NA_WEIGHT_FIELDS = ("weight_bb", "weight_chi", "weight_sugar")
+NA_NATIVE_PARAMETER_FIELDS = NA_TABLE_FIELDS + NA_WEIGHT_FIELDS
 
 NA_SCALAR_ATTRIBUTE_FIELDS = ("pucker_temperature", "bin_blend_sdev")
 
 
+NA_BLOCK_FIELDS = ("base", "uaids", "ring", "down")
+
+
 def pack_na_block_parameters(block_params):
-    """Stack per-block NA torsion parameter dicts into int32 palette arrays."""
+    """Stack the four topology inputs in native order."""
     return {
-        "base": numpy.asarray([row["base"] for row in block_params], dtype=numpy.int32),
-        "uaids": numpy.stack([row["uaids"] for row in block_params]).astype(
-            numpy.int32, copy=False
-        ),
-        "ring": numpy.stack([row["ring"] for row in block_params]).astype(
-            numpy.int32, copy=False
-        ),
-        "down": numpy.asarray([row["down"] for row in block_params], dtype=numpy.int32),
+        name: numpy.asarray([row[name] for row in block_params], dtype=numpy.int32)
+        for name in NA_BLOCK_FIELDS
     }

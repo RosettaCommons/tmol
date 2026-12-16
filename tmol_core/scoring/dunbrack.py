@@ -7,8 +7,42 @@ only storage conversion and the native binding.
 """
 
 import itertools
+from types import SimpleNamespace
 import attr
 import numpy
+
+from tmol_core.array import check_int32
+
+DUNBRACK_SAMPLING_TABLE_ARGUMENTS = (
+    "rotameric_prob_tables",
+    "rotprob_table_sizes",
+    "rotprob_table_strides",
+    "rotameric_mean_tables",
+    "rotameric_sdev_tables",
+    "rotmean_table_sizes",
+    "rotmean_table_strides",
+    "rotameric_meansdev_tableset_offsets",
+    "rotameric_bb_start",
+    "rotameric_bb_step",
+    "rotameric_bb_periodicity",
+    "rotameric_bb_source_start",
+    "rotameric_bb_is_mirrored",
+    "semirotameric_tables",
+    "semirot_table_sizes",
+    "semirot_table_strides",
+    "semirot_start",
+    "semirot_step",
+    "semirot_periodicity",
+    "rotameric_rotind2tableind",
+    "semirotameric_rotind2tableind",
+    "all_chi_rotind2tableind",
+    "all_chi_rotind2tableind_offsets",
+    "n_rotamers_for_tableset",
+    "n_rotamers_for_tableset_offsets",
+    "sorted_rotamer_2_rotamer",
+    "nchi_for_table_set",
+    "rotwells",
+)
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -19,6 +53,26 @@ class DunbrackTableData:
     all_table_indices: dict
     rotameric_table_indices: dict
     semirotameric_table_indices: dict
+
+    @property
+    def block_parameters(self):
+        """Small host metadata needed after the spline tables move to a device."""
+        return (
+            (
+                self.all_table_indices,
+                self.rotameric_table_indices,
+                self.semirotameric_table_indices,
+            ),
+            self.scoring_db_aux,
+        )
+
+    def freeze_arrays(self):
+        for tables in (self.scoring_db, self.scoring_db_aux, self.sampling_db):
+            if tables is not None:
+                for value in tables.values():
+                    if isinstance(value, numpy.ndarray):
+                        value.setflags(write=False)
+        return self
 
 
 def _exclusive_cumsum1d(values):
@@ -48,13 +102,48 @@ def _negative_log_probabilities(probabilities):
     the spline prefilter makes that difference visible even in double scoring.
     Evaluate in double, then retain the library's original storage precision.
     """
-    return -numpy.log(probabilities.astype(numpy.float64, copy=False)).astype(
-        probabilities.dtype
+    # Only the logarithm needs a floor. The sampler must see the original zeros.
+    safe = probabilities.astype(numpy.float64)
+    safe[safe == 0] = 1e-6
+    return -numpy.log(safe, out=safe).astype(probabilities.dtype)
+
+
+def dunbrack_sampling_tables(scoring, aux, extra):
+    """Combine shared scoring arrays with the sampling-only tables in native order."""
+    fields = dict(
+        scoring,
+        **extra,
+        rotameric_meansdev_tableset_offsets=aux["rotameric_meansdev_tableset_offsets"],
+        n_rotamers_for_tableset_offsets=aux["rotameric_prob_tableset_offsets"],
+        nchi_for_table_set=aux["nchi_for_table_set"],
+    )
+    return {name: fields[name] for name in DUNBRACK_SAMPLING_TABLE_ARGUMENTS}
+
+
+def _select_libraries(database, table_indices):
+    # Check the whole source before filtering, including aliases outside the pose.
+    prepare_dunbrack_lookup(database)
+    libs = _libraries(database)
+    if any(i < 0 or i >= len(libs) for i in table_indices):
+        raise ValueError("Dunbrack library selection is out of range")
+    names = {libs[i].table_name for i in table_indices}
+    return SimpleNamespace(
+        rotameric_libraries=tuple(
+            x for x in database.rotameric_libraries if x.table_name in names
+        ),
+        semi_rotameric_libraries=tuple(
+            x for x in database.semi_rotameric_libraries if x.table_name in names
+        ),
+        dun_lookup=tuple(r for r in database.dun_lookup if r.dun_table_name in names),
     )
 
 
-def prepare_dunbrack_tables(database, fit_coefficients, *, include_sampling=True):
+def prepare_dunbrack_tables(
+    database, fit_coefficients, *, include_sampling=True, table_indices=None
+):
     """Prepare scoring, optional sampling, topology and validated lookup tables."""
+    if table_indices is not None:
+        database = _select_libraries(database, table_indices)
     return _DunbrackBuilder(fit_coefficients).prepare(
         database, include_sampling=include_sampling
     )
@@ -155,13 +244,18 @@ class _DunbrackBuilder:
             rotameric_table_indices,
             semirotameric_table_indices,
         ) = prepare_dunbrack_lookup(dun_database)
-        nchi_for_table_set = self._create_nchi_for_table_set(all_rotlibs)
+        nchi_for_table_set = _library_nchi(all_rotlibs)
 
-        prob_table_nrots, prob_table_offsets = self._create_prob_table_offsets(
-            all_rotlibs
-        )
-        p_coeffs, pc_sizes, pc_strides, nlp_coeffs = self._compute_rotprob_coeffs(
-            all_rotlibs, include_sampling=include_sampling
+        prob_table_nrots = _library_rotamer_counts(all_rotlibs)
+        prob_table_offsets = _exclusive_cumsum1d(prob_table_nrots)
+        nlp_coeffs, pc_sizes, pc_strides = self._pack_coefficients(
+            [
+                table
+                for lib in all_rotlibs
+                for table in _negative_log_probabilities(
+                    lib.rotameric_data.rotamer_probabilities
+                )
+            ]
         )
 
         rotameric_mean_offsets = self._create_rot_mean_offsets(all_rotlibs)
@@ -218,52 +312,16 @@ class _DunbrackBuilder:
             semirotameric_tableset_offsets=sr_tableset_offsets,
         )
 
+        sampling_db = None
         if include_sampling:
-            all_chi_rotind2tableind_offsets = (
-                self._create_all_chi_rotind2tableind_offsets(dun_database)
+            extra = self._sampling_extra(
+                dun_database,
+                all_rotlibs,
+                prob_table_nrots,
+                rot_bb_start,
+                allchi_ri2ti,
             )
-            sorted_rotamer_2_rotamer = self.create_sorted_rot_2_rot(all_rotlibs)
-            rotwells = self.create_rotamer_well_table(all_rotlibs)
-            sampling_db = dict(
-                rotameric_prob_tables=p_coeffs,
-                rotprob_table_sizes=pc_sizes,
-                rotprob_table_strides=pc_strides,
-                rotameric_mean_tables=mean_coeffs,
-                rotameric_sdev_tables=sdev_coeffs,
-                rotmean_table_sizes=mc_sizes,
-                rotmean_table_strides=mc_strides,
-                rotameric_meansdev_tableset_offsets=rotameric_mean_offsets,
-                n_rotamers_for_tableset=prob_table_nrots,
-                n_rotamers_for_tableset_offsets=prob_table_offsets,
-                sorted_rotamer_2_rotamer=sorted_rotamer_2_rotamer,
-                rotameric_bb_start=rot_bb_start,
-                rotameric_bb_step=rot_bb_step,
-                rotameric_bb_periodicity=rot_bb_per,
-                rotameric_bb_source_start=self._create_rot_source_starts(
-                    all_rotlibs, rot_bb_start
-                ),
-                rotameric_bb_is_mirrored=numpy.asarray(
-                    [
-                        getattr(lib.rotameric_data, "backbone_is_mirrored", False)
-                        for lib in all_rotlibs
-                    ],
-                    dtype=numpy.bool_,
-                ),
-                rotameric_rotind2tableind=rot_ri2ti,
-                semirotameric_rotind2tableind=semirot_ri2ti,
-                all_chi_rotind2tableind=allchi_ri2ti,
-                all_chi_rotind2tableind_offsets=all_chi_rotind2tableind_offsets,
-                semirotameric_tables=sr_coeffs,
-                semirot_table_sizes=sr_sizes,
-                semirot_table_strides=sr_strides,
-                semirot_start=sr_start,
-                semirot_step=sr_step,
-                semirot_periodicity=sr_periodicity,
-                nchi_for_table_set=nchi_for_table_set,
-                rotwells=rotwells,
-            )
-        else:
-            sampling_db = None
+            sampling_db = dunbrack_sampling_tables(scoring_db, scoring_db_aux, extra)
 
         return DunbrackTableData(
             scoring_db=scoring_db,
@@ -276,20 +334,33 @@ class _DunbrackBuilder:
 
     def prepare_sampling_extra(self, dun_database):
         all_rotlibs = _libraries(dun_database)
-        prob_table_nrots, _ = self._create_prob_table_offsets(all_rotlibs)
-        p_coeffs, _, _ = self._pack_coefficients(
-            [
-                rot.rotameric_data.rotamer_probabilities[j]
-                for rot in all_rotlibs
-                for j in range(rot.rotameric_data.rotamer_probabilities.shape[0])
-            ],
-            ndim=2,
-        )
         rot_bb_start, _, _ = self._create_rot_periodicities(all_rotlibs)
         _, _, allchi_ri2ti = self._create_rotind2tableinds(dun_database)
+        return self._sampling_extra(
+            dun_database,
+            all_rotlibs,
+            _library_rotamer_counts(all_rotlibs),
+            rot_bb_start,
+            allchi_ri2ti,
+        )
+
+    def _sampling_extra(
+        self,
+        dun_database,
+        all_rotlibs,
+        prob_table_nrots,
+        rot_bb_start,
+        allchi_ri2ti,
+    ):
+        probabilities = [
+            table
+            for lib in all_rotlibs
+            for table in lib.rotameric_data.rotamer_probabilities
+        ]
+        p_coeffs, _, _ = self._pack_coefficients(probabilities)
         return dict(
             rotameric_prob_tables=p_coeffs,
-            n_rotamers_for_tableset=prob_table_nrots,
+            n_rotamers_for_tableset=prob_table_nrots.astype(numpy.int64),
             sorted_rotamer_2_rotamer=self.create_sorted_rot_2_rot(all_rotlibs),
             rotameric_bb_source_start=self._create_rot_source_starts(
                 all_rotlibs, rot_bb_start
@@ -307,38 +378,6 @@ class _DunbrackBuilder:
             ),
             rotwells=self.create_rotamer_well_table(all_rotlibs),
         )
-
-    def _create_table_indices(self, all_table_names, dun_lookup, n_rotameric):
-        return _create_table_indices(all_table_names, dun_lookup, n_rotameric)
-
-    def _create_nchi_for_table_set(self, all_rotlibs):
-        return _library_nchi(all_rotlibs)
-
-    def _create_prob_table_offsets(self, all_rotlibs):
-        prob_table_nrots = _library_rotamer_counts(all_rotlibs)
-        return prob_table_nrots, _exclusive_cumsum1d(prob_table_nrots)
-
-    def _compute_rotprob_coeffs(self, all_rotlibs, *, include_sampling=True):
-        rotameric_prob_tables = []
-        rotameric_neglnprob_tables = []
-        for rotlib in all_rotlibs:
-            probs = rotlib.rotameric_data.rotamer_probabilities.copy()
-            probs[probs == 0] = 1e-6
-            negln = _negative_log_probabilities(probs)
-            if include_sampling:
-                rotameric_prob_tables.extend(probs)
-            rotameric_neglnprob_tables.extend(negln)
-
-        neglnprob_coeffs, pc_sizes, pc_strides = self._pack_coefficients(
-            rotameric_neglnprob_tables
-        )
-        if include_sampling:
-            prob_coeffs, pc_sizes, pc_strides = self._pack_coefficients(
-                rotameric_prob_tables
-            )
-        else:
-            prob_coeffs = None
-        return prob_coeffs, pc_sizes, pc_strides, neglnprob_coeffs
 
     def _create_rot_mean_offsets(self, all_rotlibs):
         mean_table_n_entries = [
@@ -603,9 +642,9 @@ class _DunbrackBuilder:
     def _calc_semirot_coeffs(self, dun_database):
         semirotameric_prob_tables = []
         for rotlib in dun_database.semi_rotameric_libraries:
-            probs = rotlib.nonrotameric_chi_probabilities.copy()
-            probs[probs == 0] = 1e-6
-            semirotameric_prob_tables.extend(_negative_log_probabilities(probs))
+            semirotameric_prob_tables.extend(
+                _negative_log_probabilities(rotlib.nonrotameric_chi_probabilities)
+            )
 
         return self._pack_coefficients(semirotameric_prob_tables, ndim=3)
 
@@ -671,7 +710,7 @@ class _DunbrackBuilder:
             ]
         )
 
-        return sorted_2_rotinds.transpose(1, 2, 0)
+        return sorted_2_rotinds.transpose(1, 2, 0).astype(numpy.int64, copy=False)
 
     def create_rotamer_well_table(self, all_rotlibs):
         if not all_rotlibs:
@@ -679,4 +718,4 @@ class _DunbrackBuilder:
         rotwells = _concatenate_padded(
             [rot.rotameric_data.rotamers for rot in all_rotlibs]
         )
-        return rotwells
+        return check_int32(rotwells, "rotamer wells exceed int32")

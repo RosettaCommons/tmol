@@ -12,10 +12,10 @@ import numpy as np
 
 from tmol_core.scoring.channels import (
     FUSED_PAIR_CHANNEL_NAMES,
-    TERM_CHANNELS,
+    FUSED_PAIR_TERMS,
+    NATIVE_CHANNEL_ORDER,
+    TERM_FOR_CHANNEL,
     TERM_CLASSES,
-    TERM_N_BODIES,
-    coerce_score_type,
 )
 from tmol_core.scoring.plan import (
     PLAN_BONDED_SPECS,
@@ -32,7 +32,6 @@ from tmol_core.scoring.plan import (
 from tmol_core.scoring.score_function import (
     ScoreTermLifecycle,
     normalized_movable_blocks,
-    sorted_score_terms,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from ._execution import WholePoseScorer, render_execution
@@ -41,28 +40,12 @@ from .score_types import ScoreType
 
 _PLAN_SCORE_TYPES = tuple(ScoreType[name] for name in PLAN_WEIGHT_NAMES)
 _FUSED_PAIR_TYPES = tuple(ScoreType[name] for name in FUSED_PAIR_CHANNEL_NAMES)
-_TERM_FOR_TYPE = {
-    ScoreType[name]: key for key, names in TERM_CHANNELS.items() for name in names
-}
-_NATIVE_CHANNEL_ORDER = {st: i for i, st in enumerate(_TERM_FOR_TYPE)}
 _STOCK_EXECUTORS: dict = {}
 
 
 @jit_without_autotuning
 def _all_finite(x):
     return jnp.isfinite(x).all()
-
-
-def _provided_channels(term):
-    return sorted(term.score_types_provided(), key=_NATIVE_CHANNEL_ORDER.__getitem__)
-
-
-def _term_bodies(term):
-    return (
-        term.n_bodies()
-        if hasattr(term, "n_bodies")
-        else TERM_N_BODIES[_TERM_FOR_TYPE[term.score_types_provided()[0]]]
-    )
 
 
 def _normalized_movable_blocks(pose_stack, movable_blocks):
@@ -90,7 +73,7 @@ def _term_spec_entry(term, pose_stack):
         getattr(term, "weighted_energy", None),
         tuple(term.score_types_provided()),
         term._is_spatial,
-        term._supports_movable_blocks,
+        term.takes_movable_blocks(),
     )
 
 
@@ -191,7 +174,7 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     return float(max(reaches)), topology, pose_block_neighbors
 
 
-_PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in ("ljlk", "elec"))
+_PLAN_KEYS = tuple(k for k in PLAN_SPEC_BY_KEY if k not in FUSED_PAIR_TERMS)
 
 
 def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
@@ -211,10 +194,10 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
         elif has_params(state):
             extra.append((term, state))
     if fused_state is not None:
-        by_key["ljlk"] = by_key["elec"] = (None, fused_state)
+        by_key.update(dict.fromkeys(FUSED_PAIR_TERMS, (None, fused_state)))
 
     def _reach(k):
-        if k in ("ljlk", "elec"):
+        if k in FUSED_PAIR_TERMS:
             return fused_state.reach
         term, state = by_key[k]
         return term._reach(state)
@@ -311,7 +294,9 @@ def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
 
 
 class ScoreFunction(ScoreTermLifecycle):
-    """Mutable score configuration; render once for repeated coordinate scoring."""
+    """Mutable score configuration for repeated coordinate scoring."""
+
+    _score_type = ScoreType
 
     def __init__(self, param_db=None, *, device=None, weight_dtype=np.float32):
         del device
@@ -324,33 +309,23 @@ class ScoreFunction(ScoreTermLifecycle):
             raise TypeError("score weight storage requires float32 or float64")
         if self.weight_dtype == np.dtype(np.float64) and not jax.config.x64_enabled:
             raise RuntimeError("float64 score weights require jax_enable_x64=True")
-        self._param_db = param_db
-        self._weights, self._options, self._executors = {}, {}, {}
-        super().__init__(
-            len(ScoreType), score_types=_provided_channels, n_bodies=_term_bodies
-        )
+        super().__init__(param_db)
+        self._weights, self._executors = {}, {}
 
     @classmethod
     def from_sfxn_file(
         cls, path, param_db=None, *, device=None, weight_dtype=np.float32
     ):
-        from tmol_core.scoring.score_function import (
-            apply_score_function_record,
-            load_score_function_record,
+        return cls(param_db, device=device, weight_dtype=weight_dtype)._load_weights(
+            path
         )
 
-        score = cls(param_db, device=device, weight_dtype=weight_dtype)
-        return apply_score_function_record(
-            score, load_score_function_record(path), ScoreType
-        )
-
-    param_db = property(lambda self: self._param_db)
     terms = property(lambda self: list(self.all_terms()))
     weights = property(lambda self: dict(self._weights))
 
     def clone(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
-        cloned.set_options(self._options)
+        cloned.set_options(self.term_options)
         cloned._weights = self._weights.copy()
         for term in self.all_terms():
             st = term.score_types_provided()[0]
@@ -367,24 +342,23 @@ class ScoreFunction(ScoreTermLifecycle):
                 "JAX score options are not implemented: "
                 + ", ".join(sorted(unsupported))
             )
-        self._options = copy.deepcopy(dict(options))
-
-    def set_option(self, key, value):
-        self.set_options({**self._options, key: value})
+        super().set_options(copy.deepcopy(dict(options)))
 
     def set_weight(self, score_type, weight):
-        score_type = coerce_score_type(score_type, ScoreType)
         with np.errstate(over="ignore"):
             weight = np.asarray(weight, dtype=self.weight_dtype).item()
         if not math.isfinite(weight):
             raise ValueError("score weights must be finite")
-        if score_type not in _TERM_FOR_TYPE:
-            raise NotImplementedError(f"JAX scoring does not support {score_type.name}")
-        self.update_term_membership(score_type, weight)
-        self._weights[score_type] = weight
+        super().set_weight(score_type, weight)
+
+    def _store_weight(self, channel, weight):
+        self._weights[channel] = weight
+
+    def _read_weight(self, channel):
+        return self._weights.get(channel, 0.0)
 
     def _create_term_for_score_type(self, score_type):
-        key = _TERM_FOR_TYPE[score_type]
+        key = TERM_FOR_CHANNEL[score_type.name]
         module = ".constraint" if key == "constraint" else ".terms"
         return getattr(importlib.import_module(module, __package__), TERM_CLASSES[key])(
             self._param_db
@@ -396,44 +370,38 @@ class ScoreFunction(ScoreTermLifecycle):
             dtype=self.weight_dtype,
         )
 
-    def get_weight(self, score_type):
-        return self._weights.get(coerce_score_type(score_type, ScoreType), 0.0)
-
     def pre_work_initialization(self, pose_stack):
         self.render_whole_pose_scoring_module(pose_stack)
 
     @staticmethod
-    def get_sorted_terms(term_list):
-        return sorted_score_terms(term_list, len(ScoreType), _provided_channels)
+    def _term_score_types(term):
+        if term._is_stock:
+            return term.score_types()
+        # Custom JAX terms may provide channels in a different order.
+        return sorted(
+            term.score_types_provided(), key=lambda st: NATIVE_CHANNEL_ORDER[st.name]
+        )
 
     def _setup(self, pose_stack, constraint_set=None, omit=(), *, check_finite=True):
         if check_finite and not bool(_all_finite(pose_stack.coords)):
             raise ValueError("pose coordinates must be finite before scoring setup")
-        states = []
-        for term in self.all_terms():
-            if term in omit or not any(
-                self.get_weight(st) for st in term.score_types_provided()
-            ):
-                states.append(None)
+        entries = []
+        for term in self.configured_terms():
+            if term in omit:
                 continue
-            term.set_options(self._options)
+            channels = term.score_types_provided()
+            if not any(self.get_weight(st) for st in channels):
+                continue
             kw = (
                 {"constraint_set": constraint_set}
-                if ScoreType.constraint in term.score_types_provided()
+                if ScoreType.constraint in channels
                 else {}
             )
-            states.append(
-                term.setup_for_pose_stack(
-                    pose_stack, pose_stack.packed_block_types, **kw
-                )
+            state = term.setup_for_pose_stack(
+                pose_stack, pose_stack.packed_block_types, **kw
             )
-        return tuple(states)
-
-    def _has_fused_nonbonded(self):
-        return bool(
-            self.get_weight(ScoreType.fa_elec)
-            and any(self.get_weight(st) for st in _FUSED_PAIR_TYPES[:3])
-        )
+            entries.append((copy.copy(term), state))
+        return tuple(entries)
 
     def render_whole_pose_scoring_module(
         self,
@@ -449,19 +417,10 @@ class ScoreFunction(ScoreTermLifecycle):
         """Return an unjitted coords -> scores callable with frozen configuration."""
         channels = tuple(self.all_score_types())
         weights = dict(self._weights)
-        fused_terms = (
-            tuple(
-                dict.fromkeys(
-                    self._term_for_st[st]
-                    for st in (ScoreType.fa_ljatr, ScoreType.fa_elec)
-                )
-            )
-            if self._has_fused_nonbonded()
-            else ()
-        )
+        fused_terms = self._fused_nonbonded_terms()
         device, shape = pose_stack.coords.device, pose_stack.coords.shape
         with jax.default_device(device):
-            states = self._setup(
+            entries = self._setup(
                 pose_stack,
                 constraint_set=constraint_set,
                 omit=fused_terms,
@@ -474,14 +433,8 @@ class ScoreFunction(ScoreTermLifecycle):
                 fused_state = prepare_nonbonded(
                     pose_stack,
                     self.param_db,
-                    soft_repulsive=self._options.get("soft_rep", False),
+                    soft_repulsive=fused_terms[0].soft_repulsive,
                 )
-        entries = tuple(
-            (copy.copy(t), s)
-            for t, s in zip(self.all_terms(), states)
-            if t not in fused_terms
-            and any(weights.get(st, 0) for st in t.score_types_provided())
-        )
 
         def put_w(sts, src):
             return jax.device_put(
@@ -643,15 +596,15 @@ class ScoreFunction(ScoreTermLifecycle):
                 reweight=reweight,
             )
 
-        options_snap = copy.deepcopy(self._options)
+        options_snap = copy.deepcopy(self.term_options)
         param_db_snap = self._param_db
         weight_dtype_snap = self.weight_dtype
 
         def reweight(other_sfxn, s_terms, a_weights):
             if (
                 tuple(other_sfxn.all_score_types()) != channels
-                or other_sfxn._has_fused_nonbonded() != bool(fused_terms)
-                or other_sfxn._options != options_snap
+                or bool(other_sfxn._fused_nonbonded_terms()) != bool(fused_terms)
+                or other_sfxn.term_options != options_snap
                 or other_sfxn._param_db is not param_db_snap
                 or other_sfxn.weight_dtype != weight_dtype_snap
             ):

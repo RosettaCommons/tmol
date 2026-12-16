@@ -27,7 +27,7 @@ from tmol_core.pack.dunbrack import (
     pack_dunbrack_sampler_metadata,
     prepare_dunbrack_sampler_residue,
 )
-from tmol_core.pack.fingerprint import prepare_pbt_atom_copy_plan
+from tmol_core.pack.fingerprint import prepare_sampler_fingerprints
 from tmol_core.pack.kinematics import (
     annotate_residue_rotamer_kinematics,
     prepare_block_group_rotamer_kinematics,
@@ -84,30 +84,35 @@ def prepare_block_group_kinematics(block_types, links, *, anchor=0):
 
 
 def prepare_atom_copy_plan(packed_block_types, samplers):
-    return prepare_pbt_atom_copy_plan(
+    return prepare_sampler_fingerprints(
         packed_block_types,
         samplers,
-        inverse_kinematics=NativePosePlanner().inverse_kinematics,
-        idx_dtype_name="int32",
+        packed_block_types.chem_db,
+        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
     )
 
 
-def _sampling_result(
-    counts, identities, chi, selected, types, defining, *, n_gbt, max_n_chi
-):
-    device = chi.device
-    c_h, id_h = np.asarray(counts), np.asarray(identities)
-    sel_h, typ_h, def_h = np.asarray(selected), np.asarray(types), np.asarray(defining)
-    out_counts = np.zeros(n_gbt, dtype=np.int32)
-    out_counts[sel_h] = c_h
-    c_dev, id_dev, def_dev = jax.device_put(
-        (out_counts, sel_h[id_h], def_h[typ_h[id_h]]), device
+def _sampling_result(request, defining, counts, identities, chi):
+    # The request already owns host row indices. Upload only the merged rows.
+    selected = request.bbt_to_gbt
+    rows = np.asarray(identities)
+    types = request.block_type_ind_for_bbt[rows]
+    out_counts = np.zeros(request.n_gbt, dtype=np.int32)
+    out_counts[selected] = np.asarray(counts)
+    result = jax.device_put(
+        (
+            out_counts,
+            selected[rows].astype(np.int32),
+            defining[types].astype(np.int32, copy=False),
+        ),
+        chi.device,
     )
-    if chi.shape[1] < max_n_chi:
+    padding = request.max_n_chi - chi.shape[1]
+    if padding > 0:
         chi = jax.device_put(
-            np.pad(np.asarray(chi), ((0, 0), (0, max_n_chi - chi.shape[1]))), device
+            np.pad(np.asarray(chi), ((0, 0), (0, padding))), chi.device
         )
-    return c_dev, id_dev, def_dev, chi
+    return (*result, chi)
 
 
 class DunbrackChiSampler(ChiSampler):
@@ -133,12 +138,7 @@ class DunbrackChiSampler(ChiSampler):
 
     @staticmethod
     def _snapshot_tables(tables):
-        tables = copy.deepcopy(tables)
-        for mapping in (tables.scoring_db, tables.scoring_db_aux, tables.sampling_db):
-            for value in mapping.values():
-                if isinstance(value, np.ndarray):
-                    value.setflags(write=False)
-        return tables
+        return copy.deepcopy(tables).freeze_arrays()
 
     def _initialize(
         self, *, expanded_limit=DEFAULT_CHI_SAMPLE_LIMIT, limit=DEFAULT_CHI_SAMPLE_LIMIT
@@ -196,6 +196,9 @@ class DunbrackChiSampler(ChiSampler):
             prepare_kinematics=annotate_residue_kinematics,
         )
 
+    def _annotation_key(self):
+        return self.metadata, self.expanded_limit, self.limit
+
     def _host_metadata(self, pbt):
         types = pbt.active_block_types
         key = AnnotationKey.from_sources(
@@ -215,7 +218,7 @@ class DunbrackChiSampler(ChiSampler):
         )
 
     def sample_chi_for_poses(self, pose_stack, task):
-        _, task, _, sampler_index = _selection_inputs(
+        _, task, sampler_index = _selection_inputs(
             self, pose_stack, task, check_database=True
         )
         pbt, device = pose_stack.packed_block_types, pose_stack.coords.device
@@ -263,24 +266,8 @@ class DunbrackChiSampler(ChiSampler):
                 *request.kernel_args,
                 max_samples_per_restype=max(task.chi_sample_budget or (0,)),
             )
-            indices = jax.device_put(
-                tuple(
-                    np.asarray(v, dtype=np.int32)
-                    for v in (
-                        request.bbt_to_gbt,
-                        request.block_type_ind_for_bbt,
-                        metadata.chi_defining_atom,
-                    )
-                ),
-                device,
-            )
             return _sampling_result(
-                counts,
-                identities,
-                chi,
-                *indices,
-                n_gbt=request.n_gbt,
-                max_n_chi=request.max_n_chi,
+                request, metadata.chi_defining_atom, counts, identities, chi
             )
 
 

@@ -54,117 +54,41 @@ def prepare_conformer_layout(
     )
 
 
-def _update_nodes(
-    nodes_orig, genStartsStack, n_nodes_offset_for_rot, n_atoms_offset_for_rot
-):
-    """Merge residue-local nodes into one generational scan layout.
-
-    Args:
-        nodes_orig: Concatenated residue-local node indices.
-        genStartsStack: Per-conformer generation and scan boundaries.
-        n_nodes_offset_for_rot: Start of each conformer's local node array.
-        n_atoms_offset_for_rot: Start of each conformer in the merged forest.
-
-    Returns:
-        Merged node indices ordered by generation, then conformer.
-    """
-    n_rotamers = genStartsStack.shape[0]
-    rotamer_indices = numpy.arange(n_rotamers)
-    nodes = numpy.empty(nodes_orig.shape[0], dtype=numpy.int32)
-    output_offset = 0
-    for generation in range(genStartsStack.shape[1] - 1):
-        starts = genStartsStack[:, generation, 0]
-        lengths = numpy.maximum(genStartsStack[:, generation + 1, 0] - starts, 0)
-        count = int(lengths.sum())
-        if count == 0:
-            continue
-        rotamer = numpy.repeat(rotamer_indices, lengths)
-        within_rotamer = numpy.arange(count) - numpy.repeat(
-            numpy.cumsum(lengths) - lengths, lengths
-        )
-        source = n_nodes_offset_for_rot[rotamer] + starts[rotamer] + within_rotamer
-        values = nodes_orig[source]
-        numpy.add(
-            values, n_atoms_offset_for_rot[rotamer], out=values, where=values != 0
-        )
-        nodes[output_offset : output_offset + count] = values
-        output_offset += count
-    assert output_offset == nodes.shape[0]
-    return nodes
-
-
-def _update_scan_starts(
-    n_scans, atomStartsOffsets, scanStartsStack, genStartsStack, ngenStack
-):
-    """Merge residue-local scan starts into generation-major order."""
-    n_rotamers = genStartsStack.shape[0]
-    rotamer_indices = numpy.arange(n_rotamers)
-    scan_starts = numpy.empty(n_scans, dtype=numpy.int32)
-    output_offset = 0
-    for generation in range(genStartsStack.shape[1] - 1):
-        lengths = ngenStack[generation]
-        count = int(lengths.sum())
-        if count == 0:
-            continue
-        rotamer = numpy.repeat(rotamer_indices, lengths)
-        within_rotamer = numpy.arange(count) - numpy.repeat(
-            numpy.cumsum(lengths) - lengths, lengths
-        )
-        source = genStartsStack[rotamer, generation, 1] + within_rotamer
-        scan_starts[output_offset : output_offset + count] = (
-            atomStartsOffsets[generation, rotamer] + scanStartsStack[rotamer, source]
-        )
-        output_offset += count
-    assert output_offset == n_scans
-    return scan_starts
+def _gather_segments(table, types, starts, lengths):
+    """Gather variable-length runs directly from the padded per-type table."""
+    offsets = numpy.cumsum(lengths, dtype=numpy.int64) - lengths
+    source = types.astype(numpy.int64) * table.shape[1] + starts - offsets
+    indices = numpy.repeat(source, lengths)
+    indices += numpy.arange(indices.size)
+    return table.reshape(-1)[indices], offsets
 
 
 def construct_conformer_scans(
     metadata, block_type_ind_for_conf, n_atoms_offset_for_conf
 ):
-    scanStartsStack = metadata.scans[block_type_ind_for_conf]
-    genStartsStack = metadata.gens[block_type_ind_for_conf]
-    atomStartsStack = numpy.swapaxes(genStartsStack[:, :, 0], 0, 1)
-    natomsPerGen = atomStartsStack[1:, :] - atomStartsStack[:-1, :]
-    natomsPerGen[natomsPerGen < 0] = 0
-    atomStartsOffsets = numpy.cumsum(natomsPerGen, axis=1)
-    atomStartsOffsets -= natomsPerGen
-    ngenStack = numpy.swapaxes(metadata.n_scans_per_gen[block_type_ind_for_conf], 0, 1)
-    ngenStack[ngenStack < 0] = 0
-    scanStarts = _update_scan_starts(
-        ngenStack.sum(), atomStartsOffsets, scanStartsStack, genStartsStack, ngenStack
-    )
-    nodes_orig = metadata.nodes[block_type_ind_for_conf].ravel()
-    nodes_orig = nodes_orig[nodes_orig >= 0]
-    n_nodes_for_conf = metadata.n_nodes[block_type_ind_for_conf]
-    first_node_for_conf = numpy.cumsum(n_nodes_for_conf)
-    n_nodes_offset_for_conf = first_node_for_conf - n_nodes_for_conf
-    nodes = _update_nodes(
-        nodes_orig, genStartsStack, n_nodes_offset_for_conf, n_atoms_offset_for_conf
-    )
-    gen_starts = numpy.sum(genStartsStack, axis=0)
-    return (nodes, scanStarts, gen_starts)
-
-
-def _load_from_rotamers(arr, n_atoms_total, n_atoms_for_rot):
-    """Compact real per-conformer entries behind one virtual root."""
-    compact_arr = numpy.zeros((n_atoms_total + 1,), dtype=numpy.int32)
-    atom_is_real = numpy.arange(arr.shape[1]) < n_atoms_for_rot[:, None]
-    compact_arr[1:] = arr[atom_is_real]
-    return compact_arr
-
-
-def _load_from_rotamers_w_offsets(
-    arr, n_atoms_total, n_atoms_for_rot, n_atoms_offset_for_rot
-):
-    """Compact real entries and translate their conformer-local indices."""
-    compact_arr = numpy.zeros((n_atoms_total + 1,), dtype=numpy.int32)
-    atom_is_real = numpy.arange(arr.shape[1]) < n_atoms_for_rot[:, None]
-    offsets = numpy.repeat(
-        n_atoms_offset_for_rot[: n_atoms_for_rot.shape[0]], n_atoms_for_rot
-    )
-    compact_arr[1:] = arr[atom_is_real] + offsets
-    return compact_arr
+    """Merge residue scans in generation order, preserving the shared root."""
+    types = block_type_ind_for_conf
+    bounds = metadata.gens[types]
+    generations = bounds.sum(axis=0)
+    node_count, scan_count = generations[-1] if len(generations) else (0, 0)
+    nodes = numpy.empty(node_count, dtype=numpy.int32)
+    scans = numpy.empty(scan_count, dtype=numpy.int32)
+    for gen in range(len(generations) - 1):
+        starts = bounds[:, gen]
+        n_nodes, n_scans = (bounds[:, gen + 1] - starts).T
+        local, offsets = _gather_segments(metadata.nodes, types, starts[:, 0], n_nodes)
+        first, last = generations[gen : gen + 2, 0]
+        numpy.add(
+            local,
+            numpy.repeat(n_atoms_offset_for_conf, n_nodes),
+            out=local,
+            where=local != 0,
+        )
+        nodes[first:last] = local
+        local, _ = _gather_segments(metadata.scans, types, starts[:, 1], n_scans)
+        first, last = generations[gen : gen + 2, 1]
+        scans[first:last] = local + numpy.repeat(offsets, n_scans)
+    return nodes, scans, generations
 
 
 def _load_rotamer_parents(

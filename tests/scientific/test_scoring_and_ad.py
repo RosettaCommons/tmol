@@ -44,6 +44,60 @@ NONZERO = {
 }
 
 
+def test_stock_term_contract(backend):
+    """Every registered term must expose the shared native lane order and metadata."""
+    from tmol_core.scoring import channels
+
+    api = backend.api()
+    # The default Torch preset is shared across callers. Use a private scorer.
+    score = api.ScoreFunction(
+        api.ParameterDatabase.get_default(), device=backend.device
+    )
+    for lanes in channels.TERM_CHANNELS.values():
+        score.set_weight(api.ScoreType[lanes[0]], 1.0)
+    terms = {term._term_key: term for term in score.all_terms()}
+    assert terms.keys() == channels.TERM_CLASSES.keys()
+    for key, term in terms.items():
+        assert type(term).__name__ == channels.TERM_CLASSES[key]
+        assert term.class_name() == channels.term_name(key)
+        assert (
+            tuple(st.name for st in term.score_types()) == channels.TERM_CHANNELS[key]
+        )
+        assert term.takes_movable_blocks() == (key in channels.MOVABLE_BLOCK_TERMS)
+        group = (
+            score.one_body_terms()
+            if channels.TERM_N_BODIES[key] == 1
+            else score.two_body_terms()
+        )
+        assert term in group
+
+
+def test_score_configuration_changes(backend):
+    """Changing one weight keeps sibling channels and native order intact."""
+    api = backend.api()
+    score = api.ScoreFunction(
+        api.ParameterDatabase.get_default(), device=backend.device
+    )
+    st = api.ScoreType
+    score.set_weight(st.omega, 1.0)
+    score.set_weight(st.rama, 2.0)
+    assert score.all_score_types() == [st.rama, st.omega]
+    (term,) = score.all_terms()
+    score.set_weight(st.omega, 0.0)
+    assert score.all_terms() == [term]
+    assert float(score.get_weight(st.rama)) == 2.0
+    score.set_weight(st.rama, 0.0)
+    assert score.all_score_types() == []
+    assert score.two_body_terms() == []
+
+    score.set_weight(st.fa_ljrep, 1.0)
+    score.set_option("soft_rep", True)
+    (ljlk,) = score.configured_terms()
+    assert ljlk.soft_repulsive
+    score.set_options({})
+    assert not score.configured_terms()[0].soft_repulsive
+
+
 @pytest.mark.parametrize("name", sorted(PRESET_CASES))
 def test_beta2016_all_channels_and_derivatives(backend, name):
     """Verify all 25 beta2016 channels, totals, jacrev grads, and finite-diff AD."""
@@ -107,6 +161,43 @@ def test_specialized_term_families_and_ad(backend, family, case, terms):
     values, grads = backend.channel_values_and_gradients(coords)
     assert np.isfinite(values).all() and np.isfinite(grads).all()
     backend.assert_directional_derivative(coords, grads, seed=417, rtol=3e-3, atol=3e-3)
+
+
+def test_constraint_angle_and_input_widths(backend):
+    """The middle atom is the vertex. A collapsed arm has zero derivative."""
+    api = backend.api()
+    score = api.ScoreFunction(
+        api.ParameterDatabase.get_default(), device=backend.device
+    )
+    score.set_weight(api.ScoreType.constraint, 1.0)
+    (term,) = score.all_terms()
+    xyz = np.array(
+        [[[0, 1, 0], [0, 0, 0], [1, 0, 0]], [[0, 0, 0], [0, 0, 0], [1, 0, 0]]],
+        np.float32,
+    )
+    params = np.array([[np.pi / 2 - 0.25, 0.5], [0, 1]], np.float32)
+    atoms = np.zeros((2, 3, 3), np.int32)
+    mod = backend.module
+    if backend.framework == "torch":
+        x = mod.tensor(xyz, device=backend.device, requires_grad=True)
+        a = mod.tensor(atoms, device=backend.device)
+        p = mod.tensor(params, device=backend.device)
+        value = term.harmonic_angle(atoms=x, params=p).sum()
+        (grad,) = mod.autograd.grad(value, x)
+    else:
+        x, a, p = mod.device_put((xyz, atoms, params), backend.device)
+        value, grad = mod.jit(
+            mod.value_and_grad(lambda z: term.harmonic_angle(xyz=z, params=p).sum())
+        )(x)
+    np.testing.assert_allclose(backend.numpy(value), 0.25, atol=1e-6)
+    expected = np.zeros_like(xyz)
+    expected[0] = [[-2, 0, 0], [2, 2, 0], [0, -2, 0]]
+    np.testing.assert_allclose(backend.numpy(grad), expected, atol=2e-6)
+    cs = api.ConstraintSet.create_empty(device=backend.device)
+    with pytest.raises(ValueError, match="required atoms"):
+        cs.add_constraints(term.harmonic_angle, a[:, :2], p)
+    with pytest.raises(ValueError, match="required parameters"):
+        cs.add_constraints(term.harmonic_angle, a, p[:, :1])
 
 
 def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
@@ -197,15 +288,22 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         )
 
 
-def test_cartesian_channel_weights_and_gradients(backend):
+@pytest.mark.parametrize(
+    "weights",
+    [
+        {
+            "cart_lengths": 0.25,
+            "cart_angles": -0.5,
+            "cart_torsions": 1.5,
+            "cart_impropers": 0.75,
+            "cart_hxltorsions": 2.0,
+        },
+        {"dunbrack_rot": 0.25, "dunbrack_rotdev": -0.5, "dunbrack_semirot": 1.5},
+    ],
+    ids=["cartesian", "dunbrack"],
+)
+def test_bonded_channel_weights_and_gradients(backend, weights):
     """The fused reduction must apply each channel weight exactly once."""
-    weights = {
-        "cart_lengths": 0.25,
-        "cart_angles": -0.5,
-        "cart_torsions": 1.5,
-        "cart_impropers": 0.75,
-        "cart_hxltorsions": 2.0,
-    }
     case = MolecularCase((), (("SER", "THR", "TYR"), ("ALA", "SER")), ((3,), (2,)))
     backend.molecule(case, terms=tuple(weights))
     score = backend.score_function
@@ -418,3 +516,33 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             sfxn_soft.set_options({"soft_rep": True})
             sc_soft = sc.with_weights(sfxn_soft)
             assert np.isfinite(np.asarray(sc_soft(pose.coords))).all()
+
+
+def test_jax_compact_objective_keyword_bound_operands(backend):
+    """Compact value/gradient must agree with the full scorer after a DOF change."""
+    if backend.framework != "jax":
+        pytest.skip("JAX compact objective adapter regression")
+    import jax
+    import jax.numpy as jnp
+
+    backend.molecule(DOMAIN_CASES["d_peptide"], terms=())
+    backend.use_beta2016()
+    pose, sfxn = backend.pose, backend.score_function
+    with backend.device_ctx():
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        reference = pose.coords
+        selected = jnp.array([0, 4, 9], jnp.int32)
+        active = jnp.arange(pose.n_poses, dtype=jnp.int32)
+        value, derivative = scorer.compact_objective(reference, selected, active)
+        x = reference.reshape(-1)[selected] + jnp.array(
+            [0.01, -0.02, 0.03], dtype=reference.dtype
+        )
+        coords = reference.reshape(-1).at[selected].set(x).reshape(reference.shape)
+        expected_e, expected_g = scorer.value_and_grad()(coords)
+        actual_e, actual_g = derivative(x)
+        jax.block_until_ready((actual_e, actual_g))
+        np.testing.assert_allclose(actual_e, expected_e, atol=5e-3)
+        np.testing.assert_allclose(value(x), expected_e, atol=5e-3)
+        np.testing.assert_allclose(
+            actual_g, expected_g.reshape(-1)[selected], atol=0.05
+        )

@@ -84,11 +84,8 @@ class BackboneTorsionParamResolver(ValidateAttrs):
     ):
         rama_rows = rama_database.rama_tables
         omega_rows = bbdep_omega_database.bbdep_omega_tables
-        host = BackboneTorsionPreparation(
-            rama_database.rama_lookup,
-            bbdep_omega_database.bbdep_omega_lookup,
-            [r.table_id for r in rama_rows],
-            [r.table_id for r in omega_rows],
+        host = BackboneTorsionPreparation.from_database(
+            rama_database, bbdep_omega_database
         )
 
         def fit(raw):

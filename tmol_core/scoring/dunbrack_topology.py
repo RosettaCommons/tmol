@@ -65,6 +65,26 @@ def dunbrack_scoring_table_indices(block_type, table_indices):
     )
 
 
+def scoring_library_indices(block_types, database):
+    """Resolve a whole palette with one validated table lookup."""
+    from .dunbrack import prepare_dunbrack_lookup
+
+    lookup = prepare_dunbrack_lookup(database)
+    return numpy.asarray(
+        [dunbrack_scoring_table_indices(bt, lookup)[0] for bt in block_types],
+        dtype=numpy.int32,
+    )
+
+
+def active_scoring_libraries(lookup_ids, *type_indices):
+    selected = set()
+    for indices in type_indices:
+        indices = numpy.asarray(indices)
+        selected.update(lookup_ids[numpy.unique(indices[indices >= 0])].tolist())
+    selected.discard(-1)
+    return tuple(sorted(selected))
+
+
 def prepare_dunbrack_block(block_type, table_indices, aux):
     rotamer_table_set, rotameric_index, semirotameric_index = (
         dunbrack_scoring_table_indices(block_type, table_indices)

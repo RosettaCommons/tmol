@@ -17,6 +17,7 @@ from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol.database.scoring import DunbrackRotamerLibrary
 
 from tmol_core.scoring.dunbrack import (
+    dunbrack_sampling_tables,
     prepare_dunbrack_sampling_extra,
     prepare_dunbrack_tables,
     _DunbrackBuilder,
@@ -169,6 +170,7 @@ class DunbrackParamResolver(ValidateAttrs):
 
     device: torch.device
 
+    block_parameters: tuple = attr.ib(repr=False, kw_only=True)
     _sampling_db_cache: object = attr.ib(
         default=None, alias="sampling_db", repr=False, kw_only=True
     )
@@ -187,39 +189,12 @@ class DunbrackParamResolver(ValidateAttrs):
             name: _device_arrays(value, self.device, memo)
             for name, value in extra.items()
         }
-        s = self.scoring_db
-        a = self.scoring_db_aux
         view = SamplingDunbrackDatabaseView(
-            rotameric_prob_tables=dev_extra["rotameric_prob_tables"],
-            rotprob_table_sizes=s.rotprob_table_sizes,
-            rotprob_table_strides=s.rotprob_table_strides,
-            rotameric_mean_tables=s.rotameric_mean_tables,
-            rotameric_sdev_tables=s.rotameric_sdev_tables,
-            rotmean_table_sizes=s.rotmean_table_sizes,
-            rotmean_table_strides=s.rotmean_table_strides,
-            rotameric_meansdev_tableset_offsets=a.rotameric_meansdev_tableset_offsets,
-            n_rotamers_for_tableset=dev_extra["n_rotamers_for_tableset"],
-            n_rotamers_for_tableset_offsets=a.rotameric_prob_tableset_offsets,
-            sorted_rotamer_2_rotamer=dev_extra["sorted_rotamer_2_rotamer"],
-            rotameric_bb_start=s.rotameric_bb_start,
-            rotameric_bb_step=s.rotameric_bb_step,
-            rotameric_bb_periodicity=s.rotameric_bb_periodicity,
-            rotameric_bb_source_start=dev_extra["rotameric_bb_source_start"],
-            rotameric_bb_is_mirrored=dev_extra["rotameric_bb_is_mirrored"],
-            rotameric_rotind2tableind=s.rotameric_rotind2tableind,
-            semirotameric_rotind2tableind=s.semirotameric_rotind2tableind,
-            all_chi_rotind2tableind=dev_extra["all_chi_rotind2tableind"],
-            all_chi_rotind2tableind_offsets=dev_extra[
-                "all_chi_rotind2tableind_offsets"
-            ],
-            semirotameric_tables=s.semirotameric_tables,
-            semirot_table_sizes=s.semirot_table_sizes,
-            semirot_table_strides=s.semirot_table_strides,
-            semirot_start=s.semirot_start,
-            semirot_step=s.semirot_step,
-            semirot_periodicity=s.semirot_periodicity,
-            nchi_for_table_set=a.nchi_for_table_set,
-            rotwells=dev_extra["rotwells"],
+            **dunbrack_sampling_tables(
+                attr.asdict(self.scoring_db, recurse=False),
+                attr.asdict(self.scoring_db_aux, recurse=False),
+                dev_extra,
+            )
         )
         object.__setattr__(self, "_sampling_db_cache", view)
         object.__setattr__(self, "_sampling_source", None)
@@ -251,13 +226,10 @@ class DunbrackParamResolver(ValidateAttrs):
                 }
             )
 
-        scoring_aux = dict(prepared.scoring_db_aux)
-        scoring_aux["nchi_for_table_set"] = cls._create_nchi_for_table_set(
-            (*host_db.rotameric_libraries, *host_db.semi_rotameric_libraries), device
-        )
         resolver = cls(
+            block_parameters=prepared.block_parameters,
             scoring_db=record(ScoringDunbrackDatabaseView, prepared.scoring_db),
-            scoring_db_aux=record(ScoringDunbrackDatabaseAux, scoring_aux),
+            scoring_db_aux=record(ScoringDunbrackDatabaseAux, prepared.scoring_db_aux),
             all_table_indices=_table_dataframe(prepared.all_table_indices),
             rotameric_table_indices=_table_dataframe(prepared.rotameric_table_indices),
             semirotameric_table_indices=_table_dataframe(
@@ -267,15 +239,6 @@ class DunbrackParamResolver(ValidateAttrs):
         )
         object.__setattr__(resolver, "_sampling_source", host_db)
         return resolver
-
-    @classmethod
-    def _create_nchi_for_table_set(cls, all_rotlibs, device):
-        return _device_arrays(
-            _DunbrackBuilder(_fit_coefficients)._create_nchi_for_table_set(
-                _host_record(all_rotlibs)
-            ),
-            device,
-        )
 
     @classmethod
     def _calculate_rot_mean_coeffs(cls, all_rotlibs, device):

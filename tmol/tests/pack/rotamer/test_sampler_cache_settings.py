@@ -69,3 +69,33 @@ def test_na_element_assignments_are_part_of_annotation_identity(
     sampler.element_for_atom_type.update(oxygen_types)
     restored = sampler.annotate_packed_block_types(pbt)
     torch.testing.assert_close(restored["ring"], initial["ring"])
+
+
+def test_repeated_tasks_refresh_changed_fingerprints(default_database, torch_device):
+    from tmol.pack.rotamer._build_rotamers import _annotate_everything
+
+    pbt = _default_packed_block_types(torch_device)
+    sampler = NaChiRotamerSampler.from_database(default_database, device=torch_device)
+    chemical = default_database.chemical
+    residue = pbt.active_block_types[0]
+
+    def annotate(current=sampler, database=chemical):
+        _annotate_everything(database, (current,), pbt)
+        return residue.mc_fingerprints
+
+    original = annotate()
+    assert annotate() is original
+    residue.mc_fingerprints = {}
+    replaced = residue.mc_fingerprints
+    assert annotate() is not replaced
+    previous = residue.mc_fingerprints
+    assert annotate(database=attr.evolve(chemical)) is not previous
+    previous = annotate()
+    sampler.element_for_atom_type["test_type"] = "O"
+    assert annotate() is not previous
+
+    class CustomSampler(NaChiRotamerSampler):
+        pass
+
+    custom = CustomSampler.from_database(default_database, device=torch_device)
+    assert annotate(custom) is not annotate(custom)

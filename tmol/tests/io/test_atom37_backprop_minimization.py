@@ -145,3 +145,22 @@ def test_minimizing_atom37_through_loading_matches_minimizing_the_pose(
     # Without optH, the atom37 scheme can turn a polar hydrogen only by moving
     # the heavy atoms it is built from (on 1UBQ, it ends ~36 higher).
     assert off_atom37_min - atom37_min > 30.0, report
+
+
+def test_tensor_plan_minimizes_like_all_atom_pose(torch_device):
+    from tmol.score import EnergyTensorPlan
+
+    data = torch.load(_FIXTURE_PATH, weights_only=True, map_location=torch_device)
+    pose = pose_stack_from_canonical_aa_atom37(
+        data["coords"],
+        data["residue_type"],
+        data["chain_iid"],
+        optimize_hydrogens=False,
+    )
+    bound = EnergyTensorPlan.from_pose(pose).bind(device=torch_device)
+    heavy = bound.heavy_coords(pose).detach().clone()
+    full = bound.optimize_hydrogens(bound.complete(heavy), seed=0).double()
+    torch.testing.assert_close(bound(heavy, seed=0), bound.scorer(full))
+    pose_min = _lbfgs(full.requires_grad_(), lambda x: bound.scorer(x).sum(), 100)
+    heavy_min = _lbfgs(heavy.requires_grad_(), lambda x: bound(x, seed=0).sum(), 100)
+    assert abs(heavy_min - pose_min) < 5, (heavy_min, pose_min)

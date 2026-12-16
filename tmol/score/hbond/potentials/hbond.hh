@@ -1041,43 +1041,28 @@ TMOL_DEVICE_FUNC Real hbond_atom_energy_and_derivs_full(
   }
 }
 
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
-    int nt,
-    typename Func,
-    typename Real>
-void TMOL_DEVICE_FUNC eval_interres_don_acc_pair_energies(
-    TMOL_THREAD HBondScoringData<Real>& inter_dat,
-    int start_atom1,
-    int start_atom2,
-    Func f,
-    // Trailing lane handle: empty and omissible on CPU and CUDA, required by
-    // the Metal backend. See workgroup_lane.hh.
-    WorkgroupLane<Dev> lane = {}) {
-  auto eval_scores_for_don_acc_pairs = ([&](int tid) {
-    int const n_don_acc_pairs = inter_dat.r1.n_donH * inter_dat.r2.n_acc
-                                + inter_dat.r1.n_acc * inter_dat.r2.n_donH;
-    for (int i = tid; i < n_don_acc_pairs; i += nt) {
-      bool r1_don = i < inter_dat.r1.n_donH * inter_dat.r2.n_acc;
-      int pair_ind = r1_don ? i : i - inter_dat.r1.n_donH * inter_dat.r2.n_acc;
-      TMOL_THREAD HBondSingleResData<Real> const& don_dat =
-          r1_don ? inter_dat.r1 : inter_dat.r2;
-      TMOL_THREAD HBondSingleResData<Real> const& acc_dat =
-          r1_don ? inter_dat.r2 : inter_dat.r1;
-      int don_ind = pair_ind / acc_dat.n_acc;
-      int acc_ind = pair_ind % acc_dat.n_acc;
-      int don_start = r1_don ? start_atom1 : start_atom2;
-      int acc_start = r1_don ? start_atom2 : start_atom1;
-
-      Real E = tmol::portable::get<0>(
-          f(don_start, acc_start, don_ind, acc_ind, inter_dat, r1_don));
-      inter_dat.pair_data.total_hbond += E;
-    }
-  });
-  DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
-      eval_scores_for_don_acc_pairs, lane);
+namespace detail {
+// Enumerate both donor directions in the same order for screening and
+// scoring. On the diagonal the two tiles alias, so the second direction is
+// omitted.
+template <int nt, typename Func>
+TMOL_DEVICE_FUNC void for_each_hbond_pair(
+    int tid,
+    int donors1,
+    int acceptors1,
+    int donors2,
+    int acceptors2,
+    Func visit) {
+  int const forward = donors1 * acceptors2;
+  int const total = forward + donors2 * acceptors1;
+  for (int i = tid; i < total; i += nt) {
+    bool const first = i < forward;
+    int const k = first ? i : i - forward;
+    int const count = first ? acceptors2 : acceptors1;
+    visit(first, k / count, k % count);
+  }
 }
+}  // namespace detail
 
 template <
     template <tmol::Device> class DeviceDispatch,
@@ -1085,46 +1070,32 @@ template <
     int nt,
     typename Func,
     typename Real>
-void TMOL_DEVICE_FUNC eval_intrares_don_acc_pair_energies(
-    TMOL_THREAD HBondScoringData<Real>& intra_dat,
-    int start_atom1,
-    int start_atom2,
-    Func f,
-    // Trailing lane handle: empty and omissible on CPU and CUDA, required by
-    // the Metal backend. See workgroup_lane.hh.
-    WorkgroupLane<Dev> lane = {}) {
-  auto eval_scores_for_don_acc_pairs = ([&](int tid) {
-    if (start_atom1 == start_atom2) {
-      int const n_don_acc_pairs = intra_dat.r1.n_donH * intra_dat.r1.n_acc;
-      for (int i = tid; i < n_don_acc_pairs; i += nt) {
-        int don_ind = i / intra_dat.r1.n_acc;
-        int acc_ind = i % intra_dat.r1.n_acc;
-
-        intra_dat.pair_data.total_hbond += tmol::portable::get<0>(
-            f(start_atom1, start_atom1, don_ind, acc_ind, intra_dat, true));
-      }
-    } else {
-      int const n_don_acc_pairs = intra_dat.r1.n_donH * intra_dat.r2.n_acc
-                                  + intra_dat.r1.n_acc * intra_dat.r2.n_donH;
-      for (int i = tid; i < n_don_acc_pairs; i += nt) {
-        bool r1_don = i < intra_dat.r1.n_donH * intra_dat.r2.n_acc;
-        int pair_ind =
-            r1_don ? i : i - intra_dat.r1.n_donH * intra_dat.r2.n_acc;
-        TMOL_THREAD HBondSingleResData<Real> const& acc_dat =
-            r1_don ? intra_dat.r2 : intra_dat.r1;
-        int don_ind = pair_ind / acc_dat.n_acc;
-        int acc_ind = pair_ind % acc_dat.n_acc;
-        int don_start = r1_don ? start_atom1 : start_atom2;
-        int acc_start = r1_don ? start_atom2 : start_atom1;
-
-        intra_dat.pair_data.total_hbond += tmol::portable::get<0>(
-            f(don_start, acc_start, don_ind, acc_ind, intra_dat, r1_don));
-      }
-    }
-  });
-
+TMOL_DEVICE_FUNC void eval_don_acc_pair_energies(
+    TMOL_THREAD HBondScoringData<Real>& data,
+    int start1,
+    int start2,
+    bool same_tile,
+    Func score,
+    WorkgroupLane<Dev> lane) {
   DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
-      eval_scores_for_don_acc_pairs, lane);
+      [&](int tid) {
+        detail::for_each_hbond_pair<nt>(
+            tid,
+            data.r1.n_donH,
+            data.r1.n_acc,
+            same_tile ? 0 : data.r2.n_donH,
+            data.r2.n_acc,
+            [&](bool first, int donor, int acceptor) {
+              data.pair_data.total_hbond += score(
+                  first ? start1 : start2,
+                  first ? start2 : start1,
+                  donor,
+                  acceptor,
+                  data,
+                  first);
+            });
+      },
+      lane);
 }
 
 }  // namespace potentials

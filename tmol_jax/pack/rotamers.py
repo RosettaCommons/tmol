@@ -58,7 +58,7 @@ class ConformerGeometry:
         self.total, self.device = layout.total, device
         self.ids, self.forest, self.inverse_indices, fwd_scan = jax.device_put(
             (
-                layout.forest[0],
+                layout.forest[0, 1:],  # Omit the virtual root before device transfer.
                 layout.forest.T,
                 tuple(layout.forest[i] for i in (2, 3, 4, 5, 1)),
                 (layout.nodes, layout.scans),
@@ -110,7 +110,7 @@ class ConformerGeometry:
     def inverse(self, coordinates):
         if not isinstance(coordinates, jax.core.Tracer):
             gathered = dlpack_gather_rows(
-                coordinates.reshape(-1, 3), self.ids[1:], leading_zero=True
+                coordinates.reshape(-1, 3), self.ids, leading_zero=True
             )
             count = gathered.shape[0]
             ws = workspace_sizes(
@@ -126,7 +126,7 @@ class ConformerGeometry:
             gathered = jnp.concatenate(
                 (
                     jnp.zeros((1, 3), coordinates.dtype),
-                    coordinates.reshape(-1, 3)[self.ids[1:]],
+                    coordinates.reshape(-1, 3)[self.ids],
                 )
             )
         return inverse_coordinates(gathered, self.inverse_indices)
@@ -151,12 +151,10 @@ class ConformerGeometry:
                 attrs={"generations": np.asarray(gen_flat, np.int32)},
                 platform=plat,
             )
-            return dlpack_scatter_rows(coords, self.ids[1:], self.total, src_offset=1)
+            return dlpack_scatter_rows(coords, self.ids, self.total, src_offset=1)
         coords = forward_coordinates(dofs, self.forest, *self.plans)
         with jax.default_device(self.device):
-            return (
-                jnp.zeros((self.total, 3), dofs.dtype).at[self.ids[1:]].set(coords[1:])
-            )
+            return jnp.zeros((self.total, 3), dofs.dtype).at[self.ids].set(coords[1:])
 
 
 _SOURCE_GEOMETRY_CACHE = _AnnotationLRU(capacity=16)
@@ -209,8 +207,6 @@ def geometry_for_task(
 
 
 class _AssemblyPlan(NamedTuple):
-    geometry: Any
-    source_geometry: Any
     ideal_indices: Any
     type_indices: Any
     target_offsets: Any
@@ -516,8 +512,6 @@ def _assembly_plan(
 
     plan = jax.device_put(
         _AssemblyPlan(
-            geometry=geometry,
-            source_geometry=src_geom,
             ideal_indices=ideal_indices,
             type_indices=type_indices,
             target_offsets=target_offsets,
@@ -538,6 +532,10 @@ def _assembly_plan(
     execute = partial(
         _execute_assembly,
         plan=plan,
+        # Both geometries are already on device. Flattening them again for
+        # device_put would build backward scan plans during eager packing.
+        geometry=geometry,
+        source_geometry=src_geom,
         total=layout.total,
         copy_input=copy_input,
         opth_options=tuple(None if o is None else o[0] for o in opth_options),
@@ -597,6 +595,8 @@ def _execute_assembly(
     payloads,
     plan: _AssemblyPlan,
     *,
+    geometry,
+    source_geometry,
     total,
     copy_input,
     opth_options,
@@ -621,7 +621,7 @@ def _execute_assembly(
     if ideal_flat.dtype != coords.dtype:
         ideal_flat = ideal_flat.astype(coords.dtype)
     dofs = dlpack_gather_rows(ideal_flat, plan.ideal_indices, leading_zero=True)
-    src_dofs = plan.source_geometry.inverse(coords)
+    src_dofs = source_geometry.inverse(coords)
     for i, (is_chi, sel) in enumerate(zip(chi_samplers, plan.selections)):
         if not is_chi:
             continue
@@ -657,7 +657,7 @@ def _execute_assembly(
             plan.kinematic_index,
             plan.ring_corrections,
         )
-    trial = plan.geometry.forward(dofs)
+    trial = geometry.forward(dofs)
     for i, (is_chi, sel) in enumerate(zip(chi_samplers, plan.selections)):
         if is_chi:
             dofs = correct_conformer_chi(
@@ -671,7 +671,7 @@ def _execute_assembly(
                 plan.chi_atoms,
                 plan.kinematic_index,
             )
-    out = plan.geometry.forward(dofs)
+    out = geometry.forward(dofs)
     if copied_count is not None:
         out = _copy_rows(
             out, coords.reshape(-1, 3), plan.copied_arrays, copied_count, 0

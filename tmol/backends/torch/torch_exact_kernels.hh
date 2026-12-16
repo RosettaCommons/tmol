@@ -271,31 +271,16 @@ auto exact_pose_typed(
           GradReal{},
           views,
           [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              dunbrack_pose_backward<KernelOps, D, Real, I>(
-                  p...,
-                  energy,
-                  grad,
-                  dih_inds.view,
-                  dih_vals.view,
-                  dih_deriv.view,
-                  dterm.view);
-            } else {
-              auto rot_assign = make_buf<I, 1, D>({n_rots}, zero);
-              auto semi_assign = make_buf<I, 1, D>({n_rots}, zero);
-              dunbrack_pose_forward<KernelOps, D, Real, I>(
-                  p...,
-                  output_block_pair,
-                  compute_derivs,
-                  energy,
-                  grad,
-                  dih_inds.view,
-                  dih_vals.view,
-                  dih_deriv.view,
-                  dterm.view,
-                  rot_assign.view,
-                  semi_assign.view);
-            }
+            dunbrack_pose<Backward, KernelOps, D, Real, I>(
+                p...,
+                output_block_pair,
+                compute_derivs,
+                energy,
+                grad,
+                dih_inds.view,
+                dih_vals.view,
+                dih_deriv.view,
+                dterm.view);
           });
     }
     case OP_DISULFIDE: {
@@ -540,7 +525,7 @@ std::vector<Tensor> exact_rotamer_forward_typed(
       std::apply(
           [&](auto&&... p) {
             score::dunbrack::potentials::
-                dunbrack_pose_forward<KernelOps, D, Real, I, int64_t, 2>(
+                dunbrack_pose<false, KernelOps, D, Real, I, int64_t, 2>(
                     mgr,
                     rot_coords,
                     rot_coord_offset,
@@ -556,8 +541,6 @@ std::vector<Tensor> exact_rotamer_forward_typed(
                     dih_vals.view,
                     dih_deriv.view,
                     dterm.view,
-                    {},
-                    {},
                     pose_ind_for_rot,
                     block_ind_for_rot,
                     block_type_ind_for_rot,
@@ -801,7 +784,7 @@ Tensor exact_rotamer_backward_typed(
       std::apply(
           [&](auto&&... p) {
             score::dunbrack::potentials::
-                dunbrack_pose_backward<KernelOps, D, Real, I, int64_t, 2>(
+                dunbrack_pose<true, KernelOps, D, Real, I, int64_t, 2>(
                     mgr,
                     rot_coords,
                     rot_coord_offset,
@@ -809,6 +792,8 @@ Tensor exact_rotamer_backward_typed(
                     first_rot_block_type,
                     p...,
                     {},
+                    true,
+                    true,
                     dTdV,
                     dV.view,
                     dih_inds.view,
@@ -1136,7 +1121,10 @@ std::vector<Tensor> armijo_typed(
 template <Device D>
 Tensor leaf_atoms_typed(bool backward, const std::vector<Tensor>& args_in) {
   auto a = contig_vec(args_in);
-  // Forward: [orig_coords, a1..a12]; Backward: [orig_coords, a1..a12, dE_dnew]
+  // Optional selected OptH coordinates come before the backward gradient.
+  TORCH_CHECK(
+      args_in.size() == 13 + backward || args_in.size() == 14 + backward,
+      "invalid leaf atom execution stage");
   Tensor ref_t = a[0];
   // Zero output on forward too so padded pose atoms stay finite zeros.
   Tensor out = tmol::native::zeros(ref_t.sizes(), ref_t.options());

@@ -520,13 +520,8 @@ void plan_run_hbond_impl(
   bool const allow_split = h.movable.size(0) == 0;
   ContextManager ctx;
   LAUNCH_BOX_32;
-  launch_hbond_pose<Ops, D, Real, I>(
-      score,
-      I(h.poses),
-      I(h.rots),
-      I(neighbors.size(0)) - 1,
-      allow_split,
-      [&](auto eval) {
+  launch_hbond_pose<Ops, D>(
+      score, I(h.poses), I(neighbors.size(0)) - 1, allow_split, [&](auto eval) {
         score::common::sphere_overlap::
             launch_precomputed_block_neighbors<Ops, D, launch_t, I>(
                 ctx, neighbors, I(h.poses), I(h.blocks), eval, shard);

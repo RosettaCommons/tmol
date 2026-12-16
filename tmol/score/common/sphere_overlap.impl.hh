@@ -241,7 +241,7 @@ struct rot_neighbor_indices_from_block_neighbors {
           n_candidates,
           false);
     } else {
-      launch_rotamer_pair_counts<DeviceDispatch, D, Real, Int>(mgr, ctx);
+      launch_rotamer_pairs<false, DeviceDispatch, D, Real, Int>(mgr, ctx);
     }
 
     // Step 2: check an int64 reduction before scanning int32 offsets. This
@@ -276,7 +276,7 @@ struct rot_neighbor_indices_from_block_neighbors {
           n_candidates,
           false);
     } else {
-      launch_rotamer_pair_fill<DeviceDispatch, D, Real, Int>(mgr, ctx);
+      launch_rotamer_pairs<true, DeviceDispatch, D, Real, Int>(mgr, ctx);
     }
 
     return indices_t;

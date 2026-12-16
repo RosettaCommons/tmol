@@ -11,8 +11,15 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
 )
-from tmol.score._standard_terms import _hbond_tiles, _lk_ball_tiles, _pbt_bond_args
+from tmol.score._standard_terms import (
+    _hbond_tiles,
+    _lk_ball_tiles,
+    _lk_ball_scoring_tiles,
+    _pbt_bond_args,
+    _water_torsions,
+)
 from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
     PLAN_BONDED_SPECS,
@@ -68,15 +75,10 @@ def _lk_ball_arguments(term):
         *_lk_ball_tiles(hb),
         hb.is_hydrogen,
         owner._lk_ball_water_gen_global_params,
-        gp.lkb_water_tors_sp2,
-        gp.lkb_water_tors_sp3,
-        gp.lkb_water_tors_ring,
+        *_water_torsions(gp),
         bs.near_blocks,
         bs.bondsep,
-        lk.tile_n_polar_atoms,
-        lk.tile_n_occluder_atoms,
-        lk.tile_pol_occ_inds,
-        lk.tile_lk_ball_params,
+        *_lk_ball_scoring_tiles(lk),
         pbt.bond_separation,
         owner._lk_ball_global_params,
         owner._max_dis,
@@ -385,8 +387,8 @@ class WholePosePlan:
                 extra_terms.append((m, row, row + n_st))
             row += n_st
 
-        if not ("ljlk" in by_key and "elec" in by_key):
-            for solo in ("ljlk", "elec"):
+        if not all(key in by_key for key in FUSED_PAIR_TERMS):
+            for solo in FUSED_PAIR_TERMS:
                 if solo in by_key:
                     m, r = by_key.pop(solo)
                     extra_terms.append((m, r, r + m.n_score_types))

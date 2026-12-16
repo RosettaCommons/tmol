@@ -182,6 +182,10 @@ def build_interaction_graph(
     )
 
 
+def _uses_wide_accumulator(values):
+    return values.dtype == jnp.float32 and values.device.platform == "gpu"
+
+
 class _GraphExecution:
     def __init__(self, rotamers):
         self.rotamers = rotamers
@@ -210,14 +214,20 @@ class _GraphExecution:
                     )
                 )
                 self._n_kept = int(r["inverse_rotamers"].shape[0])
+
+                # Wide accumulation creates all three energy outputs together
+                # at finalization. Avoid compiling per-shape zero fills for them.
+                def initial_energy(size):
+                    if _uses_wide_accumulator(values):
+                        return values
+                    return jnp.zeros((size,), values.dtype)
+
                 self.graph = dict(
                     retained=r,
-                    background=jnp.zeros(
-                        (rot.n_rots_for_block.shape[0],), values.dtype
-                    ),
-                    energy1b=jnp.zeros((self._n_kept,), values.dtype),
+                    background=initial_energy(rot.n_rots_for_block.shape[0]),
+                    energy1b=initial_energy(self._n_kept),
                     **dict.fromkeys(_NEIGHBOR_KEYS),
-                    energy2b=jnp.zeros((0,), values.dtype),
+                    energy2b=values,
                     chunk_size=chunk_size,
                     bump_check=False,
                     correlated_groups=(),
@@ -252,7 +262,7 @@ class _GraphExecution:
     def _finalize_interaction_graph_chunk_topology(self, width, *rest):
         # rest: counts, rows, neighbors, pair_offsets, word_offsets, adjacency, empty
         counts, empty = rest[0], rest[6]
-        wide_f64 = empty.dtype == jnp.float32 and empty.device.platform == "gpu"
+        wide_f64 = _uses_wide_accumulator(empty)
         bits = 64 if empty.dtype == jnp.float64 else 32
         ch_off, energy_or_wide = dlpack_stream_ig(
             5,
@@ -268,7 +278,7 @@ class _GraphExecution:
                 self._n_kept,
                 int(energy_or_wide.size) // 8 - p - self._n_kept,
             )
-            return ch_off, jnp.empty(0, empty.dtype)
+            return ch_off, empty
         return ch_off, energy_or_wide
 
     def _accumulate_interaction_graph_entries(self, width, _orig, *rest):

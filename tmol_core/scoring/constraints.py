@@ -1,9 +1,9 @@
-"""Shared vectorized constraint physics with five execution primitives.
+"""Shared differentiable constraint formulas and their public callbacks.
 
 These formulas remain in the frontend's differentiation graph. ``norm`` takes
 vectors along the last dimension and uses the zero derivative at zero length;
-``torsion`` evaluates TMol's canonical four-atom angle. The other primitives
-are elementwise where, truncation, and sign. No framework is imported here.
+``torsion`` evaluates TMol's canonical four-atom angle. The adapter supplies
+array primitives without importing a framework here.
 """
 
 from dataclasses import dataclass
@@ -19,12 +19,24 @@ class ConstraintOps:
     trunc: Callable
     sign: Callable
     torsion: Callable
+    cross: Callable
+    atan2: Callable
 
 
 def harmonic(atoms, params, ops):
     """Distance restraint; parameters are target distance and standard deviation."""
     dist = ops.norm(atoms[:, 0] - atoms[:, 1])
     return ((dist - params[:, 0]) / params[:, 1]) ** 2
+
+
+def harmonic_angle(atoms, params, ops):
+    """Three-atom angle at the middle atom, with target and deviation in radians."""
+    u, v = atoms[:, 0] - atoms[:, 1], atoms[:, 2] - atoms[:, 1]
+    y = ops.norm(ops.cross(u, v))
+    x = (u * v).sum(-1)
+    # A collapsed arm has no direction. Use zero angle and a finite subgradient.
+    angle = ops.atan2(y, ops.where((x == 0) & (y == 0), 1, x))
+    return ((angle - params[:, 0]) / params[:, 1]) ** 2
 
 
 def harmonic_coordinate(atoms, params, ops):
@@ -72,6 +84,45 @@ def coordinate_flatbottom(atoms, params, ops):
     dist = ops.norm(atoms[:, 0] - params[:, :3])
     delta = ops.where(dist > params[:, 4], dist - params[:, 4], 0)
     return 0.5 * params[:, 3] * delta**2
+
+
+def _callback(formula, atoms, parameters):
+    """Bind the frontend primitives and declare the unpadded input widths."""
+
+    def score(cls, atoms=None, params=None, *, xyz=None):
+        # Preserve the original Torch (atoms) and JAX (xyz) keyword names.
+        if xyz is not None:
+            if atoms is not None:
+                raise TypeError("supply only one of atoms and xyz")
+            atoms = xyz
+        return formula(atoms, params, cls._constraint_ops)
+
+    score.__name__ = formula.__name__
+    score.__doc__ = formula.__doc__
+    score._tmol_constraint_atoms = atoms
+    score._tmol_constraint_parameters = parameters
+    return classmethod(score)
+
+
+class ConstraintFunctions:
+    """Built-in constraints available on either frontend's energy term."""
+
+    _constraint_ops: ConstraintOps
+    harmonic = _callback(harmonic, 2, 2)
+    harmonic_angle = _callback(harmonic_angle, 3, 2)
+    harmonic_coordinate = _callback(harmonic_coordinate, 1, 5)
+    bounded = _callback(bounded, 2, 4)
+    circularharmonic = _callback(circularharmonic, 4, 3)
+    circular_harmonic = circularharmonic
+    coordinate_flatbottom = _callback(coordinate_flatbottom, 1, 5)
+
+
+def constraint_scores(constraint_function, atoms, params):
+    """Evaluate one group of rows, preserving the frontend's gradient graph."""
+    penalties = constraint_function(atoms, params)
+    if penalties.shape != (atoms.shape[0],):
+        raise ValueError("constraint callback must return one energy per constraint")
+    return penalties
 
 
 def mainchain_atom_indices(

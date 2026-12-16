@@ -8,6 +8,7 @@ from tmol.score import NaTorsionEnergyTerm
 from tmol.score.na_torsion._na_torsion_energy_term import (
     _na_torsion_subterms,
     _pose_subterms,
+    _subterm_parameters,
 )
 from tmol.score.na_torsion._params import CHI, _polymer_index
 from tmol.score.na_torsion._potentials import _wrap_degrees
@@ -155,52 +156,10 @@ def _subterms(term, ps):
     )
 
 
-def _native_pose_scores(term, ps, coords):
-    from tmol.score.na_torsion.potentials._compiled import _na_torsion_pose_score
-
-    p = term.params
-    return _na_torsion_pose_score(
-        coords.flatten(0, -2),
-        *ps.na_torsion_pose_params,
-        p.backbone_means,
-        p.backbone_sdev,
-        p.sugar_means,
-        p.chi_means,
-        p.sdev_sugar,
-        p.sdev_chi,
-        p.well_pucker,
-        p.well_alpha_gamma,
-        p.well_bibii_pucker,
-        p.well_alphanext_bibii,
-        p.well_chi_syn,
-        p.is_north,
-        p.weight_bb,
-        p.weight_chi,
-        p.weight_sugar,
-        p.pucker_temperature,
-        p.bin_blend_sdev,
-    )[0]
-
-
-def _reference_pose_scores(term, ps, coords):
+def _reference_block_scores(term, ps, coords):
     p = term.params
     bb, chi, sugar, well = _pose_subterms(
-        coords.flatten(0, -2),
-        *ps.na_torsion_pose_params,
-        p.backbone_means,
-        p.backbone_sdev,
-        p.sugar_means,
-        p.chi_means,
-        p.sdev_sugar,
-        p.sdev_chi,
-        p.well_pucker,
-        p.well_alpha_gamma,
-        p.well_bibii_pucker,
-        p.well_alphanext_bibii,
-        p.well_chi_syn,
-        p.is_north,
-        p.pucker_temperature,
-        p.bin_blend_sdev,
+        coords.flatten(0, -2), *ps.na_torsion_pose_params, *_subterm_parameters(p)
     )
     poly = _polymer_index(ps.na_torsion_pose_params[0])
     harmonic = p.weight_bb[poly] * bb + p.weight_chi[poly] * chi
@@ -208,74 +167,72 @@ def _reference_pose_scores(term, ps, coords):
     mask = ps.na_torsion_pose_params[1]
     zero = torch.zeros_like(harmonic)
     return torch.stack(
-        [
-            torch.where(mask, harmonic, zero).sum(dim=1),
-            torch.where(mask, well, zero).sum(dim=1),
-        ]
+        [torch.where(mask, harmonic, zero), torch.where(mask, well, zero)]
     )
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
 @pytest.mark.parametrize("n_poses", [1, 3])
-def test_native_pose_scores_match_reference(n_poses, fixture, request, torch_device):
+@pytest.mark.parametrize("per_block", [False, True])
+def test_native_scores_and_gradients_match_reference(
+    n_poses, fixture, per_block, request, torch_device
+):
+    """Use distinct upstream weights to check cross-block and cross-pose indexing."""
     from tmol import PoseStackBuilder
 
     term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
     ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
     term.setup_packed_block_types(ps.packed_block_types)
     term.setup_poses(ps)
-
-    expected = _reference_pose_scores(term, ps, ps.coords)
-    actual = _native_pose_scores(term, ps, ps.coords)
-    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-3)
+    _assert_native_gradients(term, ps, per_block)
 
 
-@pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
-@pytest.mark.parametrize("n_poses", [1, 3])
-def test_native_pose_gradients_match_reference(n_poses, fixture, request, torch_device):
-    from tmol import PoseStackBuilder
-
-    term, ps1 = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    ps = PoseStackBuilder.from_poses([ps1] * n_poses, device=torch_device)
-    term.setup_packed_block_types(ps.packed_block_types)
-    term.setup_poses(ps)
-    _assert_native_gradients(term, ps)
-
-
+@pytest.mark.parametrize("per_block", [False, True])
 @pytest.mark.parametrize(
     "settings", [{"pucker_temperature": 0.001}, {"bin_blend_sdev": 1.0}]
 )
-def test_narrow_bins_match_reference(dna_pdb, torch_device, settings):
+def test_narrow_bins_match_reference(dna_pdb, torch_device, settings, per_block):
     term, ps = _term_and_pose(dna_pdb, torch_device)
     term.params = attr.evolve(term.params, **settings)
-    _assert_native_gradients(term, ps)
+    _assert_native_gradients(term, ps, per_block)
 
 
-def _assert_native_gradients(term, ps):
-    n_poses = ps.n_poses
-    reference_coords = ps.coords.detach().clone().requires_grad_(True)
-    native_coords = ps.coords.detach().clone().requires_grad_(True)
-    reference = _reference_pose_scores(term, ps, reference_coords)
-    native = _native_pose_scores(term, ps, native_coords)
-    output_weights = torch.linspace(
-        -1.2,
-        0.7,
-        2 * n_poses,
-        dtype=ps.coords.dtype,
-        device=ps.coords.device,
-    ).reshape(2, n_poses)
-    (reference_grad,) = torch.autograd.grad(
-        torch.sum(reference * output_weights), reference_coords
-    )
-    (native_grad,) = torch.autograd.grad(
-        torch.sum(native * output_weights), native_coords
-    )
+def _assert_native_gradients(term, ps, per_block):
+    coords = ps.coords.detach().requires_grad_(True)
+    reference = _reference_block_scores(term, ps, coords)
+    if per_block:
+        pairs = term.render_block_pair_scoring_module(ps)(coords)
+        native = pairs.diagonal(dim1=-2, dim2=-1)
+        torch.testing.assert_close(pairs, torch.diag_embed(native))
+    else:
+        native = term.render_whole_pose_scoring_module(ps)(coords)
+        reference = reference.sum(-1)
+    weights = torch.linspace(
+        -1.2, 0.7, native.numel(), dtype=coords.dtype, device=coords.device
+    ).reshape_as(native)
+    (reference_grad,) = torch.autograd.grad(reference, coords, weights)
+    (native_grad,) = torch.autograd.grad(native, coords, weights)
 
     torch.testing.assert_close(native, reference, rtol=2e-5, atol=2e-3)
     torch.testing.assert_close(native_grad, reference_grad, rtol=5e-4, atol=5e-2)
 
 
-def test_native_degenerate_dihedral_has_finite_subgradient(dna_pdb, torch_device):
+def test_block_pair_higher_derivatives(dna_pdb, torch_device):
+    """Native first derivatives must leave a differentiable path for grad-grad."""
+    term, ps = _term_and_pose(dna_pdb, torch_device)
+    score = term.render_block_pair_scoring_module(ps)
+    coords = ps.coords.detach().requires_grad_(True)
+    values = score(coords)
+    (grad,) = torch.autograd.grad(values.sum(), coords, create_graph=True)
+    (second,) = torch.autograd.grad(grad.square().sum(), coords)
+    assert torch.isfinite(second).all()
+    assert second.abs().max() > 0
+
+
+@pytest.mark.parametrize("per_block", [False, True])
+def test_native_degenerate_dihedral_has_finite_subgradient(
+    dna_pdb, torch_device, per_block
+):
     term, pose = _term_and_pose(dna_pdb, torch_device)
     coords = pose.coords.detach().clone()
     _, _, torsion_indices, torsion_ok, *_ = pose.na_torsion_pose_params
@@ -287,7 +244,12 @@ def test_native_degenerate_dihedral_has_finite_subgradient(dna_pdb, torch_device
     )
     coords.requires_grad_(True)
 
-    scores = _native_pose_scores(term, pose, coords)
+    scorer = (
+        term.render_block_pair_scoring_module(pose)
+        if per_block
+        else term.render_whole_pose_scoring_module(pose)
+    )
+    scores = scorer(coords)
     (gradient,) = torch.autograd.grad(scores.sum(), coords)
 
     assert torch.isfinite(scores).all()
@@ -310,7 +272,7 @@ def test_chi_gradient_across_zero(dna_pdb, torch_device):
 
     def scores(step):
         x = coords + step * direction
-        return scorer(x), _reference_pose_scores(term, pose, x)
+        return scorer(x), _reference_block_scores(term, pose, x).sum(-1)
 
     zero = coords.new_zeros((), requires_grad=True)
     native, reference = scores(zero)
@@ -404,8 +366,7 @@ def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, torch_device)
     rotamer_scorer = sfxn.render_rotamer_scoring_module(ps, rotamer_set)
     per_rot_sparse = rotamer_scorer(rotamer_set.coords).coalesce()
     if torch_device.type == "cuda":
-        # Requiring coordinate gradients selects the eager reference path;
-        # ordinary search/packing inference uses the native CUDA row kernel.
+        # Gradient-enabled and inference scores must agree.
         eager = rotamer_scorer(
             rotamer_set.coords.detach().clone().requires_grad_(True)
         ).coalesce()

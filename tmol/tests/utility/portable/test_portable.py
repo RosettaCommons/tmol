@@ -162,6 +162,7 @@ def test_project_header_guards():
     + [
         "tmol/score/common/bonded.hh",
         "tmol/score/cartbonded/potentials/cartbonded_pair.hh",
+        "tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh",
         "tmol/score/genbonded/potentials/genbonded_pair.hh",
         "tmol/score/common/sphere_overlap.impl.hh",
         "tmol/score/unresolved_atom.hh",

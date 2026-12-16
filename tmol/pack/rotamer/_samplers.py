@@ -219,9 +219,7 @@ def _create_mainchain_fingerprint(
 
 
 def _find_unique_fingerprints(pbt: PackedBlockTypes):
-    return prepare_pbt_atom_copy_plan(
-        pbt, inverse_kinematics=_inverse_cpu, idx_dtype_name="int64"
-    )
+    return prepare_pbt_atom_copy_plan(pbt)
 
 
 @_validate_args

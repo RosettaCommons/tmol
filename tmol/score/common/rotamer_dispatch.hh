@@ -70,37 +70,25 @@ void launch_blocks_from_rotamer_spheres(Context& mgr, Ctx const& ctx) {
 }
 
 template <
+    bool Fill,
     template <Device> class Ops,
     Device D,
     typename Real,
     typename Int,
     typename Context,
     typename Ctx>
-void launch_rotamer_pair_counts(Context& mgr, Ctx const& ctx) {
+void launch_rotamer_pairs(Context& mgr, Ctx const& ctx) {
   LAUNCH_BOX_32;
   int const n =
       checked_dispatch_size(ctx.pair_counts.size(0), "rotamer dispatch stage");
   auto run = ([=] TMOL_DEVICE_FUNC(int candidate) {
-    rot_pair_counts_body<D, Real, Int>(ctx, candidate);
+    rot_pair_body<Fill, D, Real, Int>(ctx, candidate);
   });
-  Ops<D>::template forall_independent<launch_t>(mgr, n, run);
-}
-
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename Int,
-    typename Context,
-    typename Ctx>
-void launch_rotamer_pair_fill(Context& mgr, Ctx const& ctx) {
-  LAUNCH_BOX_32;
-  int const n =
-      checked_dispatch_size(ctx.pair_counts.size(0), "rotamer dispatch stage");
-  auto run = ([=] TMOL_DEVICE_FUNC(int candidate) {
-    rot_pair_fill_body<D, Real, Int>(ctx, candidate);
-  });
-  Ops<D>::template forall_independent<launch_t>(mgr, n, run);
+  if constexpr (D == Device::CUDA) {
+    Ops<D>::template foreach_independent_workgroup<launch_t>(mgr, n, run);
+  } else {
+    Ops<D>::template forall_independent<launch_t>(mgr, n, run);
+  }
 }
 
 }  // namespace tmol::score::common::sphere_overlap
