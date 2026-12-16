@@ -490,6 +490,9 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Protocol</span><span class="p">,</span> <span class="n">TypeVar</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerPalette</span><span class="p">,</span> <span class="n">PackerTask</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_pose</span><span class="p">,</span> <span class="n">get_runtime</span>
+
 <span class="n">PoseT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"PoseT"</span><span class="p">)</span>
 <span class="n">ScoreT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"ScoreT"</span><span class="p">,</span> <span class="n">contravariant</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -570,7 +573,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">constraint_fraction</span><span class="p">(</span><span class="n">step_index</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Determine the constraint fraction for a particular step.</span>
 
-<span class="sd">        If ramping, ramp constraint frations down from 1.0 to 0.0 over</span>
+<span class="sd">        If ramping, ramp constraint fractions down from 1.0 to 0.0 over</span>
 <span class="sd">        the first half of the schedule, then keep at 0.0.</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">constrain</span><span class="p">:</span>
@@ -628,14 +631,13 @@
     <span class="n">ramp_constraints</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">release_between_stages</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="n">_step_fn</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">_accept_fn</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Run the shared schedule, releasing stage state and accepting per pose."""</span>
     <span class="k">if</span> <span class="n">schedule</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">schedule</span> <span class="o">=</span> <span class="n">DEFAULT_RELAX_SCHEDULE</span>
 
-    <span class="n">constraint_weight_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">))</span>
+    <span class="n">score_type</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">_score_type</span>
+    <span class="n">constraint_weight_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">))</span>
     <span class="n">use_constraints</span> <span class="o">=</span> <span class="n">constraint_weight_start</span> <span class="o">!=</span> <span class="mi">0</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">use_constraints</span> <span class="ow">and</span> <span class="n">ramp_constraints</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span>
@@ -659,70 +661,46 @@
         <span class="p">)</span>
 
     <span class="k">if</span> <span class="n">task_operations</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">task_operations</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">default_task_operations</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">)</span>
+        <span class="n">task_operations</span> <span class="o">=</span> <span class="p">[</span><span class="n">default_relax_task_operation</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">)]</span>
 
-    <span class="n">fa_rep_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">))</span>
+    <span class="n">fa_rep_start</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">))</span>
 
     <span class="n">wpsm</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">best_score</span> <span class="o">=</span> <span class="n">wpsm</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
     <span class="k">del</span> <span class="n">wpsm</span>
-    <span class="n">best_ps</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">best_ps</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
 
     <span class="k">if</span> <span class="n">minimizer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">minimizer</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">default_minimizer</span><span class="p">()</span>
+        <span class="n">minimizer</span> <span class="o">=</span> <span class="n">CartesianRelaxMinimizer</span><span class="p">()</span>
     <span class="k">if</span> <span class="n">packer_palette</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">packer_palette</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">default_palette</span><span class="p">()</span>
+        <span class="n">packer_palette</span> <span class="o">=</span> <span class="n">PackerPalette</span><span class="p">()</span>
 
     <span class="n">ps</span> <span class="o">=</span> <span class="n">pose_stack</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_repeats</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
             <span class="k">for</span> <span class="n">pack_frac</span><span class="p">,</span> <span class="n">min_frac</span><span class="p">,</span> <span class="n">cst_frac</span><span class="p">,</span> <span class="n">min_rtol</span> <span class="ow">in</span> <span class="n">steps</span><span class="p">:</span>
-                <span class="k">if</span> <span class="n">_step_fn</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="n">ps</span> <span class="o">=</span> <span class="n">_step_fn</span><span class="p">(</span>
-                        <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
-                        <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
-                        <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
-                        <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                        <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                        <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
-                        <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
-                        <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
-                        <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
-                        <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
-                        <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
-                    <span class="p">)</span>
-                <span class="k">else</span><span class="p">:</span>
-                    <span class="n">ps</span> <span class="o">=</span> <span class="n">relax_pack_min_step</span><span class="p">(</span>
-                        <span class="n">execution</span><span class="o">=</span><span class="n">execution</span><span class="p">,</span>
-                        <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
-                        <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
-                        <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
-                        <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                        <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
-                        <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
-                        <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
-                        <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
-                        <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
-                        <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
-                        <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
-                    <span class="p">)</span>
-            <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_start</span><span class="p">)</span>
+                <span class="n">ps</span> <span class="o">=</span> <span class="n">relax_pack_min_step</span><span class="p">(</span>
+                    <span class="n">execution</span><span class="o">=</span><span class="n">execution</span><span class="p">,</span>
+                    <span class="n">pose_stack</span><span class="o">=</span><span class="n">ps</span><span class="p">,</span>
+                    <span class="n">sfxn</span><span class="o">=</span><span class="n">sfxn</span><span class="p">,</span>
+                    <span class="n">packer_palette</span><span class="o">=</span><span class="n">packer_palette</span><span class="p">,</span>
+                    <span class="n">fa_rep_pack_weight</span><span class="o">=</span><span class="n">pack_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                    <span class="n">fa_rep_min_weight</span><span class="o">=</span><span class="n">min_frac</span> <span class="o">*</span> <span class="n">fa_rep_start</span><span class="p">,</span>
+                    <span class="n">cst_weight</span><span class="o">=</span><span class="n">cst_frac</span> <span class="o">*</span> <span class="n">constraint_weight_start</span><span class="p">,</span>
+                    <span class="n">task_operations</span><span class="o">=</span><span class="n">task_operations</span><span class="p">,</span>
+                    <span class="n">minimizer</span><span class="o">=</span><span class="n">minimizer</span><span class="p">,</span>
+                    <span class="n">min_rtol</span><span class="o">=</span><span class="n">min_rtol</span><span class="p">,</span>
+                    <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
+                    <span class="n">release_between_stages</span><span class="o">=</span><span class="n">release_between_stages</span><span class="p">,</span>
+                <span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="c1"># Acceptance must use the original objective, even after a ramp.</span>
+            <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_start</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">use_constraints</span><span class="p">:</span>
-                <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span>
-                    <span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span>
-                <span class="p">)</span>
+                <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span><span class="p">)</span>
 
-            <span class="k">if</span> <span class="n">_accept_fn</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">_accept_fn</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span>
-                    <span class="n">execution</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span>
-                <span class="p">)</span>
-            <span class="n">ps</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">best_ps</span><span class="p">)</span>
-    <span class="k">finally</span><span class="p">:</span>
-        <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_start</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">use_constraints</span><span class="p">:</span>
-            <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">constraint_weight_start</span><span class="p">)</span>
+        <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span> <span class="o">=</span> <span class="n">accept_best</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">best_ps</span><span class="p">,</span> <span class="n">best_score</span><span class="p">,</span> <span class="n">ps</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
+        <span class="n">ps</span> <span class="o">=</span> <span class="n">best_ps</span><span class="o">.</span><span class="n">clone_sharing_topology</span><span class="p">()</span>
     <span class="k">return</span> <span class="n">ps</span>
 
 
@@ -744,30 +722,29 @@
 <span class="w">    </span><span class="sd">"""Pack then minimize with the mature stage weights and lifetime hooks."""</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">start_time</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
-    <span class="n">task</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">task</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">packer_palette</span><span class="p">)</span>
+        <span class="n">start_time</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
+    <span class="n">score_type</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">_score_type</span>
+    <span class="n">task</span> <span class="o">=</span> <span class="n">PackerTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">packer_palette</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">op</span> <span class="ow">in</span> <span class="n">task_operations</span><span class="p">:</span>
         <span class="n">op</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
 
-    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_pack_weight</span><span class="p">)</span>
-    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">cst_weight</span><span class="p">)</span>
+    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_pack_weight</span><span class="p">)</span>
+    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">constraint</span><span class="p">,</span> <span class="n">cst_weight</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"packing with fa_rep of </span><span class="si">{</span><span class="n">fa_rep_pack_weight</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2"> and constraint weight of </span><span class="si">{</span><span class="n">cst_weight</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
-    <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">end_time1</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
+        <span class="n">end_time1</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
     <span class="n">packed_pose_stack</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="p">)</span>
 
-    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">execution</span><span class="o">.</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_min_weight</span><span class="p">)</span>
+    <span class="n">sfxn</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">score_type</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">,</span> <span class="n">fa_rep_min_weight</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"minimizing with fa_rep of </span><span class="si">{</span><span class="n">fa_rep_min_weight</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2"> and constraint weight of </span><span class="si">{</span><span class="n">cst_weight</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
-    <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
-        <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">end_time2</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
+        <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">packed_pose_stack</span><span class="p">)</span>
+        <span class="n">end_time2</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
     <span class="n">stage_kwargs</span> <span class="o">=</span> <span class="p">{}</span> <span class="k">if</span> <span class="n">min_rtol</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">{</span><span class="s2">"rtol"</span><span class="p">:</span> <span class="n">min_rtol</span><span class="p">}</span>
     <span class="n">minimized_pose_stack</span> <span class="o">=</span> <span class="n">minimizer</span><span class="p">(</span>
         <span class="n">packed_pose_stack</span><span class="p">,</span>
@@ -784,10 +761,8 @@
         <span class="k">if</span> <span class="n">release_retained_state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">release_retained_state</span><span class="p">()</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
-        <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
-    <span class="n">end_time3</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
-
-    <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
+        <span class="n">execution</span><span class="o">.</span><span class="n">synchronize</span><span class="p">(</span><span class="n">minimized_pose_stack</span><span class="p">)</span>
+        <span class="n">end_time3</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
         <span class="nb">print</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"pack-min </span><span class="si">{</span><span class="n">end_time3</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">start_time</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2"> task-init </span><span class="si">{</span><span class="n">end_time1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">start_time</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2">"</span>
             <span class="o">+</span> <span class="sa">f</span><span class="s2">" packing </span><span class="si">{</span><span class="n">end_time2</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">end_time1</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2"> min </span><span class="si">{</span><span class="n">end_time3</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">end_time2</span><span class="si">:</span><span class="s2"> .2f</span><span class="si">}</span><span class="s2">"</span>
@@ -797,7 +772,6 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">accept_best</span><span class="p">(</span>
-    <span class="n">execution</span><span class="p">,</span>
     <span class="n">sfxn</span><span class="p">,</span>
     <span class="n">best_pose_stack</span><span class="p">,</span>
     <span class="n">best_pose_score</span><span class="p">,</span>
@@ -808,28 +782,40 @@
     <span class="n">scorer</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="p">)</span>
     <span class="n">candidate_score</span> <span class="o">=</span> <span class="n">scorer</span><span class="p">(</span><span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
     <span class="n">better</span> <span class="o">=</span> <span class="n">candidate_score</span> <span class="o">&lt;</span> <span class="n">best_pose_score</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">better</span><span class="o">.</span><span class="n">any</span><span class="p">()):</span>
+    <span class="c1"># Pose metadata needs the host mask too. Transfer it just once per repeat.</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">)</span>
+    <span class="n">better_np</span> <span class="o">=</span> <span class="n">backend</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">better</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">better_np</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="k">return</span> <span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">best_pose_score</span>
     <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span><span class="s2">"accepting new best scores"</span><span class="p">)</span>
         <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">" old best score: </span><span class="si">{</span><span class="n">best_pose_score</span><span class="p">[</span><span class="n">better</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">" new best score: </span><span class="si">{</span><span class="n">candidate_score</span><span class="p">[</span><span class="n">better</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">(</span>
-        <span class="n">execution</span><span class="o">.</span><span class="n">select_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">better</span><span class="p">),</span>
-        <span class="n">execution</span><span class="o">.</span><span class="n">select_scores</span><span class="p">(</span><span class="n">best_pose_score</span><span class="p">,</span> <span class="n">candidate_score</span><span class="p">,</span> <span class="n">better</span><span class="p">),</span>
+        <span class="n">_select_better_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">better</span><span class="p">,</span> <span class="n">better_np</span><span class="p">),</span>
+        <span class="n">backend</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">better</span><span class="p">,</span> <span class="n">candidate_score</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best_pose_score</span><span class="p">)),</span>
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">default_task_operation</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">add_group_sampler</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Use the same repacking and covalent-group registration policy."""</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">default_relax_task_operation</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Repack with protein, current, nucleic acid and covalent group samplers."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">IncludeCurrentSampler</span><span class="p">,</span> <span class="n">SidechainSampler</span>
+
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+    <span class="n">samplers</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">SidechainSampler</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">),</span>
+        <span class="n">IncludeCurrentSampler</span><span class="p">(),</span>
+    <span class="p">]</span>
+    <span class="k">if</span> <span class="n">has_nucleic_acid_blocks</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">):</span>
+        <span class="n">samplers</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">backend</span><span class="o">.</span><span class="n">na_sampler</span><span class="p">(</span><span class="n">sfxn</span><span class="o">.</span><span class="n">param_db</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">apply</span><span class="p">(</span><span class="n">task</span><span class="p">):</span>
         <span class="n">task</span><span class="o">.</span><span class="n">restrict_to_repacking</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
             <span class="n">task</span><span class="o">.</span><span class="n">add_conformer_sampler</span><span class="p">(</span><span class="n">sampler</span><span class="p">)</span>
-        <span class="n">add_group_sampler</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">pose</span><span class="p">)</span>
+        <span class="n">backend</span><span class="o">.</span><span class="n">add_conjugated_group_sampler</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="p">[</span><span class="n">apply</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">apply</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">has_nucleic_acid_blocks</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
@@ -840,20 +826,6 @@
     <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">default_kinematic_relax_args</span><span class="p">(</span>
-    <span class="n">pose</span><span class="p">,</span> <span class="n">move_map</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">,</span> <span class="n">move_map_cls</span><span class="p">,</span> <span class="n">fold_forest_cls</span>
-<span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Resolve default all-movable MoveMap and reasonable FoldForest for FastRelax."""</span>
-    <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">move_map</span> <span class="o">=</span> <span class="n">move_map_cls</span><span class="o">.</span><span class="n">from_pose_stack</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
-        <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">fold_forest_cls</span><span class="o">.</span><span class="n">reasonable_fold_forest</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">move_map</span><span class="p">,</span> <span class="n">fold_forest</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">validate_relax_move_map</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">expected_cls</span><span class="p">,</span> <span class="n">owner_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">alt_msg</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">move_map</span><span class="p">,</span> <span class="n">expected_cls</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
@@ -862,26 +834,20 @@
         <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">select_better_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">better_mask</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_select_better_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">candidate_pose_stack</span><span class="p">,</span> <span class="n">better_mask</span><span class="p">,</span> <span class="n">better_np</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Merge per-pose improved conformations across Torch or JAX PoseStacks."""</span>
     <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
-    <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.bond_separation</span><span class="w"> </span><span class="kn">import</span> <span class="n">InterBlockBondsep</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_array</span>
 
     <span class="k">if</span> <span class="p">(</span>
         <span class="n">best_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="ow">is</span> <span class="ow">not</span> <span class="n">candidate_pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
     <span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"FastRelax candidates must share their chemistry palette"</span><span class="p">)</span>
-    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
-    <span class="n">better_np</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">backend</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">better_mask</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">backend</span><span class="o">.</span><span class="n">is_mutable</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">better_np</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
-            <span class="k">return</span> <span class="n">best_pose_stack</span>
-        <span class="k">if</span> <span class="n">better_np</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
-            <span class="k">return</span> <span class="n">candidate_pose_stack</span>
+    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">backend</span><span class="o">.</span><span class="n">is_mutable</span> <span class="ow">and</span> <span class="n">better_np</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
+        <span class="k">return</span> <span class="n">candidate_pose_stack</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">pick</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
         <span class="n">left</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
@@ -928,16 +894,7 @@
         <span class="k">return</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">best_pose_stack</span><span class="p">,</span> <span class="o">**</span><span class="n">updates</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">select_better_scores</span><span class="p">(</span><span class="n">best</span><span class="p">,</span> <span class="n">candidate</span><span class="p">,</span> <span class="n">better</span><span class="p">):</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_array</span>
-
-    <span class="n">backend</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">best</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">backend</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">better</span><span class="p">,</span> <span class="n">candidate</span><span class="p">,</span> <span class="n">backend</span><span class="o">.</span><span class="n">detach</span><span class="p">(</span><span class="n">best</span><span class="p">))</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_graph_mode</span><span class="p">(</span><span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_pose</span>
-
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">(</span>
         <span class="n">be</span><span class="o">.</span><span class="n">device_kind</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"cuda"</span>
@@ -947,6 +904,8 @@
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_RelaxMinimizer</span><span class="p">:</span>
+    <span class="n">_optimizer_defaults</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">move_map</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">options</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span> <span class="o">=</span> <span class="n">move_map</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">cuda_graph</span> <span class="o">=</span> <span class="n">cuda_graph</span>
@@ -956,10 +915,13 @@
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Reuse the backend minimizer across relax stages."""</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_runtime</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer_for</span><span class="p">()</span>
 
-            <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_create_minimizer</span><span class="p">(</span><span class="n">get_runtime</span><span class="p">())</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_minimizer_for</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">runtime</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_create_minimizer</span><span class="p">(</span>
+                <span class="n">get_runtime</span><span class="p">()</span> <span class="k">if</span> <span class="n">runtime</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">runtime</span>
+            <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_create_minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">runtime</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
@@ -968,6 +930,18 @@
     <span class="nd">@minimizer</span><span class="o">.</span><span class="n">setter</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">minimizer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_minimizer</span> <span class="o">=</span> <span class="n">value</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_stage_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rtol</span><span class="p">):</span>
+        <span class="n">options</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"strong_wolfe"</span><span class="p">:</span>
+            <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">_optimizer_defaults</span><span class="p">,</span>
+                <span class="o">**</span><span class="p">(</span><span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"optimizer_kwargs"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">{}),</span>
+            <span class="p">}</span>
+            <span class="k">if</span> <span class="n">rtol</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">settings</span><span class="p">[</span><span class="s2">"rtol"</span><span class="p">]</span> <span class="o">=</span> <span class="n">rtol</span>
+            <span class="n">options</span><span class="p">[</span><span class="s2">"optimizer_kwargs"</span><span class="p">]</span> <span class="o">=</span> <span class="n">settings</span>
+        <span class="k">return</span> <span class="n">options</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Release scorer and optimizer storage between relax stages."""</span>
@@ -1014,10 +988,11 @@
         <span class="n">rtol</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_pose</span>
-
-        <span class="k">return</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">run_relax_cartesian_min</span><span class="p">(</span>
-            <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="n">rtol</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span>
+        <span class="n">options</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_stage_options</span><span class="p">(</span><span class="n">rtol</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_iter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">options</span><span class="p">[</span><span class="s2">"max_iter"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_iter</span>
+        <span class="k">return</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">run_relax_min</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span><span class="o">.</span><span class="n">coord_mask</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span>
         <span class="p">)</span></div>
 
 
@@ -1026,6 +1001,8 @@
 <a class="viewcode-back" href="../../api/top_level.html#tmol.relax.KinematicRelaxMinimizer">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">KinematicRelaxMinimizer</span><span class="p">(</span><span class="n">_RelaxMinimizer</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""FastRelax minimization of kinematic DOFs (torsions and jumps)."""</span>
+
+    <span class="n">_optimizer_defaults</span> <span class="o">=</span> <span class="n">KINEMATIC_RELAX_LBFGS_OPTIONS</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1058,10 +1035,26 @@
         <span class="n">rtol</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">backend_for_pose</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.kinematics.fold_forest</span><span class="w"> </span><span class="kn">import</span> <span class="n">FoldForest</span>
 
-        <span class="k">return</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span><span class="o">.</span><span class="n">run_relax_kinematic_min</span><span class="p">(</span>
-            <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="n">rtol</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span>
+        <span class="n">runtime</span> <span class="o">=</span> <span class="n">backend_for_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="n">move_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">move_map</span>
+        <span class="k">if</span> <span class="n">move_map</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">move_map</span> <span class="o">=</span> <span class="n">runtime</span><span class="o">.</span><span class="n">move_map_from_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_mc</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_sc</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">move_map</span><span class="o">.</span><span class="n">move_all_jumps</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="n">fold_forest</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fold_forest</span>
+        <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">FoldForest</span><span class="o">.</span><span class="n">reasonable_fold_forest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">runtime</span><span class="o">.</span><span class="n">run_relax_min</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span>
+            <span class="n">pose_stack</span><span class="p">,</span>
+            <span class="n">sfxn</span><span class="p">,</span>
+            <span class="n">fold_forest</span><span class="p">,</span>
+            <span class="n">move_map</span><span class="p">,</span>
+            <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">,</span>
+            <span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">_stage_options</span><span class="p">(</span><span class="n">rtol</span><span class="p">),</span>
         <span class="p">)</span></div>
 
 </pre></div>

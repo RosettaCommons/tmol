@@ -563,7 +563,8 @@ These orders can differ. For example, the backbone kernel returns <code class="d
 before <code class="docutils literal notranslate"><span class="pre">omega</span></code>.</p></li>
 <li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
 <code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
-to load weights, apply options and manage active terms. Setting the last
+to load weights, apply options and manage active terms. A single channel
+index determines term order and body-count groups. Setting the last
 nonzero weight of a term to zero removes it from the scorer.</p></li>
 <li><p>For a changed kernel signature, update the shared argument layout and the
 bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
@@ -598,6 +599,15 @@ scoring tests with <code class="docutils literal notranslate"><span class="pre">
 With both frontends available, use <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span></code> for
 the same tests.</p>
 </section>
+</section>
+<section id="changing-fastrelax">
+<h2>Changing FastRelax<a class="headerlink" href="#changing-fastrelax" title="Link to this heading">#</a></h2>
+<p>Edit the default samplers, weight schedule, minimizer settings and per-pose
+acceptance in <code class="docutils literal notranslate"><span class="pre">tmol_core/relax.py</span></code>. The pose selects the backend even inside
+a different <code class="docutils literal notranslate"><span class="pre">tmol.use_backend(...)</span></code> scope. The frontend adapters supply
+packing random streams, synchronization and optimizer execution. Test
+changes with <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_kinematics_and_optimization.py</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_runtime_and_switching.py</span></code>.</p>
 </section>
 <section id="core-invariants">
 <h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
@@ -762,6 +772,7 @@ for cross-frontend scientific parity.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-fastrelax">Changing FastRelax</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
 </ul>

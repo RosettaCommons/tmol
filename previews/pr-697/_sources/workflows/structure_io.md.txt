@@ -77,6 +77,16 @@ Supplied coordinates remain unchanged. This reconstructs the selected chemical
 type; it does not add hydrogens to a different graph or infer protonation.
 An unanchored component remains unresolved and normal missing-atom checks apply.
 
+### Explicit polymer gaps
+
+Pass `res_not_connected` to `pose_stack_from_file` or
+`pose_stack_from_atom_array` to override the inferred gap flags. Use a
+boolean array on the pose device with shape `[poses, residues, 2]`. The last
+axis selects the lower and upper polymer connections. For a gap between
+residues `i` and `i + 1` in a forward chain, set `mask[p, i, 1]` and
+`mask[p, i + 1, 0]` to true for pose `p`. Other bonds, such as side-chain
+crosslinks, stay intact.
+
 ### Reuse prepared ligand parameters
 
 Pass `ligand_params_output="prepared.tmol"` with `prepare_ligands=True` to
