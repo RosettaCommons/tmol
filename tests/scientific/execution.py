@@ -204,8 +204,10 @@ class Execution:
         scorer = sfxn.render_whole_pose_scoring_module(pose, **options)
         return self.scorer_value_and_grad(scorer, pose.coords)
 
-    def scorer_value_and_grad(self, scorer, coords, *, allow_constant=False):
-        """Return all outputs and the coordinate gradient of their sum."""
+    def scorer_value_and_grad(
+        self, scorer, coords, *, allow_constant=False, weights=None
+    ):
+        """Return all outputs and the gradient of their optional weighted sum."""
         if self.framework == "torch":
             x = coords.detach().requires_grad_()
             val = scorer(x)
@@ -213,13 +215,16 @@ class Execution:
                 grad = self.module.zeros_like(x)
             else:
                 (grad,) = self.module.autograd.grad(
-                    val.sum(), x, materialize_grads=allow_constant
+                    val.sum() if weights is None else val,
+                    x,
+                    grad_outputs=weights,
+                    materialize_grads=allow_constant,
                 )
-        elif hasattr(scorer, "value_and_grad"):
+        elif weights is None and hasattr(scorer, "value_and_grad"):
             val, grad = scorer.value_and_grad()(coords)
         else:
             val, pullback = self.module.vjp(scorer, coords)
-            (grad,) = pullback(self.xp.ones_like(val))
+            (grad,) = pullback(self.xp.ones_like(val) if weights is None else weights)
         return to_numpy(val), to_numpy(grad)
 
     def assert_ligand_minimizes(self, pose, database):

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 
+from tests.scientific.ligand.preparation import residue_charges
 from tmol import atom_array_from_file, pose_stack_from_file, beta2016_score_function
 
 pytest.importorskip("atomworks")
@@ -130,7 +131,6 @@ def test_isolated_halogen_charge_provenance(
     """Reject authored neutral halogen without overriding source or CCD charge."""
     from tmol import pose_stack_from_atom_array
     from tmol.ligand import LigandPreparationError
-    from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     path = _write_halogen_cif(tmp_path, source_charge)
     source = atom_array_from_file(path)
@@ -174,9 +174,9 @@ def test_isolated_halogen_charge_provenance(
             int(pose.block_type_ind[0, 0])
         ]
         assert set(block_type.atom_to_idx) == {"X1"}
-        assert sum(_charges(context.parameter_database, block_type).values()) == (
-            pytest.approx(-1, abs=1e-3)
-        )
+        assert sum(
+            residue_charges(context.parameter_database, block_type).values()
+        ) == (pytest.approx(-1, abs=1e-3))
         assert torch.isfinite(pose.coords[pose.real_atoms]).all()
 
     assert source.get_annotation_categories() == list(before)
@@ -481,7 +481,6 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
                     pose.coords[0, indices].detach().cpu(), residue.coord
                 )
     if "4js1" in fixture or "4hbt" in fixture:
-        from tmol.tests.ligand.test_local_conjugate_params import _charges
 
         # charge is the input chemistry; names are the prepared type, and
         #    phosphate is prepared at pH 7.4 as HPO4(2-)
@@ -510,7 +509,7 @@ def test_shared_parser_builds_and_scores_general_chemistry(fixture, torch_device
                 assert residue.charge.tolist() == [charge]
                 assert residue.tmol_formal_charge_specified.tolist() == [True]
             assert np.isfinite(
-                list(_charges(context.parameter_database, bt).values())
+                list(residue_charges(context.parameter_database, bt).values())
             ).all()
             offset = int(pose.block_coord_offset[0, bi])
             indices = [offset + bt.atom_to_idx[str(n)] for n in residue.atom_name]

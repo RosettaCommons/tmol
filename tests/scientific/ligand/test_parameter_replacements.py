@@ -1,69 +1,73 @@
 """Guarded bundles preserve coupled chemistry through the ordinary loader."""
 
+from contextlib import nullcontext
 from dataclasses import replace
+from functools import cache
 
 import attr
+import numpy as np
 import pytest
-import torch
 import yaml
 
-from tmol import ParameterDatabase, pose_stack_from_atom_array, beta2016_score_function
-from tmol.database import _inject_residue_params
-from tmol.ligand import (
+from tmol_core.database.context import _inject_residue_params
+from tmol_core.ligand import (
     load_params_file,
-    prepare_ligands,
     write_params_file,
     TMOL_FORMAT_VERSION,
 )
-from tmol.ligand._local_conjugate_params import (
+from tmol_core.ligand._local_conjugate_params import (
     _generate_conjugate_parameters,
     _install_conjugate_parameters,
 )
-from tmol.ligand._registry import LigandPreparation, _inject_ligand_preparations
-from tmol.tests.ligand import test_conjugate_model
-
-conjugate_input = test_conjugate_model.conjugate_input
+from tmol_core.ligand._registry import _inject_ligand_preparations
+from .preparation import (
+    conjugate_array,
+    conjugate_corrections,
+    prepare_uncorrected_conjugate,
+)
+from tests.scientific.pack.groups import FIXTURES
 
 
 @pytest.fixture(scope="module")
-def bundle(conjugate_input, tmp_path_factory):
-    _, array, _ = conjugate_input
+def bundles(tmp_path_factory):
+    return cache(
+        lambda api, name: _bundle(api, conjugate_array(name), tmp_path_factory)
+    )
+
+
+@pytest.fixture(params=sorted(FIXTURES))
+def bundle(request, api, bundles):
+    return bundles(api, request.param)
+
+
+def _bundle(api, array, tmp_path_factory):
     path = tmp_path_factory.mktemp("replacement") / "baseline.tmol"
-    test_conjugate_model.prepare_uncorrected_conjugate(
-        array, seed=20250828, params_output=str(path)
+    prepare_uncorrected_conjugate(
+        api.ligand.prepare_ligands, array, seed=20250828, params_output=str(path)
     )
     # The private MMFF-delta diagnostic starts from uncorrected chemistry.
     # Its harmonic records must not overwrite the default Frank-convention fit.
     additions = load_params_file(path)
-    baseline = _inject_ligand_preparations(ParameterDatabase.get_default(), additions)
+    baseline = _inject_ligand_preparations(
+        api.ParameterDatabase.get_default(), additions
+    )
     result = _generate_conjugate_parameters(
         array, baseline, parameter_source="mmff94-harmonic"
     )
-    corrections = [
-        LigandPreparation(
-            residue_type=r.residue_type,
-            partial_charges=r.partial_charges,
-            cartbonded_params=r.cartbonded_params,
-            baseline_sha256=r.baseline_sha256,
-            connection_params=result.connections if i == 0 else (),
-        )
-        for i, r in enumerate(result.residues)
-    ]
-    return array, baseline, additions, corrections, result
+    return array, baseline, additions, conjugate_corrections(result), result
 
 
 def _assert_same(actual, expected):
     # Ordinary additions retain insertion order; residue/type names define
     # identity. Patch order remains significant and is checked unchanged.
-    assert attr.evolve(
-        actual.chemical,
-        residues=tuple(sorted(actual.chemical.residues, key=lambda r: r.name)),
-        atom_types=tuple(sorted(actual.chemical.atom_types, key=lambda r: r.name)),
-    ) == attr.evolve(
-        expected.chemical,
-        residues=tuple(sorted(expected.chemical.residues, key=lambda r: r.name)),
-        atom_types=tuple(sorted(expected.chemical.atom_types, key=lambda r: r.name)),
-    )
+    def ordered(db):
+        return attr.evolve(
+            db.chemical,
+            residues=tuple(sorted(db.chemical.residues, key=lambda r: r.name)),
+            atom_types=tuple(sorted(db.chemical.atom_types, key=lambda r: r.name)),
+        )
+
+    assert ordered(actual) == ordered(expected)
     assert actual.scoring.cartbonded == expected.scoring.cartbonded
 
     # Effective last-record precedence, independent of override history.
@@ -76,7 +80,7 @@ def _assert_same(actual, expected):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_complete_bundle_fresh_prepared_and_repeated(bundle, tmp_path, reverse):
+def test_complete_bundle_fresh_prepared_and_repeated(api, bundle, tmp_path, reverse):
     array, baseline, additions, corrections, result = bundle
     preps = additions + corrections
     if reverse:
@@ -86,14 +90,14 @@ def test_complete_bundle_fresh_prepared_and_repeated(bundle, tmp_path, reverse):
     assert yaml.safe_load(path.read_text())["version"] == TMOL_FORMAT_VERSION
     loaded = load_params_file(path)
     expected = _install_conjugate_parameters(baseline, result)
-    for database in (ParameterDatabase.get_default(), baseline, expected):
+    for database in (api.ParameterDatabase.get_default(), baseline, expected):
         restored = _inject_ligand_preparations(database, loaded)
         _assert_same(restored, expected)
         assert _inject_ligand_preparations(restored, loaded) is restored
         if database is expected:
             assert restored is expected
     # Exercise the public preparation entry point, including its early return.
-    restored, _ = prepare_ligands(array, params_files=[str(path)])
+    restored, _ = api.ligand.prepare_ligands(array, params_files=[str(path)])
     _assert_same(restored, expected)
     # In-memory combined preparations obey the same contract.
     _assert_same(_inject_ligand_preparations(baseline, preps), expected)
@@ -118,7 +122,9 @@ def test_combined_bundle_does_not_hide_changed_baseline(bundle):
     assert changed.scoring.elec is snapshot
 
 
-def test_explicit_baseline_bonded_records_survive_combined_export(bundle, tmp_path):
+def test_explicit_baseline_bonded_records_survive_combined_export(
+    api, bundle, tmp_path
+):
     _, baseline, additions, corrections, result = bundle
     records = baseline.scoring.cartbonded.residue_params
     old = {
@@ -136,7 +142,7 @@ def test_explicit_baseline_bonded_records_survive_combined_export(bundle, tmp_pa
     loaded = load_params_file(path)
     assert loaded[0].additional_cartbonded_params == old
     expected = _install_conjugate_parameters(baseline, result)
-    actual = _inject_ligand_preparations(ParameterDatabase.get_default(), loaded)
+    actual = _inject_ligand_preparations(api.ParameterDatabase.get_default(), loaded)
     _assert_same(actual, expected)
     assert _inject_ligand_preparations(actual, loaded) is actual
 
@@ -215,16 +221,18 @@ def test_serialized_replacement_cannot_lose_guard(bundle, tmp_path, damage):
 
 @pytest.mark.parametrize("source", ["default", "mmff94-harmonic"])
 def test_native_replacement_bundle_scores_and_builds_identically(
-    bundle, tmp_path, torch_device, record_property, source
+    bundle, tmp_path, api, backend, device, record_property, source
 ):
     array, baseline, additions, corrections, result = bundle
     path = tmp_path / "native.tmol"
     if source == "default":
-        expected, _ = prepare_ligands(array, seed=20250828, params_output=str(path))
+        expected, _ = api.ligand.prepare_ligands(
+            array, seed=20250828, params_output=str(path)
+        )
         # Reusing a prepared database must also install and export corrections
         # when there are no new ligands to generate.
         local_path = tmp_path / "local.tmol"
-        reused, _ = prepare_ligands(
+        reused, _ = api.ligand.prepare_ligands(
             array, param_db=baseline, params_output=str(local_path)
         )
         _assert_same(reused, expected)
@@ -252,7 +260,7 @@ def test_native_replacement_bundle_scores_and_builds_identically(
                 ),
             )
             connection_path = tmp_path / "connection-only.tmol"
-            completed, _ = prepare_ligands(
+            completed, _ = api.ligand.prepare_ligands(
                 array, param_db=partial, params_output=str(connection_path)
             )
             assert completed.chemical == expected.chemical
@@ -269,56 +277,52 @@ def test_native_replacement_bundle_scores_and_builds_identically(
     else:
         write_params_file(additions + corrections, path)
         expected = _install_conjugate_parameters(baseline, result)
-    actual, _ = prepare_ligands(array, params_files=[str(path)])
+    actual, _ = api.ligand.prepare_ligands(array, params_files=[str(path)])
     _assert_same(actual, expected)
-    values, gradients, poses = [], [], []
-    repeat_values, repeat_gradients = [], []
+    cuda = backend.requested_device == "cuda"
+    poses, outputs = [], []
     for db in (expected, actual):
-        pose = pose_stack_from_atom_array(
-            array, device=torch_device, param_db=db, optimize_hydrogens=False
+        pose = api.pose_stack_from_atom_array(
+            array, device=device, param_db=db, optimize_hydrogens=False
         )
         poses.append(pose)
-        module = beta2016_score_function(
-            device=torch_device, param_db=db
+        scorer = api.beta2016_score_function(
+            device=device, param_db=db
         ).render_whole_pose_scoring_module(pose)
-        # Double precision keeps CUDA atomic-reduction noise below the strict
-        # replay tolerance. The corpus separately minimizes float32 poses.
-        coords = (
-            pose.coords.detach()
-            .to(dtype=torch.float64 if torch_device.type == "cuda" else torch.float32)
-            .clone()
-            .requires_grad_(True)
-        )
-        score = module(coords, sum_terms=False, apply_weights=False)
-        values.append(score.detach())
-        gradients.append(torch.autograd.grad(score.sum(), coords)[0])
-        repeat_coords = coords.detach().clone().requires_grad_(True)
-        repeat_score = module(repeat_coords, sum_terms=False, apply_weights=False)
-        repeat_values.append(repeat_score.detach())
-        repeat_gradients.append(
-            torch.autograd.grad(repeat_score.sum(), repeat_coords)[0]
-        )
+
+        # Compare individual, unweighted channels. Only CUDA needs double
+        # precision to keep reduction order noise below the replay tolerance.
+        def channels(x):
+            return scorer(x, sum_terms=False, apply_weights=False)
+
+        with backend.double_precision() if cuda else nullcontext():
+            coords = (
+                backend.array(backend.numpy(pose.coords), np.float64)
+                if cuda
+                else pose.coords
+            )
+            outputs.append(
+                [backend.scorer_value_and_grad(channels, coords) for _ in range(2)]
+            )
+
     for field in (
         "coords",
         "inter_residue_connections",
         "block_coord_offset",
         "block_type_ind",
     ):
-        torch.testing.assert_close(
-            getattr(poses[0], field), getattr(poses[1], field), rtol=0, atol=0
-        )
-    for name, first, repeated in (
-        ("score", values, repeat_values),
-        ("gradient", gradients, repeat_gradients),
-    ):
-        record_property(name + "_max_abs", float((first[0] - first[1]).abs().max()))
+        a, b = (backend.numpy(getattr(p, field)) for p in poses)
+        np.testing.assert_array_equal(a, b, strict=True)
+
+    for i, name in enumerate(("score", "gradient")):
+        first, repeated = zip(*[(run[i], repeat[i]) for run, repeat in outputs])
+        record_property(name + "_max_abs", float(np.abs(first[0] - first[1]).max()))
         record_property(
             "repeat_" + name + "_max_abs",
-            max(float((a - b).abs().max()) for a, b in zip(first, repeated)),
+            max(float(np.abs(a - b).max()) for a, b in zip(first, repeated)),
         )
-        # CUDA reductions may accumulate contributions in a different order
-        # even on an unchanged database; retain exact CPU/coordinate checks.
-        tolerances = {"rtol": 0, "atol": 0} if torch_device.type == "cpu" else {}
-        torch.testing.assert_close(first[0], first[1], **tolerances)
-        for a, b in zip(first, repeated):
-            torch.testing.assert_close(a, b, **tolerances)
+        tolerance = 1e-7 if cuda else 0
+        for a, b in (first, *zip(first, repeated)):
+            np.testing.assert_allclose(
+                a, b, rtol=tolerance, atol=tolerance, strict=True, equal_nan=False
+            )

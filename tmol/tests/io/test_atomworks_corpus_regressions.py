@@ -11,6 +11,7 @@ import biotite.structure.io.pdbx as pdbx
 import pytest
 import torch
 
+from tests.scientific.ligand.preparation import residue_charges
 from tmol import (
     atom_array_from_file,
     pose_stack_from_atom_array,
@@ -200,7 +201,6 @@ def test_terminal_and_linked_glycans_construct_score_and_minimize(
     torch_device, pdb, sugar, count
 ):
     from tmol.io import build_context_from_atom_array
-    from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     array = atom_array_from_file(DATA / f"terminal_and_linked_glycans_{pdb}.cif.zst")
     metal = np.isin(np.char.upper(array.element), ("ZN", "NA", "MG", "CA"))
@@ -212,7 +212,7 @@ def test_terminal_and_linked_glycans_construct_score_and_minimize(
     )
     db = context.parameter_database
     residues = {r.name: r for r in db.chemical.residues}
-    base_charge = sum(_charges(db, residues[sugar]).values())
+    base_charge = sum(residue_charges(db, residues[sugar]).values())
     assert "O1" in {a.name for a in residues[sugar].atoms}
     records = db.scoring.cartbonded.connection_params
     assert records
@@ -265,7 +265,9 @@ def test_terminal_and_linked_glycans_construct_score_and_minimize(
         assert ("O1" in bt.atom_to_idx) == has_o1
         assert ("conj_C1" in bt.connection_to_cidx) != has_o1
         rt = residues[bt.name]
-        assert sum(_charges(db, rt).values()) == pytest.approx(base_charge, abs=1e-8)
+        assert sum(residue_charges(db, rt).values()) == pytest.approx(
+            base_charge, abs=1e-8
+        )
         names = {a.name for a in rt.atoms} | {c.name for c in rt.connections}
         assert all(
             {ic.parent, ic.grand_parent, ic.great_grand_parent} <= names
@@ -786,7 +788,6 @@ def test_generated_amine_attachment_uses_bonded_hydrogen_count(
 ):
     from tmol.io import build_context_from_atom_array
     from tmol.ligand._conjugation_patches import _hydrogens_on
-    from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     array = atom_array_from_file(DATA / f"generated_{kind}_attachment.cif")
     context = build_context_from_atom_array(
@@ -810,8 +811,8 @@ def test_generated_amine_attachment_uses_bonded_hydrogen_count(
                         connection.name not in (t.b.connection, t.c.connection)
                         for t in rt.torsions
                     )
-    assert sum(_charges(db, patched).values()) == pytest.approx(
-        sum(_charges(db, base).values()), abs=1e-8
+    assert sum(residue_charges(db, patched).values()) == pytest.approx(
+        sum(residue_charges(db, base).values()), abs=1e-8
     )
     pose = pose_stack_from_atom_array(
         array, device=torch_device, context=context, optimize_hydrogens=False
@@ -1321,7 +1322,6 @@ def test_sidechain_substitutions_retain_chemistry(
     from tmol.io import build_context_from_atom_array
     from tmol.ligand import prepare_ligands
     from tmol.ligand._conjugation_patches import _hydrogens_on
-    from tmol.tests.ligand.test_local_conjugate_params import _charges
 
     array = atom_array_from_file(DATA / f"isopeptide_{code}.cif.zst")
     metals = np.isin(np.char.upper(array.element), ("CA", "ZN", "FE"))
@@ -1374,8 +1374,8 @@ def test_sidechain_substitutions_retain_chemistry(
             traits = next(t for t in database.chemical.atom_types if t.name == physical)
             assert not traits.is_donor and not traits.is_acceptor
     for bt in (*acyl_types, *partners):
-        assert sum(_charges(database, bt).values()) == pytest.approx(
-            sum(_charges(database, base[bt.base_name]).values()), abs=1e-8
+        assert sum(residue_charges(database, bt).values()) == pytest.approx(
+            sum(residue_charges(database, base[bt.base_name]).values()), abs=1e-8
         )
         assert np.isfinite(bt.compute_ideal_coords()).all()
     loaded = build_context_from_atom_array(
