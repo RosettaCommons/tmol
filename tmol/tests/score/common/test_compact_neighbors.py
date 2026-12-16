@@ -69,3 +69,18 @@ def test_compact_neighbors_use_block_mapping_and_radii(torch_device):
     )
     count, *candidates = neighbors.cpu().tolist()
     assert sorted(candidates[:count]) == [0, 1, 3, 5]
+
+
+def test_neighbor_ops_reject_missing_inputs():
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    coords = torch.empty((0, 3))
+    with pytest.raises(RuntimeError, match="rotamer_spheres expects"):
+        bridge.rotamer_spheres(coords, [])
+    with pytest.raises(RuntimeError, match="rotamer_dispatch_page expects"):
+        bridge.rotamer_dispatch_page(coords, [], 6.0, 0, 0)
+    with pytest.raises(RuntimeError, match="ljlk_elec_rotamer_dispatch expects"):
+        bridge.ljlk_elec_rotamer_dispatch(coords, [], 6.0, 0, 0)
+    with pytest.raises(RuntimeError, match="hydrogen-bond base inputs"):
+        bridge.hbond_bases(False, [])

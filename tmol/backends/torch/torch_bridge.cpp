@@ -2,6 +2,7 @@
 // WholePosePlan).
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <tuple>
 #include <vector>
 
@@ -23,11 +24,14 @@ namespace tmol::torch_bridge {
 #ifdef WITH_CUDA
 extern template struct ExactDispatch<Device::CUDA>;
 extern template struct NonbondedDispatch<Device::CUDA>;
+extern template struct NeighborDispatch<Device::CUDA>;
 #endif
 
 // Keep the CUDA instantiations in their separate precision-specific units.
 template <Device D>
-struct TorchDispatch : ExactDispatch<D>, NonbondedDispatch<D> {};
+struct TorchDispatch : ExactDispatch<D>,
+                       NonbondedDispatch<D>,
+                       NeighborDispatch<D> {};
 
 template <typename Fn>
 auto dispatch_device(const Tensor& anchor, Fn&& fn) {
@@ -658,6 +662,7 @@ std::vector<Tensor> build_compact_block_neighbors_op(
 
 std::vector<Tensor> rotamer_spheres_op(
     Tensor rot_coords, std::vector<Tensor> args) {
+  TORCH_CHECK(args.size() == 6, "rotamer_spheres expects 6 input tensors");
   return dispatch_with_mps(
       rot_coords, [&](auto d) { return d.rotamer_spheres(rot_coords, args); });
 }
@@ -669,9 +674,11 @@ Tensor rotamer_dispatch_page_op(
     int64_t cand_begin,
     int64_t cand_end) {
   TORCH_CHECK(
+      args.size() == 5, "rotamer_dispatch_page expects 5 input tensors");
+  TORCH_CHECK(
       cand_begin >= 0 && cand_end >= cand_begin
           && cand_end <= std::numeric_limits<int32_t>::max(),
-      "invalid hydrogen-bond rotamer dispatch candidate range");
+      "invalid rotamer dispatch candidate range");
   return dispatch_with_mps(block_spheres, [&](auto d) {
     return d.rotamer_dispatch_page(
         block_spheres, args, reach, cand_begin, cand_end);
@@ -684,6 +691,8 @@ Tensor ljlk_elec_rotamer_dispatch_op(
     double max_dis,
     int64_t cand_begin,
     int64_t cand_count) {
+  TORCH_CHECK(
+      args.size() == 7, "ljlk_elec_rotamer_dispatch expects 7 input tensors");
   return dispatch_with_mps(rot_coords, [&](auto d) {
     return d.ljlk_elec_rotamer_dispatch(
         rot_coords, args, max_dis, cand_begin, cand_count);
@@ -750,6 +759,7 @@ std::vector<Tensor> ljlk_elec_weighted_rotamer_scores_op(
 
 std::vector<Tensor> hbond_bases_op(
     bool compute_coords, std::vector<Tensor> args) {
+  TORCH_CHECK(args.size() == 20, "Invalid hydrogen-bond base inputs");
   return dispatch_with_mps(
       args[0], [&](auto d) { return d.hbond_bases(compute_coords, args); });
 }

@@ -6,6 +6,8 @@
 #include <tmol/utility/portable/qualifiers.hh>
 
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/block_pair.hh>
+#include <tmol/score/common/count_pair.hh>
 #include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/workgroup_lane.hh>
@@ -37,24 +39,7 @@ class HBondSingleResData {
   TMOL_SHARED_PTR(unsigned char) acc_tile_inds;
   TMOL_SHARED_PTR(int) donH_type;
   TMOL_SHARED_PTR(int) acc_type;
-  TMOL_SHARED_PTR(unsigned char) acc_hybridization;
   TMOL_SHARED_PTR(unsigned char) path_dist;
-};
-
-// The per-residue-pair state a tile's worth of hbond evaluation needs.
-//
-// The derived-atom and parameter tensors used to live here as TViews. They are
-// passed to the atom-energy functions directly instead: a Metal translation
-// unit cannot include the torch tensor layer at all, and the only consumers
-// were those three functions, which already take every other input
-// explicitly. The views reach them from the enclosing kernel body's scope,
-// the same way the energy output tensor does.
-template <typename Real>
-class HBondRotPairData {
- public:
-  // load global params once; store totalE
-  HBondGlobalParams<Real> global_params;
-  Real total_hbond;
 };
 
 template <typename Real>
@@ -64,7 +49,8 @@ class HBondScoringData {
   HBondSingleResData<Real> r2;
   int min_separation;
   TMOL_SHARED_PTR(unsigned char) conn_seps;
-  HBondRotPairData<Real> pair_data;
+  HBondGlobalParams<Real> global_params;
+  Real total_hbond;
 };
 
 template <typename Real, int TILE_SIZE, int MAX_N_CONN>
@@ -79,8 +65,6 @@ struct HBondBlockPairSharedData {
   int don_type2[TILE_SIZE];
   int acc_type1[TILE_SIZE];
   int acc_type2[TILE_SIZE];
-  unsigned char acc_hybridization1[TILE_SIZE];
-  unsigned char acc_hybridization2[TILE_SIZE];
 
   int conn_ats1[MAX_N_CONN];  // Full residue atom indices
   int conn_ats2[MAX_N_CONN];
@@ -88,6 +72,24 @@ struct HBondBlockPairSharedData {
   unsigned char path_dist2[MAX_N_CONN * TILE_SIZE];
   unsigned char conn_seps[MAX_N_CONN * MAX_N_CONN];  // 144 bytes
 };
+
+namespace detail {
+
+using common::PairEvaluationMode;
+
+template <typename Out, typename Ctx>
+TMOL_HOST_DEVICE_FUNC Out hbond_score_weight(TMOL_THREAD Ctx const& ctx) {
+#if !TMOL_PORTABLE_METAL
+  if (ctx.score_weight) return Out(*ctx.score_weight);
+#endif
+  return Out(1);
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool within_hbond_cutoff(
+    Vec<Real, 3> hydrogen, Vec<Real, 3> acceptor, Real cutoff) {
+  return (hydrogen - acceptor).squaredNorm() < cutoff * cutoff;
+}
 
 template <typename Real, typename CoordsView, typename DerivedCoordsView>
 TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
@@ -106,293 +108,6 @@ TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
   return derived_coords[atom_ind][slot];
 }
 
-template <
-    int TILE_SIZE,
-    typename Real,
-    typename Int,
-    typename CoordsView,
-    typename DerivedCoordsView,
-    typename DerivedAtomIndsView,
-    typename PairParamsView,
-    typename PairPolynomialsView>
-TMOL_DEVICE_FUNC Real hbond_atom_energy_full(
-    int donH_ind,             // in [0:n_donH)
-    int acc_ind,              // in [0:n_acc)
-    int don_h_atom_tile_ind,  // in [0:TILE_SIZE)
-    int acc_atom_tile_ind,    // in [0:TILE_SIZE)
-    int don_start,
-    int acc_start,
-    TMOL_THREAD HBondSingleResData<Real> const& don_dat,
-    TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
-    TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
-    int cp_separation,
-    CoordsView rot_coords,
-    // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
-    // by the global pose-atom index (the same index that addresses
-    // rot_coords / dV_dcoords):
-    //   derived_coords[atom_ind][0] : D  (donor heavy) for donor H atoms
-    //   derived_coords[atom_ind][1] : B  (acceptor base) for acceptor atoms
-    //   derived_coords[atom_ind][2] : B0 (acceptor base 2) for acceptor atoms
-    // derived_atom_inds mirrors that layout, holding the source atom's global
-    // pose-atom index (-1 if unused) so gradients can be attributed back
-    // without re-walking the bond graph.
-    DerivedCoordsView derived_coords,
-    DerivedAtomIndsView derived_atom_inds,
-    // The parameters that define the hbond energies, by donor and acceptor
-    // type.
-    PairParamsView pair_params,
-    PairPolynomialsView pair_polynomials) {
-  using Real3 = tmol::portable::Vec<Real, 3>;
-
-  Real3 Hxyz = coord_from_shared(don_dat.coords, don_h_atom_tile_ind);
-  Real3 Axyz = coord_from_shared(acc_dat.coords, acc_atom_tile_ind);
-
-  Real const max_ha_dis = respair_dat.global_params.max_ha_dis;
-  if ((Hxyz - Axyz).squaredNorm() < max_ha_dis * max_ha_dis) {
-    int const H_pose_atom_ind =
-        don_dat.rot_coord_offset + don_start + don_h_atom_tile_ind;
-    int const A_pose_atom_ind =
-        acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
-    // An undefined donor or acceptor base (index -1) leaves NaN derived
-    // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
-    int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
-    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
-      return 0;
-    }
-    int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
-
-    Real3 Dxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
-    Real3 Bxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
-    Real3 B0xyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
-
-    int dt = don_dat.donH_type[donH_ind];
-    int at = acc_dat.acc_type[acc_ind];
-
-    return hbond_score<Real, Int>::V(
-        Dxyz,
-        Hxyz,
-        Axyz,
-        Bxyz,
-        B0xyz,
-        pair_params[dt][at],
-        pair_polynomials[dt][at],
-        respair_dat.global_params);
-  } else {
-    return 0;
-  }
-}
-
-template <
-    int TILE_SIZE,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename CoordsView,
-    typename DerivedCoordsView,
-    typename DerivedAtomIndsView,
-    typename PairParamsView,
-    typename PairPolynomialsView,
-    typename DVDCoordsView>
-TMOL_DEVICE_FUNC Real hbond_atom_derivs(
-    int donH_ind,             // in [0:n_donH)
-    int acc_ind,              // in [0:n_acc)
-    int don_h_atom_tile_ind,  // in [0:TILE_SIZE)
-    int acc_atom_tile_ind,    // in [0:TILE_SIZE)
-    int don_start,
-    int acc_start,
-    TMOL_THREAD HBondSingleResData<Real> const& don_dat,
-    TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
-    TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
-    int cp_separation,
-    Real dTdV,
-    CoordsView rot_coords,
-    // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
-    // by the global pose-atom index (the same index that addresses
-    // rot_coords / dV_dcoords):
-    //   derived_coords[atom_ind][0] : D  (donor heavy) for donor H atoms
-    //   derived_coords[atom_ind][1] : B  (acceptor base) for acceptor atoms
-    //   derived_coords[atom_ind][2] : B0 (acceptor base 2) for acceptor atoms
-    // derived_atom_inds mirrors that layout, holding the source atom's global
-    // pose-atom index (-1 if unused) so gradients can be attributed back
-    // without re-walking the bond graph.
-    DerivedCoordsView derived_coords,
-    DerivedAtomIndsView derived_atom_inds,
-    // The parameters that define the hbond energies, by donor and acceptor
-    // type.
-    PairParamsView pair_params,
-    PairPolynomialsView pair_polynomials,
-    DVDCoordsView dV_dcoords) {
-  using Real3 = tmol::portable::Vec<Real, 3>;
-
-  Real3 Hxyz = coord_from_shared(don_dat.coords, don_h_atom_tile_ind);
-  Real3 Axyz = coord_from_shared(acc_dat.coords, acc_atom_tile_ind);
-
-  Real const max_ha_dis = respair_dat.global_params.max_ha_dis;
-  if ((Hxyz - Axyz).squaredNorm() < max_ha_dis * max_ha_dis) {
-    int const H_pose_atom_ind =
-        don_dat.rot_coord_offset + don_start + don_h_atom_tile_ind;
-    int const A_pose_atom_ind =
-        acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
-    // An undefined donor or acceptor base (index -1) leaves NaN derived
-    // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
-    int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
-    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
-      return 0;
-    }
-    int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
-
-    Real3 Dxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
-    Real3 Bxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
-    Real3 B0xyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
-
-    int dt = don_dat.donH_type[donH_ind];
-    int at = acc_dat.acc_type[acc_ind];
-
-    auto hbond_V_dV = hbond_score<Real, Int>::V_dV(
-        Dxyz,
-        Hxyz,
-        Axyz,
-        Bxyz,
-        B0xyz,
-        pair_params[dt][at],
-        pair_polynomials[dt][at],
-        respair_dat.global_params);
-
-    Real dVdT_m = dTdV;
-
-    auto accum_at = ([&] TMOL_DEVICE_FUNC(int atom_ind, Real3 dV_dat) {
-      if (atom_ind < 0) return;
-      for (int j = 0; j < 3; ++j) {
-        if (dV_dat[j] != 0) {
-          accumulate<Dev, Real>::add(
-              dV_dcoords[atom_ind][j], dVdT_m * dV_dat[j]);
-        }
-      }
-    });
-
-    accum_at(D_pose_atom_ind, hbond_V_dV.dV_dD);
-    accum_at(H_pose_atom_ind, hbond_V_dV.dV_dH);
-    accum_at(A_pose_atom_ind, hbond_V_dV.dV_dA);
-    accum_at(B_pose_atom_ind, hbond_V_dV.dV_dB);
-    accum_at(B0_pose_atom_ind, hbond_V_dV.dV_dB0);
-    return hbond_V_dV.V;
-  } else {
-    return 0;
-  }
-}
-
-template <
-    int TILE_SIZE,
-    tmol::Device Dev,
-    typename Real,
-    typename Int,
-    typename GradReal = Real,
-    typename CoordsView,
-    typename DerivedCoordsView,
-    typename DerivedAtomIndsView,
-    typename PairParamsView,
-    typename PairPolynomialsView,
-    typename DVDCoordsView>
-TMOL_DEVICE_FUNC Real hbond_atom_energy_and_derivs_full(
-    int donH_ind,             // in [0:n_donH)
-    int acc_ind,              // in [0:n_acc)
-    int don_h_atom_tile_ind,  // in [0:TILE_SIZE)
-    int acc_atom_tile_ind,    // in [0:TILE_SIZE)
-    int don_start,
-    int acc_start,
-    TMOL_THREAD HBondSingleResData<Real> const& don_dat,
-    TMOL_THREAD HBondSingleResData<Real> const& acc_dat,
-    TMOL_THREAD HBondRotPairData<Real> const& respair_dat,
-    int cp_separation,
-    CoordsView rot_coords,
-    // The derived-atom tensors produced by the hbond pre-pass kernel, indexed
-    // by the global pose-atom index (the same index that addresses
-    // rot_coords / dV_dcoords):
-    //   derived_coords[atom_ind][0] : D  (donor heavy) for donor H atoms
-    //   derived_coords[atom_ind][1] : B  (acceptor base) for acceptor atoms
-    //   derived_coords[atom_ind][2] : B0 (acceptor base 2) for acceptor atoms
-    // derived_atom_inds mirrors that layout, holding the source atom's global
-    // pose-atom index (-1 if unused) so gradients can be attributed back
-    // without re-walking the bond graph.
-    DerivedCoordsView derived_coords,
-    DerivedAtomIndsView derived_atom_inds,
-    // The parameters that define the hbond energies, by donor and acceptor
-    // type.
-    PairParamsView pair_params,
-    PairPolynomialsView pair_polynomials,
-    DVDCoordsView dV_dcoords,
-    Real score_weight = Real(1)) {
-  using Real3 = tmol::portable::Vec<Real, 3>;
-
-  Real3 Hxyz = coord_from_shared(don_dat.coords, don_h_atom_tile_ind);
-  Real3 Axyz = coord_from_shared(acc_dat.coords, acc_atom_tile_ind);
-
-  Real const max_ha_dis = respair_dat.global_params.max_ha_dis;
-  if ((Hxyz - Axyz).squaredNorm() < max_ha_dis * max_ha_dis) {
-    int const H_pose_atom_ind =
-        don_dat.rot_coord_offset + don_start + don_h_atom_tile_ind;
-    int const A_pose_atom_ind =
-        acc_dat.rot_coord_offset + acc_start + acc_atom_tile_ind;
-    // An undefined donor or acceptor base (index -1) leaves NaN derived
-    // coordinates; the pair scores 0 but its gradient would be NaN * 0.
-    int const D_pose_atom_ind = derived_atom_inds[H_pose_atom_ind][0];
-    int const B_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][1];
-    if (D_pose_atom_ind < 0 || B_pose_atom_ind < 0) {
-      return 0;
-    }
-    int const B0_pose_atom_ind = derived_atom_inds[A_pose_atom_ind][2];
-
-    Real3 Dxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, H_pose_atom_ind, 0, D_pose_atom_ind);
-    Real3 Bxyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 1, B_pose_atom_ind);
-    Real3 B0xyz = hbond_load_base_coord<Real>(
-        rot_coords, derived_coords, A_pose_atom_ind, 2, B0_pose_atom_ind);
-
-    int dt = don_dat.donH_type[donH_ind];
-    int at = acc_dat.acc_type[acc_ind];
-
-    auto hbond_V_dV = hbond_score<Real, Int>::V_dV(
-        Dxyz,
-        Hxyz,
-        Axyz,
-        Bxyz,
-        B0xyz,
-        pair_params[dt][at],
-        pair_polynomials[dt][at],
-        respair_dat.global_params);
-
-    auto accum_at = ([&] TMOL_DEVICE_FUNC(int atom_ind, Real3 dV_dat) {
-      if (atom_ind < 0) return;
-      for (int j = 0; j < 3; ++j) {
-        if (dV_dat[j] != 0) {
-          accumulate<Dev, GradReal>::add(
-              dV_dcoords[0][atom_ind][j],
-              GradReal(dV_dat[j]) * GradReal(score_weight));
-        }
-      }
-    });
-
-    accum_at(D_pose_atom_ind, hbond_V_dV.dV_dD);
-    accum_at(H_pose_atom_ind, hbond_V_dV.dV_dH);
-    accum_at(A_pose_atom_ind, hbond_V_dV.dV_dA);
-    accum_at(B_pose_atom_ind, hbond_V_dV.dV_dB);
-    accum_at(B0_pose_atom_ind, hbond_V_dV.dV_dB0);
-    return hbond_V_dV.V;
-  } else {
-    return 0;
-  }
-}
-
-namespace detail {
 // Enumerate both donor directions in the same order for screening and
 // scoring. On the diagonal the two tiles alias, so the second direction is
 // omitted.
@@ -413,42 +128,132 @@ TMOL_DEVICE_FUNC void for_each_hbond_pair(
     visit(first, k / count, k % count);
   }
 }
-}  // namespace detail
+
+// The donor heavy atom D and acceptor bases B and B0 are indexed by
+// global atom number. Skip missing D/B before evaluating derivatives.
+template <PairEvaluationMode Mode, Device Dev, typename Ctx, typename Real>
+TMOL_DEVICE_FUNC Real score_hbond(
+    TMOL_THREAD Ctx const& ctx,
+    TMOL_THREAD HBondGlobalParams<Real> const& params,
+    int hydrogen,
+    int acceptor,
+    Vec<Real, 3> H,
+    Vec<Real, 3> A,
+    int donor_type,
+    int acceptor_type,
+    Real upstream) {
+  using Score = hbond_score<Real, typename Ctx::Index>;
+  int const donor = ctx.derived_atom_inds[hydrogen][0];
+  int const base = ctx.derived_atom_inds[acceptor][1];
+  if (donor < 0 || base < 0) return Real(0);
+  int const base0 = ctx.derived_atom_inds[acceptor][2];
+  auto const D = hbond_load_base_coord<Real>(
+      ctx.rot_coords, ctx.derived_coords, hydrogen, 0, donor);
+  auto const B = hbond_load_base_coord<Real>(
+      ctx.rot_coords, ctx.derived_coords, acceptor, 1, base);
+  auto const B0 = hbond_load_base_coord<Real>(
+      ctx.rot_coords, ctx.derived_coords, acceptor, 2, base0);
+  TMOL_DEVICE_REF(auto const) pair = ctx.pair_params[donor_type][acceptor_type];
+  TMOL_DEVICE_REF(auto const)
+  poly = ctx.pair_polynomials[donor_type][acceptor_type];
+  if constexpr (Mode == PairEvaluationMode::Energy) {
+    return Score::V(D, H, A, B, B0, pair, poly, params);
+  } else {
+    auto const result = Score::V_dV(D, H, A, B, B0, pair, poly, params);
+    using Grad = typename Ctx::Gradient;
+    Real const weight = Mode == PairEvaluationMode::Backward
+                            ? upstream
+                            : hbond_score_weight<Real>(ctx);
+    auto add = [&] TMOL_DEVICE_FUNC(int atom, Vec<Real, 3> grad) {
+      if (atom < 0) return;
+      for (int j = 0; j < 3; ++j) {
+        if (grad[j] == 0) continue;
+        if constexpr (Mode == PairEvaluationMode::Backward) {
+          common::accumulate<Dev, Real>::add(
+              ctx.dV_dcoords[atom][j], weight * grad[j]);
+        } else {
+          common::accumulate<Dev, Grad>::add(
+              ctx.dV_dcoords[0][atom][j], Grad(grad[j]) * Grad(weight));
+        }
+      }
+    };
+    add(donor, result.dV_dD);
+    add(hydrogen, result.dV_dH);
+    add(acceptor, result.dV_dA);
+    add(base, result.dV_dB);
+    add(base0, result.dV_dB0);
+    return Mode == PairEvaluationMode::Backward ? Real(0) : result.V;
+  }
+}
 
 template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device Dev,
+    bool Intra,
+    PairEvaluationMode Mode,
+    template <Device> class Dispatch,
+    Device Dev,
     int nt,
-    typename Func,
+    int Tile,
+    typename Ctx,
     typename Real>
-TMOL_DEVICE_FUNC void eval_don_acc_pair_energies(
+TMOL_DEVICE_FUNC void eval_hbond_tile(
+    TMOL_THREAD Ctx const& ctx,
     TMOL_THREAD HBondScoringData<Real>& data,
     int start1,
     int start2,
-    bool same_tile,
-    Func score,
+    Real upstream,
     WorkgroupLane<Dev> lane) {
-  DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+  bool const diagonal = Intra && start1 == start2;
+  Dispatch<Dev>::template for_each_in_workgroup<nt>(
       [&](int tid) {
-        detail::for_each_hbond_pair<nt>(
+        for_each_hbond_pair<nt>(
             tid,
             data.r1.n_donH,
             data.r1.n_acc,
-            same_tile ? 0 : data.r2.n_donH,
+            diagonal ? 0 : data.r2.n_donH,
             data.r2.n_acc,
             [&](bool first, int donor, int acceptor) {
-              data.pair_data.total_hbond += score(
-                  first ? start1 : start2,
-                  first ? start2 : start1,
-                  donor,
-                  acceptor,
-                  data,
-                  first);
+              TMOL_THREAD HBondSingleResData<Real> const& don =
+                  first ? data.r1 : data.r2;
+              TMOL_THREAD HBondSingleResData<Real> const& acc =
+                  first ? data.r2 : data.r1;
+              int const h = don.donH_tile_inds[donor];
+              int const a = acc.acc_tile_inds[acceptor];
+              int const h_atom = (first ? start1 : start2) + h;
+              int const a_atom = (first ? start2 : start1) + a;
+              if constexpr (Intra) {
+                if (ctx.block_type_path_distance[don.block_type][h_atom][a_atom]
+                    < 5)
+                  return;
+              }
+              auto const H = common::coord_from_shared(don.coords, h);
+              auto const A = common::coord_from_shared(acc.coords, a);
+              if (!within_hbond_cutoff(H, A, data.global_params.max_ha_dis))
+                return;
+              if constexpr (!Intra) {
+                // Preserve the established inter-residue roster indexing.
+                if (common::count_pair::interres_separation<Tile>(
+                        data,
+                        first ? donor : acceptor,
+                        first ? acceptor : donor)
+                    < 5)
+                  return;
+              }
+              data.total_hbond += score_hbond<Mode, Dev>(
+                  ctx,
+                  data.global_params,
+                  don.rot_coord_offset + h_atom,
+                  acc.rot_coord_offset + a_atom,
+                  H,
+                  A,
+                  don.donH_type[donor],
+                  acc.acc_type[acceptor],
+                  upstream);
             });
       },
       lane);
 }
 
+}  // namespace detail
 }  // namespace potentials
 }  // namespace hbond
 }  // namespace score
