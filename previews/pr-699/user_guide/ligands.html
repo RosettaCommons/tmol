@@ -757,8 +757,9 @@ part of the intended scoring convention.</p>
 It records:</p>
 <ul class="simple">
 <li><p>The residue name, the stage that failed (<code class="docutils literal notranslate"><span class="pre">&quot;unsupported&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;preparation&quot;</span></code>,
-<code class="docutils literal notranslate"><span class="pre">&quot;connection&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;fragment&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;database&quot;</span></code>), and for preparation failures
-the step that raised, such as <code class="docutils literal notranslate"><span class="pre">&quot;smiles&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;conformer&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;atom_typing&quot;</span></code>.</p></li>
+<code class="docutils literal notranslate"><span class="pre">&quot;connection&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;fragment&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;database&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;params&quot;</span></code>, for params files
+that disagree about the residue), and for preparation failures the step that
+raised, such as <code class="docutils literal notranslate"><span class="pre">&quot;smiles&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;conformer&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;atom_typing&quot;</span></code>.</p></li>
 <li><p>A message, the declared component type and the underlying exception.</p></li>
 <li><p>The residue’s chemistry as preparation saw it: SMILES, formula, atom count,
 formal charges and net charge.</p></li>
@@ -782,9 +783,11 @@ component, and whether the input gives bond orders.</p></li>
 <p>Every failure, in strict and lenient loads alike, is also logged at DEBUG on
 the <code class="docutils literal notranslate"><span class="pre">tmol.ligand.failures</span></code> logger (<code class="docutils literal notranslate"><span class="pre">tmol.ligand.FAILURE_LOGGER_NAME</span></code>), with the
 same object as the log record’s <code class="docutils literal notranslate"><span class="pre">ligand_failure</span></code> attribute. That logger is
-silent until enabled, so this changes nothing users see. To collect failures in
-the background, enable only that logger and keep its records out of other
-output:</p>
+silent until its own level is set to DEBUG, so this changes nothing users see; a
+DEBUG level inherited from the root logger does not enable it. A handler that
+raises is reported once as a warning and otherwise ignored, so the load still
+skips or raises as it would have. To collect failures in the background, enable
+only that logger and keep its records out of other output:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand</span><span class="w"> </span><span class="kn">import</span> <span class="n">FAILURE_LOGGER_NAME</span>

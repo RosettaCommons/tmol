@@ -513,7 +513,7 @@
 
 
 <span class="n">LigandPreparationStage</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span>
-    <span class="s2">"unsupported"</span><span class="p">,</span> <span class="s2">"preparation"</span><span class="p">,</span> <span class="s2">"connection"</span><span class="p">,</span> <span class="s2">"fragment"</span><span class="p">,</span> <span class="s2">"database"</span>
+    <span class="s2">"unsupported"</span><span class="p">,</span> <span class="s2">"preparation"</span><span class="p">,</span> <span class="s2">"connection"</span><span class="p">,</span> <span class="s2">"fragment"</span><span class="p">,</span> <span class="s2">"database"</span><span class="p">,</span> <span class="s2">"params"</span>
 <span class="p">]</span>
 <span class="n">LigandPreparationStep</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span>
     <span class="s2">"bond_orders"</span><span class="p">,</span>
@@ -545,9 +545,13 @@
 <span class="sd">    ``ligand_failure`` attribute. This covers skipped residues</span>
 <span class="sd">    (``strict_ligands=False``) and failures that raise</span>
 <span class="sd">    :class:`LigandPreparationError`, which carries the same records in</span>
-<span class="sd">    ``failures``. The logger is silent until enabled, so recording failures</span>
-<span class="sd">    changes nothing users see. To receive them without affecting other</span>
-<span class="sd">    output, enable only that logger and stop it propagating::</span>
+<span class="sd">    ``failures``. The logger is silent until its own level is set to DEBUG</span>
+<span class="sd">    (a DEBUG level inherited from the root logger doesn't count), so recording</span>
+<span class="sd">    failures changes nothing users see and costs nothing until then. A</span>
+<span class="sd">    handler that raises is reported once as a warning and otherwise ignored:</span>
+<span class="sd">    preparation goes on, and strict loads raise their own error. To receive</span>
+<span class="sd">    the records without affecting other output, enable only that logger and</span>
+<span class="sd">    stop it propagating::</span>
 
 <span class="sd">        failure_logger = logging.getLogger("tmol.ligand.failures")</span>
 <span class="sd">        failure_logger.setLevel(logging.DEBUG)</span>
@@ -573,6 +577,9 @@
 <span class="sd">              inconsistent.</span>
 <span class="sd">            - ``"database"``: the parameter database already defines the name</span>
 <span class="sd">              with chemistry that does not match this input.</span>
+<span class="sd">            - ``"params"``: the ``params_files`` given conflict, with each</span>
+<span class="sd">              other or with the database, over this residue's definition or</span>
+<span class="sd">              something it uses, such as an atom type or patch.</span>
 <span class="sd">        message: Human-readable reason, as logged or raised.</span>
 <span class="sd">        step: For the ``"preparation"`` stage, the part that raised, or None</span>
 <span class="sd">            where it is not known:</span>
@@ -793,6 +800,23 @@
 <span class="sd">    failed is often the one whose chemistry cannot be read, and the record</span>
 <span class="sd">    must still be built.</span>
 <span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">details</span> <span class="o">=</span> <span class="n">_failure_details</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">structure</span><span class="p">,</span> <span class="n">residue</span><span class="p">,</span> <span class="n">coordinating_atoms</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>  <span class="c1"># noqa: BLE001  the record must not replace the failure</span>
+        <span class="n">details</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">return</span> <span class="n">LigandPreparationFailure</span><span class="p">(</span>
+        <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">,</span>
+        <span class="n">stage</span><span class="o">=</span><span class="n">stage</span><span class="p">,</span>
+        <span class="n">message</span><span class="o">=</span><span class="n">message</span><span class="p">,</span>
+        <span class="n">step</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">cause</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_failed_step</span><span class="p">(</span><span class="n">cause</span><span class="p">),</span>
+        <span class="n">component_type</span><span class="o">=</span><span class="n">component_type</span><span class="p">,</span>
+        <span class="n">cause</span><span class="o">=</span><span class="n">cause</span><span class="p">,</span>
+        <span class="o">**</span><span class="n">details</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_failure_details</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">structure</span><span class="p">,</span> <span class="n">residue</span><span class="p">,</span> <span class="n">coordinating_atoms</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The fields of a failure record read from the residue's atoms."""</span>
     <span class="n">connections</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">bounds</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">structure</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_first_residue_bounds</span><span class="p">(</span><span class="n">structure</span><span class="p">,</span> <span class="n">res_name</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">bounds</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -836,15 +860,7 @@
             <span class="n">component_definition</span><span class="o">=</span><span class="n">_component_definition</span><span class="p">(</span><span class="n">res_name</span><span class="p">,</span> <span class="n">residue</span><span class="p">),</span>
             <span class="n">has_bond_orders</span><span class="o">=</span><span class="n">_has_bond_orders</span><span class="p">(</span><span class="n">residue</span><span class="p">),</span>
         <span class="p">)</span>
-    <span class="k">return</span> <span class="n">LigandPreparationFailure</span><span class="p">(</span>
-        <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">,</span>
-        <span class="n">stage</span><span class="o">=</span><span class="n">stage</span><span class="p">,</span>
-        <span class="n">message</span><span class="o">=</span><span class="n">message</span><span class="p">,</span>
-        <span class="n">step</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">cause</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_failed_step</span><span class="p">(</span><span class="n">cause</span><span class="p">),</span>
-        <span class="n">component_type</span><span class="o">=</span><span class="n">component_type</span><span class="p">,</span>
-        <span class="n">cause</span><span class="o">=</span><span class="n">cause</span><span class="p">,</span>
-        <span class="o">**</span><span class="n">details</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">details</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_polymer_preparation_error</span><span class="p">(</span><span class="n">atom_array</span><span class="p">,</span> <span class="n">message</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparationError</span><span class="p">:</span>
@@ -863,19 +879,53 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_recording_failures</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Whether anything listens for failure records."""</span>
-    <span class="k">return</span> <span class="n">_failure_logger</span><span class="o">.</span><span class="n">isEnabledFor</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">DEBUG</span><span class="p">)</span>
+<span class="w">    </span><span class="sd">"""Whether failure records are wanted.</span>
+
+<span class="sd">    Only a level set on the failure logger itself turns recording on. A DEBUG</span>
+<span class="sd">    level inherited from the root logger, as ``logging.basicConfig(level=</span>
+<span class="sd">    logging.DEBUG)`` sets, would otherwise pay for the chemistry lookups and</span>
+<span class="sd">    send records to handlers that never asked for them.</span>
+<span class="sd">    """</span>
+    <span class="n">level</span> <span class="o">=</span> <span class="n">_failure_logger</span><span class="o">.</span><span class="n">level</span>
+    <span class="k">return</span> <span class="n">level</span> <span class="o">!=</span> <span class="n">logging</span><span class="o">.</span><span class="n">NOTSET</span> <span class="ow">and</span> <span class="n">_failure_logger</span><span class="o">.</span><span class="n">isEnabledFor</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">DEBUG</span><span class="p">)</span>
+
+
+<span class="n">_handler_error_reported</span> <span class="o">=</span> <span class="kc">False</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_report_recording_error</span><span class="p">(</span><span class="n">error</span><span class="p">:</span> <span class="ne">Exception</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Warn, once per process, that recording a failure raised ``error``.</span>
+
+<span class="sd">    Recording is for collecting failures in the background, so it must never</span>
+<span class="sd">    change what a load does: a handler that raises, for example writing to a</span>
+<span class="sd">    full or unmounted share, is reported and otherwise ignored.</span>
+<span class="sd">    """</span>
+    <span class="k">global</span> <span class="n">_handler_error_reported</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">_handler_error_reported</span><span class="p">:</span>
+        <span class="n">_handler_error_reported</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+            <span class="s2">"Recording a ligand failure on </span><span class="si">%r</span><span class="s2"> raised </span><span class="si">%s</span><span class="s2">: </span><span class="si">%s</span><span class="s2">; preparation goes "</span>
+            <span class="s2">"on, and further errors are not reported"</span><span class="p">,</span>
+            <span class="n">FAILURE_LOGGER_NAME</span><span class="p">,</span>
+            <span class="nb">type</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="p">,</span>
+            <span class="n">error</span><span class="p">,</span>
+        <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_record_failure</span><span class="p">(</span><span class="n">failure</span><span class="p">:</span> <span class="n">LigandPreparationFailure</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Log ``failure`` on the failure logger, as the record's ``ligand_failure``."""</span>
-    <span class="n">_failure_logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
-        <span class="s2">"</span><span class="si">%s</span><span class="s2">: </span><span class="si">%s</span><span class="s2"> failure: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span>
-        <span class="n">failure</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span>
-        <span class="n">failure</span><span class="o">.</span><span class="n">stage</span><span class="p">,</span>
-        <span class="n">failure</span><span class="o">.</span><span class="n">message</span><span class="p">,</span>
-        <span class="n">extra</span><span class="o">=</span><span class="p">{</span><span class="s2">"ligand_failure"</span><span class="p">:</span> <span class="n">failure</span><span class="p">},</span>
-    <span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">_recording_failures</span><span class="p">():</span>
+        <span class="k">return</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">_failure_logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
+            <span class="s2">"</span><span class="si">%s</span><span class="s2">: </span><span class="si">%s</span><span class="s2"> failure: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span>
+            <span class="n">failure</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span>
+            <span class="n">failure</span><span class="o">.</span><span class="n">stage</span><span class="p">,</span>
+            <span class="n">failure</span><span class="o">.</span><span class="n">message</span><span class="p">,</span>
+            <span class="n">extra</span><span class="o">=</span><span class="p">{</span><span class="s2">"ligand_failure"</span><span class="p">:</span> <span class="n">failure</span><span class="p">},</span>
+        <span class="p">)</span>
+    <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>  <span class="c1"># noqa: BLE001  see _report_recording_error</span>
+        <span class="n">_report_recording_error</span><span class="p">(</span><span class="n">error</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_skip</span><span class="p">(</span><span class="n">build_failure</span><span class="p">,</span> <span class="n">message</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -887,7 +937,12 @@
 <span class="sd">    """</span>
     <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="n">message</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">_recording_failures</span><span class="p">():</span>
-        <span class="n">_record_failure</span><span class="p">(</span><span class="n">build_failure</span><span class="p">())</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">failure</span> <span class="o">=</span> <span class="n">build_failure</span><span class="p">()</span>
+        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>  <span class="c1"># noqa: BLE001  see _report_recording_error</span>
+            <span class="n">_report_recording_error</span><span class="p">(</span><span class="n">error</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">_record_failure</span><span class="p">(</span><span class="n">failure</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_failure_error</span><span class="p">(</span>
@@ -925,6 +980,41 @@
                 <span class="n">component_type</span><span class="o">=</span><span class="n">component_type</span><span class="p">,</span>
                 <span class="n">cause</span><span class="o">=</span><span class="n">err</span><span class="p">,</span>
             <span class="p">),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_conflicting_residues</span><span class="p">(</span><span class="n">err</span><span class="p">,</span> <span class="n">preparations</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""The residues in ``preparations`` that a params conflict concerns.</span>
+
+<span class="sd">    A conflict names a residue, or something residues use: an atom type, a</span>
+<span class="sd">    patch or a bonded-parameter set. With neither, the whole set of files was</span>
+<span class="sd">    rejected, so every residue in it is.</span>
+<span class="sd">    """</span>
+    <span class="n">names</span> <span class="o">=</span> <span class="p">[</span><span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">prep</span> <span class="ow">in</span> <span class="n">preparations</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">err</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">err</span><span class="o">.</span><span class="n">name</span><span class="p">]</span>
+    <span class="n">users</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span>
+        <span class="k">for</span> <span class="n">prep</span> <span class="ow">in</span> <span class="n">preparations</span>
+        <span class="k">if</span> <span class="n">err</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">atom_type_elements</span> <span class="ow">or</span> <span class="p">{})</span>
+        <span class="ow">or</span> <span class="n">err</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">additional_cartbonded_params</span> <span class="ow">or</span> <span class="p">{})</span>
+        <span class="ow">or</span> <span class="n">err</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">variant_partial_charges</span> <span class="ow">or</span> <span class="p">{})</span>
+        <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">variant</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="n">err</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">variant</span> <span class="ow">in</span> <span class="n">prep</span><span class="o">.</span><span class="n">adds_patches</span><span class="p">)</span>
+    <span class="p">]</span>
+    <span class="k">return</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">users</span> <span class="ow">or</span> <span class="n">names</span><span class="p">))</span> <span class="ow">or</span> <span class="p">[</span><span class="n">err</span><span class="o">.</span><span class="n">name</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_params_conflict_error</span><span class="p">(</span><span class="n">err</span><span class="p">,</span> <span class="n">preparations</span><span class="p">,</span> <span class="n">params_files</span><span class="p">,</span> <span class="n">structure</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""A recorded "params" failure for each residue ``err`` concerns."""</span>
+    <span class="n">files</span> <span class="o">=</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">params_files</span><span class="p">))</span>
+    <span class="n">message</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"params_files conflict over </span><span class="si">{</span><span class="n">err</span><span class="o">.</span><span class="n">kind</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">err</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> (</span><span class="si">{</span><span class="n">files</span><span class="si">}</span><span class="s2">): </span><span class="si">{</span><span class="n">err</span><span class="si">}</span><span class="s2">"</span>
+    <span class="n">names</span> <span class="o">=</span> <span class="n">_conflicting_residues</span><span class="p">(</span><span class="n">err</span><span class="p">,</span> <span class="n">preparations</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_failure_error</span><span class="p">(</span>
+        <span class="n">message</span><span class="p">,</span>
+        <span class="nb">tuple</span><span class="p">(</span>
+            <span class="n">_failure</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="s2">"params"</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="n">structure</span><span class="o">=</span><span class="n">structure</span><span class="p">,</span> <span class="n">cause</span><span class="o">=</span><span class="n">err</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span>
         <span class="p">),</span>
     <span class="p">)</span>
 
@@ -2918,13 +3008,19 @@
     <span class="n">params_preparations</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">LigandPreparation</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="k">if</span> <span class="n">params_files</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._params_file</span><span class="w"> </span><span class="kn">import</span> <span class="n">_load_params_files</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._registry</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParamsConflictError</span>
 
-        <span class="n">params_preparations</span> <span class="o">=</span> <span class="n">_load_params_files</span><span class="p">(</span><span class="n">params_files</span><span class="p">)</span>
-        <span class="n">param_db</span> <span class="o">=</span> <span class="n">_inject_ligand_preparations</span><span class="p">(</span>
-            <span class="n">param_db</span><span class="p">,</span>
-            <span class="n">params_preparations</span><span class="p">,</span>
-            <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">params_preparations</span> <span class="o">=</span> <span class="n">_load_params_files</span><span class="p">(</span><span class="n">params_files</span><span class="p">)</span>
+            <span class="n">param_db</span> <span class="o">=</span> <span class="n">_inject_ligand_preparations</span><span class="p">(</span>
+                <span class="n">param_db</span><span class="p">,</span>
+                <span class="n">params_preparations</span><span class="p">,</span>
+                <span class="n">strict_atom_types</span><span class="o">=</span><span class="n">strict_atom_types</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">except</span> <span class="n">ParamsConflictError</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">_params_conflict_error</span><span class="p">(</span>
+                <span class="n">err</span><span class="p">,</span> <span class="n">params_preparations</span><span class="p">,</span> <span class="n">params_files</span><span class="p">,</span> <span class="n">atom_array</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">err</span>
 
     <span class="n">fragment_source_preparations</span> <span class="o">=</span> <span class="p">{</span>
         <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">prep</span> <span class="k">for</span> <span class="n">prep</span> <span class="ow">in</span> <span class="n">params_preparations</span>
