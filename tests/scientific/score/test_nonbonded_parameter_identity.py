@@ -7,10 +7,9 @@ import numpy as np
 import pytest
 
 from tests.data import DATA
-from tests.scientific.score import pdb_pose
+from . import pdb_pose, repack_rotamers, switched_modules
 from tmol_core.pack.rotamer_set import ConformerContext
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.runtime import get_runtime, to_numpy
+from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
 
 _ANNOTATIONS = (
@@ -144,14 +143,8 @@ def _check_reuse(
     else:
         assert not np.allclose(expected[0][0], expected[1][0], rtol=1e-5, atol=1e-8)
 
-    # Re-render after switching databases, then use both old modules.
-    first, second = (1, 0) if changed_first else (0, 1)
     shared = _fresh_inputs(pose, rotamers)
-    render = setup(first, shared)
-    original = render()
-    other = setup(second, shared)()
-    again = render()
-    for module, state in ((original, first), (other, second), (again, first)):
+    for module, state in switched_modules(lambda i: setup(i, shared), changed_first):
         _assert_matches(evaluate(module), expected[state])
 
 
@@ -198,20 +191,13 @@ def test_reused_rotamer_pose_retains_each_database(
         [pdb_pose(backend, DATA / "pdb/1ubq.pdb", (0, n)) for n in (4, 8)],
         device=device,
     )
-    task = PackerTask(pose, PackerPalette())
-    task.restrict_to_repacking()
-    task.set_chi_sample_budget(128, 64)
-    task.add_conformer_sampler(
-        get_runtime().dunbrack_sampler(default_database, device=device)
-    )
-    pose, rotamers = api.pack.build_rotamers(
-        pose, SetPackerTask.from_packer_task(task), default_database.chemical
-    )
+    pose, rotamers = repack_rotamers(api, pose, default_database)
     with backend.double_precision():
         coords = backend.array(to_numpy(rotamers.coords), np.float64)
 
         def evaluate(module):
-            return backend.rotamer_value_and_grad(module, coords)
+            values, indices, grad, _ = backend.rotamer_value_and_grad(module, coords)
+            return values, indices, grad
 
         _check_reuse(
             backend, pose, term, change, changed_first, evaluate, rotamers=rotamers

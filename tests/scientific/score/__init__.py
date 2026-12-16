@@ -3,6 +3,8 @@
 import biotite.structure as struc
 import numpy as np
 
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.runtime import get_runtime
 from tmol_core.scoring.channels import TERM_CHANNELS
 
 
@@ -40,3 +42,25 @@ def pdb_pose(backend, path, *ranges):
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
+
+
+def repack_rotamers(api, pose, default_database):
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    task.set_chi_sample_budget(128, 64)
+    task.add_conformer_sampler(
+        get_runtime().dunbrack_sampler(default_database, device=pose.device)
+    )
+    return api.pack.build_rotamers(
+        pose, SetPackerTask.from_packer_task(task), default_database.chemical
+    )
+
+
+def switched_modules(setup, changed_first):
+    """Render the first term again after a second database touched the same pose."""
+    first, second = (1, 0) if changed_first else (0, 1)
+    render = setup(first)
+    original = render()
+    other = setup(second)()
+    again = render()
+    return (original, first), (other, second), (again, first)
