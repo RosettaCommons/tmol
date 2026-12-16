@@ -28,9 +28,7 @@ from tmol_core.ligand._polymer_profile import (
 )
 from tests.data import data_path
 
-from tests.core.ligand.test_nucleic_acids import _component
-
-FIXTURE_DIR = data_path("ncaa_fixtures")
+from tests.core.ligand._components import nucleotide, ncaa_structure
 
 # a residue code no component dictionary defines; most invented three-letter
 # codes collide with a real one
@@ -44,12 +42,6 @@ _FIXTURES: dict[str, dict[str, tuple[str, str | None]]] = {
     "na_dna_8og_183d": {"8OG": ("dna", "DG")},
     "na_dna_ttd_1ttd": {"TTD": ("nonstandard_na", None)},
 }
-
-
-def _structure(stem: str):
-    from tmol_core.io import atom_array_from_file
-
-    return atom_array_from_file(FIXTURE_DIR / f"{stem}.cif")
 
 
 def _prepared(structure):
@@ -93,7 +85,7 @@ def test_chi_is_measured_the_way_the_tables_were_built(
     one rule -- the base neighbour lying in the most rings -- which also gives
     the right answer for a C-glycoside.
     """
-    component = _component(code)
+    component = nucleotide(code)
     adjacency, element = _heavy_adjacency(component)
     kind = _na_backbone_kind(component, frozenset({"P", "O3'"}))
     profile = _na_profile(default_database.chemical, kind)
@@ -106,7 +98,7 @@ _NA_BACKBONE_TYPES = frozenset({"Pdna", "OOP", "Oet2", "Oet3", "CH1", "CH2", "Ha
 @pytest.mark.parametrize("stem", sorted(_FIXTURES))
 def test_a_nucleotide_prepares_from_a_structure(stem: str) -> None:
     """Detection reads the backbone off the bonds; nothing declares it."""
-    prepared, known, canonical_ordering = _prepared(_structure(stem))
+    prepared, known, canonical_ordering = _prepared(ncaa_structure(stem))
     added = {
         r.name: r
         for r in prepared.chemical.residues
@@ -137,7 +129,7 @@ def test_a_standard_nucleotide_keeps_the_backbone_and_its_torsions(stem: str) ->
     The torsion term reads delta, the sugar puckers and chi off the residue, so
     a backbone that does not declare them is scored on its backbone alone.
     """
-    prepared, known, _co = _prepared(_structure(stem))
+    prepared, known, _co = _prepared(ncaa_structure(stem))
     for code in _FIXTURES[stem]:
         restype = next(r for r in prepared.chemical.residues if r.name == code)
         types = {a.name: a.atom_type for a in restype.atoms}
@@ -155,7 +147,7 @@ def test_a_standard_nucleotide_keeps_the_backbone_and_its_torsions(stem: str) ->
 
 def test_a_fused_dinucleotide_is_prepared_as_a_ligand() -> None:
     """No sugar spans its backbone, so no nucleic acid torsion describes it."""
-    prepared, known, _co = _prepared(_structure("na_dna_ttd_1ttd"))
+    prepared, known, _co = _prepared(ncaa_structure("na_dna_ttd_1ttd"))
     restype = next(r for r in prepared.chemical.residues if r.name == "TTD")
 
     assert restype.properties.polymer.backbone_type == "nonstandard_na"
@@ -212,7 +204,7 @@ def test_a_modified_base_is_scored_on_the_base_it_modifies(
     a modification of -- 8-oxoguanine keeps guanine's tables because guanine is
     still the nearest of the four.
     """
-    prepared, _known, _co = _prepared(_structure(stem))
+    prepared, _known, _co = _prepared(ncaa_structure(stem))
     restype = next(r for r in prepared.chemical.residues if r.name == code)
     assert restype.na_base_reference == base
 
@@ -227,7 +219,7 @@ def test_a_nucleotide_seen_only_at_a_terminus_gets_its_phosphate_back() -> None:
     end. The residue code is one no dictionary defines: the backbone is read
     off the sugar and the base off its own skeleton.
     """
-    structure = _structure("na_dna_8og_183d")
+    structure = ncaa_structure("na_dna_8og_183d")
     structure.res_name[structure.res_name == "8OG"] = _UNDEFINED_CODE
     stripped = np.isin(structure.atom_name, ["P", "OP1", "OP2"])
     structure = structure[~((structure.res_name == _UNDEFINED_CODE) & stripped)]
@@ -254,7 +246,7 @@ def test_a_nucleotide_seen_only_at_a_terminus_gets_its_phosphate_back() -> None:
 def test_a_nucleotide_scores(api, stem: str, device) -> None:
     """Smoke test: preparation has to survive into a pose and a number."""
 
-    structure = _structure(stem)
+    structure = ncaa_structure(stem)
     prepared, _known, _co = _prepared(structure)
     pose_stack = api.pose_stack_from_atom_array(
         structure, device=device, param_db=prepared, optimize_hydrogens=False
@@ -274,7 +266,7 @@ def test_every_variant_carries_charges_for_all_of_its_atoms(stem: str) -> None:
     PackedBlockTypes packs every variant of every residue it is given, so a
     5' phosphate form nothing sits in still has to resolve.
     """
-    prepared, known, _co = _prepared(_structure(stem))
+    prepared, known, _co = _prepared(ncaa_structure(stem))
     charges: dict = {}
     for entry in prepared.scoring.elec.atom_charge_parameters:
         res, _, variant = str(entry.res).partition(":")
@@ -306,7 +298,7 @@ def test_every_variant_builds_finite_ideal_coordinates(stem: str) -> None:
 
     from tmol_core.chemical.restypes import RefinedResidueType
 
-    prepared, known, _co = _prepared(_structure(stem))
+    prepared, known, _co = _prepared(ncaa_structure(stem))
     bad = []
     for restype in prepared.chemical.residues:
         if restype.name in known:
@@ -324,7 +316,6 @@ def _sweep_structure(stem: str):
 
 
 def _block_type_names(structure, device):
-
     pose = get_backend().pose_stack_from_atom_array(
         structure,
         device=device,

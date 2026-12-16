@@ -127,14 +127,17 @@ def test_rama_weight(api, default_database, device):
     assert float(score.get_weight(api.ScoreType.rama)) == 0.5
 ```
 
-Tests without fixture arguments also run on each backend. Call
-`tmol_core.backend.get_backend()` inside the test or helper. Module-level
-frontend imports stay bound to the same API across cases.
+Tests without fixture arguments also run on each backend. Resolve
+`tmol_core.backend.get_backend()` inside helpers so they follow the active
+frontend. Put shared setup in fixtures or helper modules instead of importing
+one test file from another. For direct calls into core conformer generation,
+request the `conformer_execution` fixture.
 
 For array or gradient checks, request `backend`. Use `backend.array(values)`
 to place inputs on the selected device, `backend.numpy(value)` to compare
 results and `backend.score_and_grad(pose, score)` to get NumPy energies and
-coordinate gradients. The term regression tests in
+coordinate gradients. Pass renderer options such as `movable_blocks=mask`
+to the same helper. The term regression tests in
 `tests/scientific/test_term_baselines.py` use the same reference files for
 both frontends. Keep framework imports and autodiff details in
 `tests/scientific/execution.py`.

@@ -2,13 +2,13 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-import torch
 
 from tmol_core.pose.builder import _find_conjugated_groups
 
 
-def _pose_graph(n_blocks, conjugations, other_bonds, polymers, device):
+def _pose_graph(n_blocks, conjugations, other_bonds, polymers, backend):
     edges = [(a, b, True) for a, b in conjugations] + [
         (a, b, False) for a, b in other_bonds
     ]
@@ -22,13 +22,11 @@ def _pose_graph(n_blocks, conjugations, other_bonds, polymers, device):
         ports.append((a, ac, b, bc, conjugated))
     n_conn = [n + int(b in polymers) for b, n in enumerate(degree)]
     width = max(n_conn)
-    connections = torch.full(
-        (2, n_blocks, width, 2), -1, dtype=torch.int32, device=device
-    )
-    conjugated = torch.zeros((n_blocks, width), dtype=torch.bool, device=device)
+    connections = np.full((2, n_blocks, width, 2), -1, dtype=np.int32)
+    conjugated = np.zeros((n_blocks, width), dtype=bool)
     for a, ac, b, bc, is_conjugated in ports:
-        connections[:, a, ac] = torch.tensor([b, bc], device=device)
-        connections[:, b, bc] = torch.tensor([a, ac], device=device)
+        connections[:, a, ac] = b, bc
+        connections[:, b, bc] = a, ac
         conjugated[a, ac] = conjugated[b, bc] = is_conjugated
     pbt = SimpleNamespace(
         active_block_types=[
@@ -39,19 +37,19 @@ def _pose_graph(n_blocks, conjugations, other_bonds, polymers, device):
             )
             for b in range(n_blocks)
         ],
-        conjugation_conn=conjugated,
-        n_conn=torch.tensor(n_conn, device=device),
-        up_conn_inds=torch.tensor(
-            [degree[b] if b in polymers else -1 for b in range(n_blocks)], device=device
+        conjugation_conn=backend.array(conjugated),
+        n_conn=backend.array(n_conn),
+        up_conn_inds=backend.array(
+            [degree[b] if b in polymers else -1 for b in range(n_blocks)]
         ),
-        down_conn_inds=torch.full((n_blocks,), -1, device=device),
+        down_conn_inds=backend.array([-1] * n_blocks),
     )
     pose = SimpleNamespace(
         packed_block_types=pbt,
         n_poses=2,
         max_n_blocks=n_blocks,
-        block_type_ind=torch.arange(n_blocks, device=device).repeat(2, 1),
-        inter_residue_connections=connections,
+        block_type_ind=backend.array([list(range(n_blocks))] * 2),
+        inter_residue_connections=backend.array(connections),
     )
     return pose, ports
 
@@ -69,9 +67,9 @@ def _pose_graph(n_blocks, conjugations, other_bonds, polymers, device):
     ],
 )
 def test_group_records_all_internal_and_external_bonds(
-    n_blocks, conjugations, other, polymers, torch_device
+    n_blocks, conjugations, other, polymers, backend
 ):
-    pose, ports = _pose_graph(n_blocks, conjugations, other, polymers, torch_device)
+    pose, ports = _pose_graph(n_blocks, conjugations, other, polymers, backend)
     groups = _find_conjugated_groups(pose)
     assert len(groups) == 2
     for pose_index, group in enumerate(groups):

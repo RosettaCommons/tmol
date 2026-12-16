@@ -29,7 +29,7 @@ from tmol_core.ligand._polymer_profile import _alpha_profile
 from tmol_core.ligand._registry import _rebuild_canonical_ordering
 from tests.data import data_path
 
-from tests.core.ligand.test_noncanonical_residues import UNDEFINED_CODE
+from tests.core.ligand._components import UNDEFINED_CODE, first_residue, ncaa_structure
 
 pytestmark = pytest.mark.usefixtures("conformer_execution")
 
@@ -49,29 +49,9 @@ def _alpha():
     return _alpha_profile(get_backend().ParameterDatabase.get_default().chemical)
 
 
-def _load(stem: str) -> struc.AtomArray:
-    """A fixture as tmol reads it: bonded, and complete where the density was not."""
-    from tmol_core.io import atom_array_from_file
-
-    return atom_array_from_file(FIXTURE_DIR / f"{stem}.cif")
-
-
-def _residue(atom_array: struc.AtomArray, res_name: str) -> struc.AtomArray:
-    """The first instance of ``res_name`` in ``atom_array``."""
-    matches = np.nonzero(atom_array.res_name == res_name)[0]
-    assert len(matches) > 0, f"{res_name} not present in fixture"
-    start = matches[0]
-    mask = (
-        (atom_array.res_name == res_name)
-        & (atom_array.res_id == atom_array.res_id[start])
-        & (atom_array.chain_id == atom_array.chain_id[start])
-    )
-    return atom_array[mask]
-
-
 def _prepare(stem: str, res_name: str, connection_atoms=None):
     param_db = get_backend().ParameterDatabase.get_default()
-    residue = _residue(_load(stem), res_name)
+    residue = first_residue(ncaa_structure(stem), res_name)
     prep = _prepare_polymer_residue(
         residue,
         _rebuild_canonical_ordering(param_db),
@@ -187,7 +167,7 @@ def test_prepare_ligands_routes_polymer_residues(
     """A polymer-linking residue reaches the database with its connections."""
     res_name, net_charge, _n_chi = _FIXTURES[stem]
     param_db, canonical_ordering = api.ligand.prepare_ligands(
-        _load(stem), param_db=default_database
+        ncaa_structure(stem), param_db=default_database
     )
 
     restype = next(r for r in param_db.chemical.residues if r.name == res_name)
@@ -216,7 +196,7 @@ def test_a_residue_seen_only_at_a_terminus_needs_no_ccd_entry(
     A component definition would name both chain ends, so the same residue
     under a code nothing defines has to reach the same backbone without one.
     """
-    structure = _load("phosphopeptide_5ema")
+    structure = ncaa_structure("phosphopeptide_5ema")
     last = max(int(i) for i in structure.res_id[structure.res_name == "SEP"])
     structure = structure[structure.res_id <= last]
     structure.res_name[structure.res_name == "SEP"] = UNDEFINED_CODE
@@ -240,7 +220,7 @@ def test_preparation_is_reproducible_under_a_fixed_seed(default_database, api) -
 
     def icoors(seed):
         prepared, _ordering = api.ligand.prepare_ligands(
-            _load("phosphopeptide_5ema"), param_db=default_database, seed=seed
+            ncaa_structure("phosphopeptide_5ema"), param_db=default_database, seed=seed
         )
         restype = next(r for r in prepared.chemical.residues if r.name == "SEP")
         return {i.name: (i.d, i.theta, i.phi) for i in restype.icoors}
@@ -254,7 +234,7 @@ def test_polymer_residue_requires_a_bond_table(default_database) -> None:
     bondless = pdbx.get_structure(cif, model=1, include_bonds=False)
     with pytest.raises(ValueError, match="bond table"):
         _prepare_polymer_residue(
-            _residue(bondless, "SEP"),
+            first_residue(bondless, "SEP"),
             _rebuild_canonical_ordering(default_database),
             default_database,
         )
@@ -264,7 +244,7 @@ def test_unsupported_backbone_is_refused_not_treated_as_a_ligand(
     default_database,
 ) -> None:
     """A declared polymer whose atoms match no profile fails loudly."""
-    residue = _residue(_load("phosphopeptide_5ema"), "SEP")
+    residue = first_residue(ncaa_structure("phosphopeptide_5ema"), "SEP")
     # drop the backbone carbonyl carbon; nothing left matches a backbone
     residue = residue[residue.atom_name != "C"]
     with pytest.raises(LigandPreparationError, match="no supported backbone"):
@@ -280,7 +260,7 @@ def test_declared_type_routes_an_unrecognized_residue(default_database, api) -> 
     # nothing is declared for it unless the input file says so
     assert _get_chem_comp_type(UNDEFINED_CODE) is None
 
-    atom_array = _load("phosphopeptide_5ema")
+    atom_array = ncaa_structure("phosphopeptide_5ema")
     renamed = atom_array.copy()
     renamed.res_name[renamed.res_name == "SEP"] = UNDEFINED_CODE
 
@@ -408,7 +388,7 @@ def test_peptide_cap_charges_balance_across_the_pair() -> None:
 def test_prepare_ligands_routes_peptide_caps(default_database, api) -> None:
     """A cap belongs to the chain's entity, which is what routes it."""
     param_db, canonical_ordering = api.ligand.prepare_ligands(
-        _load(CAP_FIXTURE), param_db=default_database
+        ncaa_structure(CAP_FIXTURE), param_db=default_database
     )
     for res_name, (conn_name, conn_atom, _types) in _CAPS.items():
         restype = next(r for r in param_db.chemical.residues if r.name == res_name)
@@ -422,7 +402,7 @@ def test_an_unlinked_cap_is_not_routed_to_the_polymer_path(default_database) -> 
     from tmol_core.ligand._detect import _detect_nonstandard_residues
 
     canonical_ordering = _rebuild_canonical_ordering(default_database)
-    linked = _load(CAP_FIXTURE)
+    linked = ncaa_structure(CAP_FIXTURE)
     detected = {
         lig.res_name: lig
         for lig in _detect_nonstandard_residues(linked, canonical_ordering)
@@ -448,7 +428,7 @@ def test_a_linked_fragment_is_not_mistaken_for_a_cap() -> None:
     """Cap profiles match their whole atom set, not a subset of it."""
     from tmol_core.ligand._polymer_profile import _profile_for_atom_array
 
-    residue = _residue(_load("phosphopeptide_5ema"), "SEP")
+    residue = first_residue(ncaa_structure("phosphopeptide_5ema"), "SEP")
     # SEP carries both of NME's atoms, and more besides
     assert {"N", "C"} <= set(residue.atom_name)
     assert _profile_for_atom_array(residue) is _alpha()

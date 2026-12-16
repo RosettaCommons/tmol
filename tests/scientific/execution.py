@@ -1,11 +1,13 @@
 """Minimal execution adapters for the common Torch/JAX scientific test contract."""
 
-from contextlib import nullcontext
 import os
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+
+from tmol_core.runtime import to_numpy
 
 _RESTYPE_SET_CACHE = {}
 
@@ -127,12 +129,7 @@ class Execution:
         with self.module.enable_x64() if wide else nullcontext():
             return get_runtime().from_numpy(host, device=self.device)
 
-    def numpy(self, value):
-        return (
-            value.detach().cpu().numpy()
-            if self.framework == "torch"
-            else np.asarray(value)
-        )
+    numpy = staticmethod(to_numpy)
 
     def molecule(self, case, terms=("gen_torsions",)):
         mod = self.api()
@@ -196,24 +193,44 @@ class Execution:
             [float(self.score_function.get_weight(st)) for st in channels]
         )
 
-    def score_and_grad(self, pose, sfxn):
+    def score_and_grad(self, pose, sfxn, **options):
+        scorer = sfxn.render_whole_pose_scoring_module(pose, **options)
+        return self.scorer_value_and_grad(scorer, pose.coords)
+
+    def scorer_value_and_grad(self, scorer, coords):
         if self.framework == "torch":
-            scorer = sfxn.render_whole_pose_scoring_module(pose)
-            x = pose.coords.detach().clone().requires_grad_(True)
+            x = coords.detach().requires_grad_()
             val = scorer(x)
             (grad,) = self.module.autograd.grad(val.sum(), x)
-            return self.numpy(val), self.numpy(grad)
-        val, grad = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
-            pose.coords
+        else:
+            val, grad = scorer.value_and_grad()(coords)
+        return to_numpy(val), to_numpy(grad)
+
+    def assert_ligand_minimizes(self, pose, database):
+        """Check gradients and energy descent with strong Wolfe line search."""
+        api = self.api()
+        sfxn = api.beta2016_score_function(device=self.device, param_db=database)
+        score = sfxn.render_whole_pose_scoring_module(pose)
+        energy, gradient = self.scorer_value_and_grad(score, pose.coords)
+        assert np.isfinite(energy.sum()) and np.isfinite(gradient).all()
+
+        coords = api.run_cart_min(pose, sfxn, **self.strong_wolfe()).coords
+        assert np.isfinite(to_numpy(coords)).all()
+        assert to_numpy(score(coords)).sum() <= energy.sum() + 1e-3
+
+    def strong_wolfe(self, max_iter=10):
+        """Options for the same L-BFGS line search on both frontends."""
+        if self.framework == "jax":
+            return dict(max_iter=max_iter, optimizer="strong_wolfe")
+        return dict(
+            optimizer_cls=self.module.optim.LBFGS,
+            optimizer_kwargs=dict(max_iter=max_iter, line_search_fn="strong_wolfe"),
         )
-        return self.numpy(val), self.numpy(grad)
 
     def value_and_grad(self, coords):
         if self.framework == "torch":
-            x = self.module.tensor(coords, device=self.device, requires_grad=True)
-            vals = self.scorer(x)
-            (grad,) = self.module.autograd.grad(vals.sum(), x)
-            return self.numpy(vals), self.numpy(grad)
+            x = self.module.as_tensor(coords, device=self.device)
+            return self.scorer_value_and_grad(self.scorer, x)
         x = self.module.device_put(coords, self.device)
         vals, grad = self.score_function.jitted_value_and_grad(self.pose)(x)
         return self.numpy(vals), self.numpy(grad)

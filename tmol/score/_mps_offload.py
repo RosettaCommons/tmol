@@ -164,6 +164,15 @@ class OffloadedWholePoseScoringModule:
         )
         self._synced_weights_key = None
 
+    @property
+    def offset(self):
+        """Return the frozen energy in the full score function's weight order."""
+        gpu = getattr(self.gpu, "_term_offsets", None)
+        if gpu is None:
+            return None
+        host = self.host._term_offsets if self.host is not None else None
+        return (self.weights * self.plan.unsplit_lanes(host, gpu.cpu())).sum(dim=0)
+
     def _sync_weights(self):
         weights = self.weights
         version = weights._version

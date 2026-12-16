@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from tmol_core.ligand._polymer_profile import _cap_residue, _profile_for_atom_array
-from tests.core.ligand.test_nonstandard_backbones import _residue, _connection_atoms
+from tests.core.ligand._components import internal_residue, connection_atoms
 
 
 @pytest.mark.parametrize("code", ["HYP", "MLE", "B3K", "5CM"])
@@ -21,8 +21,8 @@ def test_caps_preserve_retained_annotations_and_topology(code):
         ).copy()
         connections = {"P", "O3'"}
     else:
-        source = _residue(code).copy()
-        connections = _connection_atoms(code)
+        source = internal_residue(code).copy()
+        connections = connection_atoms(code)
     profile = _profile_for_atom_array(source, connections)
     source.set_annotation("source_index", np.arange(len(source)))
     source.set_annotation("charge", np.arange(len(source), dtype=np.int32) % 3 - 1)
@@ -67,8 +67,8 @@ def test_caps_preserve_retained_annotations_and_topology(code):
 def test_topology_only_caps_do_not_construct_frames(monkeypatch):
     import tmol_core.ligand._polymer_profile as module
 
-    source = _residue("HYP").copy()
-    profile = _profile_for_atom_array(source, _connection_atoms("HYP"))
+    source = internal_residue("HYP").copy()
+    profile = _profile_for_atom_array(source, connection_atoms("HYP"))
     source.coord[:] = np.nan
 
     def fail(*args):
@@ -82,8 +82,8 @@ def test_topology_only_caps_do_not_construct_frames(monkeypatch):
 
 
 def test_long_cap_names_are_not_truncated():
-    source = _residue("HYP").copy()
-    profile = _profile_for_atom_array(source, _connection_atoms("HYP"))
+    source = internal_residue("HYP").copy()
+    profile = _profile_for_atom_array(source, connection_atoms("HYP"))
     rename = {c.name: "synthetic_cap_" + c.name for c in profile.caps}
     profile = attr.evolve(
         profile,

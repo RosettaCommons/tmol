@@ -6,90 +6,14 @@ import biotite.structure as struc
 import biotite.structure.info as info
 from tmol_core.ligand._polymer_profile import _profile_for_atom_array
 
-# code -> (what the backbone is, whether it is an unmodified alpha backbone,
-#          the atoms that bond to the neighbouring residues)
-#
-# The connection atoms are what a structure supplies and a bare component does
-# not. Gamma-glutamate is the case that needs them: it carries an intact alpha
-# fragment, and only the fact that the chain runs through CD says the residue
-# is not an alpha amino acid.
-_BACKBONE_CLASSES: dict[str, tuple[str, bool, frozenset]] = {
-    "MLE": ("N-methylated alpha (N-methylleucine)", False, frozenset({"N", "C"})),
-    "SAR": (
-        "peptoid, N-substituted glycine (sarcosine)",
-        False,
-        frozenset({"N", "C"}),
-    ),
-    "B3K": ("beta amino acid (beta-lysine)", False, frozenset({"N", "C"})),
-    "FGA": (
-        "gamma-linked peptide (gamma-D-glutamate)",
-        False,
-        frozenset({"N", "CD"}),
-    ),
-    "HAO": (
-        "peptide-like, no amino-acid backbone at all",
-        False,
-        frozenset({"N", "C"}),
-    ),
-    "AC5": (
-        "alpha, disubstituted at CA (aminocyclopentanecarboxylate)",
-        True,
-        frozenset({"N", "C"}),
-    ),
-    "HYP": (
-        "alpha, ring closed onto N (hydroxyproline)",
-        True,
-        frozenset({"N", "C"}),
-    ),
-}
-
-
-def _adjacency(atom_array):
-    names = {i: str(n) for i, n in enumerate(atom_array.atom_name)}
-    adj: dict[str, set[str]] = {}
-    for i, j, _order in atom_array.bonds.as_array():
-        adj.setdefault(names[i], set()).add(names[j])
-        adj.setdefault(names[j], set()).add(names[i])
-    return adj
-
-
-def _leaving_group(atom_array, connection_atom: str) -> set[str]:
-    """Atoms the CCD carries that a residue in a chain gives up at this atom.
-
-    A component is defined as the free molecule, so each connection point still
-    holds what the peptide bond would displace: a proton on the amine, a
-    hydroxyl on the acid. Which one depends on the atom the chain leaves from,
-    and gamma-glutamate makes that concrete -- it links through CD, so its
-    alpha carboxyl keeps its OXT.
-    """
-    adj = _adjacency(atom_array)
-    element = {str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)}
-    neighbours = sorted(adj.get(connection_atom, ()))
-    if element.get(connection_atom) == "N":
-        protons = [n for n in neighbours if element.get(n) == "H"]
-        return {protons[-1]} if protons else set()
-    for neighbour in neighbours:
-        if element.get(neighbour) != "O":
-            continue
-        protons = [n for n in adj.get(neighbour, ()) if element.get(n) == "H"]
-        if protons:
-            return {neighbour, *protons}
-    return set()
-
-
-def _connection_atoms(code: str) -> frozenset:
-    return _BACKBONE_CLASSES[code][2]
-
-
-def _residue(code: str):
-    """A CCD component as it appears mid-chain, with its bond table."""
-    atom_array = info.residue(code)
-    atom_array.res_name[:] = code
-    dropped: set[str] = set()
-    for connection_atom in _BACKBONE_CLASSES[code][2]:
-        dropped |= _leaving_group(atom_array, connection_atom)
-    keep = ~numpy.isin(atom_array.atom_name, sorted(dropped))
-    return atom_array[keep]
+from ._components import (
+    adjacency,
+    BACKBONE_CLASSES,
+    internal_residue,
+    terminal_residue,
+    ncaa_structure,
+    TRUNCATED,
+)
 
 
 def _heavy_only(atom_array):
@@ -99,8 +23,8 @@ def _heavy_only(atom_array):
 
 def test_every_class_is_reachable() -> None:
     """The fixtures come from the CCD, so they must actually be defined there."""
-    for code in _BACKBONE_CLASSES:
-        residue = _residue(code)
+    for code in BACKBONE_CLASSES:
+        residue = internal_residue(code)
         assert residue.array_length() > 0, code
         assert residue.bonds is not None and residue.bonds.get_bond_count() > 0, code
 
@@ -113,8 +37,8 @@ def test_the_amide_nitrogen_rule_separates_proline_from_n_methyl() -> None:
     """
 
     def exocyclic_n_substituents(code):
-        atom_array = _residue(code)
-        adj = _adjacency(atom_array)
+        atom_array = internal_residue(code)
+        adj = adjacency(atom_array)
         element = {
             str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)
         }
@@ -154,14 +78,6 @@ _TERMINAL_CASES = {
 }
 
 
-def _residue_bonded_only_at(code: str, connection_atom: str):
-    """A component as it appears at a chain end: one connection open, one intact."""
-    atom_array = info.residue(code)
-    atom_array.res_name[:] = code
-    dropped = _leaving_group(atom_array, connection_atom)
-    return atom_array[~numpy.isin(atom_array.atom_name, sorted(dropped))]
-
-
 @pytest.mark.parametrize("code", sorted(_TERMINAL_CASES))
 def test_a_terminal_residue_finds_its_other_end(code: str) -> None:
     """One connection does not say where the backbone stops; chemistry does.
@@ -173,7 +89,7 @@ def test_a_terminal_residue_finds_its_other_end(code: str) -> None:
     through. A copy of either in a chain is read correctly, from its bonds.
     """
     connection_atom, expected = _TERMINAL_CASES[code]
-    residue = _residue_bonded_only_at(code, connection_atom)
+    residue = terminal_residue(code, connection_atom)
 
     profile = _profile_for_atom_array(residue, frozenset({connection_atom}))
     assert profile is not None, f"{code} was refused"
@@ -187,7 +103,7 @@ def test_an_ambiguous_terminal_residue_is_reported_once(caplog) -> None:
         _completed_connection_atoms,
     )
 
-    residue = _residue_bonded_only_at("ASN", "C")
+    residue = terminal_residue("ASN", "C")
     _warn_terminal_ambiguity.cache_clear()
     with caplog.at_level(logging.WARNING, logger="tmol_core.ligand._polymer_profile"):
         for _ in range(3):
@@ -200,18 +116,18 @@ def test_an_ambiguous_terminal_residue_is_reported_once(caplog) -> None:
 
 def test_heavy_only_terminal_sar_is_a_polymer_but_b3k_stays_ambiguous() -> None:
     """Infer one supported amine endpoint without guessing between two."""
-    sar = _heavy_only(_residue_bonded_only_at("SAR", "C"))
+    sar = _heavy_only(terminal_residue("SAR", "C"))
     profile = _profile_for_atom_array(sar, frozenset({"C"}))
     assert profile is not None
     assert profile.mainchain_atoms == ("N", "CA", "C")
 
-    b3k = _heavy_only(_residue_bonded_only_at("B3K", "C"))
+    b3k = _heavy_only(terminal_residue("B3K", "C"))
     assert _profile_for_atom_array(b3k, frozenset({"C"})) is None
 
 
 def test_unsupported_heavy_only_nitrogen_is_not_a_cap() -> None:
     """A multiply bonded nitrogen is unknown, not evidence of saturation."""
-    residue = _heavy_only(_residue_bonded_only_at("SAR", "C"))
+    residue = _heavy_only(terminal_residue("SAR", "C"))
     indices = {str(name): i for i, name in enumerate(residue.atom_name)}
     bonds = residue.bonds.as_array()
     edge = numpy.all(
@@ -259,7 +175,7 @@ def test_heavy_only_internal_beta_and_gamma_use_observed_endpoints(
     code: str, connections: frozenset, expected: tuple[str, ...]
 ) -> None:
     """Observed internal connections define non-alpha backbone paths."""
-    profile = _profile_for_atom_array(_heavy_only(_residue(code)), connections)
+    profile = _profile_for_atom_array(_heavy_only(internal_residue(code)), connections)
     assert profile is not None
     assert profile.mainchain_atoms == expected
 
@@ -287,32 +203,12 @@ def test_a_terminal_residue_is_completed_under_an_unknown_name() -> None:
     """The other end comes from chemistry, so the residue code cannot matter."""
     from tmol_core.ligand._polymer_profile import _completed_connection_atoms
 
-    residue = _residue_bonded_only_at("SAR", "C")
+    residue = terminal_residue("SAR", "C")
     # a name no dictionary defines, so nothing is declared about it
     residue.res_name[:] = "X_"
     assert _completed_connection_atoms(residue, frozenset({"C"})) == frozenset(
         {"N", "C"}
     )
-
-
-def _structure(stem: str):
-    """A fixture as tmol reads it: bonded, and complete where the density was not."""
-    from tmol_core.io import atom_array_from_file
-    from tests.data import data_path
-
-    return atom_array_from_file(data_path("ncaa_fixtures") / f"{stem}.cif")
-
-
-# --------------------------------------------------------------------------- #
-# where a residue's complete chemistry comes from
-# --------------------------------------------------------------------------- #
-# 3C3G resolves no sidechain for B3K, so a residue type built from its atoms
-# alone would be a different, shorter molecule -- the pipeline protonates the
-# truncation rather than leaving it open. What the residue actually is has to
-# come from somewhere else, and there are three sources in decreasing
-# authority: the file's own chem_comp_atom/chem_comp_bond, the component
-# dictionary, and nothing at all.
-_TRUNCATED = ("B3K", 25, 4)
 
 
 def test_b3k_endpoint_inference_uses_complete_template_before_restoration(
@@ -324,7 +220,7 @@ def test_b3k_endpoint_inference_uses_complete_template_before_restoration(
 
     template = info.residue("B3K")
     template.res_name[:] = "B3K"
-    residue = _heavy_only(_residue_bonded_only_at("B3K", "C"))
+    residue = _heavy_only(terminal_residue("B3K", "C"))
     residue = residue[residue.atom_name != "NZ"]
     partner = struc.AtomArray(1)
     partner.atom_name[:] = "X"
@@ -359,8 +255,8 @@ def test_declared_geometry_requires_observed_placement_anchors() -> None:
     """Complete a partial residue, but reject one with no resolved atoms."""
     from tmol_core.ligand._detect import _with_resolved_coordinates
 
-    code = _TRUNCATED[0]
-    template = _structure("beta_peptide_3c3g")._custom_ccd_registry[code].copy()
+    code = TRUNCATED[0]
+    template = ncaa_structure("beta_peptide_3c3g")._custom_ccd_registry[code].copy()
 
     partial = template.copy()
     partial._custom_ccd_registry = {code: template}
@@ -387,8 +283,8 @@ def test_a_dictionary_entry_for_a_different_molecule_is_not_used(caplog) -> None
     """
     from tmol_core.io.cif import _with_unresolved_atoms
 
-    structure = _structure("beta_peptide_3c3g")
-    structure.res_name[structure.res_name == _TRUNCATED[0]] = "X3K"
+    structure = ncaa_structure("beta_peptide_3c3g")
+    structure.res_name[structure.res_name == TRUNCATED[0]] = "X3K"
 
     with caplog.at_level(logging.WARNING, logger="tmol_core.io.cif"):
         taken_as_is = _with_unresolved_atoms(structure, {})

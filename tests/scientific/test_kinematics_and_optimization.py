@@ -58,13 +58,9 @@ def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
         )
 
 
-@pytest.mark.parametrize(
-    "optimizer", ("armijo", pytest.param("strong_wolfe", marks=pytest.mark.jax_only))
-)
+@pytest.mark.parametrize("optimizer", ("armijo", "strong_wolfe"))
 def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     """Verify full and masked Cartesian minimization lowers energy & preserves frozen atoms."""
-    from tmol_core.runtime import get_runtime
-
     mod = backend.api()
     pose = mod.pose_stack_from_file(
         str(DATA / "pdb/1ubq.pdb"),
@@ -76,7 +72,7 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     scorer = sfxn.render_whole_pose_scoring_module(pose)
     e0 = float(scorer(pose.coords).sum())
     kw = (
-        {"max_iter": 10, "optimizer": optimizer}
+        backend.strong_wolfe()
         if optimizer == "strong_wolfe"
         else {"optimizer_kwargs": {"max_iter": 10}}
     )
@@ -100,11 +96,10 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     mask = np.zeros(pose.coords.shape[:2], dtype=bool)
     mask[0, :30] = True
     # Also exercise JAX's per-coordinate mask on the strong Wolfe path.
-    selection = (
-        np.repeat(mask[..., None], 3, axis=-1) if optimizer == "strong_wolfe" else mask
-    )
-    movable = get_runtime().from_numpy(selection, device=pose.device)
-    part = mod.run_cart_min(pose, sfxn, coord_mask=movable, **kw)
+    selection = mask
+    if optimizer == "strong_wolfe" and backend.framework == "jax":
+        selection = np.repeat(mask[..., None], 3, axis=-1)
+    part = mod.run_cart_min(pose, sfxn, coord_mask=backend.array(selection), **kw)
     assert float(scorer(part.coords).sum()) <= e0 + 1e-3
     np.testing.assert_array_equal(
         backend.numpy(part.coords)[~mask], backend.numpy(pose.coords)[~mask]

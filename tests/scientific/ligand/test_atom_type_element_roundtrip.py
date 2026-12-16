@@ -7,23 +7,16 @@ import attr
 import pytest
 import yaml
 
-from tmol import ParameterDatabase
+from tmol_core.ligand import load_params_file, write_params_file, TMOL_FORMAT_VERSION
 from tmol_core.ligand._registry import (
     _collect_new_atom_types,
     _inject_ligand_preparations,
 )
-from tmol.ligand import load_params_file, write_params_file, TMOL_FORMAT_VERSION
-from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
-
-
-@pytest.fixture(scope="module")
-def prep():
-    return _single_prep()
 
 
 @pytest.mark.parametrize("element", ["N", "O", "S", "P", "H", "Cl", "Br", "Vr"])
 def test_declared_element_survives_export_without_name_inference(
-    prep, tmp_path, element
+    default_database, prep, tmp_path, element
 ):
     name = "UnfamiliarType"
     atom = prep.residue_type.atoms[0]
@@ -42,7 +35,7 @@ def test_declared_element_survives_export_without_name_inference(
     # This checks element registration only. No arbitrary new scoring rows are
     # implied, and the deliberately relabeled topology is not scored.
     types = _collect_new_atom_types(
-        ParameterDatabase.get_default().chemical,
+        default_database.chemical,
         restored.residue_type,
         restored.atom_type_elements,
         strict_atom_types=True,
@@ -50,13 +43,15 @@ def test_declared_element_survives_export_without_name_inference(
     assert next(t.element for t in types if t.name == name) == element
 
 
-def test_real_preparation_maps_roundtrip_and_strict_injection(prep, tmp_path):
+def test_real_preparation_maps_roundtrip_and_strict_injection(
+    default_database, prep, tmp_path
+):
     path = tmp_path / "ordinary.tmol"
     write_params_file(prep, path)
     restored = load_params_file(path)
     assert restored[0].atom_type_elements == prep.atom_type_elements
     assert yaml.safe_load(path.read_text())["version"] == TMOL_FORMAT_VERSION
-    base = ParameterDatabase.get_default()
+    base = default_database
     expected = _inject_ligand_preparations(base, [prep], strict_atom_types=True)
     actual = _inject_ligand_preparations(base, restored, strict_atom_types=True)
     assert actual.chemical == expected.chemical
@@ -64,8 +59,8 @@ def test_real_preparation_maps_roundtrip_and_strict_injection(prep, tmp_path):
     assert actual.scoring.cartbonded == expected.scoring.cartbonded
 
 
-def test_element_declaration_cannot_disagree_with_existing_type(prep):
-    base = ParameterDatabase.get_default()
+def test_element_declaration_cannot_disagree_with_existing_type(default_database, prep):
+    base = default_database
     atom = prep.residue_type.atoms[0]
     known = {t.name: t.element for t in base.chemical.atom_types}
     bad = replace(
@@ -110,20 +105,24 @@ def test_unreadable_format_version_is_rejected(prep, tmp_path):
         load_params_file(path)
 
 
-def test_legacy_missing_mapping_keeps_strict_mode_error():
+def test_legacy_missing_mapping_keeps_strict_mode_error(
+    default_database,
+):
     residue = SimpleNamespace(
         name="LEGACY", atoms=(SimpleNamespace(name="N1", atom_type="UnfamiliarType"),)
     )
     with pytest.raises(ValueError, match="Unknown element mapping"):
         _collect_new_atom_types(
-            ParameterDatabase.get_default().chemical, residue, strict_atom_types=True
+            default_database.chemical, residue, strict_atom_types=True
         )
 
 
-def test_patch_introduced_atom_types_use_declared_elements(prep, tmp_path):
+def test_patch_introduced_atom_types_use_declared_elements(
+    default_database, prep, tmp_path
+):
     from tmol_core.chemical import VariantScope
 
-    base = ParameterDatabase.get_default()
+    base = default_database
     template = next(v for v in base.chemical.variants if v.name == "CarboxyTerminus")
     patch = attr.evolve(
         template,

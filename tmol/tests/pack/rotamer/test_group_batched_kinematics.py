@@ -14,7 +14,7 @@ from tmol.pack.rotamer._samplers import (
 from tmol.pack.rotamer._samplers import (
     _construct_single_residue_kinforest,
 )
-from tmol.tests.pack.test_conjugated_group_packing import FIXTURES, _pose
+from tests.scientific.pack.groups import FIXTURES, group_pose, linked_pose
 
 
 def _single_tree(rot_kf, device):
@@ -37,7 +37,7 @@ def _single_tree(rot_kf, device):
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_group_and_member_batches_match_scalar_calls(fixture, dtype, torch_device):
-    pose, _ = _pose(FIXTURES[fixture], torch_device)
+    pose, _ = group_pose(FIXTURES[fixture], torch_device)
     sampler = ConjugatedChiSampler()
     for group, columns, conformers in sampler.group_conformers(pose):
         _, one, offsets = sampler.group_coords(pose, group, columns, conformers[:1])
@@ -117,19 +117,9 @@ def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture
     )
 
     if fixture == "biotin":
-        first, context = _pose(FIXTURES["biotin"], torch_device)
+        first, context = group_pose(FIXTURES["biotin"], torch_device)
     else:
-        from tmol import pose_stack_from_atom_array
-        from tmol.tests.pack.rotamer.test_group_constraints import crosslinked_lysines
-
-        first, context = pose_stack_from_atom_array(
-            crosslinked_lysines(fixture),
-            device=torch_device,
-            prepare_ligands=True,
-            optimize_hydrogens=False,
-            ligand_seed=503,
-            return_context=True,
-        )
+        first, context = linked_pose(fixture, torch_device)
     second = first.clone()
     group = _find_conjugated_groups(first)[0]
     bt = first.packed_block_types.active_block_types[

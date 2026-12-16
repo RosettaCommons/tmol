@@ -338,29 +338,25 @@ def test_packer_task_mutation_isolation(backend):
     snap = SetPackerTask.from_packer_task(task)
     allowed_before = backend.numpy(snap.per_block_is_block_type_allowed).copy()
     n_samplers = len(snap.conformer_samplers)
-    mask = np.zeros(pose.block_type_ind.shape, dtype=bool)
-    mask[0, 1] = True
+    built, rotamers = mod.pack.build_rotamers(pose, snap, sfxn.param_db.chemical)
+    assert built.n_poses == pose.n_poses
+    counts = backend.numpy(rotamers.n_rots_for_block).copy()
+    coords = backend.numpy(rotamers.coords).copy()
+
     if backend.framework == "torch":
-        from tmol.pack.rotamer._build_rotamers import build_rotamers
-
-        poses_before, rotamers = build_rotamers(pose, snap, sfxn.param_db.chemical)
-        assert poses_before.n_poses == pose.n_poses
-    else:
-        from tmol_jax.pack.rotamers import build_rotamers
-
-        _, rotamers = build_rotamers(pose, task)
-
-    n_rots = int(rotamers.coords.shape[1])
-    if backend.framework == "torch":
+        # In-place edits must not leak into the snapshot through shared storage.
         task.per_block_is_block_type_allowed[0, 1] = False
     else:
+        mask = np.zeros(pose.block_type_ind.shape, dtype=bool)
+        mask[0, 1] = True
         task.disable_packing_by_block_mask(mask)
     task.conformer_samplers.clear()
     np.testing.assert_array_equal(
         backend.numpy(snap.per_block_is_block_type_allowed), allowed_before
     )
     assert len(snap.conformer_samplers) == n_samplers
-    assert int(rotamers.coords.shape[1]) == n_rots
+    np.testing.assert_array_equal(backend.numpy(rotamers.n_rots_for_block), counts)
+    np.testing.assert_array_equal(backend.numpy(rotamers.coords), coords)
 
 
 @pytest.mark.jax_only

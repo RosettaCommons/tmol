@@ -1,0 +1,81 @@
+"""Host-only palette construction and residue sampling budgets."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from tmol_core.chemical import ChiSamples
+from tmol_core.pack.chi import apply_chi_sample_budget, budgeted_chi_samples
+from tmol_core.pack.conjugated import (
+    ConjugatedGroup,
+    GroupSamplingTopology,
+    sampled_group_chi,
+)
+from tmol_core.pack.task import PackerPalette
+
+
+def test_packer_palette_smoke():
+    assert PackerPalette()
+
+
+def sample(name, values=(0.0, 120.0, 240.0), expansions=()):
+    return ChiSamples(
+        chi_dihedral=name, samples=values, expansions=expansions, is_proton=False
+    )
+
+
+def test_budget_preserves_owner_when_chi_names_repeat():
+    samples = [sample("chi1"), sample("chi1", values=(30.0, 60.0, 90.0))]
+    kept = budgeted_chi_samples(samples, [10, 2], 3, 3)
+    assert kept == ((1, samples[1]),)
+
+
+def test_independent_library_does_not_remove_child_chi():
+    samples = [sample("chi1"), sample("chi2")]
+    kept = budgeted_chi_samples(samples, [1, 2], 81, 81, library_size=9)
+    assert kept == tuple(enumerate(samples))
+    # Single-block callers still omit chi that their own library supplies.
+    assert apply_chi_sample_budget(samples, [1, 2], 81, 81, n_library_chi=1) == (
+        samples[1],
+    )
+
+
+def test_budget_retains_a_proton_placement_and_rejects_oversize_library():
+    import attr
+
+    proton = attr.evolve(sample("chi2", expansions=(20,)), is_proton=True)
+    kept = budgeted_chi_samples([proton], [2], 1, 1)
+    assert len(kept) == 1
+    assert kept[0][1].samples == (0.0,)
+    assert kept[0][1].expansions == ()
+    with pytest.raises(ValueError, match="required 11 library states"):
+        budgeted_chi_samples([], [], 10, 10, library_size=11)
+
+
+def test_group_budget_keeps_correct_residue_and_linkage():
+    anchor = SimpleNamespace(
+        n_atoms=1, torsions=[SimpleNamespace(name="chi1"), SimpleNamespace(name="chi2")]
+    )
+    children = [
+        SimpleNamespace(
+            n_atoms=2,
+            chi_samples=[sample("chi1", values=values)],
+            torsion_to_uaids={"chi1": [(0, -1, -1)] * 2 + [(1, -1, -1)] * 2},
+        )
+        for values in ((0.0, 120.0, 240.0), (30.0, 60.0, 90.0))
+    ]
+    # Child 1 is further from the root and must freeze before child 2.
+    rkd = SimpleNamespace(
+        bfto_2_orig=np.array([0, 3, 4, 1, 2]), preds=np.array([-1, 4, 1, 0, 3])
+    )
+    topology = GroupSamplingTopology(
+        [anchor, *children],
+        np.array([0, 1, 3, 5]),
+        {},
+        rkd,
+        {frozenset((1, 2)): 2, frozenset((3, 4)): 4},
+    )
+    group = ConjugatedGroup(0, (0, 1, 2), ((0, 0, 1, 0), (1, 1, 2, 0)))
+    kept = sampled_group_chi(group, topology, 27, 27, library_size=3)
+    assert kept == [(2, children[1].chi_samples[0])]

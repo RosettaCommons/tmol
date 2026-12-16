@@ -8,183 +8,26 @@ from disagreeing with what the pose actually scores, and the bond not surviving 
 pack at all.
 """
 
-import numpy
 import pytest
 import torch
 
-from tmol import (
-    pose_stack_from_atom_array,
-    atom_array_from_file,
-    PackerTask,
-    PackerPalette,
-    pack_rotamers,
-    beta2016_score_function,
-)
+from tmol import beta2016_score_function
+from tmol.pack import SetPackerTask, build_rotamers
 from tmol.pack._pack_rotamers import (
+    _calculate_packer_energies,
     _impose_top_rotamer_assignments,
+    _run_simulated_annealing,
 )
-from tmol.pack._pack_rotamers import _calculate_packer_energies
-from tmol.pack import (
-    SetPackerTask,
-    FixedAAChiSampler,
-    build_rotamers,
-    create_dunbrack_sampler_from_database,
+from tests.scientific.pack.groups import (
+    FIXTURES,
+    group_pose,
+    group_task,
+    find_groups,
+    linkage_lengths,
+    linked_pose,
+    assert_geometry,
+    masked_task,
 )
-from tmol.pack._pack_rotamers import _run_simulated_annealing
-from tmol.pack.rotamer._samplers import (
-    _add_conjugated_group_sampler,
-)
-from tmol_core.pose.builder import _find_conjugated_groups
-from tmol.tests.data import data_path
-
-FIXTURES = {
-    "biotin": "lys_biotin_1bdo",
-    "oglycan": "oglycan_sia_1g1s",
-    "nglycan": "nglycan_tree_1ax2",
-}
-
-
-def _pose(stem, device):
-    aa = atom_array_from_file(data_path("covalent_fixtures", stem + ".cif"))
-    return pose_stack_from_atom_array(
-        aa,
-        device=device,
-        prepare_ligands=True,
-        ligand_seed=17,
-        optimize_hydrogens=False,
-        return_context=True,
-    )
-
-
-def _task(pose_stack, param_db, device):
-    task = PackerTask(pose_stack, PackerPalette())
-    task.add_conformer_sampler(
-        create_dunbrack_sampler_from_database(param_db, device=device)
-    )
-    task.add_conformer_sampler(FixedAAChiSampler())
-    sampler = _add_conjugated_group_sampler(task, pose_stack)
-    task.restrict_to_repacking()
-    return task, sampler
-
-
-def _linkage_lengths(pose_stack, groups):
-    """Length of every bond joining two blocks of a group."""
-    pbt = pose_stack.packed_block_types
-    out = {}
-    for group in groups:
-        for parent_i, pconn, child_i, cconn in group.links:
-            pb, cb = group.blocks[parent_i], group.blocks[child_i]
-            tp = pbt.active_block_types[int(pose_stack.block_type_ind[0, pb])]
-            tc = pbt.active_block_types[int(pose_stack.block_type_ind[0, cb])]
-            p = pose_stack.coords[
-                0,
-                int(pose_stack.block_coord_offset[0, pb])
-                + int(tp.ordered_connection_atoms[pconn]),
-            ]
-            c = pose_stack.coords[
-                0,
-                int(pose_stack.block_coord_offset[0, cb])
-                + int(tc.ordered_connection_atoms[cconn]),
-            ]
-            out[(pb, cb)] = float((p - c).norm())
-    return out
-
-
-@pytest.mark.parametrize("fixture", sorted(FIXTURES))
-def test_every_member_of_a_group_gets_the_same_rotamers(fixture, torch_device):
-    """Rotamer k of each member is group conformer k, so the counts must agree.
-
-    If they diverge the correspondence is silently broken and the packer can
-    pair one member's conformer with another's.
-    """
-    pose_stack, ctx = _pose(FIXTURES[fixture], torch_device)
-    param_db = ctx.parameter_database
-    task, sampler = _task(pose_stack, param_db, torch_device)
-
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, SetPackerTask.from_packer_task(task), param_db.chemical
-    )
-    groups = _find_conjugated_groups(pose_stack)
-    assert groups, "the fixture is supposed to have a conjugated group"
-
-    for group in groups:
-        counts = {
-            int(rotamer_set.n_rots_for_block[group.pose, b]) for b in group.blocks
-        }
-        assert len(counts) == 1, (
-            f"members of the group at anchor {group.anchor} disagree on how "
-            f"many rotamers they have: {counts}"
-        )
-        assert counts.pop() > 1, "the group should be sampled, not frozen"
-
-
-def test_a_group_is_sampled_as_the_product_of_its_parts(torch_device):
-    """The count is the anchor's library rotamers times the tree's conformers."""
-    pose_stack, ctx = _pose(FIXTURES["biotin"], torch_device)
-    param_db = ctx.parameter_database
-    task, sampler = _task(pose_stack, param_db, torch_device)
-    set_task = SetPackerTask.from_packer_task(task)
-
-    # the library sampler annotates the block types when the packer runs it;
-    #    asking it for chi directly means doing that first, and the per-type
-    #    annotation has to precede the packed one
-    pbt = pose_stack.packed_block_types
-    for rt in pbt.active_block_types:
-        sampler.library_sampler.annotate_residue_type(rt)
-    sampler.library_sampler.annotate_packed_block_types(pbt)
-    groups = _find_conjugated_groups(pose_stack)
-    anchor_chi = sampler.anchor_library_chi(pose_stack, set_task, groups)
-    enumerated = sampler.group_conformers(pose_stack, anchor_chi)
-    assert enumerated, "the fixture is supposed to have a sampled group"
-
-    for group, columns, conformers in enumerated:
-        anchor_cols = [c for c in columns if c[0] == 0]
-        assert anchor_cols, "the anchor's own chi belong in the product"
-        n_tree = 1
-        grid = conformers[:-1]
-        for column, (owner, _name, _b, _c) in enumerate(columns):
-            if owner != 0:
-                # Budgeting may remove expansions from the residue type's
-                # declared samples before constructing the retained product.
-                n_tree *= numpy.unique(grid[:, column]).size
-        # the grid is a product of the per-chi sample counts, plus the one
-        #    conformer the group came in with
-        assert grid.shape[0] % n_tree == 0
-        assert conformers.shape[1] == len(columns)
-        assert conformers.shape[0] * len(group.blocks) <= max(
-            sampler.chi_sample_expanded_limit, sampler.chi_sample_limit
-        )
-        # An explicit task budget must survive conversion without changing
-        # the sampler the caller may reuse for another pose/task.
-        task.set_chi_sample_budget(1, 1)
-        restricted = SetPackerTask.from_packer_task(task)
-        assert restricted.chi_sample_budget == (1, 1)
-        with pytest.raises(ValueError, match="Sampling budget"):
-            sampler.group_conformers(
-                pose_stack, anchor_chi, restricted.chi_sample_budget
-            )
-        assert sampler.chi_sample_limit == 1000
-
-
-@pytest.mark.parametrize("fixture", sorted(FIXTURES))
-def test_the_bond_survives_packing(fixture, torch_device):
-    """Every bond joining a group's blocks keeps its length through a pack."""
-    pose_stack, ctx = _pose(FIXTURES[fixture], torch_device)
-    param_db = ctx.parameter_database
-    sfxn = beta2016_score_function(device=torch_device, param_db=param_db)
-
-    groups = _find_conjugated_groups(pose_stack)
-    before = _linkage_lengths(pose_stack, groups)
-
-    task, _ = _task(pose_stack, param_db, torch_device)
-    packed = pack_rotamers(pose_stack, sfxn, task, verbose=False)
-    after = _linkage_lengths(packed, groups)
-
-    for key, length in before.items():
-        assert after[key] == pytest.approx(length, abs=1e-2), (
-            f"the bond between blocks {key} went from {length:.3f} to "
-            f"{after[key]:.3f} A during packing"
-        )
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
@@ -195,7 +38,7 @@ def test_the_packers_energy_matches_what_the_pose_scores(fixture, torch_device):
     are assembled; if any pair energy is dropped or double counted there, the
     number the packer works from stops describing the structure it picks.
     """
-    pose_stack, ctx = _pose(FIXTURES[fixture], torch_device)
+    pose_stack, ctx = group_pose(FIXTURES[fixture], torch_device)
     _pack_and_check_score(pose_stack, ctx.parameter_database, torch_device)
 
 
@@ -204,7 +47,7 @@ def _pack_and_check_score(pose_stack, param_db, torch_device, task=None):
     sfxn = beta2016_score_function(device=torch_device, param_db=param_db)
     default_task = task is None
     if default_task:
-        task, _ = _task(pose_stack, param_db, torch_device)
+        task, _ = group_task(pose_stack, param_db)
     set_task = SetPackerTask.from_packer_task(task)
 
     pose_stack, rotamer_set = build_rotamers(pose_stack, set_task, param_db.chemical)
@@ -263,7 +106,7 @@ def test_default_relax_samples_general_chemistry(
     from tmol import fast_relax
 
     if chemistry != "dna":
-        pose, context = _pose(FIXTURES.get(chemistry, chemistry), torch_device)
+        pose, context = group_pose(FIXTURES.get(chemistry, chemistry), torch_device)
         database = context.parameter_database
     else:
         from tmol import pose_stack_from_file
@@ -276,8 +119,8 @@ def test_default_relax_samples_general_chemistry(
         )
         database = default_database
     score = beta2016_score_function(device=torch_device, param_db=database)
-    groups = _find_conjugated_groups(pose)
-    initial = _linkage_lengths(pose, groups)
+    groups = find_groups(pose)
+    initial = linkage_lengths(pose, groups)
     build = packing.build_rotamers
     sampled = []
 
@@ -297,7 +140,7 @@ def test_default_relax_samples_general_chemistry(
     monkeypatch.setattr(packing, "build_rotamers", capture)
 
     def minimize(current, sfxn, **kwargs):
-        for link, length in _linkage_lengths(current, groups).items():
+        for link, length in linkage_lengths(current, groups).items():
             assert abs(length - initial[link]) < 1e-4
         return run_cart_min(current, sfxn, optimizer_kwargs={"max_iter": 25})
 
@@ -316,5 +159,20 @@ def test_default_relax_samples_general_chemistry(
     energy = score.render_whole_pose_scoring_module(relaxed)(coords).sum()
     gradient = torch.autograd.grad(energy, coords)[0]
     assert torch.isfinite(energy) and torch.isfinite(gradient).all()
-    for length in _linkage_lengths(relaxed, groups).values():
+    for length in linkage_lengths(relaxed, groups).values():
         assert 1.1 < length < 1.8
+
+
+@pytest.mark.parametrize("topology", ["free", "cycle", "external"])
+@pytest.mark.parametrize("fixed_owners", [None, (2,), (0, 2), (0, 1, 2)])
+def test_constrained_group_packing_preserves_geometry_and_energy(
+    topology, fixed_owners, torch_device
+):
+    pose, context = linked_pose(topology, torch_device)
+    task = None
+    if fixed_owners is not None:
+        task, _, _ = masked_task(pose, context, "packing", fixed_owners)
+    packed = _pack_and_check_score(pose, context.parameter_database, torch_device, task)
+    # Ordinary samplers may idealize bonds elsewhere. Include every boundary
+    # bond and angle in the comparison to the input.
+    assert_geometry(pose, packed.coords, find_groups(pose)[0].blocks)

@@ -25,7 +25,7 @@ complex ddG case (PSE / 1A25, finiteness only) is in
 
 import pytest
 
-from tests.core.ligand.test_cif_to_dg import (
+from tests.core.ligand._cif_fixtures import (
     FIXTURE_DIR,
     _LIGANDS,
     _VARIANTS,

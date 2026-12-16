@@ -162,7 +162,8 @@ class TorchBackend(Backend):
         from tmol.numeric import coord_dihedrals
 
         return coord_dihedrals(
-            *(p.to(torch.float64) for p in (p0, p1, p2, p3)), output_dtype=output_dtype
+            *(p.to(torch.float64) for p in (p0, p1, p2, p3)),
+            output_dtype=torch.float64 if output_dtype is None else output_dtype,
         )
 
     def inverse_kinematics_cpu(self, *arrays: np.ndarray) -> np.ndarray:
