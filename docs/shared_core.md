@@ -38,7 +38,9 @@ formula and keep the precision of their input arrays.
 - For a changed kernel signature, update the shared argument layout and the
   bindings that pass it. The frontend files `tmol/score/_standard_terms.py`
   and `tmol_jax/score/terms.py` handle device placement, caching and dispatch.
-  Keep the chemistry in the shared preparation step.
+  For hydrogen bonds and water generation, `native_bond_inputs` in
+  `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
+  in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
 
 ### Which scoring paths share the math?
 

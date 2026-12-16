@@ -1227,6 +1227,12 @@ view to the first only while scoring a diagonal tile. Use
 `evaluate_atom_pairs` for all-atom traversal. Test a partial final tile
 and an off-diagonal pair within one block.
 
+For Torch pair scoring, bind common inputs in
+`tmol/backends/torch/nonbonded_inputs.hh` and reuse `NeighborDispatch` for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an `extern template` declaration.
+
 For Metal kernels, put common inputs in a member shared by the forward and
 backward contexts. Metal does not support class inheritance. Count the
 metadata buffer toward the 31-buffer limit and test both shader entries.
