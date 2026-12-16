@@ -547,6 +547,30 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (<code class="docu
 </tbody>
 </table>
 </div>
+<section id="changing-a-score-term">
+<h2>Changing a score term<a class="headerlink" href="#changing-a-score-term" title="Link to this heading">#</a></h2>
+<p>Start in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/&lt;term&gt;.py</span></code> for parameter lookup, validation,
+topology and native argument order. For example, change the LJ/LK coefficient
+calculation in <code class="docutils literal notranslate"><span class="pre">ljlk.py</span></code> once. PyTorch, JAX and grid scoring use the same
+formula and keep the precision of their input arrays.</p>
+<ul class="simple">
+<li><p>For an energy or derivative, edit the shared kernel in
+<code class="docutils literal notranslate"><span class="pre">tmol/score/&lt;term&gt;/potentials/</span></code>. Check both whole-pose and rotamer scoring
+when the term supports both. See the <a class="reference internal" href="style_guide.html#native-kernels-and-backend-architecture"><span class="std std-ref">kernel guide</span></a>.</p></li>
+<li><p>For a new output, append its public index before the sentinel in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>. Declare the term’s outputs in kernel order.
+These orders can differ. For example, the backbone kernel returns <code class="docutils literal notranslate"><span class="pre">rama</span></code>
+before <code class="docutils literal notranslate"><span class="pre">omega</span></code>.</p></li>
+<li><p>For a changed kernel signature, update the shared argument layout and the
+bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
+and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
+Keep the chemistry in the shared preparation step.</p></li>
+</ul>
+<p>A PyTorch-only checkout can run the stock term checks and the scientific
+scoring tests with <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code>.
+With both frontends available, use <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span></code> for
+the same tests.</p>
+</section>
 <section id="core-invariants">
 <h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
 <ul class="simple">
@@ -706,6 +730,7 @@ for cross-frontend scientific parity.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
 </ul>
