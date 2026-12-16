@@ -501,7 +501,7 @@
     <span class="n">_AttachHeavyGrad</span><span class="p">,</span>
     <span class="n">_resolve_torch_score_dtype</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseEnergyTensorStore</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseEnergyTensorStore</span><span class="p">,</span> <span class="n">run_batch_opth</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.methyl_branches</span><span class="w"> </span><span class="kn">import</span> <span class="n">MethylBranch</span>
 
 <span class="n">_exec_streams</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">Stream</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
@@ -539,6 +539,35 @@
                 <span class="n">threading</span><span class="o">.</span><span class="n">Lock</span><span class="p">(),</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">_prefetch_streams</span><span class="p">[</span><span class="n">idx</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_normalize_methyl</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">plans</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Cache only host topology with each versioned plan, never the permutation."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">normalize_methyl_branches_batch</span><span class="p">,</span> <span class="n">prepare_methyl_branch_indices</span>
+
+    <span class="n">unique</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
+    <span class="n">cached</span> <span class="o">=</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">b</span><span class="o">.</span><span class="n">_methyl</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">unique</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+    <span class="n">missing</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">k</span><span class="p">:</span> <span class="n">b</span><span class="o">.</span><span class="n">source_heavy_to_packed</span>
+        <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">unique</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">b</span><span class="o">.</span><span class="n">_methyl</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">b</span><span class="o">.</span><span class="n">_methyl</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">plans</span><span class="p">[</span><span class="n">k</span><span class="p">]</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">missing</span><span class="p">:</span>
+        <span class="c1"># Stage all new mappings in one transfer, including with the LRU disabled.</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">):</span>
+            <span class="n">flat</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">missing</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
+            <span class="n">rows</span> <span class="o">=</span> <span class="n">flat</span><span class="o">.</span><span class="n">split</span><span class="p">([</span><span class="nb">len</span><span class="p">(</span><span class="n">m</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">missing</span><span class="o">.</span><span class="n">values</span><span class="p">()])</span>
+            <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">missing</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+                <span class="n">plan</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">plans</span><span class="p">[</span><span class="n">key</span><span class="p">])</span>
+                <span class="n">cached</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">unique</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">_methyl</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">plan</span><span class="p">,</span>
+                    <span class="n">row</span><span class="p">,</span>
+                    <span class="n">prepare_methyl_branch_indices</span><span class="p">(</span><span class="n">row</span><span class="p">,</span> <span class="n">plan</span><span class="p">),</span>
+                <span class="p">)</span>
+    <span class="n">branches</span><span class="p">,</span> <span class="n">maps</span><span class="p">,</span> <span class="n">prepared</span> <span class="o">=</span> <span class="nb">zip</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">cached</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">),</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">normalize_methyl_branches_batch</span><span class="p">(</span>
+        <span class="n">heavies</span><span class="p">,</span> <span class="n">maps</span><span class="p">,</span> <span class="n">branches</span><span class="p">,</span> <span class="n">prepared</span><span class="o">=</span><span class="n">prepared</span><span class="p">,</span> <span class="n">return_permutations</span><span class="o">=</span><span class="kc">False</span>
+    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
 
 <div class="viewcode-block" id="EnergyTensorStore">
@@ -613,8 +642,6 @@
         <span class="n">sum_terms</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
         <span class="n">apply_weights</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]]:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_run_batch_opth</span>
-
         <span class="n">parallel</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
             <span class="ow">and</span> <span class="n">sum_terms</span>
@@ -640,7 +667,7 @@
             <span class="k">for</span> <span class="n">b</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">stream</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">streams</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
                 <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span><span class="n">stream</span><span class="p">):</span>
                     <span class="n">comps</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="n">h</span><span class="o">.</span><span class="n">float</span><span class="p">(),</span> <span class="n">_check_finite</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
-            <span class="n">_run_batch_opth</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">comps</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">streams</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pack_batch</span><span class="p">)</span>
+            <span class="n">run_batch_opth</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">comps</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pack_batch</span><span class="p">,</span> <span class="n">streams</span><span class="o">=</span><span class="n">streams</span><span class="p">)</span>
 
         <span class="n">results</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">stream</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">streams</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)):</span>
@@ -688,23 +715,7 @@
             <span class="n">is_padded_array</span><span class="o">=</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">),</span>
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">methyl_branches</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">normalize_methyl_branches_batch</span>
-
-            <span class="c1"># Stage each distinct mapping once even with the device cache disabled.</span>
-            <span class="n">maps</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="n">k</span><span class="p">:</span> <span class="n">b</span><span class="o">.</span><span class="n">source_heavy_to_packed</span>
-                <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="p">}</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
-                <span class="n">flat</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">maps</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
-                <span class="n">sizes</span> <span class="o">=</span> <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">m</span><span class="p">)</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">maps</span><span class="o">.</span><span class="n">values</span><span class="p">()]</span>
-                <span class="n">maps</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">maps</span><span class="p">,</span> <span class="n">flat</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">sizes</span><span class="p">),</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
-            <span class="n">heavies</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">normalize_methyl_branches_batch</span><span class="p">(</span>
-                <span class="n">heavies</span><span class="p">,</span>
-                <span class="p">[</span><span class="n">maps</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">key_list</span><span class="p">],</span>
-                <span class="p">[</span><span class="n">methyl_branches</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">key_list</span><span class="p">],</span>
-                <span class="n">return_permutations</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-            <span class="p">)</span>
+            <span class="n">heavies</span> <span class="o">=</span> <span class="n">_normalize_methyl</span><span class="p">(</span><span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">methyl_branches</span><span class="p">)</span>
         <span class="n">results</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_batch</span><span class="p">(</span>
             <span class="n">key_list</span><span class="p">,</span>
             <span class="n">bounds</span><span class="p">,</span>

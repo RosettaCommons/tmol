@@ -1220,6 +1220,19 @@ padding before accessing dependent tables. In the Torch adapter an
 `int32[0, 0]` dispatch requests a search, while `int32[3, 0]` selects
 zero pairs. Test both shapes because they have the same element count.
 
+Use `count_pair::prepare` once per block pair. Bind both residue views to
+their own storage and pass one tile loader to `tile_evaluate_rot_pair`.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+`evaluate_atom_pairs` for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.
+
+For Torch pair scoring, bind common inputs in
+`tmol/backends/torch/nonbonded_inputs.hh` and reuse `NeighborDispatch` for
+CPU, CUDA and Metal. Define its device methods outside the class. In-class
+definitions are implicitly inline, so GCC can instantiate CUDA code in the
+host compiler even with an `extern template` declaration.
+
 For Metal kernels, put common inputs in a member shared by the forward and
 backward contexts. Metal does not support class inheritance. Count the
 metadata buffer toward the 31-buffer limit and test both shader entries.
