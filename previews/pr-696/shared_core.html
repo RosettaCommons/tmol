@@ -596,10 +596,9 @@ parameter counts in <code class="docutils literal notranslate"><span class="pre"
 <code class="docutils literal notranslate"><span class="pre">ConstraintFunctions</span></code>. For example, <code class="docutils literal notranslate"><span class="pre">harmonic_angle</span></code> takes three atoms, with
 the second at the vertex, and a target and standard deviation in radians.
 A collapsed arm gives zero angle and zero coordinate derivative.</p>
-<p>A PyTorch-only checkout can run the stock term checks and the scientific
-scoring tests with <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code>.
-With both frontends available, use <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span></code> for
-the same tests.</p>
+<p>Add a <a class="reference internal" href="#writing-a-shared-test"><span class="std std-ref">shared scientific test</span></a> for a new term. Run
+<code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> to check the stock terms,
+energies and gradients on the available backends.</p>
 </section>
 </section>
 <section id="changing-fastrelax">
@@ -642,9 +641,43 @@ python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outd
 python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 </pre></div>
 </div>
-<p>Run <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/core</span></code> for framework-neutral core contracts, <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/release</span></code>
-for packaging/metadata invariants, and <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific</span></code>
-for cross-frontend scientific parity.</p>
+</section>
+<section id="writing-a-shared-test">
+<h2>Writing a shared test<a class="headerlink" href="#writing-a-shared-test" title="Link to this heading">#</a></h2>
+<p>Put a normal pytest function in <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_*.py</span></code>. Pytest selects
+the active frontend and default device for each case, even if the test has no
+fixture arguments. Resolve the API <strong>inside the test</strong> so it follows that choice.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.backend</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_backend</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_rama_weight</span><span class="p">():</span>
+    <span class="n">api</span> <span class="o">=</span> <span class="n">get_backend</span><span class="p">()</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="n">api</span><span class="o">.</span><span class="n">ScoreFunction</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ParameterDatabase</span><span class="o">.</span><span class="n">get_default</span><span class="p">())</span>
+    <span class="n">score</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">float</span><span class="p">(</span><span class="n">score</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">))</span> <span class="o">==</span> <span class="mf">0.5</span>
+</pre></div>
+</div>
+<p>For array or gradient checks, request the optional <code class="docutils literal notranslate"><span class="pre">backend</span></code> fixture. Use
+<code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare arrays and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code>
+to get NumPy energies and coordinate gradients. Keep framework imports and
+autodiff details in <code class="docutils literal notranslate"><span class="pre">tests/scientific/execution.py</span></code>. A module-level import
+from a specific frontend will stay bound to that frontend in every case.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/scientific
+pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
+pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
+pytest<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu<span class="w"> </span>-v
+</pre></div>
+</div>
+<p>The default matrix includes <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code>, <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code>
+and <code class="docutils literal notranslate"><span class="pre">jax-cuda</span></code>. Unavailable runtimes and devices skip. Metal uses CPU tensors
+with offload enabled. The command-line option overrides <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS</span></code>.
+Use <code class="docutils literal notranslate"><span class="pre">--collect-only</span> <span class="pre">-q</span></code> to inspect case IDs and <code class="docutils literal notranslate"><span class="pre">-rs</span></code> to see skipped cases.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.jax_only</span></code> for JAX internals such as JIT tracing and
+<code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.cross_backend</span></code> for comparisons that load both frameworks in
+one test. Comparisons run once when both frameworks are selected. Keep
+PyTorch internals in <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code>, host-only tests in <code class="docutils literal notranslate"><span class="pre">tests/core/</span></code> and
+packaging checks in <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>. A JAX-only selection excludes the
+Torch suite from repository-wide discovery.</p>
 <p>Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.</p>
 </section>
 </section>
@@ -777,6 +810,7 @@ for cross-frontend scientific parity.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-fastrelax">Changing FastRelax</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#writing-a-shared-test">Writing a shared test</a></li>
 </ul>
   </nav></div>
 
