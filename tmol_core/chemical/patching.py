@@ -871,12 +871,23 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     return newreses, newmarked
 
 
+def _donor_patch_order(variant):
+    # Metal donors arrive on demand, possibly from earlier poses. Apply them
+    # in atom order after the ordinary patches, whose relative order matters.
+    if variant.add_connections:
+        first = variant.add_connections[0]
+        if not first.kinematic and first.name.startswith("metal_"):
+            return first.name
+    return ""
+
+
 def _patch_residue(res, variants, graph_builder):
     """Return res plus every variant form of it."""
     # resolve against the unpatched residue
     #   BY DESIGN ... a patch can never be made conditional on another
     #   patch having been applied
     applicable = [v for v in variants if v.applies_to.matches(res)]
+    applicable.sort(key=_donor_patch_order)
 
     resvariants, resvariantnames, marked_atoms = [res], [""], [[]]
     done = False
