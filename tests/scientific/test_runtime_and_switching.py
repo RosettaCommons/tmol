@@ -17,6 +17,24 @@ ROOT = Path(__file__).resolve().parents[2]
 UBIQUITIN = ROOT / "tmol/tests/data/pdb/1ubq.pdb"
 
 
+def test_default_frontend_and_device(request):
+    """An ordinary test without a backend argument still runs in each scope."""
+    from tmol_core.backend import active_backend, get_backend
+    from tmol_core.runtime import get_runtime
+
+    lane = request.node.callspec.params["backend"]
+    framework, device = lane.split("-")
+    assert active_backend() == get_runtime().name == framework
+    assert get_backend() is get_backend(framework)
+    pose = get_backend().pose_stack_from_file(
+        UBIQUITIN, residue_end=2, optimize_hydrogens=False
+    )
+    # Metal offload uses CPU tensors.
+    assert get_runtime().device_kind(pose.device) == (
+        "cpu" if device == "mps" else device
+    )
+
+
 def _require_tmol_frontend():
     tmol = pytest.importorskip("tmol")
     if not hasattr(tmol, "active_backend"):
@@ -45,6 +63,7 @@ def _run_unified_workflow(mod):
     return score, kin, cart, rel
 
 
+@pytest.mark.cross_backend
 def test_explicit_frontends_survive_switches():
     from contextvars import copy_context
 
@@ -74,6 +93,7 @@ def test_explicit_frontends_survive_switches():
                 assert isinstance(sampler.samplers[0], frontend.pack.DunbrackChiSampler)
 
 
+@pytest.mark.cross_backend
 def test_relax_minimizers_follow_pose_across_backend_switches():
     tmol = _require_tmol_frontend()
     pytest.importorskip("jax")
@@ -95,6 +115,7 @@ def test_relax_minimizers_follow_pose_across_backend_switches():
                 assert np.isfinite(np.asarray(result.coords)).all()
 
 
+@pytest.mark.cross_backend
 def test_runtime_backend_switching_and_parity():
     tmol = _require_tmol_frontend()
     pytest.importorskip("torch")
@@ -149,15 +170,14 @@ def test_runtime_backend_switching_and_parity():
 
 
 @pytest.fixture
-def native_runtime(backend):
-    if backend.framework != "jax":
-        pytest.skip("JAX plugin initialization and FFI ABI contract")
+def native_runtime():
     from tmol_jax.score import _native
 
     return _native
 
 
-def test_jax_device_resolution(native_runtime):
+@pytest.mark.jax_only
+def test_jax_device_resolution():
     import jax
     from tmol_jax._ffi import resolve_device
 
@@ -175,6 +195,7 @@ def test_jax_device_resolution(native_runtime):
 
 
 @pytest.mark.parametrize("mode", ("env_jax", "lazy_import", "after_jax"))
+@pytest.mark.jax_only
 def test_fresh_interpreter_import_isolation(native_runtime, mode):
     env = os.environ.copy()
     pkg_root = str(Path(native_runtime.__file__).parents[2])
@@ -225,6 +246,7 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
 
 
 @pytest.mark.parametrize("failure", ("missing", "abi"))
+@pytest.mark.jax_only
 def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
     lib = SimpleNamespace(
         tmol_jax_native_abi_version=lambda: native_runtime.ABI_VERSION + 1
@@ -255,7 +277,8 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
         native_runtime.libraries.cache_clear()
 
 
-def test_eager_output_layouts_and_channel_weights(native_runtime):
+@pytest.mark.jax_only
+def test_eager_output_layouts_and_channel_weights():
     import jax
     from tmol_jax._dlpack import _output_metadata, dlpack_combine_channels
 
@@ -271,7 +294,8 @@ def test_eager_output_layouts_and_channel_weights(native_runtime):
         dlpack_combine_channels(np.ones((3, 5), np.float32), (0, 2), (1.0,))
 
 
-def test_eager_row_and_channel_operations(backend, native_runtime):
+@pytest.mark.jax_only
+def test_eager_row_and_channel_operations(backend):
     from tmol_jax import _dlpack as dl
 
     def array(values, dtype=np.float32):
@@ -303,7 +327,8 @@ def test_eager_row_and_channel_operations(backend, native_runtime):
 
 
 @pytest.mark.parametrize("failure", ["native", "before", "after"])
-def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failure):
+@pytest.mark.jax_only
+def test_eager_error_releases_partial_outputs(monkeypatch, failure):
     from tmol_jax import _dlpack as dl
 
     released = []
@@ -334,7 +359,8 @@ def test_eager_error_releases_partial_outputs(native_runtime, monkeypatch, failu
     assert released == {"native": [0], "before": [0, 1], "after": [1]}[failure]
 
 
-def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):
+@pytest.mark.jax_only
+def test_fused_scorer_targets_cpu_in_gpu_process(backend):
     if backend.requested_device != "cuda":
         pytest.skip("CUDA process placement contract")
     jax = backend.module
@@ -351,6 +377,7 @@ def test_fused_scorer_targets_cpu_in_gpu_process(backend, native_runtime):
         assert v.device.platform == "cpu" and np.isfinite(v).all()
 
 
+@pytest.mark.jax_only
 def test_cuda_memory_query_and_failure_restore_device(backend, native_runtime):
     from tmol_jax.pack.packing import cuda_memory_info
     from .molecules import DOMAIN_CASES
@@ -417,6 +444,7 @@ WORKSPACE_CASES = (
 
 
 @pytest.mark.parametrize("target,dims", WORKSPACE_CASES)
+@pytest.mark.jax_only
 def test_workspace_query_precision_and_invalid_extents(native_runtime, target, dims):
     query, name, invalid = (
         native_runtime._workspace_query(),
@@ -448,6 +476,7 @@ def test_workspace_query_precision_and_invalid_extents(native_runtime, target, d
     assert call(dims, 64, 0) >= call(dims, 32, 0)
 
 
+@pytest.mark.jax_only
 def test_workspace_sizes_precision_and_overflow(native_runtime):
     ws = native_runtime.workspace_sizes
     for target, dims in (

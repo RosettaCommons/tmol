@@ -25,8 +25,8 @@ def _jax_x64_ctx(backend):
     return backend.module.enable_x64() if backend.framework == "jax" else nullcontext()
 
 
+@pytest.mark.jax_only
 def test_torch_free_jax_tensor_energy_subprocess_isolation(tmp_path):
-    pytest.importorskip("jax")
     import tmol_jax
 
     pkg_root = str(Path(tmol_jax.__file__).parents[1])
@@ -136,7 +136,7 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend), backend.device_ctx():
+    with _jax_x64_ctx(backend):
         poses = _poses(api, dev, split=True)
         store_cls = api.score.EnergyTensorStore
         store_cls.from_poses(tmp_path, poses, seal=False)
@@ -222,7 +222,7 @@ def test_heavy_gradient_includes_hydrogen_motion(backend, optimize):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend), backend.device_ctx():
+    with _jax_x64_ctx(backend):
         pose = api.pose_stack_from_file(
             UBQ, residue_end=10, device=dev, optimize_hydrogens=False
         )
@@ -262,9 +262,10 @@ def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
         )
 
 
-def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path):
+@pytest.mark.cross_backend
+def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path, pytestconfig):
     """Include NA torsions in OptH as well as in the final energy."""
-    torch, tm, t_dev, jax, tj, j_dev = both_backends()
+    torch, tm, t_dev, jax, tj, j_dev = both_backends(pytestconfig.getoption("backend"))
     backends = ((torch, tm, t_dev), (jax, tj, j_dev))
     with jax.enable_x64():
         for module, api, device in backends:
@@ -301,8 +302,11 @@ def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path):
                 plan.bind()
 
 
-def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
-    torch, t_api, t_dev, jax, j_api, j_dev = both_backends()
+@pytest.mark.cross_backend
+def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestconfig):
+    torch, t_api, t_dev, jax, j_api, j_dev = both_backends(
+        pytestconfig.getoption("backend")
+    )
     import tmol.score
 
     with jax.enable_x64():

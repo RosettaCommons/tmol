@@ -1428,49 +1428,24 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             st["hydrogen"],
             coordinate_shape=scorer.coordinate_shape,
             score_dtype=score_dtype,
-            _decoded_bytes=self._decoded_bytes,
+            _gpu_bytes=(
+                (self._decoded_bytes or 0) + scorer._local_gpu_bytes
+                if scorer.is_gpu
+                else None
+            ),
         )
 
 
 class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable JAX scorer."""
 
-    def __init__(
-        self,
-        leaf: _JaxLeafPlan,
-        opth: _JaxBoundOptH | None,
-        scorer: _JaxWholePoseScorer,
-        hydrogen: np.ndarray,
-        *,
-        coordinate_shape: tuple[int, int, int] = (1, 0, 3),
-        score_dtype: Any = None,
-        _decoded_bytes: int | None = None,
-    ) -> None:
-        self._leaf = leaf
-        self._opth = opth
-        self.scorer = scorer
-        self._score_dtype = _resolve_jax_score_dtype(score_dtype)
-        self._decoded_bytes = _decoded_bytes
-        self.source_heavy_to_packed = leaf.source
-        self.coordinate_shape = coordinate_shape
-        self._hydrogen_mask = None
-        if opth is not None and opth._has_molten_blocks:
-            mask = np.zeros(coordinate_shape[:2], np.bool_)
-            mask[0, hydrogen] = True
-            self._hydrogen_mask = jax.device_put(mask, leaf.device)
-
     _float_dtypes = (jnp.float32, jnp.float64)
     _tracers = (jax.core.Tracer,)
 
-    def _owned_gpu_bytes(self) -> int:
-        if self.source_heavy_to_packed.device.platform != "gpu":
-            return 0
-        return (
-            (self._decoded_bytes or 0)
-            + self.scorer._local_gpu_bytes
-            + (self._hydrogen_mask.nbytes if self._hydrogen_mask is not None else 0)
-            + (self._opth._owned_static_gpu_bytes if self._opth is not None else 0)
-        )
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = np.zeros(self.coordinate_shape[:2], np.bool_)
+        mask[0, hydrogen] = True
+        return jax.device_put(mask, self._leaf.device)
 
     def fork(self) -> BoundEnergyTensors:
         return self

@@ -34,7 +34,7 @@ def assert_fd(fn, x, grad, *, seed, step, device, mask=None, rtol=3e-2, atol=5e-
     np.testing.assert_allclose(analytic, fd, rtol=rtol, atol=atol)
 
 
-def both_backends():
+def both_backends(lanes):
     """Return (torch, t_mod, t_dev, jax, tj, j_dev) when both frontends are installed."""
     torch = pytest.importorskip("torch")
     tmol = pytest.importorskip("tmol")
@@ -43,10 +43,10 @@ def both_backends():
 
     if not hasattr(tmol, "get_backend"):
         pytest.skip("tmol Torch frontend unavailable")
-    t_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    j_dev = next(
-        (d for d in jax.devices() if d.platform == "gpu"), jax.devices("cpu")[0]
+    t_dev = torch.device(
+        "cuda" if "torch-cuda" in lanes and torch.cuda.is_available() else "cpu"
     )
+    j_dev = jax.devices()[0] if "jax-cuda" in lanes else jax.devices("cpu")[0]
     return torch, tmol.get_backend("torch"), t_dev, jax, tj, j_dev
 
 
@@ -87,31 +87,19 @@ class Execution:
             raise ValueError(f"unknown scientific test backend: {name}")
 
     def api(self):
-        if self.framework == "torch":
-            import tmol
+        from tmol_core.backend import get_backend
 
-            return tmol.get_backend("torch") if hasattr(tmol, "get_backend") else tmol
-        import tmol_jax
-
-        return tmol_jax
+        return get_backend(self.framework)
 
     def device_ctx(self):
-        return (
-            self.module.default_device(self.device)
-            if self.framework == "jax"
-            else nullcontext()
-        )
+        if self.framework == "torch":
+            return self.device
+        return self.module.default_device(self.device)
 
     def _render_torch(self):
         from tmol.score._mps_offload import WHOLE_POSE_SCORE_TYPES
 
-        with patch.dict(
-            os.environ,
-            {"TMOL_MPS_OFFLOAD": "1" if self.requested_device == "mps" else "0"},
-        ):
-            self.scorer = self.score_function.render_whole_pose_scoring_module(
-                self.pose
-            )
+        self.scorer = self.score_function.render_whole_pose_scoring_module(self.pose)
         if self.requested_device == "mps":
             plan = getattr(self.scorer, "plan", None)
             gpu = (
@@ -172,12 +160,11 @@ class Execution:
             self.pose.coords = self.module.as_tensor(coords, device=self.device)
             self.score_function = mod.ScoreFunction(db, device=self.device)
         else:
-            with self.device_ctx():
-                self.pose = mod.pose_stack_from_residue_blocks(
-                    [[mod.ResidueBlock(*b) for b in row] for row in case.blocks(db)],
-                    parameter_database=db,
-                    connections=case.connections(),
-                )
+            self.pose = mod.pose_stack_from_residue_blocks(
+                [[mod.ResidueBlock(*b) for b in row] for row in case.blocks(db)],
+                parameter_database=db,
+                connections=case.connections(),
+            )
             self.pose = self.pose.to(self.device)
             self.score_function = mod.ScoreFunction(db)
         self.parameter_database = db
@@ -207,11 +194,10 @@ class Execution:
             val = scorer(x)
             (grad,) = self.module.autograd.grad(val.sum(), x)
             return self.numpy(val), self.numpy(grad)
-        with self.device_ctx():
-            val, grad = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
-                pose.coords
-            )
-            return self.numpy(val), self.numpy(grad)
+        val, grad = sfxn.render_whole_pose_scoring_module(pose).value_and_grad()(
+            pose.coords
+        )
+        return self.numpy(val), self.numpy(grad)
 
     def value_and_grad(self, coords):
         if self.framework == "torch":
@@ -219,10 +205,9 @@ class Execution:
             vals = self.scorer(x)
             (grad,) = self.module.autograd.grad(vals.sum(), x)
             return self.numpy(vals), self.numpy(grad)
-        with self.device_ctx():
-            x = self.module.device_put(coords, self.device)
-            vals, grad = self.score_function.jitted_value_and_grad(self.pose)(x)
-            return self.numpy(vals), self.numpy(grad)
+        x = self.module.device_put(coords, self.device)
+        vals, grad = self.score_function.jitted_value_and_grad(self.pose)(x)
+        return self.numpy(vals), self.numpy(grad)
 
     def channel_values_and_gradients(self, coords):
         if self.framework == "torch":
@@ -235,14 +220,13 @@ class Execution:
                 ]
             )
             return self.numpy(vals), self.numpy(grads)
-        with self.device_ctx():
-            x = self.module.device_put(coords, self.device)
-            score = self.score_function.render_whole_pose_scoring_module(
-                self.pose, sum_terms=False, apply_weights=False
-            )
-            return self.numpy(self.module.jit(score)(x)), self.numpy(
-                self.module.jit(self.module.jacrev(lambda c: score(c).sum(axis=1)))(x)
-            )
+        x = self.module.device_put(coords, self.device)
+        score = self.score_function.render_whole_pose_scoring_module(
+            self.pose, sum_terms=False, apply_weights=False
+        )
+        return self.numpy(self.module.jit(score)(x)), self.numpy(
+            self.module.jit(self.module.jacrev(lambda c: score(c).sum(axis=1)))(x)
+        )
 
     def assert_directional_derivative(
         self, coords, gradients, *, seed, step=1e-4, rtol=3e-3, atol=3e-3
@@ -254,13 +238,12 @@ class Execution:
 
         def score_f64(value):
             if self.framework == "jax":
-                with self.module.default_device(self.device):
-                    s = self.score_function.render_whole_pose_scoring_module(
-                        self.pose, sum_terms=False, apply_weights=False
-                    )
-                    return self.numpy(
-                        self.module.jit(s)(self.module.device_put(value, self.device))
-                    )
+                s = self.score_function.render_whole_pose_scoring_module(
+                    self.pose, sum_terms=False, apply_weights=False
+                )
+                return self.numpy(
+                    self.module.jit(s)(self.module.device_put(value, self.device))
+                )
             if self.requested_device == "mps":
                 with patch.dict(os.environ, {"TMOL_MPS_OFFLOAD": "0"}):
                     ref = self.score_function.render_whole_pose_scoring_module(

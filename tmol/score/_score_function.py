@@ -987,7 +987,35 @@ def _normalized_movable_blocks(
     )
 
 
-class FrozenContextScoringModule:
+class _WholePoseValueAndGrad:
+    """Direct scoring for both ordinary and frozen-context whole-pose plans."""
+
+    offset = None
+
+    def value_and_grad(
+        self,
+        coords: torch.Tensor,
+        *,
+        copy_grad: bool = True,
+        use_graph: bool | None = None,
+    ):
+        plan = self._get_whole_pose_plan(coords)
+        if plan is None:
+            return None
+        if use_graph is None:
+            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
+                self, "_use_plan_cuda_graph", False
+            )
+        return plan.value_and_grad(
+            coords,
+            self.weights,
+            frozen_offset=self.offset,
+            use_graph=use_graph,
+            copy_grad=copy_grad,
+        )
+
+
+class FrozenContextScoringModule(_WholePoseValueAndGrad):
     """A masked whole-pose scorer that restores the frozen-pair constant."""
 
     def __init__(self, masked, offset: torch.Tensor):
@@ -1012,17 +1040,6 @@ class FrozenContextScoringModule:
 
     def unweighted_scores(self, coords):
         return self._masked.unweighted_scores(coords) + self._term_offsets
-
-    def value_and_grad(
-        self,
-        coords: torch.Tensor,
-        *,
-        copy_grad: bool = True,
-        use_graph: bool | None = None,
-    ):
-        return self._masked._plan_value_and_grad(
-            coords, copy_grad, use_graph, frozen_offset=self.offset
-        )
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         if sum_terms and apply_weights:
@@ -1054,7 +1071,7 @@ class FrozenContextScoringModule:
         return self._masked._graph_capturable_module(frozen_offset=self._term_offsets)
 
 
-class WholePoseScoringModule:
+class WholePoseScoringModule(_WholePoseValueAndGrad):
     """Rendered energy modules that score complete poses."""
 
     def __init__(
@@ -1267,31 +1284,6 @@ class WholePoseScoringModule:
             self._use_plan_cuda_graph = True
             return True
         return False
-
-    def value_and_grad(
-        self,
-        coords: torch.Tensor,
-        *,
-        copy_grad: bool = True,
-        use_graph: bool | None = None,
-    ):
-        return self._plan_value_and_grad(coords, copy_grad, use_graph)
-
-    def _plan_value_and_grad(self, coords, copy_grad, use_graph, frozen_offset=None):
-        plan = self._get_whole_pose_plan(coords)
-        if plan is None:
-            return None
-        if use_graph is None:
-            use_graph = hasattr(self, "_cuda_graphed_autograd") or getattr(
-                self, "_use_plan_cuda_graph", False
-            )
-        return plan.value_and_grad(
-            coords,
-            self.weights,
-            use_graph=use_graph,
-            frozen_offset=frozen_offset,
-            copy_grad=copy_grad,
-        )
 
     def __call__(
         self,

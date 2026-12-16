@@ -664,8 +664,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
             st["hydrogen"].to(target),
             coordinate_shape=(int(cshape[0]), int(cshape[1]), int(cshape[2])),
             score_dtype=score_dtype,
-            _buffer_gpu_bytes=buf_b,
-            _f64_gpu_bytes=f64_b,
+            _gpu_bytes=(buf_b or 0) + f64_b if target.type == "cuda" else None,
         )
 
 
@@ -692,43 +691,13 @@ class _AttachHeavyGrad(torch.autograd.Function):
 class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable scorer."""
 
-    def __init__(
-        self,
-        leaf: _TensorLeafPlan,
-        opth: Any,
-        scorer: WholePoseScoringModule,
-        hydrogen: torch.Tensor,
-        *,
-        coordinate_shape: tuple[int, int, int] = (1, 0, 3),
-        score_dtype: torch.dtype = torch.float64,
-        _buffer_gpu_bytes: int | None = None,
-        _f64_gpu_bytes: int = 0,
-    ) -> None:
-        self._leaf = leaf
-        self._methyl = None
-        self._opth = opth
-        self.scorer = scorer
-        self._hydrogen_mask = None
-        if opth is not None and opth._has_molten_blocks:
-            self._hydrogen_mask = torch.zeros_like(leaf.leaf_args[1])
-            self._hydrogen_mask[0, hydrogen] = True
-        self._score_dtype = score_dtype
-        self._buffer_gpu_bytes = _buffer_gpu_bytes
-        self._f64_gpu_bytes = _f64_gpu_bytes
-        self.source_heavy_to_packed = leaf.source
-        self.coordinate_shape = coordinate_shape
-
     _float_dtypes = (torch.float32, torch.float64)
+    _methyl = None
 
-    def _owned_gpu_bytes(self) -> int:
-        if self.source_heavy_to_packed.device.type != "cuda":
-            return 0
-        return (
-            (self._buffer_gpu_bytes or 0)
-            + self._f64_gpu_bytes
-            + (self._hydrogen_mask.nbytes if self._hydrogen_mask is not None else 0)
-            + (self._opth._owned_static_gpu_bytes if self._opth is not None else 0)
-        )
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = torch.zeros_like(self._leaf.leaf_args[1])
+        mask[0, hydrogen] = True
+        return mask
 
     def fork(self) -> BoundEnergyTensors:
         res = copy.copy(self)

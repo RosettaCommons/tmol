@@ -717,6 +717,36 @@ class BaseEnergyTensorPlan:
 class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
 
+    def __init__(
+        self,
+        leaf,
+        opth,
+        scorer,
+        hydrogen: Array,
+        *,
+        coordinate_shape: tuple[int, int, int],
+        score_dtype: DType,
+        _gpu_bytes: int | None = None,
+    ) -> None:
+        self._leaf = leaf
+        self._opth = opth
+        self.scorer = scorer
+        self.coordinate_shape = coordinate_shape
+        self.source_heavy_to_packed = leaf.source
+        self._score_dtype = score_dtype
+        self._hydrogen_mask = None
+        # A CPU binding has no device allocation, even for the hydrogen mask.
+        self._gpu_bytes = _gpu_bytes or 0
+        if opth is not None and opth._has_molten_blocks:
+            self._hydrogen_mask = self._make_hydrogen_mask(hydrogen)
+            if _gpu_bytes is not None:
+                self._gpu_bytes += (
+                    self._hydrogen_mask.nbytes + opth._owned_static_gpu_bytes
+                )
+
+    def _owned_gpu_bytes(self) -> int:
+        return self._gpu_bytes
+
     def _apply_opth(self, coords, seed, pullbacks=None):
         if self._hydrogen_mask is None:
             return coords
