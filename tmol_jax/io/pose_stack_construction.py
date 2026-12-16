@@ -30,6 +30,7 @@ from tmol_core.io.optimize_hydrogens import (
 )
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_jax.io._completion import (
+    CanonicalReplay,
     _rows,
     apply_input_policy,
     canonical_construction_result,
@@ -348,11 +349,11 @@ def pose_stack_from_canonical_form(
             methyl_perms=methyl_perms,
         )
     )
-    object.__setattr__(result, "_canonical_metal_replay", metal_replay)
-    object.__setattr__(result, "_canonical_context_replay", context_replay)
+    replay = CanonicalReplay(metal_replay, context_replay, methyl_perms)
+    object.__setattr__(result, "_canonical_replay", replay)
     return canonical_construction_result(
         result,
-        co,
+        prepared.bt_canonical_atom_ind_map,
         chains,
         real,
         missing_nonleaf,

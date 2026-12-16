@@ -208,24 +208,32 @@ class Execution:
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
     def atom37_pose(
-        self, coords, structure, context, *, adapter="direct", optimize=False
+        self,
+        coords,
+        structure,
+        context,
+        *,
+        builder=None,
+        tensor=None,
+        optimize=False,
+        backprop=True,
     ):
         """Construct an eager pose and a pullback for its packed coordinates."""
         io = self.api().io
         torch = self.framework == "torch"
         x = coords.detach().requires_grad_() if torch else coords
-        builder = None
-        if adapter == "direct":
-            pose = io.pose_stack_from_atom37_and_topology(
-                x, structure, context, optimize_hydrogens=optimize
-            )
+        options = dict(
+            optimize_hydrogens=optimize, backprop_compatible_rebuild=backprop
+        )
+        prepared = dict(opt_h=optimize, backprop_compatible_rebuild=backprop)
+        if tensor is not None:
+            pack, topology = tensor
+            pose = io.pose_stack_from_atom37(pack(x), **topology, **options)
+        elif builder is not None:
+            pose = builder(x, **(options if torch else prepared))
         else:
-            assert adapter == "prepared"
-            builder = io.prepare_atom37_pose_builder(structure, context)
-            pose = (
-                builder(x, optimize_hydrogens=optimize)
-                if torch
-                else builder(x, opt_h=optimize)
+            pose = io.pose_stack_from_atom37_and_topology(
+                x, structure, context, **options
             )
 
         def pullback(weights=None):
@@ -241,9 +249,17 @@ class Execution:
                 )
             else:
                 # Trace only coordinate replay. Chemistry must be prepared eagerly.
-                plan = builder or io.prepare_atom37_pose_builder(structure, context)
-                bound = plan.prepare(x, opt_h=optimize)
-                actual, vjp = self.module.vjp(bound.coordinates, x)
+                if tensor is None:
+                    plan = builder or io.prepare_atom37_pose_builder(structure, context)
+                    replay = plan.prepare(x, **prepared).coordinates
+                else:
+                    plan = io.prepare_atom37_tensor_builder(**topology)
+                    bound = plan.prepare(pack(x), **prepared)
+
+                    def replay(y):
+                        return bound.coordinates(pack(y))
+
+                actual, vjp = self.module.vjp(replay, x)
                 np.testing.assert_allclose(
                     to_numpy(actual),
                     to_numpy(pose.coords),
@@ -272,6 +288,17 @@ class Execution:
         fields = canonical_form_from_biotite(atoms, prepare_input=True, **options)
         fields["res_not_connected"] = fields.pop("res_gap")
         return fields
+
+    def canonical_pose(self, fields, context, **options):
+        """Build from canonical fields using the context's own atom ordering."""
+        co, pbt = context.canonical_ordering, context.packed_block_types
+        if self.framework == "torch":
+            from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+
+            return _pose_stack_from_canonical_form(co, pbt, **fields, **options)
+        return self.api().io.pose_stack_from_canonical_form(
+            dict(fields, canonical_ordering=co), pbt, **options
+        )
 
     def molecule(self, case, terms=("gen_torsions",)):
         mod = self.api()

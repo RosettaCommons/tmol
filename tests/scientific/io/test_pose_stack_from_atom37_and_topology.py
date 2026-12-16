@@ -24,8 +24,13 @@ def build(backend, residue, adapter):
     atoms, xyz, context = residue
 
     def construct(structure=atoms):
+        builder = (
+            backend.api().io.prepare_atom37_pose_builder(structure, context)
+            if adapter == "prepared"
+            else None
+        )
         return backend.atom37_pose(
-            backend.array(xyz.copy()), structure, context, adapter=adapter
+            backend.array(xyz.copy()), structure, context, builder=builder
         )
 
     return construct

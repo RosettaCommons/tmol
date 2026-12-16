@@ -281,11 +281,9 @@ def _apply_fragments_and_check_missing(pose, missing, fragment_mapping, backprop
             apply_fragment_connections_to_pose,
         )
 
-        metal = getattr(pose, "_canonical_metal_replay", None)
-        ctx_plan = getattr(pose, "_canonical_context_replay", ())
+        replay = pose._canonical_replay
         pose = apply_fragment_connections_to_pose(pose, fragment_mapping)
-        object.__setattr__(pose, "_canonical_metal_replay", metal)
-        object.__setattr__(pose, "_canonical_context_replay", ctx_plan)
+        object.__setattr__(pose, "_canonical_replay", replay)
     if backprop and bool(np.asarray(missing).any()):
         raise ValueError(format_missing_heavy_atoms_for_pose(pose, missing))
     return pose

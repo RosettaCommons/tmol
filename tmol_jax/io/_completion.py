@@ -11,10 +11,8 @@ import numpy as np
 
 from tmol_core.array import fits_int32
 from tmol_core.cache import AnnotationKey
-from tmol_core.io.canonical import (
-    _create_bt_to_canonical_atom_mapping,
-    prepare_conjugations,
-)
+from tmol_core.io.atom37 import canonical_atom_indices
+from tmol_core.io.canonical import prepare_conjugations
 from tmol_core.io.canonical_ordering import histidine_atom_indices
 from tmol_core.io.canonical_selection import (
     canonical_cycles,
@@ -641,34 +639,29 @@ def complete_missing_atoms(
 # ---- Metadata transport ----
 
 
-def canonical_atom_mappings(pose, ordering):
-    pbt = pose.packed_block_types
-    cached = getattr(pbt, "_canonical_atom_mapping_cache", None)
-    if cached is not None and cached[0] is ordering:
-        mapping = cached[1]
-    else:
-        _, mapping = _create_bt_to_canonical_atom_mapping(ordering, pbt)
-        object.__setattr__(pbt, "_canonical_atom_mapping_cache", (ordering, mapping))
-    types = np.asarray(pose.block_type_ind)
-    local = np.arange(pbt.max_n_atoms)
-    real = (types[..., None] >= 0) & (
-        local < np.asarray(pbt.n_atoms)[np.maximum(types, 0), None]
+@attrs.frozen
+class CanonicalReplay:
+    metal: tuple | None
+    context: tuple
+    methyl_perms: dict
+
+
+def canonical_atom_mappings(pose, mapping, methyl_perms):
+    canonical, packed = canonical_atom_indices(
+        np.asarray(pose.block_type_ind),
+        np.asarray(pose.block_coord_offset),
+        mapping,
+        methyl_perms,
     )
-    p, b, a = np.nonzero(real)
-    canonical = np.stack((p, b, mapping[types[p, b], a]), axis=-1)
-    packed = np.stack((p, np.asarray(pose.block_coord_offset)[p, b] + a), axis=-1)
-    return {
-        name: jax.device_put(value.astype(np.int32), pbt.n_atoms.device)
-        for name, value in (
-            ("can_atom_mapping", canonical),
-            ("ps_atom_mapping", packed),
-        )
-    }
+    return jax.device_put(
+        {"can_atom_mapping": canonical.T, "ps_atom_mapping": packed[[0, 3]].T},
+        pose.device,
+    )
 
 
 def canonical_construction_result(
     pose,
-    ordering,
+    mapping,
     chains,
     real,
     missing,
@@ -685,7 +678,9 @@ def canonical_construction_result(
             np.where(real, chains, -1).astype(np.int32), pose.device
         )
     if return_atom_mapping:
-        details.update(canonical_atom_mappings(pose, ordering))
+        details.update(
+            canonical_atom_mappings(pose, mapping, pose._canonical_replay.methyl_perms)
+        )
     return (pose, details) if details else pose
 
 
