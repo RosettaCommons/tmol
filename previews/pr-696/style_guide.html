@@ -1752,6 +1752,12 @@ work with <code class="docutils literal notranslate"><span class="pre">PairEvalu
 padding before accessing dependent tables. In the Torch adapter an
 <code class="docutils literal notranslate"><span class="pre">int32[0,</span> <span class="pre">0]</span></code> dispatch requests a search, while <code class="docutils literal notranslate"><span class="pre">int32[3,</span> <span class="pre">0]</span></code> selects
 zero pairs. Test both shapes because they have the same element count.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">count_pair::prepare</span></code> once per block pair. Bind both residue views to
+their own storage and pass one tile loader to <code class="docutils literal notranslate"><span class="pre">tile_evaluate_rot_pair</span></code>.
+The traversal handles workgroup barriers and aliases the complete second
+view to the first only while scoring a diagonal tile. Use
+<code class="docutils literal notranslate"><span class="pre">evaluate_atom_pairs</span></code> for all-atom traversal. Test a partial final tile
+and an off-diagonal pair within one block.</p>
 <p>For Metal kernels, put common inputs in a member shared by the forward and
 backward contexts. Metal does not support class inheritance. Count the
 metadata buffer toward the 31-buffer limit and test both shader entries.
