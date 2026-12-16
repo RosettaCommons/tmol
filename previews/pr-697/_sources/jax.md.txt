@@ -151,9 +151,9 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 
 ## Validation and known limits
 
-- Run shared scientific parity tests across frontends with
-  `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu pytest tests/scientific` (also accepts
-  `torch-cuda`, `torch-mps`, and `jax-cuda`). Core tests live in `tests/core`.
+- Run `pytest tests/scientific --backend jax` for JAX or omit the option to
+  [test both frontends](shared_core.md#writing-a-shared-test). Use
+  `--backend jax-cpu` or `--backend jax-cuda` to select one device.
 - Native scoring kernels provide first-order JVP and reverse gradients (not
   higher-order derivatives); fused nonbonded kernels support up to 12
   connection ports per residue.

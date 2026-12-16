@@ -1156,8 +1156,7 @@
             <span class="n">st</span><span class="p">[</span><span class="s2">"hydrogen"</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">target</span><span class="p">),</span>
             <span class="n">coordinate_shape</span><span class="o">=</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">2</span><span class="p">])),</span>
             <span class="n">score_dtype</span><span class="o">=</span><span class="n">score_dtype</span><span class="p">,</span>
-            <span class="n">_buffer_gpu_bytes</span><span class="o">=</span><span class="n">buf_b</span><span class="p">,</span>
-            <span class="n">_f64_gpu_bytes</span><span class="o">=</span><span class="n">f64_b</span><span class="p">,</span>
+            <span class="n">_gpu_bytes</span><span class="o">=</span><span class="p">(</span><span class="n">buf_b</span> <span class="ow">or</span> <span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="n">f64_b</span> <span class="k">if</span> <span class="n">target</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
         <span class="p">)</span></div>
 </div>
 
@@ -1188,43 +1187,13 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">BoundEnergyTensors</span><span class="p">(</span><span class="n">BaseBoundEnergyTensors</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Callable fixed-topology completion, ``OptH``, and differentiable scorer."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">leaf</span><span class="p">:</span> <span class="n">_TensorLeafPlan</span><span class="p">,</span>
-        <span class="n">opth</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
-        <span class="n">scorer</span><span class="p">:</span> <span class="n">WholePoseScoringModule</span><span class="p">,</span>
-        <span class="n">hydrogen</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">coordinate_shape</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span>
-        <span class="n">score_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
-        <span class="n">_buffer_gpu_bytes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">_f64_gpu_bytes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span> <span class="o">=</span> <span class="n">leaf</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_methyl</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="o">=</span> <span class="n">opth</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span> <span class="o">=</span> <span class="n">scorer</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">opth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">opth</span><span class="o">.</span><span class="n">_has_molten_blocks</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_score_dtype</span> <span class="o">=</span> <span class="n">score_dtype</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_buffer_gpu_bytes</span> <span class="o">=</span> <span class="n">_buffer_gpu_bytes</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_f64_gpu_bytes</span> <span class="o">=</span> <span class="n">_f64_gpu_bytes</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span> <span class="o">=</span> <span class="n">leaf</span><span class="o">.</span><span class="n">source</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">coordinate_shape</span> <span class="o">=</span> <span class="n">coordinate_shape</span>
-
     <span class="n">_float_dtypes</span> <span class="o">=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+    <span class="n">_methyl</span> <span class="o">=</span> <span class="kc">None</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_owned_gpu_bytes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cuda"</span><span class="p">:</span>
-            <span class="k">return</span> <span class="mi">0</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_buffer_gpu_bytes</span> <span class="ow">or</span> <span class="mi">0</span><span class="p">)</span>
-            <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">_f64_gpu_bytes</span>
-            <span class="o">+</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="o">.</span><span class="n">nbytes</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
-            <span class="o">+</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_opth</span><span class="o">.</span><span class="n">_owned_static_gpu_bytes</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_opth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
-        <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_make_hydrogen_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">):</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+        <span class="n">mask</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="n">mask</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">fork</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BoundEnergyTensors</span><span class="p">:</span>
         <span class="n">res</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
