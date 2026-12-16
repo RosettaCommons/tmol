@@ -39,8 +39,6 @@ from tmol_core.scoring.tensor_store import (
     CONNECTION_INDEX,
     score_topology,
     is_zstd_tensor_record,
-    ANNEAL_INPUTS,
-    IG_INPUTS,
     BaseTensorOptH,
     run_batch_opth,
     validate_opth_coords,
@@ -931,8 +929,7 @@ class _JaxBoundOptH(BaseTensorOptH):
     def _owned_static_gpu_bytes(self) -> int:
         if self.plat != "cuda" or not self._has_molten_blocks:
             return 0
-        prefix, tail, counts, _ = self._ig
-        return sum(t.nbytes for t in (*prefix, *tail, *counts))
+        return sum(t.nbytes for t in self._ig[0])
 
     def _gather_chosen(
         self, rot_coords: jax.Array, top_assign_np: np.ndarray
@@ -942,13 +939,13 @@ class _JaxBoundOptH(BaseTensorOptH):
         return dlpack_gather_rows(rot_coords, jax.device_put(src, self.device))[None]
 
     def _anneal(self, graph, indices, values, seeds, trajectories):
-        prefix, tail, counts, max_rots = graph
-        _, e1b, *neighbors, e2b = dlpack_build_ig(
-            (*prefix, indices, values, *tail),
-            bump_check=False,
-            chunk_size=self.chunk_size,
+        from tmol_jax.pack.graph import _annealing_arguments, _graph_from_arrays
+
+        layout, max_rots = graph
+        arrays = dlpack_build_ig(
+            (*layout, indices, values), bump_check=False, chunk_size=self.chunk_size
         )
-        args = (*counts, *tail[:3], *neighbors, e1b, e2b)
+        args = _annealing_arguments(_graph_from_arrays(arrays, self.chunk_size))
         if self.plat == "cpu":
             words = np.random.RandomState(seeds[0] & 0xFFFFFFFF).randint(
                 0, 1 << 32, 2, dtype=np.uint64
@@ -960,8 +957,9 @@ class _JaxBoundOptH(BaseTensorOptH):
                 n_trajectories=trajectories,
             )
         else:
-            rows = [cuda_phase_seeds(s & ((1 << 64) - 1), 0) for s in seeds]
-            phases = rows[0] if len(rows) == 1 else np.stack(rows)
+            # Draw once per distinct seed, keeping a row per pose for the CUDA RNG.
+            rows = {s: cuda_phase_seeds(s & ((1 << 64) - 1), 0) for s in set(seeds)}
+            phases = np.stack([rows[s] for s in seeds])
             _, assign = dlpack_anneal(
                 (*args, jax.device_put(phases, self.device)),
                 platform="cuda",
@@ -975,17 +973,13 @@ class _JaxBoundOptH(BaseTensorOptH):
     def _put_shifts(shifts, device):
         return jax.device_put(tuple(shifts), device)
 
-    @staticmethod
-    def _ig_tensors(rot, retained, device):
-        """JAX uses compact int32 counts and byte-packed int64 maps."""
-        prefix = tuple(np.asarray(rot[k], np.int32) for k in IG_INPUTS)
-        counts = tuple(np.asarray(retained[k], np.int32) for k in ANNEAL_INPUTS)
-        maps = ("fixed", "old_to_new_rot", "keep_rotamer", "keep_block")
-        tail = (*counts[3:], *(encode_i64(retained[k]) for k in maps))
-        return (
-            *jax.device_put((prefix, tail, counts[:3]), device),
-            retained["max_n_rotamers_per_pose"],
-        )
+    @classmethod
+    def _ig_tensors(cls, rot, device):
+        counts = rot["n_rots_for_block"]
+        # The CUDA annealer sizes its work by retained rotamers per pose.
+        max_rots = np.where(counts > 1, counts, 0).sum(axis=1).max()
+        layout = tuple(check_int32(rot[k]) for k in cls._layout_fields)
+        return jax.device_put(layout, device), int(max_rots)
 
 
 _BONDED_TERMS = {

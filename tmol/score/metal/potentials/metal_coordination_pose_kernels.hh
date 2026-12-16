@@ -5,6 +5,7 @@
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/score/common/accumulate.hh>
+#include <tmol/score/common/connection.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 
@@ -189,11 +190,12 @@ TMOL_DEVICE_FUNC Bridge<Int, Real, D> bridge_from_code(
 }
 
 template <
+    bool Backward,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
     typename Real,
     typename Int>
-void metal_coordination_pose_forward(
+void metal_coordination_pose(
     ContextManager& mgr,
     TView<Vec<Real, 3>, 1, D> rot_coords,
     TView<Int, 1, D> rot_coord_offset,
@@ -222,13 +224,17 @@ void metal_coordination_pose_forward(
   int const max_n_fan = fan_atoms.size(1);
   int const max_n_internal = bridge_internal_metal.size(2);
 
+  assert(
+      !Backward
+      || (V.size(0) == 1 && V.size(1) == n_poses && V.size(2) == max_n_blocks
+          && V.size(3) == max_n_blocks));
   assert(pose_stack_inter_block_connections.size(0) == n_poses);
   assert(pose_stack_inter_block_connections.size(1) == max_n_blocks);
   assert(pose_stack_inter_block_connections.size(2) == max_n_conns);
 
   LAUNCH_BOX_32;
 
-  auto eval_energies = ([=] TMOL_DEVICE_FUNC(int ind) {
+  auto evaluate = ([=] TMOL_DEVICE_FUNC(int ind) {
     int const pose_ind = ind / max_n_blocks;
     int const block_ind1 = ind % max_n_blocks;
     int const rot_ind1 = first_rot_for_block[pose_ind][block_ind1];
@@ -239,186 +245,16 @@ void metal_coordination_pose_forward(
     if (block_type1 < 0) {
       return;
     }
-    auto region_is_frozen = ([=] TMOL_DEVICE_FUNC(int p, int b) {
-      if (movable_blocks.size(0) == 0) return false;
-      if (movable_blocks[p][b] != 0) return false;
-      for (int c = 0; c < max_n_conns; ++c) {
-        int const nb = pose_stack_inter_block_connections[p][b][c][0];
-        if (nb >= 0 && movable_blocks[p][nb] != 0) return false;
-      }
-      return true;
-    });
-    if (region_is_frozen(pose_ind, block_ind1)) {
+    if (common::region_is_frozen(
+            movable_blocks,
+            pose_stack_inter_block_connections,
+            pose_ind,
+            block_ind1))
       return;
-    }
     Int const offset1 = rot_coord_offset[rot_ind1];
-    int const Vind1 = output_block_pair_energies ? block_ind1 : 0;
-
-    for (int i = 0; i < max_n_fan; i++) {
-      Vec<Int, 2> const pair = fan_atoms[block_type1][i];
-      if (pair[0] < 0) {
-        break;
-      }
-      accumulate_metal_fan_pair<Real, D>(
-          rot_coords,
-          offset1 + pair[0],
-          offset1 + pair[1],
-          fan_params[block_type1][i],
-          dV_dx,
-          compute_derivs,
-          Real(1),
-          &V[0][pose_ind][Vind1][Vind1]);
-    }
-
-    for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
-      int const virt = conn_virt[block_type1][conn1];
-      if (virt == NOT_A_SITE) {
-        continue;
-      }
-      int const block_ind2 =
-          pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][0];
-      if (block_ind2 < 0) {
-        continue;
-      }
-      int const conn2 =
-          pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][1];
-      int const rot_ind2 = first_rot_for_block[pose_ind][block_ind2];
-      int const block_type2 = first_rot_block_type[pose_ind][block_ind2];
-      if (rot_ind2 < 0 || block_type2 < 0) {
-        continue;
-      }
-      int const key = conn_key[block_type2][conn2];
-      if (key < 0) {
-        continue;
-      }
-      // upper triangle, as the other pair terms report it
-      int const lo = block_ind1 < block_ind2 ? block_ind1 : block_ind2;
-      int const hi = block_ind1 < block_ind2 ? block_ind2 : block_ind1;
-      int const Vlo = output_block_pair_energies ? lo : 0;
-      int const Vhi = output_block_pair_energies ? hi : 0;
-      accumulate_metal_site<Real, D>(
-          rot_coords,
-          offset1 + conn_metal[block_type1][conn1],
-          virt >= 0 ? offset1 + virt : -1,
-          rot_coord_offset[rot_ind2] + conn_atom[block_type2][conn2],
-          site_params[block_type1][conn1][key],
-          dV_dx,
-          compute_derivs,
-          Real(1),
-          &V[0][pose_ind][Vlo][Vhi]);
-    }
-
-    for_each_bridge<Int, Real, D>(
-        pose_ind,
-        block_ind1,
-        block_type1,
-        max_n_conns,
-        max_n_internal,
-        first_rot_block_type,
-        pose_stack_inter_block_connections,
-        conn_atom,
-        conn_metal,
-        conn_virt,
-        conn_key,
-        site_params,
-        bridge_internal_metal,
-        bridge_internal_d0,
-        [&](int,
-            int other,
-            int,
-            Int metal1,
-            Int metal2,
-            Real d1,
-            Real d2,
-            int key) {
-          int const lo = block_ind1 < other ? block_ind1 : other;
-          int const hi = block_ind1 < other ? other : block_ind1;
-          int const Vlo = output_block_pair_energies ? lo : 0;
-          int const Vhi = output_block_pair_energies ? hi : 0;
-          accumulate_metal_bridge<Real, D>(
-              rot_coords,
-              offset1 + metal1,
-              rot_coord_offset[first_rot_for_block[pose_ind][other]] + metal2,
-              d1,
-              d2,
-              bridge_params[key],
-              dV_dx,
-              compute_derivs,
-              Real(1),
-              &V[0][pose_ind][Vlo][Vhi]);
-        });
-  });
-
-  DeviceDispatch<D>::template forall_grouped<launch_t>(
-      mgr, n_poses, max_n_blocks, eval_energies);
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-void metal_coordination_pose_backward(
-    ContextManager& mgr,
-    TView<Vec<Real, 3>, 1, D> rot_coords,
-    TView<Int, 1, D> rot_coord_offset,
-    TView<Int, 2, D> first_rot_for_block,
-    TView<Int, 2, D> first_rot_block_type,
-
-    TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-    TView<Int, 2, D> conn_atom,
-    TView<Int, 2, D> conn_metal,
-    TView<Int, 2, D> conn_virt,
-    TView<Int, 2, D> conn_key,
-    TView<MetalSiteParams<Real>, 3, D> site_params,
-    TView<Vec<Int, 2>, 2, D> fan_atoms,
-    TView<MetalFanParams<Real>, 2, D> fan_params,
-    TView<Int, 3, D> bridge_internal_metal,
-    TView<Real, 3, D> bridge_internal_d0,
-    TView<MetalBridgeParams<Real>, 1, D> bridge_params,
-    TView<Int, 2, D> movable_blocks,
-    TView<Real, 4, D> dTdV,
-    TView<Vec<Real, 3>, 2, D> dV_dx) {
-  int const n_poses = first_rot_for_block.size(0);
-  int const max_n_blocks = first_rot_for_block.size(1);
-  int const max_n_conns = conn_virt.size(1);
-  int const max_n_fan = fan_atoms.size(1);
-  int const max_n_internal = bridge_internal_metal.size(2);
-
-  assert(dTdV.size(0) == 1);
-  assert(dTdV.size(1) == n_poses);
-  assert(dTdV.size(2) == max_n_blocks);
-  assert(dTdV.size(3) == max_n_blocks);
-
-  LAUNCH_BOX_32;
-
-  auto eval_derivs = ([=] TMOL_DEVICE_FUNC(int ind) {
-    int const pose_ind = ind / max_n_blocks;
-    int const block_ind1 = ind % max_n_blocks;
-    int const rot_ind1 = first_rot_for_block[pose_ind][block_ind1];
-    if (rot_ind1 < 0) {
-      return;
-    }
-    int const block_type1 = first_rot_block_type[pose_ind][block_ind1];
-    if (block_type1 < 0) {
-      return;
-    }
-    auto region_is_frozen = ([=] TMOL_DEVICE_FUNC(int p, int b) {
-      if (movable_blocks.size(0) == 0) return false;
-      if (movable_blocks[p][b] != 0) return false;
-      for (int c = 0; c < max_n_conns; ++c) {
-        int const nb = pose_stack_inter_block_connections[p][b][c][0];
-        if (nb >= 0 && movable_blocks[p][nb] != 0) return false;
-      }
-      return true;
-    });
-    if (region_is_frozen(pose_ind, block_ind1)) {
-      return;
-    }
-    Int const offset1 = rot_coord_offset[rot_ind1];
-
-    Real const dTdV_fan = dTdV[0][pose_ind][block_ind1][block_ind1];
-    if (dTdV_fan != 0) {
+    auto const fan = common::connection_output<Backward>(
+        V, output_block_pair_energies, pose_ind, block_ind1, block_ind1);
+    if (fan.weight != 0) {
       for (int i = 0; i < max_n_fan; i++) {
         Vec<Int, 2> const pair = fan_atoms[block_type1][i];
         if (pair[0] < 0) {
@@ -430,9 +266,9 @@ void metal_coordination_pose_backward(
             offset1 + pair[1],
             fan_params[block_type1][i],
             dV_dx,
-            true,
-            dTdV_fan,
-            nullptr);
+            Backward || compute_derivs,
+            fan.weight,
+            fan.energy);
       }
     }
 
@@ -446,12 +282,6 @@ void metal_coordination_pose_backward(
       if (block_ind2 < 0) {
         continue;
       }
-      int const lo = block_ind1 < block_ind2 ? block_ind1 : block_ind2;
-      int const hi = block_ind1 < block_ind2 ? block_ind2 : block_ind1;
-      Real const dTdV_site = dTdV[0][pose_ind][lo][hi];
-      if (dTdV_site == 0) {
-        continue;
-      }
       int const conn2 =
           pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][1];
       int const rot_ind2 = first_rot_for_block[pose_ind][block_ind2];
@@ -463,6 +293,9 @@ void metal_coordination_pose_backward(
       if (key < 0) {
         continue;
       }
+      auto const site = common::connection_output<Backward>(
+          V, output_block_pair_energies, pose_ind, block_ind1, block_ind2);
+      if (site.weight == 0) continue;
       accumulate_metal_site<Real, D>(
           rot_coords,
           offset1 + conn_metal[block_type1][conn1],
@@ -470,9 +303,9 @@ void metal_coordination_pose_backward(
           rot_coord_offset[rot_ind2] + conn_atom[block_type2][conn2],
           site_params[block_type1][conn1][key],
           dV_dx,
-          true,
-          dTdV_site,
-          nullptr);
+          Backward || compute_derivs,
+          site.weight,
+          site.energy);
     }
 
     for_each_bridge<Int, Real, D>(
@@ -498,12 +331,9 @@ void metal_coordination_pose_backward(
             Real d1,
             Real d2,
             int key) {
-          int const lo = block_ind1 < other ? block_ind1 : other;
-          int const hi = block_ind1 < other ? other : block_ind1;
-          Real const dTdV_bridge = dTdV[0][pose_ind][lo][hi];
-          if (dTdV_bridge == 0) {
-            return;
-          }
+          auto const bridge = common::connection_output<Backward>(
+              V, output_block_pair_energies, pose_ind, block_ind1, other);
+          if (bridge.weight == 0) return;
           accumulate_metal_bridge<Real, D>(
               rot_coords,
               offset1 + metal1,
@@ -512,14 +342,14 @@ void metal_coordination_pose_backward(
               d2,
               bridge_params[key],
               dV_dx,
-              true,
-              dTdV_bridge,
-              nullptr);
+              Backward || compute_derivs,
+              bridge.weight,
+              bridge.energy);
         });
   });
 
   DeviceDispatch<D>::template forall_grouped<launch_t>(
-      mgr, n_poses, max_n_blocks, eval_derivs);
+      mgr, n_poses, max_n_blocks, evaluate);
 }
 
 }  // namespace potentials

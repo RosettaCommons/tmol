@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 from functools import partial
-from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.pack.correlation import (
-    _ROTAMER_LAYOUT_FIELDS,
     collapse_rotamer_layout,
+    interaction_graph_inputs,
 )
 from tmol_core.pack.streaming import (
     PACK_FUSED_ROTAMER_SCORE_WINDOW,
@@ -89,7 +88,7 @@ def _valid_entries(values, indices, pose_for_rotamer, block_for_rotamer, pose_co
 def _collapse_for_graph(rotamers, values, indices):
     res = collapse_rotamer_layout(rotamers, rotamers.correlated_groups)
     if res is None:
-        return rotamers, values, indices, None
+        return interaction_graph_inputs(rotamers), values, indices, None
     collapse, group, conformer = res
     arrays = jax.device_put(
         tuple(
@@ -108,13 +107,13 @@ def _collapse_for_graph(rotamers, values, indices):
         values, indices, keep, *arrays[2:], size=int(np.asarray(jnp.sum(keep)))
     )
     compact = jax.device_put(
-        {
-            n: np.asarray(getattr(collapse, "compact_" + n), np.int32)
-            for n in _ROTAMER_LAYOUT_FIELDS
-        },
+        tuple(
+            np.asarray(x, np.int32)
+            for x in interaction_graph_inputs(rotamers, collapse)
+        ),
         rotamers.device,
     )
-    return SimpleNamespace(**compact, device=rotamers.device), values, indices, collapse
+    return compact, values, indices, collapse
 
 
 def build_interaction_graph(
@@ -157,30 +156,28 @@ def build_interaction_graph(
                 raise ValueError(
                     "sparse entries cannot join distinct alternatives of one block"
                 )
-        rotamers, values, indices, collapse = _collapse_for_graph(
+        layout, values, indices, collapse = _collapse_for_graph(
             rotamers, values, indices
         )
+    else:
+        layout = interaction_graph_inputs(rotamers)
     out = dlpack_build_ig(
-        (
-            rotamers.n_rots_for_pose,
-            rotamers.rot_offset_for_pose,
-            rotamers.n_rots_for_block,
-            rotamers.rot_offset_for_block,
-            rotamers.pose_for_rot,
-            rotamers.block_ind_for_rot,
-            indices,
-            values,
-        ),
+        (*layout, indices, values),
         bump_check=bump_check,
         chunk_size=chunk_size,
     )
-    retained = dict(zip(_RETAINED_KEYS, out[:8]))
+    graph = _graph_from_arrays(out, chunk_size)
     if grouped:
-        retained["group_collapse"] = collapse
+        graph["retained"]["group_collapse"] = collapse
+    return graph
+
+
+def _graph_from_arrays(arrays, chunk_size):
+    split = len(_RETAINED_KEYS)
     return dict(
-        retained=retained,
+        retained=dict(zip(_RETAINED_KEYS, arrays[:split])),
         chunk_size=chunk_size,
-        **dict(zip(_GRAPH_KEYS, out[8:])),
+        **dict(zip(_GRAPH_KEYS, arrays[split:])),
     )
 
 
@@ -189,61 +186,37 @@ def _uses_wide_accumulator(values):
 
 
 class _GraphExecution:
-    def __init__(self, rotamers):
-        self.rotamers = rotamers
+    def __init__(self):
         self._wide = self._wide_shapes = None
         self._n_kept = 0
 
-    def _build_interaction_graph(self, bump, chunk_size, *arguments):
-        indices, values = arguments[-4:-2]
-        if not bump and values.size == 0 and not self.rotamers.correlated_groups:
-            rot = self.rotamers
-            with jax.default_device(rot.device):
-                r = dict(
-                    zip(
-                        _RETAINED_KEYS,
-                        dlpack_stream_ig(
-                            0,
-                            (
-                                rot.n_rots_for_block,
-                                rot.rot_offset_for_block,
-                                rot.rot_offset_for_pose,
-                                rot.pose_for_rot,
-                                rot.block_ind_for_rot,
-                            ),
-                            n_outputs=8,
-                        ),
-                    )
-                )
-                self._n_kept = int(r["inverse_rotamers"].shape[0])
+    def _build_interaction_graph(self, _bump, _chunk_size, layout, _indices, empty):
+        # The streaming driver starts with empty entries and no pruning.
+        _, pose_offsets, counts, offsets, poses, blocks = layout
+        retained = dlpack_stream_ig(
+            0,
+            (counts, offsets, pose_offsets, poses, blocks),
+            n_outputs=len(_RETAINED_KEYS),
+        )
+        self._n_kept = retained[-1].shape[0]
 
-                # Wide accumulation creates all three energy outputs together
-                # at finalization. Avoid compiling per-shape zero fills for them.
-                def initial_energy(size):
-                    if _uses_wide_accumulator(values):
-                        return values
-                    return jnp.zeros((size,), values.dtype)
-
-                self.graph = dict(
-                    retained=r,
-                    background=initial_energy(rot.n_rots_for_block.shape[0]),
-                    energy1b=initial_energy(self._n_kept),
-                    **dict.fromkeys(_NEIGHBOR_KEYS),
-                    energy2b=values,
-                    chunk_size=chunk_size,
-                    bump_check=False,
-                    correlated_groups=(),
-                )
-        else:
-            self.graph = build_interaction_graph(
-                self.rotamers, values, indices, chunk_size=chunk_size, bump_check=bump
+        # Wide accumulation produces all energies together at finalization.
+        def initial_energy(size):
+            return (
+                empty
+                if _uses_wide_accumulator(empty)
+                else jnp.zeros((size,), empty.dtype)
             )
-            self._n_kept = int(self.graph["retained"]["inverse_rotamers"].shape[0])
-        r = self.graph["retained"]
+
+        # Only Torch needs the leading host maximum. Leave it unset to avoid
+        # synchronizing the device and copying counts back to the host.
         return (
-            int(np.asarray(r["rotamer_pose_counts"]).max(initial=0)),
-            *(r[k] for k in _RETAINED_KEYS),
-            *(self.graph[k] for k in _GRAPH_KEYS),
+            None,
+            *retained,
+            initial_energy(counts.shape[0]),
+            initial_energy(self._n_kept),
+            *([None] * len(_NEIGHBOR_KEYS)),
+            empty,
         )
 
     def _initialize_interaction_graph_topology(self, original, counts, _empty):
@@ -325,7 +298,7 @@ def streaming_interaction_graph(
     rotamers = scorer.rotamers
     if rotamers.correlated_groups:
         raise ValueError("correlated packing requires the complete score table")
-    execution = _GraphExecution(rotamers)
+    execution = _GraphExecution()
     spheres_cache = (
         precompute_rotamer_spheres(rotamers, scorer.packed_block_types, coords=coords)
         if any(e[5] for e in scorer.entries)
@@ -343,10 +316,7 @@ def streaming_interaction_graph(
         ):
             yield None, indices, values
 
-    graph_inputs = (
-        scorer.packed_block_types.n_types,
-        *(getattr(rotamers, f) for f in _ROTAMER_LAYOUT_FIELDS),
-    )
+    graph_inputs = interaction_graph_inputs(rotamers)
     with jax.default_device(coords.device):
         result = execution._finalize_wide(
             build_streaming_interaction_graph(
@@ -358,8 +328,9 @@ def streaming_interaction_graph(
                 execution,
             )
         )
-    execution.graph.update(zip(_GRAPH_KEYS, result[9:]))
-    return execution.graph
+    graph = _graph_from_arrays(result[1:], chunk_size)
+    graph.update(bump_check=False, correlated_groups=())
+    return graph
 
 
 def _nonspatial_entry_count(entry, n_rots):

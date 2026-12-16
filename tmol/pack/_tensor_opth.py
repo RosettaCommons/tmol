@@ -1,4 +1,4 @@
-"""Prepared fixed-chemistry OptH conformer, 1-pass static-IG, and batched annealing plans."""
+"""Prepared fixed-chemistry OptH conformer, interaction graph, and batched annealing plans."""
 
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ from tmol.score._energy_tensor_plan import (
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.scoring.tensor_store import (
-    ANNEAL_INPUTS,
-    IG_INPUTS,
     BaseTensorOptH,
     validate_opth_coords,
 )
@@ -209,7 +207,9 @@ class _BoundTensorOptH(BaseTensorOptH):
         topology = state["topology"]
         if torch.is_tensor(rot_idx["pose_for_rot"]) and rot_idx["pose_for_rot"].is_cuda:
             # One host transfer for the integer topology of a device record.
-            fields = {k: rot_idx[k] for k in (*IG_INPUTS, "coord_offset_for_rot")}
+            fields = {
+                k: rot_idx[k] for k in (*self._layout_fields, "coord_offset_for_rot")
+            }
             for k in ("destination", "block_for_atom", "atom_in_block"):
                 fields[k] = topology[k]
             flat = torch.cat([x.reshape(-1) for x in fields.values()]).cpu()
@@ -232,10 +232,7 @@ class _BoundTensorOptH(BaseTensorOptH):
     def _owned_static_gpu_bytes(self) -> int:
         if self.device.type != "cuda" or not self._has_molten_blocks:
             return 0
-        prefix, tail, counts, _ = self._ig
-        return self._layout.nbytes + sum(
-            t.nbytes for t in (*prefix, *tail[1:], *counts)
-        )
+        return self._layout.nbytes + sum(t.nbytes for t in self._ig)
 
     def _gather_chosen(
         self, rotamer_coords: torch.Tensor, top_assignment: torch.Tensor
@@ -261,61 +258,36 @@ class _BoundTensorOptH(BaseTensorOptH):
             assignment.record_stream(stream)
         return assignment
 
-    def _anneal(self, graph, indices, values, seeds, trajectories):
-        from tmol.pack.compiled._compiled import _bridge
+    def _anneal(self, layout, indices, values, seeds, trajectories):
+        from tmol.pack.compiled._compiled import _bridge, _build_interaction_graph
 
-        prefix, tail, counts, max_rots = graph
-        ig = _bridge.pack_build_ig(
-            0,
-            self.chunk_size,
-            -1,
-            [*prefix, indices.contiguous(), values.contiguous(), *tail],
+        ig = _build_interaction_graph(
+            False, self.chunk_size, layout, indices.contiguous(), values.contiguous()
         )
-        e1b, *neighbors, e2b = ig[10:16]
-        phase_seeds = _phase_seed_tensor(self.device, seeds)
+        counts = [t.int() for t in ig[1:7]]
+        e1b, *neighbors, e2b = ig[10:]
         _, assignment = _bridge.pack_anneal(
-            max_rots,
+            ig[0].item(),
             self.chunk_size,
             trajectories,
-            [*counts, *neighbors, e1b, e2b, phase_seeds],
+            [*counts, *neighbors, e1b, e2b, _phase_seed_tensor(self.device, seeds)],
         )
         return assignment[:, 0, :]
 
     @staticmethod
     def _put_shifts(shifts, device):
-        return torch.as_tensor(shifts, device=device)
+        return torch.as_tensor(shifts, device=device).unbind()
 
-    @staticmethod
-    def _ig_tensors(rot, retained, device):
-        """Stage each integer width in one transfer, including for cold batches."""
-
-        def upload(tables, dtype):
-            rows = [torch.as_tensor(t, dtype=dtype, device="cpu") for t in tables]
-            sizes = [r.numel() for r in rows]
-            flat = torch.cat([r.flatten() for r in rows]).to(device)
-            return tuple(
-                chunk.view_as(r)
-                for chunk, r in zip(flat.split(sizes), rows, strict=True)
-            )
-
-        maps = (
-            "fixed",
-            "inverse_rotamers",
-            "old_to_new_rot",
-            "keep_rotamer",
-            "keep_block",
+    @classmethod
+    def _ig_tensors(cls, rot, device):
+        """Upload the six native graph inputs in two integer-width groups."""
+        rows = [
+            torch.as_tensor(rot[k], dtype=torch.long, device="cpu")
+            for k in cls._layout_fields[:-1]
+        ]
+        flat = torch.cat([r.flatten() for r in rows]).to(device)
+        parts = flat.split([r.numel() for r in rows])
+        blocks = torch.as_tensor(
+            rot["block_ind_for_rot"], dtype=torch.int32, device=device
         )
-        wide = upload(
-            [rot[k] for k in IG_INPUTS[:-1]]
-            + [retained[k] for k in (*ANNEAL_INPUTS, *maps)],
-            torch.int64,
-        )
-        blocks, *counts = upload(
-            [rot["block_ind_for_rot"], *(retained[k] for k in ANNEAL_INPUTS)],
-            torch.int32,
-        )
-        n = len(IG_INPUTS) - 1
-        prefix = (*wide[:n], wide[0][:0], blocks)
-        max_rots = retained["max_n_rotamers_per_pose"]
-        tail = (torch.tensor([max_rots], dtype=torch.int64, device="cpu"), *wide[n:])
-        return prefix, tail, counts, max_rots
+        return (*(t.view_as(r) for t, r in zip(parts, rows, strict=True)), blocks)

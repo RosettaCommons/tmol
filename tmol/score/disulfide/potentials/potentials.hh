@@ -71,26 +71,33 @@ TMOL_DEVICE_FUNC DihedralScore<Real> cs_dihedral(
   return dihedral_mixture(angle, logA, kappa, mu);
 }
 
-template <typename Real, tmol::Device D>
+// The downstream table starts at sulfur and proceeds through CB to CA.
+struct DisulfideEndpoint {
+  int type, connection, offset;
+};
+
+template <typename Real, tmol::Device D, typename Int>
 TMOL_DEVICE_FUNC void accumulate_disulfide(
     TView<Vec<Real, 3>, 1, D> coords,
-    int A_CA_ind,
-    int A_CB_ind,
-    int A_S_ind,
-    int B_S_ind,
-    int B_CB_ind,
-    int B_CA_ind,
-    // params1 and params2 are the parameters of the two residues. They differ
-    // only in the sign of the dihedral means: reflecting a residue negates the
-    // dihedrals it contributes, and cos is even, so negating the mean is the
-    // same operation and needs no correction to the derivative.
-    const DisulfideGlobalParams<Real>& params1,
-    const DisulfideGlobalParams<Real>& params2,
+    DisulfideEndpoint first,
+    DisulfideEndpoint second,
+    TView<Int, 3, D> downstream,
+    TView<DisulfideGlobalParams<Real>, 1, D> params,
     TView<Vec<Real, 3>, 2, D> dV_dx,
-    // The backward pass scales the derivatives by dT/dV and wants no score;
-    // the forward pass wants the score and scales by one.
     Real dTdV,
     Real* V) {
+  // Mirrored residues carry negated dihedral means in their own rows.
+  auto const& params1 = params[first.type];
+  auto const& params2 = params[second.type];
+  auto const a = downstream[first.type][first.connection];
+  auto const b = downstream[second.type][second.connection];
+  int const A_S_ind = first.offset + a[0];
+  int const A_CB_ind = first.offset + a[1];
+  int const A_CA_ind = first.offset + a[2];
+  int const B_S_ind = second.offset + b[0];
+  int const B_CB_ind = second.offset + b[1];
+  int const B_CA_ind = second.offset + b[2];
+
   auto A_CA = coords[A_CA_ind];
   auto A_CB = coords[A_CB_ind];
   auto A_S = coords[A_S_ind];

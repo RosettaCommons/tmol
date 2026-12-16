@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -81,18 +82,34 @@ struct KernelOps<Device::CPU> {
   static void foreach_workgroup(ContextManager&, int n, F f) {
     for (int i = 0; i < n; ++i) f(i);
   }
-  template <typename Launch, typename F>
-  static void foreach_independent_workgroup(ContextManager&, int n, F f) {
+  template <typename F>
+  static void foreach_independent_range(int n, F run) {
+    // Adjacent rotamer pairs have different costs. Only independent
+    // workgroups may change order without changing sums.
+    constexpr int grain = 128;
     if (detail::tu_host_parallel().fn) {
-      detail::run_host_parallel(n, 256, [&](int b, int e) {
-        for (int i = b; i < e; ++i) f(i);
+      std::atomic<int64_t> next{0};
+      detail::run_host_parallel(n, 2 * grain, [&](int, int) {
+        for (;;) {
+          int64_t const begin =
+              next.fetch_add(grain, std::memory_order_relaxed);
+          if (begin >= n) break;
+          run(int(begin), int(std::min<int64_t>(n, begin + grain)));
+        }
       });
       return;
     }
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (n > 1)
+#pragma omp parallel for schedule(dynamic) if (n > grain)
 #endif
-    for (int i = 0; i < n; ++i) f(i);
+    for (int64_t i = 0; i < n; i += grain)
+      run(int(i), int(std::min<int64_t>(n, i + grain)));
+  }
+  template <typename Launch, typename F>
+  static void foreach_independent_workgroup(ContextManager&, int n, F f) {
+    foreach_independent_range(n, [&](int begin, int end) {
+      for (int i = begin; i < end; ++i) f(i);
+    });
   }
   template <typename Launch, typename F>
   static void forall(ContextManager&, int n, F f) {

@@ -5,8 +5,6 @@ import numpy
 import pandas
 import torch
 
-import toolz
-
 from tmol.types._torch import Tensor
 from tmol.types._tensor import TensorGroup
 from tmol.types._attrs import ValidateAttrs, ConvertAttrs
@@ -27,16 +25,6 @@ class HBondPolyParams(TensorGroup, ConvertAttrs):
     bound: Tensor[torch.double][..., 2]
     coeffs: Tensor[torch.double][..., 11]
 
-    def __setitem__(self, idx, value):
-        self.range[idx] = value.range[idx]
-        self.bound[idx] = value.bound[idx]
-        self.coeffs[idx] = value.coeffs[idx]
-
-    def to(self, device: torch.device):
-        return type(self)(
-            **toolz.valmap(lambda t: t.to(device), attr.asdict(self, recurse=False))
-        )
-
     @classmethod
     def full(cls, shape, fill_value):
         shape = (shape,) if isinstance(shape, int) else tuple(shape)
@@ -56,11 +44,6 @@ class HBondPairParams(TensorGroup, ValidateAttrs):
     cosBAH: HBondPolyParams
     cosAHD: HBondPolyParams
 
-    def to(self, device: torch.device):
-        return type(self)(
-            **toolz.valmap(lambda t: t.to(device), attr.asdict(self, recurse=False))
-        )
-
     @classmethod
     def full(cls, shape, fill_value):
         shape = (shape,) if isinstance(shape, int) else tuple(shape)
@@ -76,15 +59,8 @@ class HBondPairParams(TensorGroup, ValidateAttrs):
         )
 
 
-@attr.s(auto_attribs=True, frozen=True, slots=True)
-class HBondParamResolver(ValidateAttrs):
-    _from_db_cache = WeakIdentityLRU()
-
-    donor_type_index: pandas.Index = attr.ib()
-    acceptor_type_index: pandas.Index = attr.ib()
-
-    pair_params: HBondPairParams = attr.ib()
-    device: torch.device = attr.ib()
+class _HBondResolver(ValidateAttrs):
+    """Cache each representation separately by both databases and device."""
 
     @classmethod
     @_validate_args
@@ -100,6 +76,17 @@ class HBondParamResolver(ValidateAttrs):
             device,
             lambda: cls._from_database(chemical_database, hbond_database, device),
         )
+
+
+@attr.s(auto_attribs=True, frozen=True, slots=True)
+class HBondParamResolver(_HBondResolver):
+    _from_db_cache = WeakIdentityLRU()
+
+    donor_type_index: pandas.Index = attr.ib()
+    acceptor_type_index: pandas.Index = attr.ib()
+
+    pair_params: HBondPairParams = attr.ib()
+    device: torch.device = attr.ib()
 
     @classmethod
     def _from_database(cls, chemical_database, hbond_database, device):
@@ -134,7 +121,7 @@ class HBondParamResolver(ValidateAttrs):
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
-class CompactedHBondDatabase(ValidateAttrs):
+class CompactedHBondDatabase(_HBondResolver):
     """Store the hbond evaluation parameters in a compact form"""
 
     _from_db_cache = WeakIdentityLRU()
@@ -145,21 +132,6 @@ class CompactedHBondDatabase(ValidateAttrs):
     # each coefficient is an unevaluated hi + lo float32 pair and the trailing
     # dimension is twice as long. Validated loosely for that reason.
     pair_poly_table: torch.Tensor
-
-    @classmethod
-    @_validate_args
-    def from_database(
-        cls,
-        chemical_database: Union[ChemicalDatabase, PatchedChemicalDatabase],
-        hbond_database: HBondDatabase,
-        device: torch.device,
-    ):
-        device = resolve_device(device)
-        return cls._from_db_cache.get_or_create_many(
-            (chemical_database, hbond_database),
-            device,
-            lambda: cls._from_database(chemical_database, hbond_database, device),
-        )
 
     @classmethod
     def _from_database(cls, chemical_database, hbond_database, device):

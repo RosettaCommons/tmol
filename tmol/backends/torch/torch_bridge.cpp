@@ -814,9 +814,11 @@ std::vector<Tensor> lk_ball_pose_score_water_op(
 std::vector<Tensor> pack_build_ig_op(
     int64_t bump_check,
     int64_t chunk_size,
-    int64_t n_unique_entries,
-    std::vector<Tensor> args) {
-  return dispatch_device(args[8], [&](auto d) {
+    std::vector<Tensor> args,
+    int64_t n_unique_entries) {
+  TORCH_CHECK(
+      args.size() == 8, "Expected six layout tensors, indices and energies");
+  return dispatch_device(args.back(), [&](auto d) {
     return d.pack_build_ig(bump_check, chunk_size, n_unique_entries, args);
   });
 }

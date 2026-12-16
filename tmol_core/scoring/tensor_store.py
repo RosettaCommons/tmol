@@ -1,4 +1,4 @@
-"""Framework-neutral binary tensor-plan codec, static IG topology, and store index."""
+"""Framework-neutral binary tensor-plan codec, OptH batching, and store index."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     validate_anneal_trajectories,
 )
+from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
 from tmol_core.scoring.na_torsion_params import (
@@ -766,67 +767,6 @@ class BaseBoundEnergyTensors:
     _tracers = ()
 
 
-IG_INPUTS = (
-    "n_rots_for_pose",
-    "rot_offset_for_pose",
-    "n_rots_for_block",
-    "rot_offset_for_block",
-    "pose_for_rot",
-    "block_ind_for_rot",
-)
-ANNEAL_INPUTS = (
-    "block_pose_counts",
-    "rotamer_pose_counts",
-    "rotamer_pose_offsets",
-    "block_rotamer_counts",
-    "block_rotamer_offsets",
-    "block_for_rotamer",
-)
-
-
-def precompute_static_retained_ig(rot):
-    """Compact variable blocks in pose order and retain the reverse mapping."""
-    counts = rot["n_rots_for_block"]
-    poses, blocks = rot["pose_for_rot"], rot["block_ind_for_rot"]
-    keep = counts > 1
-    fixed = np.where(counts == 1, rot["rot_offset_for_block"], -1).astype(np.int64)
-    keep_rot = keep[poses, blocks].astype(np.int64)
-    inv_rot = np.flatnonzero(keep_rot)
-    molten_pose_cnt = keep.sum(axis=1, dtype=np.int32)
-    # Slot numbers restart in each pose, while rotamer offsets span the batch.
-    slot = keep.cumsum(axis=1, dtype=np.int32) - 1
-    rm_p, b = np.nonzero(keep)
-    rm_s = slot[rm_p, b].astype(np.int64)
-    selected = counts[keep].astype(np.int32)
-    rm_off = np.cumsum(selected, dtype=np.int64) - selected
-    blk_rot_cnt = np.zeros(
-        (len(counts), molten_pose_cnt.max(initial=0)), dtype=np.int32
-    )
-    blk_rot_cnt[rm_p, rm_s] = selected
-    blk_rot_off = np.zeros_like(blk_rot_cnt)
-    blk_rot_off[rm_p, rm_s] = rm_off
-    rot_pose_cnt = blk_rot_cnt.sum(axis=1, dtype=np.int32)
-    rot_pose_off = rot_pose_cnt.cumsum(dtype=np.int32) - rot_pose_cnt
-    if rot_pose_cnt.sum() != len(inv_rot):
-        raise ValueError("Rotamer counts disagree with the retained topology")
-    blk_for_rot = slot[poses[inv_rot], blocks[inv_rot]]
-    return {
-        "has_molten": bool(len(inv_rot)),
-        "max_n_rotamers_per_pose": int(rot_pose_cnt.max(initial=0)),
-        "block_pose_counts": molten_pose_cnt,
-        "rotamer_pose_counts": rot_pose_cnt,
-        "rotamer_pose_offsets": rot_pose_off,
-        "block_rotamer_counts": blk_rot_cnt,
-        "block_rotamer_offsets": blk_rot_off,
-        "block_for_rotamer": blk_for_rot,
-        "fixed": fixed,
-        "inverse_rotamers": inv_rot,
-        "old_to_new_rot": keep_rot.cumsum() - keep_rot,
-        "keep_rotamer": keep_rot,
-        "keep_block": keep.astype(np.int64),
-    }
-
-
 def validate_opth_coords(coords, shape, device, dtype):
     if tuple(coords.shape) != shape or coords.dtype != dtype or coords.device != device:
         raise ValueError(
@@ -879,17 +819,17 @@ class BaseTensorOptH:
     """Static topology and annealing order shared by the two native adapters."""
 
     _stream = staticmethod(nullcontext)
+    _layout_fields = _ROTAMER_LAYOUT_FIELDS
 
     def _prepare_topology(self, rot, topology, platform):
         self.chunk_size = interaction_graph_chunk_size(platform)
-        self._rot_np = {k: np.asarray(rot[k]) for k in IG_INPUTS}
-        retained = precompute_static_retained_ig(self._rot_np)
-        self._has_molten_blocks = retained["has_molten"]
+        self._rot_np = {k: np.asarray(rot[k]) for k in self._layout_fields}
+        self._has_molten_blocks = bool((self._rot_np["n_rots_for_block"] > 1).any())
         if self._has_molten_blocks:
             self._layout = opth_atom_layout(
                 self._rot_np, rot["coord_offset_for_rot"], topology
             )
-            self._ig = self._ig_tensors(self._rot_np, retained, self.device)
+            self._ig = self._ig_tensors(self._rot_np, self.device)
 
     def _entries(self, coords):
         rot = self.conformers.build(coords)
@@ -907,8 +847,8 @@ class BaseTensorOptH:
 
     @classmethod
     def _batch_static(cls, data, device):
-        rot, retained, shifts = data
-        return cls._ig_tensors(rot, retained, device), cls._put_shifts(shifts, device)
+        rot, shifts = data
+        return cls._ig_tensors(rot, device), cls._put_shifts(shifts, device)
 
     def _anneal_batch(self, active, indices, values, seeds, pack_batch, streams):
         ig, shifts = pack_batch(self._batch_static, active)
@@ -1282,7 +1222,7 @@ def extract_loader_keys(
     return tuple(m[0] for x in seq if len(m := keys_for_id(str(x))) == 1)
 
 
-def pack_batch_static_ig_numpy(rows):
+def pack_rotamer_layouts(rows):
     """Stack singleton layouts, translating local offsets to batch offsets."""
     counts = np.concatenate([row["n_rots_for_pose"] for row in rows]).astype(np.int64)
     offsets = counts.cumsum() - counts
@@ -1305,7 +1245,7 @@ def pack_batch_static_ig_numpy(rows):
         ).astype(np.int32),
     }
     shifts = np.stack([poses, offsets, offsets], axis=1).astype(np.int32)[..., None]
-    return rot, precompute_static_retained_ig(rot), shifts
+    return rot, shifts
 
 
 def _user_fields(metadata, n_heavy):
@@ -1604,7 +1544,7 @@ class BaseEnergyTensorStoreWriter:
 
 def _pack_static_batch(build, device, refs):
     # The caller owns the plans throughout the lookup. The cache must not pin them.
-    data = pack_batch_static_ig_numpy([r()._rot_np for r in refs])
+    data = pack_rotamer_layouts([r()._rot_np for r in refs])
     return build(data, device)
 
 

@@ -125,7 +125,6 @@ class GroupCollapse:
     compact_rot_offset_for_block: numpy.ndarray
     compact_block_ind_for_rot: numpy.ndarray
     compact_pose_for_rot: numpy.ndarray
-    compact_block_type_ind_for_rot: numpy.ndarray
     compact_n_rots_for_pose: numpy.ndarray
     compact_rot_offset_for_pose: numpy.ndarray
     # original indexing, for writing the chosen conformer back out
@@ -219,9 +218,6 @@ def collapse_group_rotamers(layout, groups):
             ),
             compact_block_ind_for_rot=layout.block_ind_for_rot[compact_to_orig],
             compact_pose_for_rot=layout.pose_for_rot[compact_to_orig],
-            compact_block_type_ind_for_rot=layout.block_type_ind_for_rot[
-                compact_to_orig
-            ],
             compact_n_rots_for_pose=n_rots_for_pose,
             compact_rot_offset_for_pose=compact_rot_offset_for_pose.astype(
                 layout.rot_offset_for_pose.dtype
@@ -261,9 +257,14 @@ _ROTAMER_LAYOUT_FIELDS = (
     "n_rots_for_block",
     "rot_offset_for_block",
     "pose_for_rot",
-    "block_type_ind_for_rot",
     "block_ind_for_rot",
 )
+
+
+def interaction_graph_inputs(rotamers, collapse=None):
+    """Order the original or compact rotamer layout for the native graph."""
+    source, prefix = (rotamers, "") if collapse is None else (collapse, "compact_")
+    return tuple(getattr(source, prefix + name) for name in _ROTAMER_LAYOUT_FIELDS)
 
 
 def collapse_rotamer_layout(rotamers, groups):

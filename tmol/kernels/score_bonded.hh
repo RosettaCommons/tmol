@@ -801,7 +801,7 @@ struct DisulfideKernel : KernelBase {
     std::apply(
         [&](auto... t) {
           score::disulfide::potentials::
-              disulfide_pose_forward<Ops, D, Real, int32_t>(
+              disulfide_pose<false, Ops, D, Real, int32_t>(
                   ctx,
                   p.xyz,
                   p.coord_offset,
@@ -831,7 +831,7 @@ struct MetalCoordinationKernel : KernelBase {
     std::apply(
         [&](auto... t) {
           score::metal::potentials::
-              metal_coordination_pose_forward<Ops, D, Real, int32_t>(
+              metal_coordination_pose<false, Ops, D, Real, int32_t>(
                   ctx,
                   p.xyz,
                   p.coord_offset,
@@ -1052,7 +1052,6 @@ struct RotamerConnectionStage : StageBase {
                     mgr,
                     c.xyz,
                     c.coord_off,
-                    c.block_ind,
                     c.type_ind,
                     t...,
                     idx,

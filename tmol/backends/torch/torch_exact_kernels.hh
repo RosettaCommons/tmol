@@ -288,13 +288,8 @@ auto exact_pose_typed(
       auto views = detail::disulfide_views<D, Real>(a);
       return run(
           1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              disulfide_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              disulfide_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, energy, grad);
-            }
+            disulfide_pose<Backward, KernelOps, D, Real, I>(
+                p..., output_block_pair, energy, grad);
           });
     }
     case OP_METAL: {
@@ -304,13 +299,8 @@ auto exact_pose_typed(
           std::make_tuple(tv<I, 2, D>(a.at(22))));
       return run(
           1, Real{}, Real{}, views, [&](auto energy, auto grad, auto&... p) {
-            if constexpr (Backward) {
-              metal_coordination_pose_backward<KernelOps, D, Real, I>(
-                  p..., energy, grad);
-            } else {
-              metal_coordination_pose_forward<KernelOps, D, Real, I>(
-                  p..., output_block_pair, compute_derivs, energy, grad);
-            }
+            metal_coordination_pose<Backward, KernelOps, D, Real, I>(
+                p..., output_block_pair, compute_derivs, energy, grad);
           });
     }
     default:
@@ -598,7 +588,6 @@ std::vector<Tensor> exact_rotamer_forward_typed(
           mgr,
           rot_coords,
           rot_coord_offset,
-          block_ind_for_rot,
           block_type_ind_for_rot,
           dconns,
           down,
@@ -815,7 +804,6 @@ Tensor exact_rotamer_backward_typed(
           mgr,
           rot_coords,
           rot_coord_offset,
-          block_ind_for_rot,
           block_type_ind_for_rot,
           dconns,
           down,
@@ -1780,113 +1768,31 @@ inline std::vector<Tensor> pack_build_ig_typed(
     const std::vector<Tensor>& a) {
   auto& mgr = shared_ctx_mgr();
   using Int = int64_t;
-  using namespace pack::compiled;
   TView<Int, 1, D> n_rots_for_pose = TCAST(a[0]);
-  TView<Int, 1, D> rot_offset_for_pose = TCAST(a[1]);
-  TView<Int, 2, D> n_rots_for_block = TCAST(a[2]);
-  TView<Int, 2, D> rot_offset_for_block = TCAST(a[3]);
-  TView<Int, 1, D> pose_for_rot = TCAST(a[4]);
-  TView<int32_t, 1, D> block_ind_for_rot = TCAST(a[6]);
-  TView<int32_t, 2, D> sparse_inds = TCAST(a[7]);
-  TView<Real, 1, D> sparse_energies = TCAST(a[8]);
-  int const chunk_size = int(chunk_size_in);
   int const n_poses = int(n_rots_for_pose.size(0));
-  int const n_rotamers = int(pose_for_rot.size(0));
-  int64_t const n_unique =
-      n_unique_entries < 0 ? sparse_inds.size(1) : n_unique_entries;
-
-  kernels::RetainedTopology<D, Int, TorchPack> ret;
-  TPack<int64_t, 1, D> keep_rot_tp;
-  TPack<int64_t, 1, Device::CPU> max_bc_tp;
-  if (!bump_check && a.size() == 21) {
-    max_bc_tp = a[9];
-    ret.block_pose_counts = a[10];
-    ret.rotamer_pose_counts = a[11];
-    ret.rotamer_pose_offsets = a[12];
-    ret.block_rotamer_counts = a[13];
-    ret.block_rotamer_offsets = a[14];
-    ret.block_for_rotamer = a[15];
-    ret.fixed = a[16];
-    ret.inverse_rotamers = a[17];
-    ret.old_to_new_rot = a[18];
-    keep_rot_tp = a[19];
-    ret.keep_block = a[20];
-    ret.max_molten_blocks = ret.block_rotamer_counts.view.size(1);
-    ret.n_kept_rotamers = ret.block_for_rotamer.view.size(0);
-  } else {
-    keep_rot_tp = TPack<int64_t, 1, D>::full({n_rotamers}, bump_check ? 0 : 1);
-    if (bump_check) {
-      auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, Int, TPack>(
+  // Preserve native precision for bump-checked tables. Otherwise sum CUDA
+  // duplicates in double and round once, without widening the input table.
+  auto [ret, graph, bg_tp, e1_tp, e2_tp] =
+      kernels::build_complete_ig<D, Real, Int, TorchPack>(
           mgr,
-          chunk_size,
-          n_rots_for_block,
-          rot_offset_for_block,
-          pose_for_rot,
-          block_ind_for_rot,
-          sparse_inds,
-          sparse_energies,
-          n_unique);
-      launch_ig_keep_rotamers<KernelOps, D>(
+          int(chunk_size_in),
+          bump_check,
+          n_unique_entries,
+          !bump_check,
+          TCAST(a[1]),
+          TCAST(a[2]),
+          TCAST(a[3]),
+          TCAST(a[4]),
+          TCAST(a[5]),
+          TCAST(a[6]),
+          TCAST(a[7]));
+  int64_t const max_bc_pose = int64_t(
+      KernelOps<D>::reduce(
           mgr,
-          pose_for_rot,
-          block_ind_for_rot,
-          std::get<0>(bounds).view,
-          std::get<1>(bounds).view,
-          keep_rot_tp.view);
-    }
-    ret = kernels::compute_retained_topology<D, Int, TorchPack>(
-        mgr,
-        n_rots_for_block,
-        rot_offset_for_block,
-        rot_offset_for_pose,
-        pose_for_rot,
-        block_ind_for_rot,
-        keep_rot_tp.view);
-    int64_t const max_bc_pose = int64_t(
-        KernelOps<D>::reduce(
-            mgr,
-            ret.rotamer_pose_counts.view.data(),
-            n_poses,
-            tmol::portable::maximum_t<Int>()));
-    max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
-  }
-
-  auto graph = kernels::build_ig_chunk_graph<D, Int, TorchPack>(
-      mgr,
-      chunk_size,
-      n_poses,
-      ret.max_molten_blocks,
-      sparse_inds,
-      keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.block_for_rotamer.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view);
-
-  auto bg_tp = TPack<Real, 1, D>::zeros({n_poses});
-  auto e1_tp = TPack<Real, 1, D>::zeros({ret.n_kept_rotamers});
-  auto e2_tp = TPack<Real, 1, D>::zeros({graph.n_2b});
-  kernels::accumulate_build_ig_entries<D, Real, Real, Int>(
-      mgr,
-      chunk_size,
-      ret.max_molten_blocks,
-      sparse_inds,
-      sparse_energies,
-      block_ind_for_rot,
-      keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.keep_block.view,
-      ret.block_for_rotamer.view,
-      ret.fixed.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view,
-      graph.nb_row_off.view,
-      graph.nb_blks.view,
-      graph.nb_ch_off.view,
-      graph.ch_off.view,
-      bg_tp.view,
-      e1_tp.view,
-      e2_tp.view);
+          ret.rotamer_pose_counts.view.data(),
+          n_poses,
+          tmol::portable::maximum_t<Int>()));
+  auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
   return {
       max_bc_tp.tensor,
@@ -2529,7 +2435,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
     int64_t chunk_size_in,
     int64_t n_unique_entries,
     const std::vector<Tensor>& a) {
-  return dispatch_float_ret<D>(a[8], [&](auto r) {
+  return dispatch_float_ret<D>(a.back(), [&](auto r) {
     return pack_build_ig_typed<D, decltype(r)>(
         bump_check, chunk_size_in, n_unique_entries, a);
   });

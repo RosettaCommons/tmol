@@ -214,7 +214,7 @@ def dlpack_build_ig(inputs, *, bump_check: bool, chunk_size: int):
     return _invoke(
         "tmol_dlpack_build_ig",
         inputs,
-        7 if len(inputs) == 15 else 15,
+        15,
         lambda ip, n, op: (ip, n, op, int(bool(bump_check)), int(chunk_size), 1),
     )
 
