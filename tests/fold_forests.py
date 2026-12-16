@@ -1,25 +1,30 @@
 """Directed fold forest edges for six-residue and jagged ubiquitin batches."""
 
-import numpy as np
 import pytest
-
-from tmol_core.kinematics.fold_forest import EdgeType
 
 
 def _polymer(start, end):
+    from tmol_core.kinematics.fold_forest import EdgeType
+
     return EdgeType.polymer, start, end, -1
 
 
 def _jump(start, end, number=0):
+    from tmol_core.kinematics.fold_forest import EdgeType
+
     return EdgeType.jump, start, end, number
 
 
 def _root(block):
+    from tmol_core.kinematics.fold_forest import EdgeType
+
     return EdgeType.root_jump, -1, block, -1
 
 
 def _edges(*rows):
     """Pad shorter edge lists while retaining the caller's traversal order."""
+    import numpy as np
+
     edges = np.full((len(rows), max(map(len, rows)), 4), -1, np.int32)
     for i, row in enumerate(rows):
         edges[i, : len(row)] = row

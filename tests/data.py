@@ -4,7 +4,6 @@ import io
 from pathlib import Path
 
 import pytest
-import zstandard
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
 COMT_MOL2 = DATA / "ligand_test/ligand_ground_truth/mol2/comt_2.mol2"
@@ -31,6 +30,8 @@ def read_text(path) -> str:
         path = path.with_suffix("")
     raw = path.read_bytes()
     if path.suffix == ".zst":
+        import zstandard
+
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
     return raw.decode()
 
