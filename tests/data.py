@@ -77,6 +77,21 @@ def biotite_protein_dna():
     return load_structure("pdb", "1ysa.pdb")
 
 
+def gapped_dipeptide():
+    """A two-residue structure with a bond spanning a geometry gap."""
+    import biotite.structure as struc
+    from biotite.structure.io.pdb import PDBFile
+    import numpy as np
+
+    atoms = PDBFile.read(data_path("pdb", "1ubq.pdb")).get_structure(model=1)
+    atoms = atoms[(atoms.chain_id == "A") & (atoms.res_id <= 2)]
+    atoms.coord[atoms.res_id == 2] += [20, 0, 0]
+    atoms.bonds = struc.connect_via_residue_names(atoms)
+    carbon = int(np.flatnonzero((atoms.res_id == 1) & (atoms.atom_name == "C"))[0])
+    nitrogen = int(np.flatnonzero((atoms.res_id == 2) & (atoms.atom_name == "N"))[0])
+    return atoms, carbon, nitrogen
+
+
 def load_cif_structure(path, **kwargs):
     """First model of a (possibly ``.zst``-compressed) CIF as an ``AtomArray``."""
     import biotite.structure.io.pdbx as pdbx

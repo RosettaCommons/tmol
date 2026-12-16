@@ -124,6 +124,35 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
     )
 
 
+def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):
+    backend.canonical_form(biotite_1r21)
+
+
+@pytest.mark.parametrize("n_models", [1, 3, 23])
+def test_pose_stack_from_and_to_biotite_multiple_poses(
+    biotite_1r21, api, backend, device, build_pose, n_models
+):
+    source = biotite_1r21[:n_models]
+    canonical = backend.canonical_form(source)
+    single = backend.canonical_form(source[0])
+    np.testing.assert_allclose(
+        to_numpy(canonical["coords"][0]),
+        to_numpy(single["coords"][0]),
+        rtol=1.3e-6,
+        atol=1e-5,
+        strict=True,
+        equal_nan=True,
+    )
+    pose = build_pose(source)
+    restored = api.atom_array_from_pose_stack(pose)
+    assert (1 if restored.coord.ndim == 2 else len(restored.coord)) == n_models
+    scores, grad = backend.score_and_grad(
+        pose, api.beta2016_score_function(device=device)
+    )
+    assert np.isfinite(scores).all()
+    assert np.isfinite(grad).all()
+
+
 def test_pose_stack_from_biotite_1ubq_err_smoke(build_pose, biotite_1ubq_err):
     # The input contains a residue with an unrecognized name.
     starts = struc.get_residue_starts(biotite_1ubq_err)

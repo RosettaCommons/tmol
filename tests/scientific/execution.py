@@ -138,6 +138,21 @@ class Execution:
 
     numpy = staticmethod(to_numpy)
 
+    def canonical_form(self, atoms, **options):
+        """Read prepared canonical fields using the active frontend's I/O path."""
+        if self.framework == "torch":
+            return (
+                self.api()
+                .io.canonical_form_from_biotite(atoms, device=self.device, **options)
+                .as_dict()
+            )
+
+        from tmol_jax.io.structure import canonical_form_from_biotite
+
+        fields = canonical_form_from_biotite(atoms, prepare_input=True, **options)
+        fields["res_not_connected"] = fields.pop("res_gap")
+        return fields
+
     def molecule(self, case, terms=("gen_torsions",)):
         mod = self.api()
         db = case.database(mod.ParameterDatabase.get_default())
