@@ -9,7 +9,8 @@ the pull request is labelled `skip-release-notes` (for internal changes).
 
 A fragment is named `<pull request>.<type>.md`, for example `712.feature.md`, or
 `+<name>.<type>.md` when it has no pull request number yet. It holds one or two
-sentences in Markdown, written for users.
+sentences in Markdown, written for users, with no headings.
+`scripts/check_release_fragments.py`, run by pre-commit, checks this.
 
 | Type | For |
 |---|---|

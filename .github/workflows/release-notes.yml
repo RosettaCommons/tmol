@@ -36,6 +36,9 @@ jobs:
 
       - run: python -m pip install 'towncrier>=24.8'
 
+      - name: Check that each fragment has text, and breaking ones are table rows
+        run: python scripts/check_release_fragments.py
+
       - name: Check that this pull request adds a fragment to changes/
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}

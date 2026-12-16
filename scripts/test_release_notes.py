@@ -92,3 +92,69 @@ def test_build_writes_the_release_file_and_removes_fragments(project):
         "README.md",
         "template.md.jinja",
     ]
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_release_fragments  # noqa: E402
+
+
+def _check(project, capsys):
+    code = check_release_fragments.main(["--root", str(project)])
+    return code, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("699.feature.md", "Added a failure logger.\n"),
+        ("+fix.bugfix.md", "Fixed a crash.\n"),
+        ("700.breaking.md", "| `f(x, y)` | `f(x, z=y)` | `y` renamed to `z` |\n"),
+        (
+            "+tmol.score.breaking.md",
+            '<!-- tmol-api {"signature": "tmol.score"} -->\n'
+            "| `score(p)` | `score(p, cutoff=6.0)` | `x: int \\| None` |\n",
+        ),
+    ],
+)
+def test_valid_fragments_pass(project, capsys, name, text):
+    _fragment(project, name, text)
+    assert _check(project, capsys) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "name, text, problem",
+    [
+        ("800.feature.md", "", "is empty"),
+        ("800.feature.md", "  \n\n", "is empty"),
+        ("800.feature.md", "<!-- only a comment -->\n", "is empty"),
+        ("800.feature.md", "## Big news\nAdded it.\n", "contains a heading"),
+        ("800.feature.txt", "Added it.\n", "name must be"),
+        ("800.feat.md", "Added it.\n", "type must be one of"),
+        ("800.breaking.md", "Renamed y to z.\n", "must be one table row"),
+        ("800.breaking.md", "| `f(x)` | `g(x)` |\n", "must be one table row"),
+        (
+            "800.breaking.md",
+            "| `f(x)` | `g(x)` | renamed |\n| `h()` | `i()` | renamed |\n",
+            "must be one table row",
+        ),
+        ("800.breaking.md", "| `f(x)` |  | renamed |\n", "has an empty or TODO cell"),
+        (
+            "+tmol.f.breaking.md",
+            "<!-- tmol-api {} -->\n| TODO: an existing call | `g(x)` | renamed |\n",
+            "has an empty or TODO cell",
+        ),
+    ],
+)
+def test_invalid_fragments_are_reported(project, capsys, name, text, problem):
+    (project / "changes" / name).write_text(text)
+    code, out = _check(project, capsys)
+    assert code == 1
+    assert f"changes/{name}: {problem}" in out
+
+
+def test_readme_and_template_are_not_fragments(project, capsys):
+    assert _check(project, capsys) == (0, "")
+
+
+def test_repository_fragments_are_valid(capsys):
+    assert _check(REPO, capsys)[0] == 0

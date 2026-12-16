@@ -122,8 +122,9 @@ call, its replacement and what changed:
 | `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` | `device` is keyword-only |
 ```
 
-The "Release notes" check on each pull request fails until the pull request adds
-a fragment. Internal changes, such as refactors, tests and CI, need none: label
+Pre-commit rejects an empty fragment, a heading, and a `breaking` fragment that
+isn't one table row with every cell filled in. The "Release notes" check on each
+pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
 the pull request `skip-release-notes` and the check is skipped. Preview the
 notes for the pending fragments with:
 
