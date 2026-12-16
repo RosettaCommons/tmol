@@ -483,14 +483,24 @@ void accumulate_build_ig_entries(
       });
 }
 
-// Only the tensor adapters know how to validate, allocate and export
-// buffers. Pruning, topology, energy accumulation and rounding are shared.
 template <
     Device D,
     typename Real,
     typename I,
     template <typename, size_t, Device> class Pack>
-auto build_complete_ig(
+struct CompleteInteractionGraph {
+  RetainedTopology<D, I, Pack> retained;
+  IgChunkGraph<D, Pack> graph;
+  Pack<Real, 1, D> background, energy1b, energy2b;
+};
+
+// Both adapters use the same pruning, topology, accumulation and rounding.
+template <
+    Device D,
+    typename Real,
+    typename I,
+    template <typename, size_t, Device> class Pack>
+CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
     ContextManager& mgr,
     int chunk_size,
     bool bump_check,
@@ -583,12 +593,12 @@ auto build_complete_ig(
     accumulate(bg, e1b, e2b);
   }
 
-  return std::make_tuple(
+  return {
       std::move(ret),
       std::move(graph),
       std::move(bg),
       std::move(e1b),
-      std::move(e2b));
+      std::move(e2b)};
 }
 
 template <Device D, template <typename, size_t, Device> class Pack>
