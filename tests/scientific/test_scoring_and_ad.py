@@ -49,7 +49,10 @@ def test_stock_term_contract(backend):
     from tmol_core.scoring import channels
 
     api = backend.api()
-    score = api.beta2016_score_function(device=backend.device)
+    # Supply a database so changing weights leaves the cached preset untouched.
+    score = api.beta2016_score_function(
+        param_db=api.ParameterDatabase.get_default(), device=backend.device
+    )
     score.set_weight(api.ScoreType.constraint, 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
     assert terms.keys() == channels.TERM_CLASSES.keys()
