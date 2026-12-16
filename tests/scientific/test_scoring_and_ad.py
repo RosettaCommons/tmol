@@ -49,30 +49,53 @@ def test_stock_term_contract(backend):
     from tmol_core.scoring import channels
 
     api = backend.api()
-    # Pass the database explicitly so the extra weight stays off Torch's cached scorer.
-    score = api.beta2016_score_function(
+    # The default Torch preset is shared across callers. Use a private scorer.
+    score = api.ScoreFunction(
         api.ParameterDatabase.get_default(), device=backend.device
     )
-    score.set_weight(api.ScoreType.constraint, 1.0)
+    for lanes in channels.TERM_CHANNELS.values():
+        score.set_weight(api.ScoreType[lanes[0]], 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
     assert terms.keys() == channels.TERM_CLASSES.keys()
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
-        if backend.framework == "torch":
-            assert term.class_name() == channels.term_name(key)
-            lanes = term.score_types()
-            movable = term.takes_movable_blocks()
-        else:
-            lanes = term.score_types_provided()
-            movable = term._supports_movable_blocks
-        assert tuple(st.name for st in lanes) == channels.TERM_CHANNELS[key]
-        assert movable == (key in channels.MOVABLE_BLOCK_TERMS)
+        assert term.class_name() == channels.term_name(key)
+        assert (
+            tuple(st.name for st in term.score_types()) == channels.TERM_CHANNELS[key]
+        )
+        assert term.takes_movable_blocks() == (key in channels.MOVABLE_BLOCK_TERMS)
         group = (
             score.one_body_terms()
             if channels.TERM_N_BODIES[key] == 1
             else score.two_body_terms()
         )
         assert term in group
+
+
+def test_score_configuration_changes(backend):
+    """Changing one weight keeps sibling channels and native order intact."""
+    api = backend.api()
+    score = api.ScoreFunction(
+        api.ParameterDatabase.get_default(), device=backend.device
+    )
+    st = api.ScoreType
+    score.set_weight(st.omega, 1.0)
+    score.set_weight(st.rama, 2.0)
+    assert score.all_score_types() == [st.rama, st.omega]
+    (term,) = score.all_terms()
+    score.set_weight(st.omega, 0.0)
+    assert score.all_terms() == [term]
+    assert float(score.get_weight(st.rama)) == 2.0
+    score.set_weight(st.rama, 0.0)
+    assert score.all_score_types() == []
+    assert score.two_body_terms() == []
+
+    score.set_weight(st.fa_ljrep, 1.0)
+    score.set_option("soft_rep", True)
+    (ljlk,) = score.configured_terms()
+    assert ljlk.soft_repulsive
+    score.set_options({})
+    assert not score.configured_terms()[0].soft_repulsive
 
 
 @pytest.mark.parametrize("name", sorted(PRESET_CASES))

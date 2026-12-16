@@ -30,14 +30,13 @@ from tmol.score.common._scoring_module import (
 )
 from tmol.utility import resolve_device
 from tmol_core.pack.annealing import DEFAULT_ANNEAL_TRAJECTORIES
-from tmol_core.runtime import backend_for_pose
+from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CLASSES, term_name
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     ScoreRecord,
     score_topology,
-    TAKES_MOVABLE,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
     encode_tensor_record,
@@ -46,6 +45,7 @@ from tmol_core.scoring.tensor_store import (
     write_tensor_record,
 )
 
+_MOVABLE_NAMES = frozenset(map(term_name, MOVABLE_BLOCK_TERMS))
 _Scalar = int | float | bool | None
 _DTYPE_NAMES = "bool uint8 int8 int16 int32 int64 float16 bfloat16 float32 float64"
 _dtypes = {name: getattr(torch, name) for name in _DTYPE_NAMES.split()}
@@ -190,7 +190,6 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
         _ljlk_rotamer_scores,
     )
     from tmol.score.na_torsion import _na_torsion_energy_term as na
-    from tmol_core.scoring.channels import TERM_CLASSES
     from tmol.score._standard_terms import (
         _eval_ref_energy_for_pose,
         _eval_ref_energy_for_rotamers,
@@ -446,7 +445,7 @@ def _bind_one_term(
             term["cutoff"],
             term["score_only_in_no_grad"],
         )
-        if name in TAKES_MOVABLE:
+        if name in _MOVABLE_NAMES:
             mod._movable_blocks_slot = len(args) - 1
         if dtype == torch.float64:
             mod._static_tail_for_coords(
@@ -561,36 +560,21 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         source,
         scorer,
         orientation_score,
-        optimize_hydrogens,
         share_blocks,
     ):
         from tmol.pack._tensor_opth import _export_opth
-        from tmol.score import beta2016_score_function
 
-        base_sfxn: ScoreFunction | None = None
-        if scorer is None:
-            db = orientation_score._param_db if orientation_score is not None else None
-            base_sfxn = beta2016_score_function(db, device=pose_stack.device)
-            # Export requires all terms in one module, including on Apple Silicon.
-            scorer = base_sfxn.render_whole_pose_scoring_module(
+        if isinstance(scorer, ScoreFunction):
+            # Keep all terms in one module, including on Apple Silicon.
+            scorer = scorer.render_whole_pose_scoring_module(
                 pose_stack, _allow_mps_offload=False
             )
         leaf = _TensorLeafPlan.from_pose(pose_stack, source)
         packing = None
         if (
-            optimize_hydrogens
+            orientation_score is not None
             and (prepared := PreparedOptHTask(pose_stack, flip_NHQ=False)).enabled
         ):
-            if orientation_score is None:
-                backend = backend_for_pose(pose_stack)
-                db = (
-                    base_sfxn._param_db
-                    if base_sfxn is not None
-                    else backend.default_param_db()
-                )
-                orientation_score = backend.opth_score_function(
-                    db, device=pose_stack.device
-                )
             packing = _export_opth(
                 pose_stack, orientation_score, active, prepared=prepared
             )

@@ -3,12 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import torch
 
 from tmol.chemical import RefinedResidueType
-from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_N_BODIES, term_name
+from tmol_core.scoring.channels import ScoreTerm
+from tmol.score._score_types import ScoreType
 from tmol_core.pose.builder import _lockstep_group_for_block
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
@@ -56,13 +57,10 @@ class _ExactScoreOps:
         yield self.rotamer(rot_coords, *rest[:-1], topology_only=rest[-1])
 
 
-class EnergyTerm:
+class EnergyTerm(ScoreTerm):
     """Base protocol for topology setup and rendering of one energy term."""
 
-    _class_name: str | None = None
-    _term_key: str | None = None
-    _n_bodies: int | None = None
-    _takes_movable_blocks: bool | None = None
+    _score_type = ScoreType
     _shared_rotamer_dispatch: bool = False
     _rotamer_dispatch_key: Hashable | None = None
     _exact_ops: _ExactScoreOps | None = None
@@ -70,29 +68,6 @@ class EnergyTerm:
 
     def __init__(self, **kwargs):
         pass
-
-    @classmethod
-    def class_name(cls) -> str:
-        if cls._class_name is not None:
-            return cls._class_name
-        if cls._term_key is not None:
-            return term_name(cls._term_key)
-        raise NotImplementedError()
-
-    @classmethod
-    def score_types(cls) -> list[Any]:
-        if cls._term_key is not None:
-            from tmol.score._score_types import _score_types_for_term
-
-            return _score_types_for_term(cls._term_key)
-        raise NotImplementedError()
-
-    def n_bodies(self) -> int:
-        if self._n_bodies is not None:
-            return self._n_bodies
-        if self._term_key is not None:
-            return TERM_N_BODIES[self._term_key]
-        raise NotImplementedError()
 
     def accepts_shared_rotamer_dispatch(self) -> bool:
         return self._shared_rotamer_dispatch
@@ -112,9 +87,6 @@ class EnergyTerm:
         pass
 
     def setup_poses(self, pose_stack: PoseStack) -> None:
-        pass
-
-    def set_options(self, options: dict) -> None:
         pass
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
@@ -145,11 +117,6 @@ class EnergyTerm:
         self, pose_stack: PoseStack
     ) -> bool:
         return self.n_bodies() == 1
-
-    def takes_movable_blocks(self) -> bool:
-        if self._takes_movable_blocks is not None:
-            return self._takes_movable_blocks
-        return self._term_key in MOVABLE_BLOCK_TERMS
 
     def _score_term_attributes_with_movable_blocks(self, pose_stack: PoseStack):
         attrs = list(self.get_score_term_attributes(pose_stack))

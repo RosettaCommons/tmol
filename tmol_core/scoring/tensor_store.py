@@ -379,11 +379,6 @@ CONNECTION_INDEX = {
 }
 
 
-TAKES_MOVABLE = frozenset(
-    ("BackboneTorsion", "CartBonded", "Dunbrack", "GenBonded", "MetalCoordination")
-)
-
-
 def score_topology(terms, decode):
     """Find the shared connection and neighbor tables in either backend's record."""
     args = {t["name"]: t["arguments"] for t in terms if not t["zero"]}
@@ -582,6 +577,8 @@ class BaseEnergyTensorPlan:
         """Prepare one unpadded pose for repeated scoring with new coordinates.
 
         By default, use beta2016 and all physical heavy atoms in packed order.
+        Pass a configured ``ScoreFunction`` as ``scorer`` for the final energy
+        or as ``orientation_score`` for OptH. Both default to the same parameter database.
         To set the input order, pass integer indices ``source_heavy_to_packed``
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
@@ -603,13 +600,21 @@ class BaseEnergyTensorPlan:
             source_heavy_to_packed = cls._param_cls._table(
                 default_physical_heavy_indices_numpy(pose_stack), device
             )
+        if scorer is None:
+            scorer = backend.beta2016_score_function(
+                param_db=getattr(orientation_score, "param_db", None), device=device
+            )
+        if optimize_hydrogens and orientation_score is None:
+            db = getattr(scorer, "param_db", None)
+            orientation_score = backend.opth_score_function(
+                db if db is not None else backend.default_param_db(), device=device
+            )
         leaf, packing, scoring = cls._export(
             pose_stack,
             active,
             source_heavy_to_packed,
             scorer,
-            orientation_score,
-            optimize_hydrogens,
+            orientation_score if optimize_hydrogens else None,
             share_blocks,
         )
         real, hydrogen = pose_atom_masks_numpy(pose_stack)

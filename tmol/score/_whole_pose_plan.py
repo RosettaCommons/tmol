@@ -19,6 +19,7 @@ from tmol.score._standard_terms import (
     _water_torsions,
 )
 from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
     PLAN_BACKBONE,
     PLAN_BONDED_SPECS,
@@ -386,8 +387,8 @@ class WholePosePlan:
                 extra_terms.append((m, row, row + n_st))
             row += n_st
 
-        if not ("ljlk" in by_key and "elec" in by_key):
-            for solo in ("ljlk", "elec"):
+        if not all(key in by_key for key in FUSED_PAIR_TERMS):
+            for solo in FUSED_PAIR_TERMS:
                 if solo in by_key:
                     m, r = by_key.pop(solo)
                     extra_terms.append((m, r, r + m.n_score_types))

@@ -840,7 +840,10 @@ class _JaxRotamerScorer:
                 )
                 dummy = jax.device_put(np.zeros((n_rot_atoms, 3), np.float32), dev)
                 state = _connection_candidates(
-                    dummy, params, c[11], cname == "MetalCoordination"
+                    dummy,
+                    params,
+                    c[11],
+                    "metal" if cname == "MetalCoordination" else "disulfide",
                 )
                 add(sparse_connection_scores, state, tw)
             elif cname == "NaTorsion":

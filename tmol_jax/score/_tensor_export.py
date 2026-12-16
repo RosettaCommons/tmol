@@ -32,9 +32,8 @@ from tmol_core.scoring.na_torsion_params import (
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tiling import tile_subset_indices
-from tmol_core.runtime import backend_for_pose
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
-from tmol_core.scoring.tensor_store import ScoreRecord, TAKES_MOVABLE
+from tmol_core.scoring.tensor_store import ScoreRecord
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
 from tmol_jax.score.terms import (
@@ -71,7 +70,6 @@ def _ljlk_tiles_numpy(pbt: Any) -> tuple[np.ndarray, np.ndarray]:
 def _export_term_numpy(  # noqa: C901
     term: Any,
     pose_stack: Any,
-    sfxn: Any,
     *,
     rotamers: RotamerSet | None,
     record: ScoreRecord,
@@ -82,7 +80,7 @@ def _export_term_numpy(  # noqa: C901
     if key not in TERM_CHANNELS:
         raise ValueError(f"Unsupported custom scoring term: {type(term).__name__}")
     cname = term_name(key)
-    db = sfxn.param_db
+    db = term.param_db
     pbt = pose_stack.packed_block_types
     dev = pose_stack.coords.device
     is_rot = rotamers is not None
@@ -101,8 +99,9 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if cname == "LJLK":
-        soft_rep = bool(sfxn._options.get("soft_rep", False))
-        type_p, glob_p = _ljlk_parameters(pose_stack, db, soft_repulsive=soft_rep)
+        type_p, glob_p = _ljlk_parameters(
+            pose_stack, db, soft_repulsive=term.soft_repulsive
+        )
         n_hvy, hvy = _ljlk_tiles_numpy(pbt)
         dists, all_lig = _ljlk_distances(pose_stack, db)
         max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
@@ -287,7 +286,6 @@ def _export_term_numpy(  # noqa: C901
                 i64(prev),
             )
     elif cname == "Ref":
-        term.set_options(sfxn._options)
         ref_w = term.block_type_values(pbt)
         block_ref, pose_ref = reference_energies(bti, ref_w)
         args = (
@@ -299,7 +297,7 @@ def _export_term_numpy(  # noqa: C901
         raise ValueError(f"Unsupported score term: {cname}")
 
     n_parameters = len(args)
-    if not is_rot and cname in TAKES_MOVABLE:
+    if not is_rot and term.takes_movable_blocks():
         args = (*args, np.empty((0, 0), dtype=np.int32))
     entry = record.term(cname, n_st, common, args, cutoff, n_parameters=n_parameters)
     if is_rot:
@@ -340,14 +338,13 @@ def _export_sfxn_numpy(
         _as_host_i32(pbt.conn_atoms),
     )
     terms, weights = [], []
-    for term in sfxn.terms:
-        w = [float(sfxn.get_weight(st)) for st in term.score_types_provided()]
+    for term in sfxn.configured_terms():
+        w = [float(sfxn.get_weight(st)) for st in term.score_types()]
         if any(w):
             terms.append(
                 _export_term_numpy(
                     term,
                     pose_stack,
-                    sfxn,
                     rotamers=rotamers,
                     record=record,
                     common=common,
@@ -411,30 +408,17 @@ def export_jax_pose_plan(
     source,
     scorer,
     orientation_score,
-    optimize_hydrogens,
     share_blocks,
 ):
-    from tmol_jax.score import ScoreFunction, beta2016_score_function
+    from tmol_jax.score import ScoreFunction
 
     src_np = np.asarray(source)
     if src_np.dtype.kind not in "iu":
         raise ValueError("Invalid heavy-atom mapping")
     src_np = src_np.astype(np.int64, copy=False)
     dev = pose_stack.coords.device
-    if scorer is None:
-        db = orientation_score.param_db if orientation_score is not None else None
-        base_sfxn = beta2016_score_function(db, device=dev)
-    elif isinstance(scorer, ScoreFunction):
-        base_sfxn = scorer
-    else:
-        raise TypeError(
-            "JAX EnergyTensorPlan.from_pose accepts a ScoreFunction (or None for beta2016)"
-        )
-
-    if orientation_score is None and optimize_hydrogens:
-        orientation_score = backend_for_pose(pose_stack).opth_score_function(
-            base_sfxn.param_db, device=dev
-        )
+    if not isinstance(scorer, ScoreFunction):
+        raise TypeError("Expected a JAX ScoreFunction for tensor export")
 
     def run_probe(coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]) -> np.ndarray:
         c_d = jax.device_put(np.ascontiguousarray(coords_np, np.float32), dev)
@@ -453,11 +437,11 @@ def export_jax_pose_plan(
 
     leaf = prepare_tensor_leaf_plan_numpy(pose_stack, src_np, run_leaf_probe=run_probe)
     packing = None
-    if optimize_hydrogens:
+    if orientation_score is not None:
         packing = _export_opth_packing_numpy(
             pose_stack, orientation_score, active, share_block_types=share_blocks
         )
     scoring = _export_sfxn_numpy(
-        base_sfxn, pose_stack, active, share_block_types=share_blocks
+        scorer, pose_stack, active, share_block_types=share_blocks
     )
     return leaf, packing, scoring
