@@ -903,6 +903,32 @@
     <span class="k">return</span> <span class="n">LigandPreparationError</span><span class="p">(</span><span class="n">message</span><span class="p">,</span> <span class="n">failures</span><span class="o">=</span><span class="n">failures</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_fragment_annotation_error</span><span class="p">(</span>
+    <span class="n">res_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+    <span class="n">err</span><span class="p">:</span> <span class="ne">Exception</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">structure</span><span class="p">:</span> <span class="n">struc</span><span class="o">.</span><span class="n">AtomArray</span><span class="p">,</span>
+    <span class="n">component_type</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparationError</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The recorded error for an invalid fragment annotation on ``res_name``."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand._fragmentation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FRAGMENT_ID_ANNOTATION</span>
+
+    <span class="n">message</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"invalid </span><span class="si">{</span><span class="n">FRAGMENT_ID_ANNOTATION</span><span class="si">}</span><span class="s2"> annotation (</span><span class="si">{</span><span class="n">err</span><span class="si">}</span><span class="s2">)"</span>
+    <span class="k">return</span> <span class="n">_failure_error</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">res_name</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">message</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+        <span class="p">(</span>
+            <span class="n">_failure</span><span class="p">(</span>
+                <span class="n">res_name</span><span class="p">,</span>
+                <span class="s2">"fragment"</span><span class="p">,</span>
+                <span class="n">message</span><span class="p">,</span>
+                <span class="n">structure</span><span class="o">=</span><span class="n">structure</span><span class="p">,</span>
+                <span class="n">component_type</span><span class="o">=</span><span class="n">component_type</span><span class="p">,</span>
+                <span class="n">cause</span><span class="o">=</span><span class="n">err</span><span class="p">,</span>
+            <span class="p">),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_skip_or_raise</span><span class="p">(</span>
     <span class="n">strict_ligands</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
     <span class="n">message</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
@@ -2789,8 +2815,11 @@
 <span class="sd">            dropping it. If False, such residues are logged as warnings and</span>
 <span class="sd">            skipped, leaving them to be filtered out during pose construction.</span>
 <span class="sd">            Either way each failure is described by a</span>
-<span class="sd">            :class:`LigandPreparationFailure`: in the error's ``failures``, or</span>
-<span class="sd">            as the ``ligand_failure`` attribute of the warning's log record.</span>
+<span class="sd">            :class:`LigandPreparationFailure`. A raised error carries them in</span>
+<span class="sd">            its ``failures``; in both modes each is also logged at DEBUG on the</span>
+<span class="sd">            logger named :data:`FAILURE_LOGGER_NAME`, as the</span>
+<span class="sd">            ``ligand_failure`` attribute of the record. That logger is silent</span>
+<span class="sd">            unless a handler is attached and its level set to DEBUG.</span>
 <span class="sd">        return_cut_partners: Internal option. If True, append the residue</span>
 <span class="sd">            names whose covalent bonds were cut. A ligand skipped under</span>
 <span class="sd">            ``strict_ligands=False`` loses its bonds here, and a caller</span>
@@ -2860,7 +2889,12 @@
         <span class="k">if</span> <span class="ow">not</span> <span class="n">has_fragments</span> <span class="ow">and</span> <span class="n">ligand_name</span> <span class="ow">in</span> <span class="n">first_residue_by_name</span><span class="p">:</span>
             <span class="k">continue</span>
         <span class="n">residue</span> <span class="o">=</span> <span class="n">atom_array</span><span class="p">[</span><span class="n">start</span><span class="p">:</span><span class="n">end</span><span class="p">]</span>
-        <span class="n">fragment_ids</span> <span class="o">=</span> <span class="n">_fragment_ids_from_atom_array</span><span class="p">(</span><span class="n">residue</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">fragment_ids</span> <span class="o">=</span> <span class="n">_fragment_ids_from_atom_array</span><span class="p">(</span><span class="n">residue</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">_fragment_annotation_error</span><span class="p">(</span>
+                <span class="n">ligand_name</span><span class="p">,</span> <span class="n">err</span><span class="p">,</span> <span class="n">structure</span><span class="o">=</span><span class="n">atom_array</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">err</span>
         <span class="n">layout</span> <span class="o">=</span> <span class="p">(</span>
             <span class="kc">None</span>
             <span class="k">if</span> <span class="n">fragment_ids</span> <span class="ow">is</span> <span class="kc">None</span>
@@ -2931,18 +2965,8 @@
             <span class="k">try</span><span class="p">:</span>
                 <span class="n">definition</span> <span class="o">=</span> <span class="n">_build_ligand_fragment_definition</span><span class="p">(</span><span class="n">prep</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
-                <span class="n">message</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"invalid </span><span class="si">{</span><span class="n">FRAGMENT_ID_ANNOTATION</span><span class="si">}</span><span class="s2"> annotation (</span><span class="si">{</span><span class="n">err</span><span class="si">}</span><span class="s2">)"</span>
-                <span class="k">raise</span> <span class="n">_failure_error</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">message</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-                    <span class="p">(</span>
-                        <span class="n">_failure</span><span class="p">(</span>
-                            <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-                            <span class="s2">"fragment"</span><span class="p">,</span>
-                            <span class="n">message</span><span class="p">,</span>
-                            <span class="n">structure</span><span class="o">=</span><span class="n">atom_array</span><span class="p">,</span>
-                            <span class="n">cause</span><span class="o">=</span><span class="n">err</span><span class="p">,</span>
-                        <span class="p">),</span>
-                    <span class="p">),</span>
+                <span class="k">raise</span> <span class="n">_fragment_annotation_error</span><span class="p">(</span>
+                    <span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">err</span><span class="p">,</span> <span class="n">structure</span><span class="o">=</span><span class="n">atom_array</span>
                 <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">err</span>
             <span class="n">add_fragment_definition</span><span class="p">(</span><span class="n">prep</span><span class="o">.</span><span class="n">residue_type</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">definition</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">fragment_definitions_by_name</span><span class="p">:</span>
@@ -3202,19 +3226,11 @@
             <span class="k">try</span><span class="p">:</span>
                 <span class="n">definition</span> <span class="o">=</span> <span class="n">_build_ligand_fragment_definition</span><span class="p">(</span><span class="n">prep</span><span class="p">,</span> <span class="n">lig</span><span class="o">.</span><span class="n">atom_array</span><span class="p">)</span>
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
-                <span class="n">message</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"invalid </span><span class="si">{</span><span class="n">FRAGMENT_ID_ANNOTATION</span><span class="si">}</span><span class="s2"> annotation (</span><span class="si">{</span><span class="n">err</span><span class="si">}</span><span class="s2">)"</span>
-                <span class="k">raise</span> <span class="n">_failure_error</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">message</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-                    <span class="p">(</span>
-                        <span class="n">_failure</span><span class="p">(</span>
-                            <span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span>
-                            <span class="s2">"fragment"</span><span class="p">,</span>
-                            <span class="n">message</span><span class="p">,</span>
-                            <span class="n">structure</span><span class="o">=</span><span class="n">atom_array</span><span class="p">,</span>
-                            <span class="n">component_type</span><span class="o">=</span><span class="n">lig</span><span class="o">.</span><span class="n">component_type</span><span class="p">,</span>
-                            <span class="n">cause</span><span class="o">=</span><span class="n">err</span><span class="p">,</span>
-                        <span class="p">),</span>
-                    <span class="p">),</span>
+                <span class="k">raise</span> <span class="n">_fragment_annotation_error</span><span class="p">(</span>
+                    <span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span>
+                    <span class="n">err</span><span class="p">,</span>
+                    <span class="n">structure</span><span class="o">=</span><span class="n">atom_array</span><span class="p">,</span>
+                    <span class="n">component_type</span><span class="o">=</span><span class="n">lig</span><span class="o">.</span><span class="n">component_type</span><span class="p">,</span>
                 <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">err</span>
             <span class="k">if</span> <span class="n">add_fragment_definition</span><span class="p">(</span><span class="n">lig</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span> <span class="n">definition</span><span class="p">):</span>
                 <span class="n">preparations</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">definition</span><span class="o">.</span><span class="n">fragment_preparations</span><span class="p">)</span>

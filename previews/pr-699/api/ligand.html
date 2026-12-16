@@ -1127,8 +1127,11 @@ covalently linked) or fails preparation, instead of silently
 dropping it. If False, such residues are logged as warnings and
 skipped, leaving them to be filtered out during pose construction.
 Either way each failure is described by a
-<a class="reference internal" href="#tmol.ligand.LigandPreparationFailure" title="tmol.ligand.LigandPreparationFailure"><code class="xref py py-class docutils literal notranslate"><span class="pre">LigandPreparationFailure</span></code></a>: in the error’s <code class="docutils literal notranslate"><span class="pre">failures</span></code>, or
-as the <code class="docutils literal notranslate"><span class="pre">ligand_failure</span></code> attribute of the warning’s log record.</p></li>
+<a class="reference internal" href="#tmol.ligand.LigandPreparationFailure" title="tmol.ligand.LigandPreparationFailure"><code class="xref py py-class docutils literal notranslate"><span class="pre">LigandPreparationFailure</span></code></a>. A raised error carries them in
+its <code class="docutils literal notranslate"><span class="pre">failures</span></code>; in both modes each is also logged at DEBUG on the
+logger named <code class="xref py py-data docutils literal notranslate"><span class="pre">FAILURE_LOGGER_NAME</span></code>, as the
+<code class="docutils literal notranslate"><span class="pre">ligand_failure</span></code> attribute of the record. That logger is silent
+unless a handler is attached and its level set to DEBUG.</p></li>
 <li><p><strong>return_cut_partners</strong> – Internal option. If True, append the residue
 names whose covalent bonds were cut. A ligand skipped under
 <code class="docutils literal notranslate"><span class="pre">strict_ligands=False</span></code> loses its bonds here, and a caller
