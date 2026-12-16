@@ -22,7 +22,6 @@ from .data import (  # noqa: F401
     pdb_10VB,
     pdb_6DMZ,
     disulfide_pdb,
-    systems_bysize,
     pertuzumab_pdb,
     erbb2_and_pertuzumab_pdb,
     pertuzumab_and_nearby_erbb2_pdb_and_segments,

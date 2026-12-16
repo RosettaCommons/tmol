@@ -76,17 +76,6 @@ def protein_dna_pdb():
     return pdb.data["1YSA"]
 
 
-@pytest.fixture(scope="session")
-def systems_bysize():
-    return {
-        40: pdb.data["bysize_040_res_5uoi.pdb"],
-        75: pdb.data["bysize_075_res_2mtq.pdb"],
-        150: pdb.data["bysize_150_res_5yzf.pdb"],
-        300: pdb.data["bysize_300_res_6f8b.pdb"],
-        600: pdb.data["bysize_600_res_5m4a.pdb"],
-    }
-
-
 @pytest.fixture()
 def pertuzumab_pdb():
     # Pertuzumab is an antibody that binds to a protein

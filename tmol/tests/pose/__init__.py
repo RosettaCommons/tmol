@@ -73,16 +73,10 @@ def stack_of_two_six_res_ubqs_no_term(ubq_pdb, torch_device):
 
 @pytest.fixture
 def distinct_pose_stacks(systems_bysize, torch_device):
-    """Single-pose PoseStacks for three unrelated proteins (40, 75, 150 res)."""
-    return [
-        pose_stack_from_file(
-            systems_bysize[nres],
-            device=torch_device,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-        for nres in (40, 75, 150)
-    ]
+    import tmol
+    from tests.scientific.pose import distinct_proteins
+
+    return distinct_proteins(tmol, systems_bysize, torch_device)
 
 
 @pytest.fixture

@@ -14,6 +14,13 @@ from tmol.score.elec._params import ElecParamResolver
 from tmol_core.database.elec import PartialCharges, CountPairReps
 
 
+def test_construct_elec_param_resolver_smoke(default_database, torch_device):
+    params = ElecParamResolver.from_database(
+        default_database.scoring.elec, torch_device
+    )
+    assert params is not None
+
+
 def isolated_charge_database(database, first_charge, residue="ALA", atom="CB"):
     elec = attr.evolve(
         database.scoring.elec,

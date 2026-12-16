@@ -1,5 +1,8 @@
 """Reusable ligand and conjugate inputs for parameter file tests."""
 
+from dataclasses import replace
+from types import SimpleNamespace
+
 import biotite.structure as struc
 import numpy as np
 import pytest
@@ -9,6 +12,8 @@ from tests.scientific.pack.groups import FIXTURES
 from tmol_core.backend import get_backend
 from tmol_core.io import atom_array_from_file
 from tmol_core.ligand import LigandPreparation
+from tmol_core.ligand._metal_deprotonation import _deprotonating_donors
+from tmol_core.ligand._registry import _inject_ligand_preparations
 
 
 def single_prep():
@@ -76,3 +81,33 @@ def reverse_atoms(array):
     return array[
         np.concatenate([np.arange(a, b)[::-1] for a, b in zip(starts, starts[1:])])
     ]
+
+
+def prepare_thiol(api, smiles):
+    info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
+        smiles, res_name="THL", protonate=False, seed=41
+    )
+    return api.ligand.prepare_single_ligand(info)
+
+
+def bound_thiol(base, prep, offset=0, n_metals=1):
+    """Redistribute charge without changing the total, then remove donor hydrogens."""
+    donors = _deprotonating_donors(prep.residue_type, base.chemical.atom_types)
+    charges = dict(prep.partial_charges)
+    hydrogen = next(iter(donors.values()))
+    other = next(
+        name for name in charges if name not in donors and name not in donors.values()
+    )
+    charges[hydrogen] += offset
+    charges[other] -= offset
+    prep = replace(prep, partial_charges=charges)
+    db = _inject_ligand_preparations(base, [prep])
+    prefix = "metal" if n_metals == 1 else f"metal{n_metals}"
+    tags = [f"{prefix}_{donor}" for donor in donors]
+    bound = SimpleNamespace(
+        name=":".join([prep.residue_type.name, *tags]),
+        atoms=tuple(
+            atom for atom in prep.residue_type.atoms if atom.name not in donors.values()
+        ),
+    )
+    return prep, db, donors, bound
