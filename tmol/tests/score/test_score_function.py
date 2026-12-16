@@ -2358,109 +2358,30 @@ def test_score_function_all_score_types_protein_dna(protein_dna_pdb):
     )
 
 
-def test_score_function_one_body_terms_getter():
-    from tmol.score import DunbrackEnergyTerm
-    from tmol.score import RefEnergyTerm
+def test_beta2016_terms_by_body_count():
+    import tmol.score as score
 
-    device = torch.device("cpu")
-    sfxn = _non_memoized_beta2016(device)
-    assert sfxn._one_body_terms_out_of_date
-
-    terms_1b = sfxn.one_body_terms()
-    assert not sfxn._one_body_terms_out_of_date
-
-    valid_one_body_terms = [DunbrackEnergyTerm, RefEnergyTerm]
-    for term in terms_1b:
-        found = False
-        for valid_option in valid_one_body_terms:
-            if isinstance(term, valid_option):
-                found = True
-                break
-        assert found
-
-
-def test_score_function_two_body_terms_getter():
-    from tmol.score import BackboneTorsionEnergyTerm
-    from tmol.score import CartBondedEnergyTerm
-    from tmol.score import DisulfideEnergyTerm
-    from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
-    from tmol.score import NaTorsionEnergyTerm
-    from tmol.score import ElecEnergyTerm
-    from tmol.score import GenBondedEnergyTerm
-    from tmol.score import HBondEnergyTerm
-    from tmol.score import LJLKEnergyTerm
-    from tmol.score import LKBallEnergyTerm
-
-    device = torch.device("cpu")
-    sfxn = _non_memoized_beta2016(device)
-    assert sfxn._two_body_terms_out_of_date
-
-    terms_2b = sfxn.two_body_terms()
-    assert not sfxn._two_body_terms_out_of_date
-
-    valid_two_body_terms = [
-        BackboneTorsionEnergyTerm,
-        CartBondedEnergyTerm,
-        DisulfideEnergyTerm,
-        MetalCoordinationEnergyTerm,
-        NaTorsionEnergyTerm,
-        ElecEnergyTerm,
-        GenBondedEnergyTerm,
-        HBondEnergyTerm,
-        LJLKEnergyTerm,
-        LKBallEnergyTerm,
-    ]
-    for term in terms_2b:
-        found = False
-        for valid_option in valid_two_body_terms:
-            if isinstance(term, valid_option):
-                found = True
-                break
-        assert found
-
-
-def test_score_function_all_terms_getter():
-    from tmol.score import BackboneTorsionEnergyTerm
-    from tmol.score import CartBondedEnergyTerm
-    from tmol.score import DisulfideEnergyTerm
-    from tmol.score.metal._metal_coordination_term import MetalCoordinationEnergyTerm
-    from tmol.score import NaTorsionEnergyTerm
-    from tmol.score import DunbrackEnergyTerm
-    from tmol.score import ElecEnergyTerm
-    from tmol.score import GenBondedEnergyTerm
-    from tmol.score import HBondEnergyTerm
-    from tmol.score import LJLKEnergyTerm
-    from tmol.score import LKBallEnergyTerm
-    from tmol.score import RefEnergyTerm
-
-    device = torch.device("cpu")
-    sfxn = _non_memoized_beta2016(device)
-    assert sfxn._all_terms_out_of_date
-
-    all_terms = sfxn.all_terms()
-    assert not sfxn._all_terms_out_of_date
-
-    valid_terms = [
-        DunbrackEnergyTerm,
-        RefEnergyTerm,
-        BackboneTorsionEnergyTerm,
-        CartBondedEnergyTerm,
-        DisulfideEnergyTerm,
-        MetalCoordinationEnergyTerm,
-        NaTorsionEnergyTerm,
-        ElecEnergyTerm,
-        GenBondedEnergyTerm,
-        HBondEnergyTerm,
-        LJLKEnergyTerm,
-        LKBallEnergyTerm,
-    ]
-    for term in all_terms:
-        found = False
-        for valid_option in valid_terms:
-            if isinstance(term, valid_option):
-                found = True
-                break
-        assert found
+    sfxn = _non_memoized_beta2016(torch.device("cpu"))
+    expected = {
+        score.LJLKEnergyTerm: 2,
+        score.ElecEnergyTerm: 2,
+        score.HBondEnergyTerm: 2,
+        score.CartBondedEnergyTerm: 2,
+        score.DisulfideEnergyTerm: 2,
+        score.BackboneTorsionEnergyTerm: 2,
+        score.DunbrackEnergyTerm: 1,
+        score.LKBallEnergyTerm: 2,
+        score.RefEnergyTerm: 1,
+        score.GenBondedEnergyTerm: 2,
+        score.NaTorsionEnergyTerm: 2,
+        score.MetalCoordinationEnergyTerm: 2,
+    }
+    assert [type(term) for term in sfxn.all_terms()] == list(expected)
+    for count, terms in ((1, sfxn.one_body_terms()), (2, sfxn.two_body_terms())):
+        assert [type(term) for term in terms] == [
+            cls for cls, n in expected.items() if n == count
+        ]
+    assert sfxn.multi_body_terms() == []
 
 
 @pytest.mark.parametrize("topology_only", [False, True])
