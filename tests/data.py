@@ -6,6 +6,7 @@ from pathlib import Path
 import zstandard
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
+COMT_MOL2 = DATA / "ligand_test/ligand_ground_truth/mol2/comt_2.mol2"
 
 
 def data_path(*parts: str) -> Path:

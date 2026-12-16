@@ -491,26 +491,22 @@ def test_redteam_scoring_edges_and_live_weights(backend):
         )
 
     sfxn = mod.beta2016_score_function(device=backend.device)
-    frozen = np.zeros(pose.block_type_ind.shape, dtype=bool)
+    frozen = backend.array(np.zeros(pose.block_type_ind.shape, dtype=bool))
+    for restore in (False, True):
+        v, g = backend.score_and_grad(
+            pose, sfxn, movable_blocks=frozen, include_frozen_energy=restore
+        )
+        assert np.isfinite(v).all() and np.all(g == 0)
+
+    sc = sfxn.render_whole_pose_scoring_module(pose)
+    if backend.framework == "torch" or backend.module.config.x64_enabled:
+        x64 = backend.array(backend.numpy(pose.coords), dtype=np.float64)
+        v64, g64 = backend.scorer_value_and_grad(sc, x64)
+        assert v64.dtype == np.float64 and np.isfinite(v64).all()
+        assert g64.dtype == np.float64 and np.isfinite(g64).all()
+
     if backend.framework == "torch":
         torch = backend.module
-        frozen_t = torch.zeros(
-            pose.block_type_ind.shape, dtype=torch.bool, device=backend.device
-        )
-        for inc in (False, True):
-            sc = sfxn.render_whole_pose_scoring_module(
-                pose, movable_blocks=frozen_t, include_frozen_energy=inc
-            )
-            x = pose.coords.detach().clone().requires_grad_(True)
-            v = sc(x)
-            g = torch.autograd.grad(v.sum(), x)[0]
-            assert torch.isfinite(v).all() and torch.all(g == 0)
-        sc = sfxn.render_whole_pose_scoring_module(pose)
-        x64 = pose.coords.detach().to(torch.float64).requires_grad_(True)
-        v64 = sc(x64)
-        g64 = torch.autograd.grad(v64.sum(), x64)[0]
-        assert v64.dtype == torch.float64 and torch.isfinite(v64).all()
-        assert g64.dtype == torch.float64 and torch.isfinite(g64).all()
         e0 = sc(pose.coords).detach().clone()
         with torch.no_grad():
             sc.weights.mul_(2.0)
@@ -524,20 +520,6 @@ def test_redteam_scoring_edges_and_live_weights(backend):
             g1 = sc(pose.coords).detach().clone()
             torch.testing.assert_close(g1, 0.5 * g0, rtol=1e-4, atol=1e-2)
     else:
-        jax = backend.module
-        jnp = jax.numpy
-        for inc in (False, True):
-            sc = sfxn.render_whole_pose_scoring_module(
-                pose, movable_blocks=frozen, include_frozen_energy=inc
-            )
-            v, g = sc.value_and_grad()(pose.coords)
-            assert np.isfinite(np.asarray(v)).all() and np.all(np.asarray(g) == 0)
-        sc = sfxn.render_whole_pose_scoring_module(pose)
-        if jax.config.x64_enabled:
-            x64 = jnp.asarray(pose.coords, dtype=jnp.float64)
-            v64, g64 = sc.value_and_grad()(x64)
-            assert v64.dtype == jnp.float64 and np.isfinite(np.asarray(v64)).all()
-            assert g64.dtype == jnp.float64 and np.isfinite(np.asarray(g64)).all()
         e0 = np.asarray(sc(pose.coords))
         sfxn2 = mod.beta2016_score_function(device=backend.device)
         for st in sfxn2.all_score_types():

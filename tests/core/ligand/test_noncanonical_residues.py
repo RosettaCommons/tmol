@@ -5,8 +5,7 @@ from tmol_core.ligand._detect import (
     _is_polymer_linking_component_type,
 )
 
-# A component id no dictionary defines
-UNDEFINED_CODE = "X_"
+from ._components import UNDEFINED_CODE
 
 
 # --------------------------------------------------------------------------- #

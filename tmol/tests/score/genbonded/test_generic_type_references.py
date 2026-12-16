@@ -130,7 +130,7 @@ def _attached_amide(default_database, torch_device, generic_center, references):
     from tmol import atom_array_from_file, pose_stack_from_atom_array
     from tmol.ligand import prepare_ligands
     from tmol.tests.data import data_path
-    from tmol.tests.pack.test_conjugated_group_packing import FIXTURES
+    from tests.scientific.pack.groups import FIXTURES
 
     array = atom_array_from_file(
         data_path("covalent_fixtures", FIXTURES["biotin"] + ".cif")
@@ -264,12 +264,12 @@ def test_rotamer_attachment_improper_reference(
 ):
     from tmol.pack import SetPackerTask
     from tmol.pack import build_rotamers
-    from tmol.tests.pack.test_conjugated_group_packing import _task
+    from tests.scientific.pack.groups import group_task
 
     pose, database = _attached_amide(
         default_database, torch_device, generic_center, True
     )
-    task, _ = _task(pose, database, torch_device)
+    task, _ = group_task(pose, database)
     task.set_chi_sample_budget(1024, 512)
     pose, rotamers = build_rotamers(
         pose, SetPackerTask.from_packer_task(task), database.chemical
@@ -329,9 +329,9 @@ def test_rotamer_attachment_improper_reference(
 def test_reference_bundle_version_and_roundtrip(tmp_path, default_database, in_patch):
     from dataclasses import replace
     from tmol.ligand import load_params_file, write_params_file
-    from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
+    from tests.scientific.ligand.preparation import single_prep
 
-    prep = _single_prep()
+    prep = single_prep()
     if in_patch:
         patch = next(v for v in default_database.chemical.variants if v.modify_atoms)
         atoms = tuple(

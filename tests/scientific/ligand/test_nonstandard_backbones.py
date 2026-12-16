@@ -36,13 +36,14 @@ from tmol_core.ligand._preparation import (
 from tmol_core.ligand._polymer_profile import _alpha_profile, _profile_for_atom_array
 from tmol_core.ligand._registry import _rebuild_canonical_ordering
 
-from tests.core.ligand.test_nonstandard_backbones import (
-    _BACKBONE_CLASSES,
-    _connection_atoms,
-    _TRUNCATED,
-    _residue,
-    _residue_bonded_only_at,
-    _structure,
+from tests.core.ligand._components import (
+    first_residue,
+    BACKBONE_CLASSES,
+    connection_atoms,
+    TRUNCATED,
+    internal_residue,
+    terminal_residue,
+    ncaa_structure,
 )
 
 pytestmark = pytest.mark.usefixtures("conformer_execution")
@@ -51,14 +52,14 @@ pytestmark = pytest.mark.usefixtures("conformer_execution")
 def _prepare(code: str):
     param_db = get_backend().ParameterDatabase.get_default()
     return _prepare_polymer_residue(
-        _residue(code),
+        internal_residue(code),
         _rebuild_canonical_ordering(param_db),
         param_db,
-        connection_atoms=_connection_atoms(code),
+        connection_atoms=connection_atoms(code),
     )
 
 
-@pytest.mark.parametrize("code", sorted(_BACKBONE_CLASSES))
+@pytest.mark.parametrize("code", sorted(BACKBONE_CLASSES))
 def test_only_an_unmodified_alpha_backbone_matches_the_alpha_profile(
     default_database, code: str
 ) -> None:
@@ -67,8 +68,8 @@ def test_only_an_unmodified_alpha_backbone_matches_the_alpha_profile(
     Every one of these carries atoms called N, CA and C, so a name-based test
     cannot separate a beta amino acid, or an aromatic hydrazide, from alanine.
     """
-    expected_alpha = _BACKBONE_CLASSES[code][1]
-    matched = _profile_for_atom_array(_residue(code), _connection_atoms(code))
+    expected_alpha = BACKBONE_CLASSES[code][1]
+    matched = _profile_for_atom_array(internal_residue(code), connection_atoms(code))
     alpha = _alpha_profile(default_database.chemical)
     assert (matched is alpha) == expected_alpha
 
@@ -79,7 +80,7 @@ def test_only_an_unmodified_alpha_backbone_matches_the_alpha_profile(
 _PEPTIDE_BACKBONE_TYPES = frozenset({"Nbb", "Npro", "CAbb", "CObb", "OCbb", "HNbb"})
 
 
-@pytest.mark.parametrize("code", sorted(_BACKBONE_CLASSES))
+@pytest.mark.parametrize("code", sorted(BACKBONE_CLASSES))
 def test_typing_matches_the_backbone_class(code: str) -> None:
     """Peptide types belong to an unmodified alpha backbone and nowhere else.
 
@@ -93,13 +94,13 @@ def test_typing_matches_the_backbone_class(code: str) -> None:
         for name, atom_type in types.items()
         if atom_type in _PEPTIDE_BACKBONE_TYPES
     }
-    if _BACKBONE_CLASSES[code][1]:
+    if BACKBONE_CLASSES[code][1]:
         assert set(peptide_typed) >= {"N", "CA", "C", "O"}, peptide_typed
     else:
         assert peptide_typed == {}, f"{code} typed as protein backbone: {peptide_typed}"
 
 
-@pytest.mark.parametrize("code", sorted(_BACKBONE_CLASSES))
+@pytest.mark.parametrize("code", sorted(BACKBONE_CLASSES))
 def test_a_declared_mainchain_is_a_bonded_path(code: str) -> None:
     """Consecutive mainchain atoms must be bonded to each other.
 
@@ -115,9 +116,7 @@ def test_a_declared_mainchain_is_a_bonded_path(code: str) -> None:
         assert frozenset((first, second)) in bonded, f"{code}: {first}-{second}"
 
 
-@pytest.mark.parametrize(
-    "code", sorted(c for c, v in _BACKBONE_CLASSES.items() if v[1])
-)
+@pytest.mark.parametrize("code", sorted(c for c, v in BACKBONE_CLASSES.items() if v[1]))
 def test_an_alpha_backbone_prepares_to_something_usable(code: str) -> None:
     """Smoke test on the two that should keep peptide typing."""
     prep = _prepare(code)
@@ -326,7 +325,6 @@ def test_an_injected_residue_gets_charges_for_its_termini(default_database) -> N
     is already substituted and from alanine where it is not.
     """
     from tmol_core.ligand._registry import _inject_ligand_preparations
-    from tests.scientific.ligand.test_noncanonical_residues import _load, _residue
 
     def charges_for(residue):
         prep = _prepare_alpha(residue)
@@ -344,7 +342,9 @@ def test_an_injected_residue_gets_charges_for_its_termini(default_database) -> N
         {"C": 0.35448, "O": -0.67724, "OXT": -0.67724}
     )
 
-    name, by_res = charges_for(_residue(_load("phosphopeptide_5ema"), "SEP"))
+    name, by_res = charges_for(
+        first_residue(ncaa_structure("phosphopeptide_5ema"), "SEP")
+    )
     # phosphoserine's nitrogen carries a hydrogen: three
     assert set(by_res[f"{name}:nterm"]) >= {"N", "H1", "H2", "H3"}
 
@@ -356,7 +356,7 @@ def test_an_undeterminable_terminal_residue_is_refused(default_database) -> None
     """Candidate ends with no conventional backbone among them are refused."""
     # beta-lysine carries a sidechain amine as well as its backbone one, and
     #    neither completes an alpha backbone, so nothing breaks the tie
-    residue = _residue_bonded_only_at("B3K", "C")
+    residue = terminal_residue("B3K", "C")
     residue.res_name[:] = "X_"
 
     assert _profile_for_atom_array(residue, frozenset({"C"})) is None
@@ -377,7 +377,7 @@ def test_declaring_both_ends_prepares_what_could_not_be_inferred(
     Naming both connections skips inference entirely, which is what the error
     message tells the caller to do before saving the result as a params file.
     """
-    residue = _residue_bonded_only_at("B3K", "C")
+    residue = terminal_residue("B3K", "C")
     residue.res_name[:] = "X_"
 
     prep = _prepare_polymer_residue(
@@ -447,12 +447,12 @@ def test_declared_chemistry_completes_an_unresolved_sidechain() -> None:
     from tmol_core.io.cif import _component_chemistry_from_cif
     from tests.data import data_path
 
-    code, n_atoms, n_chi = _TRUNCATED
+    code, n_atoms, n_chi = TRUNCATED
     path = data_path("ncaa_fixtures") / "beta_peptide_3c3g.cif"
     declared = _component_chemistry_from_cif(path)
     assert code in declared, "the fixture must carry its chem_comp_atom block"
 
-    structure = _structure("beta_peptide_3c3g")
+    structure = ncaa_structure("beta_peptide_3c3g")
     assert _prepared_beta_peptide(structure)[code] == (n_atoms, n_chi)
     # A source-defined alias must use its own geometry, even when the bundled
     # CCD assigns that same code to another molecule.
@@ -475,7 +475,7 @@ def test_the_component_dictionary_completes_what_the_file_does_not_declare(
     from tmol_core.io import atom_array_from_file
     from tests.data import data_path
 
-    code, n_atoms, n_chi = _TRUNCATED
+    code, n_atoms, n_chi = TRUNCATED
     cif = pdbx.CIFFile.read(str(data_path("ncaa_fixtures") / "beta_peptide_3c3g.cif"))
     block = cif[next(iter(cif.keys()))]
     for category in ("chem_comp", "chem_comp_atom", "chem_comp_bond"):
@@ -493,7 +493,7 @@ def test_a_residue_nothing_describes_is_assumed_complete(default_database, api) 
     """Preserve supplied chemistry for preparation when CCD has no definition."""
     from tmol_core.io.cif import _with_unresolved_atoms
 
-    structure = _structure("nmethyl_peptide_6mvz")
+    structure = ncaa_structure("nmethyl_peptide_6mvz")
     # a code the component dictionary does not define
     structure.res_name[structure.res_name == "MLE"] = "QXJ"
 
@@ -522,7 +522,7 @@ def test_a_nonstandard_backbone_is_found_and_prepared_from_a_structure(
 
     known = {r.name for r in default_database.chemical.residues}
     prepared, canonical_ordering = api.ligand.prepare_ligands(
-        _structure(stem), param_db=default_database
+        ncaa_structure(stem), param_db=default_database
     )
 
     expected = _PIPELINE_FIXTURES[stem]
@@ -566,7 +566,7 @@ def test_a_nonstandard_backbone_scores(
 ) -> None:
     """Smoke test: preparation has to survive into a pose and a number."""
 
-    structure = _structure(stem)
+    structure = ncaa_structure(stem)
     prepared, _canonical_ordering = api.ligand.prepare_ligands(
         structure, param_db=default_database
     )
@@ -582,11 +582,10 @@ def test_a_nonstandard_backbone_scores(
 
 
 def _prepared(stem: str):
-
     param_db = get_backend().ParameterDatabase.get_default()
     known = {r.name for r in param_db.chemical.residues}
     prepared, _co = get_backend().ligand.prepare_ligands(
-        _structure(stem), param_db=param_db
+        ncaa_structure(stem), param_db=param_db
     )
     return prepared, known
 
@@ -790,8 +789,8 @@ def test_a_terminus_that_cannot_be_built_falls_back_to_the_residue(
     from tmol_core.ligand._terminus_patches import _terminus_patches
 
     prep = _prepare("MLE")
-    residue = _residue("MLE")
-    profile = _profile_for_atom_array(residue, _connection_atoms("MLE"))
+    residue = internal_residue("MLE")
+    profile = _profile_for_atom_array(residue, connection_atoms("MLE"))
 
     generated = _terminus_patches(
         default_database.chemical,

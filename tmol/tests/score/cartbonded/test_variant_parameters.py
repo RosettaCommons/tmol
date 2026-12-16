@@ -188,9 +188,9 @@ def test_contradictory_bonded_bundle_rejected(
     from dataclasses import replace
     from tmol.ligand import write_params_file
     from tmol.ligand._registry import _inject_ligand_preparations
-    from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
+    from tests.scientific.ligand.preparation import single_prep
 
-    prep = _single_prep()
+    prep = single_prep()
     changed = attr.evolve(prep.cartbonded_params, length_parameters=())
     assert changed != prep.cartbonded_params
     name = prep.residue_type.name if conflict_with_source else "LYS:conj_NZ"

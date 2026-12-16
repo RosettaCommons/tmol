@@ -23,7 +23,7 @@ def test_gamma_junction_length_angle_energy_and_gradient(
         _inject_ligand_preparations,
         _rebuild_canonical_ordering,
     )
-    from tests.core.ligand.test_nonstandard_backbones import _residue
+    from tests.core.ligand._components import internal_residue
 
     if junction == "fixture":
         pose, context = pose_stack_from_file(
@@ -36,7 +36,7 @@ def test_gamma_junction_length_angle_energy_and_gradient(
         )
         database = context.parameter_database
     else:
-        array = _residue("FGA")
+        array = internal_residue("FGA")
         array.atom_name[array.atom_name == "N"] = "NX"
         database = ParameterDatabase.get_default()
         prep = _prepare_polymer_residue(
@@ -117,7 +117,7 @@ def test_gamma_junction_length_angle_energy_and_gradient(
         # names also covers proper/improper torsions and their multiplicities.
         original = ParameterDatabase.get_default()
         prep = _prepare_polymer_residue(
-            _residue("FGA"),
+            internal_residue("FGA"),
             _rebuild_canonical_ordering(original),
             original,
             connection_atoms={"N", "CD"},
@@ -222,14 +222,14 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
         _inject_ligand_preparations,
         _rebuild_canonical_ordering,
     )
-    from tests.core.ligand.test_nonstandard_backbones import _residue_bonded_only_at
+    from tests.core.ligand._components import terminal_residue
     from tmol.ligand._polymer_profile import _cap_polymer_profile
     from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (
         harmonic_reference,
     )
 
     database = ParameterDatabase.get_default()
-    source = _residue_bonded_only_at(cap, connection)
+    source = terminal_residue(cap, connection)
     prep = _prepare_polymer_residue(
         source,
         _rebuild_canonical_ordering(database),

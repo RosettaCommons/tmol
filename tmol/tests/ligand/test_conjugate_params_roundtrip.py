@@ -20,7 +20,7 @@ from tmol.ligand import (
 )
 from tmol.ligand._registry import _inject_ligand_preparations
 from tmol.tests.data import data_path
-from tmol.tests.pack.test_conjugated_group_packing import FIXTURES
+from tests.scientific.pack.groups import FIXTURES
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
@@ -127,7 +127,7 @@ def test_conjugate_params_roundtrip(tmp_path, fixture, torch_device, bundle_copi
 def test_connection_params_bundle_scores_after_reload(
     tmp_path, ubq_pdb, default_database, torch_device, preinstalled
 ):
-    from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
+    from tests.scientific.ligand.preparation import single_prep
     from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
     from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (
         peptide_record,
@@ -137,7 +137,7 @@ def test_connection_params_bundle_scores_after_reload(
 
     pose = pose_stack_from_pdb_and_resnums(ubq_pdb, torch_device, [(24, 26)])
     record = peptide_record(pose)
-    plain = replace(_single_prep(), atom_type_elements=None)
+    plain = replace(single_prep(), atom_type_elements=None)
     prep = replace(plain, connection_params=(record,))
     path = tmp_path / "connections.tmol"
     write_params_file(prep, path)
@@ -164,10 +164,10 @@ def test_connection_params_bundle_scores_after_reload(
 
 
 def test_repeated_exports_do_not_retain_per_record_classes(tmp_path):
-    from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
+    from tests.scientific.ligand.preparation import single_prep
     from tmol.ligand._params_io import _CompactDumper
 
-    prep = _single_prep()
+    prep = single_prep()
     path = tmp_path / "repeated.tmol"
     write_params_file(prep, path)
     registered = len(_CompactDumper.yaml_representers)
@@ -212,11 +212,11 @@ def test_shared_metadata_without_residue_is_not_silently_dropped(tmp_path, secti
 
 
 def test_conflicting_patch_name_rejected():
-    from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
+    from tests.scientific.ligand.preparation import single_prep
 
     base = ParameterDatabase.get_default()
     patch = base.chemical.variants[0]
     conflicting = attr.evolve(patch, display_name=patch.display_name + "_changed")
-    prep = replace(_single_prep(), adds_patches=(conflicting,))
+    prep = replace(single_prep(), adds_patches=(conflicting,))
     with pytest.raises(ValueError, match="Conflicting patch definition"):
         _inject_ligand_preparations(base, [prep])

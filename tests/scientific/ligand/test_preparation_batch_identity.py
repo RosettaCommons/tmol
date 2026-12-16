@@ -6,18 +6,11 @@ import attr
 import pytest
 import yaml
 
-from tmol import ParameterDatabase
-from tmol.ligand import inject_params_files, load_params_file, write_params_file
-from tmol.ligand._registry import (
+from tmol_core.ligand import inject_params_files, load_params_file, write_params_file
+from tmol_core.ligand._registry import (
     _inject_ligand_preparations,
     _rebuild_canonical_ordering,
 )
-from tmol.tests.ligand.test_ligand_entry_paths import _single_prep
-
-
-@pytest.fixture(scope="module")
-def prep():
-    return _single_prep()
 
 
 def _assert_same(actual, expected):
@@ -36,16 +29,18 @@ def _assert_same(actual, expected):
 
 
 @pytest.mark.parametrize("copies", [2, 20])
-def test_repeated_new_preparation_has_one_identity(prep, copies):
-    base = ParameterDatabase.get_default()
+def test_repeated_new_preparation_has_one_identity(default_database, prep, copies):
+    base = default_database
     expected = _inject_ligand_preparations(base, [prep])
     actual = _inject_ligand_preparations(base, [replace(prep) for _ in range(copies)])
     _assert_same(actual, expected)
     assert _inject_ligand_preparations(actual, [prep] * copies) is actual
 
 
-def test_repeated_files_and_repeated_export_have_one_identity(prep, tmp_path):
-    base = ParameterDatabase.get_default()
+def test_repeated_files_and_repeated_export_have_one_identity(
+    default_database, prep, tmp_path
+):
+    base = default_database
     one, many = tmp_path / "one.tmol", tmp_path / "many.tmol"
     write_params_file(prep, one)
     write_params_file([prep, replace(prep)], many)
@@ -58,7 +53,9 @@ def test_repeated_files_and_repeated_export_have_one_identity(prep, tmp_path):
 
 @pytest.mark.parametrize("field", ["residue", "charges", "bonded"])
 @pytest.mark.parametrize("preinstalled", [False, True])
-def test_conflicting_batch_definitions_fail_before_injection(prep, field, preinstalled):
+def test_conflicting_batch_definitions_fail_before_injection(
+    default_database, prep, field, preinstalled
+):
     if field == "residue":
         atom = prep.residue_type.atoms[0]
         changed = replace(
@@ -90,7 +87,7 @@ def test_conflicting_batch_definitions_fail_before_injection(prep, field, preins
                 ),
             ),
         )
-    base = ParameterDatabase.get_default()
+    base = default_database
     if preinstalled:
         base = _inject_ligand_preparations(base, [prep])
     snapshot = base.chemical
@@ -100,11 +97,13 @@ def test_conflicting_batch_definitions_fail_before_injection(prep, field, preins
     assert base.chemical is snapshot
 
 
-def test_disjoint_shared_charges_on_duplicate_preps_are_preserved(prep, tmp_path):
+def test_disjoint_shared_charges_on_duplicate_preps_are_preserved(
+    default_database, prep, tmp_path
+):
     first = replace(prep, variant_partial_charges={"ALA": {"CA": 0.125}})
     second = replace(prep, variant_partial_charges={"ALA": {"N": -0.25}})
     merged = replace(prep, variant_partial_charges={"ALA": {"CA": 0.125, "N": -0.25}})
-    base = ParameterDatabase.get_default()
+    base = default_database
     expected = _inject_ligand_preparations(base, [merged])
     for order in ([first, second], [second, first]):
         _assert_same(_inject_ligand_preparations(base, order), expected)
@@ -114,10 +113,12 @@ def test_disjoint_shared_charges_on_duplicate_preps_are_preserved(prep, tmp_path
 
 
 @pytest.mark.parametrize("metadata", ["charges", "bonded"])
-def test_installed_replacement_cannot_hide_conflicting_batch_metadata(prep, metadata):
-    from tmol.ligand._parameter_replacements import _local_identity
+def test_installed_replacement_cannot_hide_conflicting_batch_metadata(
+    default_database, prep, metadata
+):
+    from tmol_core.ligand._parameter_replacements import _local_identity
 
-    base = _inject_ligand_preparations(ParameterDatabase.get_default(), [prep])
+    base = _inject_ligand_preparations(default_database, [prep])
     name = prep.residue_type.name
     rt = next(r for r in base.chemical.residues if r.name == name)
     charges = dict(prep.partial_charges)
@@ -155,9 +156,9 @@ def test_installed_replacement_cannot_hide_conflicting_batch_metadata(prep, meta
 
 @pytest.mark.parametrize("preinstalled", [False, True])
 def test_conflicting_shared_charges_fail_even_when_one_matches_database(
-    prep, preinstalled
+    default_database, prep, preinstalled
 ):
-    base = ParameterDatabase.get_default()
+    base = default_database
     if preinstalled:
         base = _inject_ligand_preparations(base, [prep])
     old = {(p.res, p.atom): p.charge for p in base.scoring.elec.atom_charge_parameters}
@@ -181,7 +182,7 @@ def test_duplicate_yaml_charge_rows_cannot_hide_a_conflict(prep, tmp_path):
         load_params_file(path)
 
 
-def test_element_maps_merge_across_duplicate_sources(prep):
+def test_element_maps_merge_across_duplicate_sources(default_database, prep):
     atom = next(a for a in prep.residue_type.atoms if a.atom_type.startswith("C"))
     rt = attr.evolve(
         prep.residue_type,
@@ -193,16 +194,16 @@ def test_element_maps_merge_across_duplicate_sources(prep):
     first = replace(prep, residue_type=rt, atom_type_elements=None)
     second = replace(first, atom_type_elements={"BatchCarbon": "C"})
     expected = _inject_ligand_preparations(
-        ParameterDatabase.get_default(), [second], strict_atom_types=True
+        default_database, [second], strict_atom_types=True
     )
     for order in ([first, second], [second, first]):
         actual = _inject_ligand_preparations(
-            ParameterDatabase.get_default(), order, strict_atom_types=True
+            default_database, order, strict_atom_types=True
         )
         _assert_same(actual, expected)
 
 
-def test_conflicting_atom_type_elements_are_rejected(prep):
+def test_conflicting_atom_type_elements_are_rejected(default_database, prep):
     atom = next(a for a in prep.residue_type.atoms if a.atom_type.startswith("C"))
     rt = attr.evolve(
         prep.residue_type,
@@ -215,21 +216,25 @@ def test_conflicting_atom_type_elements_are_rejected(prep):
     second = replace(first, atom_type_elements={"BatchType": "N"})
     for order in ([first, second], [second, first]):
         with pytest.raises(ValueError, match="Conflicting atom type elements"):
-            _inject_ligand_preparations(ParameterDatabase.get_default(), order)
+            _inject_ligand_preparations(default_database, order)
 
 
-def test_merging_shared_charges_does_not_mutate_reusable_preparations(prep):
+def test_merging_shared_charges_does_not_mutate_reusable_preparations(
+    default_database, prep
+):
     from copy import deepcopy
 
     first = replace(prep, variant_partial_charges={"ALA": {"CA": 0.125}})
     second = replace(prep, variant_partial_charges={"ALA": {"N": -0.25}})
     expected = deepcopy([first, second])
-    _inject_ligand_preparations(ParameterDatabase.get_default(), [first, second])
+    _inject_ligand_preparations(default_database, [first, second])
     assert [first, second] == expected
 
 
-def test_each_path_is_read_once_per_batch(prep, tmp_path, monkeypatch):
-    from tmol.ligand import _params_file
+def test_each_path_is_read_once_per_batch(
+    default_database, prep, tmp_path, monkeypatch
+):
+    from tmol_core.ligand import _params_file
 
     path = tmp_path / "one.tmol"
     write_params_file(prep, path)
@@ -241,10 +246,10 @@ def test_each_path_is_read_once_per_batch(prep, tmp_path, monkeypatch):
         return original(path)
 
     monkeypatch.setattr(_params_file, "load_params_file", counted)
-    inject_params_files(ParameterDatabase.get_default(), [str(path), path, str(path)])
+    inject_params_files(default_database, [str(path), path, str(path)])
     assert calls == [path]
     # Each batch still calls the reader; its metadata cache owns parse reuse.
-    inject_params_files(ParameterDatabase.get_default(), [path])
+    inject_params_files(default_database, [path])
     assert calls == [path, path]
 
     # Cached prototypes must not leak mutable charge edits to a later caller.

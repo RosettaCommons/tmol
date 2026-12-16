@@ -1,0 +1,245 @@
+import numpy as np
+import pytest
+
+from tests.data import DATA
+from tmol_core.pack.streaming import packing_chunks
+from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.runtime import get_runtime, to_numpy
+
+# An AIB position offers all 21 canonical choices plus AIB itself.
+PADDED = 22
+
+
+@pytest.fixture
+def pbt(api, fresh_default_restype_set, device):
+    types = fresh_default_restype_set
+    return api.PackedBlockTypes.from_restype_list(
+        types.chem_db, types, types.residue_types, device=device
+    )
+
+
+@pytest.fixture
+def ubiquitin(api, device):
+    def load(end=None):
+        return api.pose_stack_from_file(
+            DATA / "pdb/1ubq.pdb",
+            device=device,
+            residue_end=end,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+
+    return load
+
+
+@pytest.fixture
+def poses(api, ubiquitin, device):
+    return api.PoseStackBuilder.from_poses([ubiquitin(5), ubiquitin(7)], device=device)
+
+
+def _mask(task, pose, block):
+    mask = np.zeros(task.is_real_block.shape, dtype=bool)
+    mask[pose, block] = True
+    return get_runtime().from_numpy(mask, device=task.device)
+
+
+def test_terminal_palette_keeps_glycine_and_proline_design_choices(pbt, backend):
+    """Terminal chemistry agrees despite Gly/Pro's different backbone H counts."""
+    names = [bt.name for bt in pbt.active_block_types]
+    palette = PackerPalette()
+    for suffix in ("", ":nterm", ":cterm"):
+        expected = {f"{base}{suffix}" for base in ("ALA", "GLY", "PRO")}
+        for original in expected:
+            counts, choices, _ = palette.block_types_from_original(
+                pbt,
+                backend.array([[names.index(original)]]),
+            )
+            offered = {names[i] for i in choices[0, 0, : counts[0, 0]].tolist()}
+            assert expected <= offered
+
+
+@pytest.mark.parametrize("noncanonical_design", [False, True])
+def test_noncanonical_palette_offers_aib_and_d_amino_acids(
+    pbt, backend, noncanonical_design
+):
+    """Only noncanonical design offers AIB and crosses L <-> D, in both directions."""
+    names = [bt.name for bt in pbt.active_block_types]
+    palette = PackerPalette(noncanonical_design=noncanonical_design)
+    for original, others in (("ALA", {"AIB", "DALA"}), ("DALA", {"AIB", "ALA"})):
+        counts, choices, _ = palette.block_types_from_original(
+            pbt, backend.array([[names.index(original)]])
+        )
+        offered = {names[i] for i in choices[0, 0, : counts[0, 0]].tolist()}
+        assert (others <= offered) == noncanonical_design
+
+
+@pytest.mark.parametrize("name", ["ARG", "GLY"])
+def test_packer_palette_design_to_canonical_aas(pbt, backend, name):
+    index = next(i for i, rt in enumerate(pbt.active_block_types) if rt.name == name)
+    n_allowed, allowed_bts, allowed_is_orig = PackerPalette().block_types_from_original(
+        pbt, backend.array([[index]])
+    )
+    assert n_allowed[0, 0] == 21
+    assert allowed_bts.shape == (1, 1, PADDED)
+    assert allowed_is_orig.shape == (1, 1, PADDED)
+
+
+def test_packer_task_smoke(poses):
+    assert PackerTask(poses, PackerPalette())
+
+
+def test_residue_level_task_his_restrict_to_repacking_backward_compat(
+    ubiquitin, backend
+):
+    palette = PackerPalette()
+    pose_stack = ubiquitin()
+    pbt = pose_stack.packed_block_types
+    i, his_res = next(
+        (i, res)
+        for (i, res) in enumerate(pbt.active_block_types)
+        if res.name in ["HIS", "HIS_D"]
+    )
+    assert his_res
+    his = tuple(np.argwhere(to_numpy(pose_stack.block_type_ind) == i)[0])
+    task = PackerTask(pose_stack, palette)
+    considered = to_numpy(task.per_block_considered_block_types)[his] != -1
+    assert considered.sum() == 21
+    assert (
+        to_numpy(task.per_block_is_block_type_allowed)[his] & considered
+    ).sum() == 21
+    task.restrict_to_repacking()
+    assert to_numpy(task.per_block_is_block_type_allowed)[his].sum() == 2
+
+    original = backend.array([[i]])
+    n_allowed, _, _ = palette.block_types_from_original(pbt, original)
+    masks = palette.create_restrict_to_repacking_mask(pbt, original)
+    assert n_allowed[0, 0] == 21
+    assert to_numpy(masks)[0, 0].sum() == 2
+
+
+def test_packer_task_masked_restrictions(api, ubiquitin, device):
+    poses = api.PoseStackBuilder.from_poses([ubiquitin(5), ubiquitin(5)], device=device)
+    task = PackerTask(poses, PackerPalette())
+    initial = to_numpy(task.per_block_is_block_type_allowed).copy()
+    task.restrict_to_repacking(_mask(task, 0, 0))
+
+    repack = to_numpy(task.per_block_is_block_type_allowed).copy()
+    np.testing.assert_array_equal(
+        repack[0, 0], initial[0, 0] & to_numpy(task.restrict_to_repacking_masks)[0, 0]
+    )
+    np.testing.assert_array_equal(repack[1], initial[1])
+    task.restrict_absent_name3s({"ALA"}, _mask(task, 1, 1))
+    allowed = to_numpy(task.per_block_is_block_type_allowed)
+    np.testing.assert_array_equal(allowed[0], repack[0])
+    choices = to_numpy(task.per_block_considered_block_types)[1, 1, allowed[1, 1]]
+    assert {task.pbt.active_block_types[i].name3 for i in choices} == {"ALA"}
+    assert np.all(allowed <= repack)
+
+
+def _assert_task_layout(task, palette, device):
+    samplers = task.conformer_samplers
+    assert len(samplers) == len(palette.default_conformer_samplers())
+    for sampler in samplers:
+        assert samplers[task.conformer_sampler_index[id(sampler)]] is sampler
+    for field, shape in (
+        (task.per_block_n_considered_block_types, (2, 7)),
+        (task.per_block_considered_block_types, (2, 7, PADDED)),
+        (task.per_block_is_block_type_allowed, (2, 7, PADDED)),
+        (task.per_block_orig_block_type, (2, 7)),
+        (task.restrict_to_repacking_masks, (2, 7, PADDED)),
+        (task.per_block_conformer_sampler_allowed, (2, 7, len(samplers))),
+        (task.per_block_chi_expansion, (2, 7, PADDED, 4)),
+    ):
+        assert field.shape == shape
+        assert field.device == device
+
+
+def test_packer_task_ctor(poses, device):
+    palette = PackerPalette()
+    _assert_task_layout(PackerTask(poses, palette), palette, device)
+
+
+def test_set_packer_task_ctor(poses, device):
+    palette = PackerPalette()
+    task = PackerTask(poses, palette)
+    task.restrict_to_repacking()
+    set_task = SetPackerTask.from_packer_task(task)
+    _assert_task_layout(set_task, palette, device)
+
+    assert set_task.cons_bt_pose.shape == (12 * 21,)
+    assert set_task.cons_bt_block.shape == (12 * 21,)
+    assert set_task.cons_bt_which_block_type.shape == (12 * 21,)
+    assert set_task.cons_bt_block_type.shape == (12 * 21,)
+    assert set_task.global_block_ind_for_considered_block_types.shape == (12 * 21,)
+
+    n_allowed = 12
+    assert set_task.allowed_bt_pose.shape == (n_allowed,)
+    assert set_task.allowed_bt_block.shape == (n_allowed,)
+    assert set_task.allowed_bt_which_block_type.shape == (n_allowed,)
+    assert set_task.allowed_bt_block_type.shape == (n_allowed,)
+    assert set_task.is_cons_bt_allowed.shape == (12 * 21,)
+    assert set_task.allowed_cons_bt.shape == (n_allowed,)
+
+    for (pose, chunk), size in zip(
+        packing_chunks(poses, set_task, 1), (5, 7), strict=True
+    ):
+        chunk._validate_pose(pose)
+        assert isinstance(chunk, SetPackerTask)
+        assert chunk.allowed_bt_pose.shape == (size,)
+        assert not to_numpy(chunk.allowed_bt_pose).any()
+        np.testing.assert_array_equal(to_numpy(chunk.real_block_block), np.arange(size))
+
+
+def test_types_only_metal_detection_selects_keep_their_own_palette(pbt, backend):
+    # metals are never packed, and a deprotonated form belongs to the residue
+    # detection assigned it to; neither trades places with anything else
+    pp = PackerPalette()
+    names = [bt.name for bt in pbt.active_block_types]
+    for name in ("ZN_tetrahedral", "CYS_DEP", "TYR_DEP"):
+        i = names.index(name)
+        n_allowed, allowed_bts, _ = pp.block_types_from_original(
+            pbt, backend.array([[i]])
+        )
+        assert n_allowed[0, 0] == 1
+        assert allowed_bts[0, 0, 0] == i
+
+    # and no other type's palette offers them
+    hoh = names.index("HOH")
+    n_allowed, allowed_bts, _ = pp.block_types_from_original(
+        pbt, backend.array([[hoh]])
+    )
+    offered = {names[j] for j in allowed_bts[0, 0, : n_allowed[0, 0]].tolist()}
+    assert not any(pbt.active_block_types[names.index(n)].metal_sites for n in offered)
+
+
+def test_masked_name3_restriction_that_empties_a_block_raises(ubiquitin):
+    """Restricting a selected block to name3s none of its choices has is an error.
+
+    Guards PackerTask.restrict_absent_name3s in tmol_core.pack.task, which left
+    such a block with no allowed block type and no error.
+    """
+    task = PackerTask(ubiquitin(5), PackerPalette())
+    mask = _mask(task, 0, 2)
+    before = to_numpy(task.per_block_is_block_type_allowed).copy()
+    with pytest.raises(ValueError, match="pose 0 block 2"):
+        task.restrict_absent_name3s({"DA"}, mask)
+    np.testing.assert_array_equal(
+        to_numpy(task.per_block_is_block_type_allowed), before
+    )
+
+    task.restrict_absent_name3s({"ALA"}, mask)
+    allowed = to_numpy(task.per_block_is_block_type_allowed)
+    fixed = ~to_numpy(mask)
+    np.testing.assert_array_equal(allowed[fixed], before[fixed])
+    choices = to_numpy(task.per_block_considered_block_types)[0, 2, allowed[0, 2]]
+    assert len(choices) > 0
+    assert {task.pbt.active_block_types[i].name3 for i in choices.tolist()} == {"ALA"}
+
+
+def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
+    """A block that already had no allowed block type is not reported."""
+    task = PackerTask(ubiquitin(5), PackerPalette())
+    mask = _mask(task, 0, 2)
+    task.disable_packing_by_block_mask(mask)
+    task.restrict_absent_name3s({"DA"}, mask)
+    assert not bool(task.per_block_is_block_type_allowed[0, 2].any())

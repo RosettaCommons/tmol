@@ -14,7 +14,7 @@ from tmol.ligand._conjugate_model import (
 )
 from tmol.ligand._detect import _dimorphite_protonate_smiles
 from tmol.tests.data import data_path
-from tmol.tests.pack.test_conjugated_group_packing import FIXTURES
+from tests.scientific.pack.groups import FIXTURES
 
 
 def prepare_uncorrected_conjugate(array, **kwargs):

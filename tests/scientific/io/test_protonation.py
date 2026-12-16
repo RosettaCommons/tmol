@@ -7,22 +7,7 @@ from tmol_core.io import atom_array_from_file, protonation_input as protonation
 from tests.data import data_path
 
 
-def _hydrogens_on(pose, chain, number):
-    """Block type, class and {heavy atom: hydrogens} of residue ``chain`` ``number``."""
-    info, pbt = pose.pdb_info, pose.packed_block_types
-    block = next(
-        b
-        for b in range(pose.max_n_blocks)
-        if (str(info.chain_labels[0, b]), int(info.residue_labels[0, b]))
-        == (chain, number)
-    )
-    index = int(pose.block_type_ind[0, block])
-    bt, is_h = pbt.active_block_types[index], pbt.atom_is_hydrogen[index].tolist()
-    got = {a.name: 0 for a, h in zip(bt.atoms, is_h) if not h}
-    for a, b in numpy.asarray(bt.bond_indices).reshape(-1, 2):
-        if is_h[b] and not is_h[a]:
-            got[bt.atoms[a].name] += 1
-    return bt.name, bt.io_equiv_class, got
+from .hydrogens import hydrogens_on
 
 
 @pytest.mark.parametrize(
@@ -76,7 +61,7 @@ def test_residue_types_take_the_atomworks_state(
     )
     model, count, free = reference[0]
     for chain, number in residues:
-        name, equiv, got = _hydrogens_on(pose, chain, number)
+        name, equiv, got = hydrogens_on(pose, chain, number)
         mine = numpy.flatnonzero(
             (model.chain_id == chain)
             & (model.res_id == number)
@@ -99,7 +84,6 @@ def test_residue_types_take_the_atomworks_state(
 def test_neutral_amine_keeps_its_metal_connection(
     api, backend, fixture, chain, number, atom, device
 ):
-
     structure = atom_array_from_file(data_path("sweep_regressions", fixture))
     original = structure.copy()
     pose, context = api.pose_stack_from_atom_array(
@@ -110,7 +94,7 @@ def test_neutral_amine_keeps_its_metal_connection(
         optimize_hydrogens=False,
         return_context=True,
     )
-    assert _hydrogens_on(pose, chain, number)[2][atom] == 2
+    assert hydrogens_on(pose, chain, number)[2][atom] == 2
     exported = api.atom_array_from_pose_stack(pose, context.canonical_ordering)
     if isinstance(exported, (list, tuple)) or hasattr(exported, "stack_depth"):
         exported = exported[0]
@@ -161,7 +145,7 @@ def test_residues_without_a_free_resolved_state_keep_their_type(
         return_context=True,
         optimize_hydrogens=False,
     )
-    assert _hydrogens_on(pose, chain, number)[0].split(":")[0] == name
+    assert hydrogens_on(pose, chain, number)[0].split(":")[0] == name
     state = re.compile(rf"{name}_[0-9A-F]{{6}}")
     residues = context.parameter_database.chemical.residues
     assert not any(state.match(r.name) for r in residues)
