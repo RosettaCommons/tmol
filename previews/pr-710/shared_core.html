@@ -574,11 +574,20 @@ Keep the chemistry in the shared preparation step.</p></li>
 <h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
 <p>The two frontends use the same CPU/CUDA energies and first coordinate
 derivatives for the 25 channels in <code class="docutils literal notranslate"><span class="pre">beta2016.sfxn</span></code>. Reference energies come
-from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>. For nucleic-acid torsions, Torch block-pair
-and rotamer scoring use the same native kernel with one row per entry. Keep
-the differentiable Torch reference in sync when changing this potential.
-It supports higher derivatives, trainable tables and devices without a
-native kernel. The tests compare per-block energies and gradients against it.</p>
+from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>.</p>
+<p>For nucleic-acid torsions, both frontends use the native kernel for
+whole-pose energies and first coordinate derivatives. Torch also uses it
+with one row per block or rotamer. Scoring, packing, minimization and
+FastRelax need at most first derivatives.</p>
+<p>Keep the array reference in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/na_torsion_reference.py</span></code>
+and the native potential in sync. The reference takes the same topology
+and tables. Both samplers use its sugar-pucker weights. Torch uses it for
+trainable tables, devices without a native kernel, and higher derivatives
+when differentiating block-pair or rotamer scores with <code class="docutils literal notranslate"><span class="pre">create_graph=True</span></code>.
+The native whole-pose path is first-order on both frontends. JAX treats the
+tables as constants there. Tests compare the reference with native energies
+and gradients, and check a Torch Hessian-vector product against finite
+differences of native gradients.</p>
 <p>For a built-in constraint, define the formula and declare its atom and
 parameter counts in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/constraints.py</span></code>. Both frontends inherit
 <code class="docutils literal notranslate"><span class="pre">ConstraintFunctions</span></code>. For example, <code class="docutils literal notranslate"><span class="pre">harmonic_angle</span></code> takes three atoms, with

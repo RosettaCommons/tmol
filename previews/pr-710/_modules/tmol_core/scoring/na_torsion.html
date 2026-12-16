@@ -514,14 +514,6 @@
 <span class="n">UNKNOWN_BASE_REFERENCE</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"dna"</span><span class="p">:</span> <span class="s2">"DX"</span><span class="p">,</span> <span class="s2">"rna"</span><span class="p">:</span> <span class="s2">"RX"</span><span class="p">}</span>
 <span class="n">N_PUCKER</span> <span class="o">=</span> <span class="mi">10</span>
 
-<span class="c1"># Rotation r leaves atom (r + 4) % 5 at the apex. Parameter slots 0-4</span>
-<span class="c1"># alternate endo/exo starting at C1'-endo, slots 5-9 take the opposite face.</span>
-<span class="n">PUCKER_SLOTS</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-    <span class="n">apex</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">apex</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">==</span> <span class="n">exo</span> <span class="k">else</span> <span class="mi">5</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">exo</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">False</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">apex</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
-<span class="p">)</span>
-
 <span class="c1"># pucker states on the C3'-endo side; the rest are south</span>
 <span class="n">NORTH_PUCKERS</span> <span class="o">=</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span>
 
