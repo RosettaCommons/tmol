@@ -119,97 +119,120 @@ struct NeighborDispatch {
   }
 
  public:
+  // Define these out of class so extern template keeps CUDA kernel
+  // instantiation in the nvcc translation unit, including under GCC.
   static Tensor build_compact_block_neighbors(
-      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach) {
-    auto& mgr = shared_ctx_mgr();
-    return with_real(rot_coords, __func__, [&](auto r) {
-      return score::common::sphere_overlap::build_block_neighbor_indices<
-                 detail::NeighborOps,
-                 D,
-                 decltype(r),
-                 int32_t>::
-          f(mgr,
-            TCAST(rot_coords),
-            TCAST(a[0]),
-            TCAST(a[1]),
-            TCAST(a[2]),
-            TCAST(a[3]),
-            TCAST(a[4]),
-            TCAST(a[5]),
-            TCAST(a[6]),
-            decltype(r)(reach))
-              .tensor;
-    });
-  }
-
+      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach);
   static std::vector<Tensor> rotamer_spheres(
-      const Tensor& rot_coords, const std::vector<Tensor>& a) {
-    auto& mgr = shared_ctx_mgr();
-    return with_real(rot_coords, __func__, [&](auto r) -> std::vector<Tensor> {
-      auto [rs, bs] = detail::compute_rot_and_block_spheres<D, decltype(r)>(
-          mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[5]);
-      return {rs.tensor, bs.tensor};
-    });
-  }
-
+      const Tensor& rot_coords, const std::vector<Tensor>& a);
   static Tensor rotamer_dispatch_page(
       const Tensor& block_spheres,
       const std::vector<Tensor>& a,
       double reach,
       int64_t cand_begin,
-      int64_t cand_end) {
-    auto& mgr = shared_ctx_mgr();
-    return with_real(block_spheres, __func__, [&](auto r) {
-      return score::common::sphere_overlap::
-          rot_neighbor_indices_from_block_neighbors<
-                 detail::NeighborOps,
-                 D,
-                 decltype(r),
-                 int32_t>::
-              f(mgr,
-                TCAST(a[0]),
-                TCAST(block_spheres),
-                TCAST(a[1]),
-                TCAST(a[2]),
-                TCAST(a[3]),
-                TCAST(a[4]),
-                decltype(r)(reach),
-                cand_begin,
-                cand_end - cand_begin)
-                  .tensor;
-    });
-  }
-
+      int64_t cand_end);
   static Tensor ljlk_elec_rotamer_dispatch(
       const Tensor& rot_coords,
       const std::vector<Tensor>& a,
       double max_dis,
       int64_t cand_begin,
-      int64_t cand_count) {
-    auto& mgr = shared_ctx_mgr();
-    return with_real(rot_coords, __func__, [&](auto r) {
-      using Real = decltype(r);
-      auto [rs, bs] = detail::compute_rot_and_block_spheres<D, Real>(
-          mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[6]);
-      return score::common::sphere_overlap::
-          rot_neighbor_indices_from_block_neighbors<
-                 detail::NeighborOps,
-                 D,
-                 Real,
-                 int32_t>::
-              f(mgr,
-                TCAST(a[1]),
-                bs.view,
-                TCAST(a[3]),
-                TCAST(a[4]),
-                rs.view,
-                TCAST(a[5]),
-                Real(max_dis),
-                cand_begin,
-                cand_count)
-                  .tensor;
-    });
-  }
+      int64_t cand_count);
 };
+
+template <Device D>
+Tensor NeighborDispatch<D>::build_compact_block_neighbors(
+    const Tensor& rot_coords, const std::vector<Tensor>& a, double reach) {
+  auto& mgr = shared_ctx_mgr();
+  return with_real(rot_coords, __func__, [&](auto r) {
+    return score::common::sphere_overlap::build_block_neighbor_indices<
+               detail::NeighborOps,
+               D,
+               decltype(r),
+               int32_t>::
+        f(mgr,
+          TCAST(rot_coords),
+          TCAST(a[0]),
+          TCAST(a[1]),
+          TCAST(a[2]),
+          TCAST(a[3]),
+          TCAST(a[4]),
+          TCAST(a[5]),
+          TCAST(a[6]),
+          decltype(r)(reach))
+            .tensor;
+  });
+}
+
+template <Device D>
+std::vector<Tensor> NeighborDispatch<D>::rotamer_spheres(
+    const Tensor& rot_coords, const std::vector<Tensor>& a) {
+  auto& mgr = shared_ctx_mgr();
+  return with_real(rot_coords, __func__, [&](auto r) -> std::vector<Tensor> {
+    auto [rs, bs] = detail::compute_rot_and_block_spheres<D, decltype(r)>(
+        mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[5]);
+    return {rs.tensor, bs.tensor};
+  });
+}
+
+template <Device D>
+Tensor NeighborDispatch<D>::rotamer_dispatch_page(
+    const Tensor& block_spheres,
+    const std::vector<Tensor>& a,
+    double reach,
+    int64_t cand_begin,
+    int64_t cand_end) {
+  auto& mgr = shared_ctx_mgr();
+  return with_real(block_spheres, __func__, [&](auto r) {
+    return score::common::sphere_overlap::
+        rot_neighbor_indices_from_block_neighbors<
+               detail::NeighborOps,
+               D,
+               decltype(r),
+               int32_t>::
+            f(mgr,
+              TCAST(a[0]),
+              TCAST(block_spheres),
+              TCAST(a[1]),
+              TCAST(a[2]),
+              TCAST(a[3]),
+              TCAST(a[4]),
+              decltype(r)(reach),
+              cand_begin,
+              cand_end - cand_begin)
+                .tensor;
+  });
+}
+
+template <Device D>
+Tensor NeighborDispatch<D>::ljlk_elec_rotamer_dispatch(
+    const Tensor& rot_coords,
+    const std::vector<Tensor>& a,
+    double max_dis,
+    int64_t cand_begin,
+    int64_t cand_count) {
+  auto& mgr = shared_ctx_mgr();
+  return with_real(rot_coords, __func__, [&](auto r) {
+    using Real = decltype(r);
+    auto [rs, bs] = detail::compute_rot_and_block_spheres<D, Real>(
+        mgr, rot_coords, a[0], a[1], a[2], a[3], a[4], a[6]);
+    return score::common::sphere_overlap::
+        rot_neighbor_indices_from_block_neighbors<
+               detail::NeighborOps,
+               D,
+               Real,
+               int32_t>::
+            f(mgr,
+              TCAST(a[1]),
+              bs.view,
+              TCAST(a[3]),
+              TCAST(a[4]),
+              rs.view,
+              TCAST(a[5]),
+              Real(max_dis),
+              cand_begin,
+              cand_count)
+                .tensor;
+  });
+}
 
 }  // namespace tmol::torch_bridge
