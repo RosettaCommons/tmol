@@ -126,6 +126,14 @@ def test_energy_plan_roundtrip_live_geometry_and_gradients(
             patch.setattr(ScoreFunction, "render_whole_pose_scoring_module", forbidden)
             patch.setattr(ScoreFunction, "render_rotamer_scoring_module", forbidden)
             patch.setattr(torch, "load", forbidden)
+            rotamers = bound._opth.scorer
+            sparse = rotamers.forward_sparse_entries
+
+            def search(coords):
+                assert not torch.is_grad_enabled()
+                return sparse(coords)
+
+            patch.setattr(rotamers, "forward_sparse_entries", search)
             actual_fresh = bound.complete(heavy)
             actual = bound.optimize_hydrogens(actual_fresh, seed=73)
             torch.testing.assert_close(actual_fresh, fresh, rtol=0, atol=0)

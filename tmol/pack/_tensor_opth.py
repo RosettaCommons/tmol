@@ -93,7 +93,6 @@ class _OptHConformerPlan:
             )
             self._correction = (st["chi_intended"][sel].float()[None], layout)
 
-    @torch.no_grad()
     def build(self, coords: torch.Tensor) -> torch.Tensor:
         from tmol.kinematics.compiled._compiled_ops import (
             _forward_only_op,
@@ -200,6 +199,8 @@ def _export_opth(
 class _BoundTensorOptH(BaseTensorOptH):
     _cat = staticmethod(torch.cat)
     _stream = staticmethod(torch.cuda.stream)
+    # Search is discrete. Rebuild the selected hydrogens with gradients enabled.
+    _entries = torch.no_grad()(BaseTensorOptH._entries)
 
     def __init__(self, state, parameters: ScoringTensorParameters) -> None:
         self.device = device = parameters.device
