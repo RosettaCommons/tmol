@@ -290,32 +290,66 @@ def test_redeclared_field_moves_only_in_attrs(repo, decorator, expected):
 
 
 @pytest.mark.parametrize(
-    "old, new, reason",
+    "old, new, code",
     [
-        ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "decorators changed"),
-        ("m.f(x) -> int", "m.f(x) -> float", "return annotation changed"),
-        ("m.f(*args)", "m.f()", "*args was removed"),
-        ("m.f(**kw: int)", "m.f(**kw: str)", "annotation of **kw changed"),
-        ("m.f(x)", "m.f(y)", "x was removed or renamed"),
-        ("m.f(x: int)", "m.f(x: str)", "annotation of x changed from int to str"),
-        ("m.f(x=1)", "m.f(x)", "x lost its default 1"),
-        ("m.f(x=1)", "m.f(x=2)", "default of x changed from 1 to 2"),
-        ("m.f(x)", "m.f(*, x)", "calls passing it by position fail"),
-        ("m.f(x)", "m.f(x, /)", "calls passing it by keyword fail"),
-        ("m.f(a, b)", "m.f(b, a)", "positional parameters changed from (a, b)"),
-        ("m.f(a, *args)", "m.f(a, b=1, *args)", "b would now take positional"),
-        ("m.f(x, /, **kw)", "m.f(x, **kw)", "x can now be passed by keyword"),
-        ("m.f(**kw)", "m.f(*, a=1, b=2, **kw)", "a, b can now be passed by keyword"),
-        ("m.f(x)", "m.f(x, *, y)", "new required parameter y"),
+        ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "SIG008"),
+        ("m.f(x) -> int", "m.f(x) -> float", "SIG007"),
+        ("m.f(*args)", "m.f()", "SIG009"),
+        ("m.f(**kw: int)", "m.f(**kw: str)", "SIG007"),
+        ("m.f(x)", "m.f(y)", "SIG002"),
+        ("m.f(x: int)", "m.f(x: str)", "SIG007"),
+        ("m.f(x=1)", "m.f(x)", "SIG006"),
+        ("m.f(x=1)", "m.f(x=2)", "SIG006"),
+        ("m.f(x)", "m.f(*, x)", "SIG005"),
+        ("m.f(x)", "m.f(x, /)", "SIG005"),
+        ("m.f(a, b)", "m.f(b, a)", "SIG004"),
+        ("m.f(a, *args)", "m.f(a, b=1, *args)", "SIG010"),
+        ("m.f(x, /, **kw)", "m.f(x, **kw)", "SIG011"),
+        ("m.f(**kw)", "m.f(*, a=1, b=2, **kw)", "SIG011"),
+        ("m.f(x)", "m.f(x, *, y)", "SIG003"),
         ("m.f(x)", "m.f(x, y=1)", None),
     ],
 )
-def test_breaking_reason_names_the_break(old, new, reason):
+def test_breaking_reason_names_the_case(old, new, code):
     found = check_api_signatures.breaking_reason(old, new)
-    if reason is None:
+    if code is None:
         assert found is None
     else:
-        assert reason in found
+        assert found.endswith(f"({code})")
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        (
+            "m.f(x)",
+            "m.f(*, x)",
+            "x became keyword-only, so calls passing it by position",
+        ),
+        (
+            "m.f(x)",
+            "m.f(x, /)",
+            "x became positional-only, so calls passing it by keyword",
+        ),
+        (
+            "m.f(**kw)",
+            "m.f(*, a=1, b=2, **kw)",
+            "a, b can now be passed by keyword, so calls that sent them to **kw no longer do",
+        ),
+    ],
+)
+def test_breaking_reason_names_the_parameters(old, new, reason):
+    assert reason in check_api_signatures.breaking_reason(old, new)
+
+
+def test_every_case_is_explained_in_the_style_guide():
+    import re
+
+    script = Path(check_api_signatures.__file__).read_text()
+    guide = (Path(__file__).resolve().parents[1] / "docs/style_guide.md").read_text()
+    used = set(re.findall(r"\(SIG\d{3}\)", script))
+    explained = set(re.findall(r"^### (SIG\d{3}): ", guide, re.MULTILINE))
+    assert {code.strip("()") for code in used} == explained
 
 
 def test_kwargs_break_is_explained(repo, capsys):
@@ -326,10 +360,12 @@ def test_kwargs_break_is_explained(repo, capsys):
     _edit(repo, "self, coords, /, **kwargs", "self, coords, **kwargs")
     assert main(["--root", str(repo)]) == 1
     # The / also made self positional-only, so it is named too.
+    out = capsys.readouterr().out
     assert (
-        "  breaks: self, coords can now be passed by keyword: a call that sent "
-        "one of them to **kwargs now binds it to a parameter instead"
-    ) in capsys.readouterr().out
+        "  breaks: self, coords can now be passed by keyword, so calls that sent "
+        "them to **kwargs no longer do (SIG011)"
+    ) in out
+    assert 'Each SIGnnn is explained under "Signature compatibility"' in out
 
 
 def test_unmatched_overload_is_named(repo, capsys):
@@ -337,14 +373,18 @@ def test_unmatched_overload_is_named(repo, capsys):
     _edit(repo, "def pick(x: int) -> int", "def pick(x: float) -> float")
     assert main(["--root", str(repo)]) == 1
     out = capsys.readouterr().out
-    assert "  breaks: no compatible replacement for [overload] tmol.pick(x: int)" in out
-    assert "  breaks: no compatible replacement for [overload] tmol.pick(x: str)" in out
+    for overload in ("tmol.pick(x: int) -> int", "tmol.pick(x: str) -> str"):
+        assert (
+            f"  breaks: no compatible replacement for [overload] {overload} (SIG012)"
+        ) in out
 
 
 def test_removed_signature_fails(repo, capsys):
     _edit(repo, "    def __call__(self, coords):\n        pass\n", "")
     assert main(["--root", str(repo)]) == 1
-    assert "removed: tmol.Thing.__call__" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "removed: tmol.Thing.__call__" in out
+    assert "  breaks: the public path no longer exists (SIG001)" in out
 
 
 def test_unexported_function_counts_as_removed(repo, capsys):

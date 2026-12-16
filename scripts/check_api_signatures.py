@@ -21,7 +21,8 @@ Usage:
 
 In pre-commit mode the script fails if a recorded signature changed in a way
 that could break an existing caller (see ``breaking_reason``), or if its path
-disappeared. New signatures, and changes that keep every existing call valid,
+disappeared. Each failure names a case, SIG001 to SIG012, explained under
+"Signature compatibility" in docs/style_guide.md. New signatures, and changes that keep every existing call valid,
 such as a new optional keyword-only argument, are written to SNAPSHOT, and the
 script fails once so the updated snapshot can be staged with the change. To
 break an existing signature on purpose, run with ``--update`` and commit the
@@ -53,6 +54,7 @@ HEADER = (
     "# Public TMol signatures, checked by scripts/check_api_signatures.py.\n"
     "# Regenerate with: python scripts/check_api_signatures.py --update\n"
 )
+GUIDE = '"Signature compatibility" in docs/style_guide.md'
 PUBLIC_DUNDERS = {"__init__", "__call__"}
 DECORATOR_KINDS = {"staticmethod", "classmethod", "property", "overload"}
 LINE = re.compile(r"^(?:\[[^\]]*\] )?(?P<key>[^(]+)\(")
@@ -247,11 +249,11 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
     if old_prefix != new_prefix:
         before = old_prefix.strip() or "none"
         after = new_prefix.strip() or "none"
-        return f"decorators changed from {before} to {after}"
+        return f"decorators changed from {before} to {after} (SIG008)"
     if _text(old_func.returns) != _text(new_func.returns):
         return (
             f"return annotation changed from {_text(old_func.returns)} "
-            f"to {_text(new_func.returns)}"
+            f"to {_text(new_func.returns)} (SIG007)"
         )
     old_args, new_args = old_func.args, new_func.args
     old, old_positional = _parameters(old_args)
@@ -261,57 +263,61 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
         if before is None:
             continue
         if after is None:
-            return f"{stars}{before.arg} was removed"
+            return f"{stars}{before.arg} was removed (SIG009)"
         if _text(before.annotation) != _text(after.annotation):
             return (
                 f"annotation of {stars}{before.arg} changed from "
-                f"{_text(before.annotation)} to {_text(after.annotation)}"
+                f"{_text(before.annotation)} to {_text(after.annotation)} (SIG007)"
             )
     for name, (kind, annotation, default) in old.items():
         if name not in new:
-            return f"{name} was removed or renamed"
+            return f"{name} was removed or renamed (SIG002)"
         new_kind, new_annotation, new_default = new[name]
         if annotation != new_annotation:
-            return f"annotation of {name} changed from {annotation} to {new_annotation}"
+            return (
+                f"annotation of {name} changed from {annotation} "
+                f"to {new_annotation} (SIG007)"
+            )
         if default is not None and new_default is None:
-            return f"{name} lost its default {default}, so calls that omit it fail"
+            return f"{name} lost its default {default}, so calls that omit it fail (SIG006)"
         if default is not None and default != new_default:
-            return f"default of {name} changed from {default} to {new_default}"
+            return f"default of {name} changed from {default} to {new_default} (SIG006)"
         if kind != new_kind and (kind, new_kind) not in {
             ("positional-only", "positional"),
             ("keyword-only", "positional"),
         }:
             fails = "by keyword" if new_kind == "positional-only" else "by position"
-            return f"{name} became {new_kind}, so calls passing it {fails} fail"
+            return (
+                f"{name} became {new_kind}, so calls passing it {fails} fail (SIG005)"
+            )
     if new_positional[: len(old_positional)] != old_positional:
         return (
             f"positional parameters changed from ({', '.join(old_positional)}) "
             f"to ({', '.join(new_positional)}), so calls passing them by "
-            "position bind differently"
+            "position bind differently (SIG004)"
         )
     # Extra positional arguments used to go to *args; they must still do so.
     if old_args.vararg is not None and len(new_positional) != len(old_positional):
         added = new_positional[len(old_positional) :]
         return (
             f"{_names(added, new)} would now take positional arguments that "
-            f"calls used to send to *{old_args.vararg.arg}"
+            f"calls used to send to *{old_args.vararg.arg} (SIG010)"
         )
     # Extra keyword arguments used to go to **kwargs; they must still do so,
     # or a call passing one would now bind it to a parameter instead.
     captured = _keyword_names(new) - _keyword_names(old)
     if old_args.kwarg is not None and captured:
-        one = len(captured) == 1
         return (
-            f"{_names(captured, new)} can now be passed by keyword: a call that sent "
-            f"{'it' if one else 'one of them'} to **{old_args.kwarg.arg} now "
-            "binds it to a parameter instead, or fails if the same parameter "
-            "is also passed by position"
+            f"{_names(captured, new)} can now be passed by keyword, so calls that "
+            f"sent {'it' if len(captured) == 1 else 'them'} to "
+            f"**{old_args.kwarg.arg} no longer do (SIG011)"
         )
     # Every new parameter needs a default, or existing calls would miss it.
     required = [n for n in new.keys() - old.keys() if new[n][2] is None]
     if required:
         return (
-            f"new required parameter {_names(required, new)}, which existing calls omit"
+            f"new required parameter {_names(required, new)}, "
+            "which existing calls omit (SIG003)"
         )
     return None
 
@@ -334,7 +340,7 @@ def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
         elif len(pending) == 1 and len(unmatched) == 1:
             reasons.append(breaking_reason(line, unmatched[0]))
         else:
-            reasons.append(f"no compatible replacement for {line}")
+            reasons.append(f"no compatible replacement for {line} (SIG012)")
     return reasons
 
 
@@ -397,10 +403,17 @@ def main(argv: list[str] | None = None) -> int:
         for key, reasons in breaking.items():
             _show("changed", key, old[key], new[key], reasons)
         for key in removed:
-            _show("removed", key, old[key], [])
+            _show(
+                "removed",
+                key,
+                old[key],
+                [],
+                ["the public path no longer exists (SIG001)"],
+            )
         print(
             f"\n{len(breaking)} changed and {len(removed)} removed public "
             "signature(s) would break existing callers.\n"
+            f"Each SIGnnn is explained under {GUIDE}.\n"
             "If the break is intended, accept it by updating the snapshot:\n"
             "  python scripts/check_api_signatures.py --update\n"
             f"  git add {SNAPSHOT}\n"
