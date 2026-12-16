@@ -21,6 +21,7 @@ from rdkit import Chem
 
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import AtomAlias
+from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.io.protonation_input import (
     PROTONATION_VARIANT,
@@ -1262,7 +1263,7 @@ def _canonical_conjugation_sites(atom_array, chemical_database):
         (r.io_equiv_class, c.atom)
         for r in chemical_database.residues
         for c in r.connections
-        if c.name.startswith("conj_")
+        if c.name.startswith(CONJUGATION_PREFIX)
     }
     disulfides = {
         (r.io_equiv_class, c.atom)

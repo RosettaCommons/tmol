@@ -1183,7 +1183,7 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
             self, param_db.chemical, param_db.scoring.genbonded, param_db.scoring.dun
         )
         self._block_annotation_key = AnnotationKey.from_sources(
-            param_db.chemical, self.gen_database
+            param_db.chemical, self.gen_database, param_db.scoring.dun
         )
         self._packed_annotation_key = AnnotationKey.from_sources(
             param_db.chemical,

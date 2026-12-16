@@ -15,9 +15,8 @@ dihedral, and the bond is the only level at which "exactly once" is well posed.
 import pytest
 import torch
 
-from tmol.chemical._restypes import BondType
 from tmol.chemical import ResidueTypeSet
-from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
+from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm, GenBondedEnergyTerm
 from tmol.score.na_torsion._params import _scored_torsion_bonds
 
 
@@ -51,32 +50,19 @@ def _named_bonds(block_type):
     return named
 
 
-def claiming_terms(block_type, param_db, cartbonded, dunbrack):
+def claiming_terms(block_type, param_db, cartbonded, dunbrack, genbonded):
     """Which terms score each intra-block rotatable bond, keyed by bond."""
-    gen_db = param_db.scoring.genbonded
-    rosetta_typed = gen_db.rosetta_typed
     element_for_atom_type = {a.name: a.element for a in param_db.chemical.atom_types}
 
     claims = {}
     names = [a.name for a in block_type.atoms]
-    types = [a.atom_type for a in block_type.atoms]
     torsions = _torsions(_adjacency(block_type))
     na_bonds = _scored_torsion_bonds(block_type, element_for_atom_type)
 
-    # genbonded: its own two skip rules, then a hit in the generic database
-    for i, j, k, l in torsions:
-        if types[j] in rosetta_typed and types[k] in rosetta_typed:
-            continue
-        if frozenset((j, k)) in na_bonds:
-            continue
-        bond_type = block_type.bond_to_type.get((j, k), int(BondType.SINGLE))
-        in_ring = block_type.bond_to_ringness.get((j, k), False)
-        if (
-            gen_db.find_torsion_params(
-                types[i], types[j], types[k], types[l], bond_type, in_ring
-            )
-            is not None
-        ):
+    # Inspect the rows sent to the scorer, including any generic type references.
+    graphs, _, _ = genbonded.prepare_block(block_type)
+    for tag, _, j, k, _ in graphs:
+        if tag == 0:
             claims.setdefault(frozenset((j, k)), set()).add("genbonded")
 
     # cartbonded: a residue-specific or wildcard parameter under the atom names
@@ -125,16 +111,16 @@ def _claim_terms(default_database):
     return (
         CartBondedEnergyTerm(param_db=default_database, device=cpu),
         DunbrackEnergyTerm(param_db=default_database, device=cpu),
+        GenBondedEnergyTerm(param_db=default_database, device=cpu),
     )
 
 
 def test_no_bond_is_constrained_twice(default_database, _claim_terms):
     """No rotatable bond is scored by two terms at once."""
-    cartbonded, dunbrack = _claim_terms
     conflicts = []
     for block_type in ResidueTypeSet.get_default().residue_types:
         names = [a.name for a in block_type.atoms]
-        claims = claiming_terms(block_type, default_database, cartbonded, dunbrack)
+        claims = claiming_terms(block_type, default_database, *_claim_terms)
         for bond, terms in claims.items():
             if len(terms) > 1:
                 atoms = tuple(names[i] for i in sorted(bond))
@@ -225,7 +211,6 @@ def test_modified_nucleotide_chi_is_left_to_na_torsion(default_database, torch_d
     """
     from tmol import atom_array_from_file
     from tmol.ligand import prepare_ligands
-    from tmol.score import GenBondedEnergyTerm
     from tmol.tests.data import data_path
 
     element_for_atom_type = {

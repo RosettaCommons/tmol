@@ -320,10 +320,11 @@ def test_cross_backend_torch_jax_scoring_and_grad_parity():
 @pytest.mark.parametrize(
     "fixture",
     [
-        "nglycan_tree_1ax2",
-        "oglycan_sia_1g1s",
-        "lys_biotin_1bdo",
-        "peptide_inhibitor_7zv5",
+        "covalent_fixtures/nglycan_tree_1ax2.cif",
+        "covalent_fixtures/oglycan_sia_1g1s.cif",
+        "covalent_fixtures/lys_biotin_1bdo.cif",
+        "covalent_fixtures/peptide_inhibitor_7zv5.cif",
+        "atomworks_regressions/isopeptide_2rm9.cif.zst",
     ],
 )
 def test_cross_backend_conjugate_torsions(fixture, tmp_path):
@@ -333,7 +334,7 @@ def test_cross_backend_conjugate_torsions(fixture, tmp_path):
 
     def prepare(api, device, **kwargs):
         pose, ctx = api.pose_stack_from_file(
-            str(DATA / "covalent_fixtures" / f"{fixture}.cif"),
+            str(DATA / fixture),
             device=device,
             prepare_ligands=True,
             optimize_hydrogens=False,

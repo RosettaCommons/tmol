@@ -1,5 +1,6 @@
 """Compare the additional 3+1 paths to independent database lookups."""
 
+import attr
 import pytest
 import torch
 
@@ -125,3 +126,45 @@ def test_scored_axes_exclude_sampling_only_chis(default_database):
     assert axis("CA", "C") in claimed
     assert axis("CD", "CE") in claimed  # Dunbrack chi4
     assert axis("CE", "NZ") not in claimed
+
+
+def test_isopeptide_chi_follows_dunbrack_lookup():
+    """2RM9 GLU chi3 has one generic central atom after attachment to Lys."""
+    device = torch.device("cpu")
+    pose, ctx = pose_stack_from_file(
+        data_path("atomworks_regressions", "isopeptide_2rm9.cif.zst"),
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+        ligand_seed=2701,
+        return_context=True,
+    )
+    pbt = pose.packed_block_types
+    index, glu = next(
+        (i, bt)
+        for i, bt in enumerate(pbt.active_block_types)
+        if bt.base_name == "GLU" and "conj_CD" in bt.connection_to_cidx
+    )
+    conn = glu.connection_to_cidx["conj_CD"]
+    axis = {glu.atom_to_idx["CG"], glu.atom_to_idx["CD"]}
+    paths = [
+        i + 1
+        for i, (a, b, c) in enumerate(glu.atom_paths_from_conn[conn])
+        if c >= 0 and {a, b} == axis
+    ]
+    assert len(paths) == 3
+    db = ctx.parameter_database
+    dun = db.scoring.dun
+    no_glu = attr.evolve(
+        dun, dun_lookup=tuple(r for r in dun.dun_lookup if r.residue_name != "GLU")
+    )
+    # Reuse the same residue and packed annotations with and without a library.
+    for lookup, expected in ((dun, 0), (no_glu, 3), (dun, 0)):
+        params = attr.evolve(db, scoring=attr.evolve(db.scoring, dun=lookup))
+        term = GenBondedEnergyTerm(params, device=device)
+        term.setup_packed_block_types(pbt)
+        local = glu.genbonded_intra_subgraphs
+        assert sum(tag == 0 and {j, k} == axis for tag, _, j, k, _ in local) == expected
+        bins = pbt.genbonded_connection_bond_bins[index, conn]
+        assert bins[0] != 0  # CD–NZ itself remains a generic amide torsion.
+        assert int(torch.count_nonzero(bins[paths])) == expected

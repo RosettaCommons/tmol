@@ -149,6 +149,51 @@ def _fragment_block_mask(pose, mapping):
     return mask
 
 
+def test_fragment_cut_at_linear_centre_preserves_torsions(tmp_path, torch_device):
+    """Split 4-octyne across the triple bond and across either adjacent bond."""
+    from tmol import ScoreFunction, ScoreType
+    from tmol.ligand import (
+        nonstandard_residue_info_from_smiles_via_mol2,
+        prepare_single_ligand,
+        write_params_file,
+    )
+
+    info = nonstandard_residue_info_from_smiles_via_mol2(
+        "CCCC#CCCC", res_name=LIGAND_NAME, protonate=False, seed=1
+    )
+    prep = prepare_single_ligand(info)
+    path = tmp_path / "octyne.tmol"
+    write_params_file(prep, path)
+    structure = info.atom_array[info.atom_array.element != "H"]
+    structure.chain_id[:] = "A"
+    whole, ctx, _ = _build(structure, path, torch_device, fragmented=False)
+    coords = whole.coords.double().requires_grad_()
+    source = whole.packed_block_types.active_block_types[
+        int(whole.block_type_ind[0, 0])
+    ]
+
+    def evaluate(pose, context, xyz):
+        score = ScoreFunction(context.parameter_database, device=torch_device)
+        score.set_weight(ScoreType.gen_torsions, 1.0)
+        value = score.render_whole_pose_scoring_module(pose)(xyz)
+        return value, torch.autograd.grad(value.sum(), coords)[0]
+
+    expected = evaluate(whole, ctx, coords)
+    assert expected[1].norm() > 0
+    for cut in [("C3", "C4"), ("C4", "C5"), ("C5", "C6")]:
+        annotated = _annotate_at_cuts(structure, prep, [cut])
+        pose, context, mapping = _build(annotated, path, torch_device, fragmented=True)
+        assert len(mapping.entries) == 2
+        # Reuse the same hydrogen coordinates and compare gradients in source order.
+        order = [
+            source.atom_to_idx[atom.name]
+            for idx in pose.block_type_ind[0].tolist()
+            for atom in pose.packed_block_types.active_block_types[idx].atoms
+        ]
+        actual = evaluate(pose, context, coords[:, order])
+        torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_fragment_definition_connections_icoors_and_mapping(torch_device):
     structure, params_path, preparation = _load_fixture()
     annotated = _annotate_at_bridge(structure, preparation)
