@@ -67,6 +67,13 @@ class JaxBackend(Backend):
     broadcast_to = staticmethod(jnp.broadcast_to)
     clip_min = staticmethod(jnp.maximum)
     where = staticmethod(jnp.where)
+    amin = staticmethod(jnp.amin)
+    cross = staticmethod(jnp.cross)
+    atan2 = staticmethod(jnp.arctan2)
+    sin = staticmethod(jnp.sin)
+    sqrt = staticmethod(jnp.sqrt)
+    sigmoid = staticmethod(jax.nn.sigmoid)
+    softmax = staticmethod(jax.nn.softmax)
     sum = staticmethod(
         lambda arr, axis=None: jnp.sum(arr) if axis is None else jnp.sum(arr, axis=axis)
     )
