@@ -47,6 +47,8 @@ from tmol_core.io.atom37 import (
     has_ambiguous_his_template as _has_ambiguous_his_template,
     prepare_atom37_biotite_topology as _prepare_atom37_biotite_topology,
     prepare_atom37_routing as _prepare_atom37_routing,
+    raise_malformed_atom37_triplets,
+    raise_missing_mainchain_coords,
     required_mainchain_entries as _required_mainchain_entries,
 )
 from tmol_core.io.atom_array import (  # noqa: F401
@@ -508,11 +510,11 @@ class PreparedAtom37PoseBuilder:
         else:
             absent, any_malformed, any_absent = None, bool(malformed.any()), False
         if any_malformed:
-            _raise_malformed_atom37_triplets(
-                malformed, has_inf, self.mapped_token_id, self.mapped_slot
+            raise_malformed_atom37_triplets(
+                malformed, has_inf, (self.mapped_token_id, self.mapped_slot)
             )
         if any_absent:
-            _raise_missing_mainchain_coords(absent, self.required_mainchain_entries)
+            raise_missing_mainchain_coords(absent, self.required_mainchain_entries)
         return coords
 
     def _canonical_form(self, coords: torch.Tensor) -> CanonicalForm:
@@ -997,29 +999,6 @@ def _validate_atom37_coords(
     _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
 
 
-def _raise_malformed_atom37_triplets(
-    malformed: torch.Tensor,
-    has_infinity: torch.Tensor,
-    mapped_token_id: torch.Tensor,
-    mapped_slot: torch.Tensor,
-) -> None:
-    details = [
-        f"pose={pose} token_id={int(mapped_token_id[ma])} "
-        f"atom37_slot={int(mapped_slot[ma])} "
-        f"({'contains infinity' if has_infinity[pose, ma] else 'partial NaN'})"
-        for pose, ma in torch.nonzero(malformed, as_tuple=False).cpu().tolist()[:20]
-    ]
-    count = int(torch.count_nonzero(malformed))
-    tail = f"; ... and {count - 20} more" if count > 20 else ""
-    raise Atom37MappingError(
-        "Malformed mapped Atom37 coordinate triplet(s): "
-        + "; ".join(details)
-        + tail
-        + ". Each mapped triplet must be wholly finite or exactly "
-        "[NaN, NaN, NaN] for a missing atom."
-    )
-
-
 def _validate_mapped_atom37_triplets(
     source_coords: torch.Tensor,
     mapped_token_id: torch.Tensor,
@@ -1029,28 +1008,9 @@ def _validate_mapped_atom37_triplets(
     nan_count = torch.isnan(source_coords).sum(dim=-1)
     malformed = has_inf | ((nan_count > 0) & (nan_count < 3))
     if bool(torch.any(malformed)):
-        _raise_malformed_atom37_triplets(
-            malformed, has_inf, mapped_token_id, mapped_slot
+        raise_malformed_atom37_triplets(
+            malformed, has_inf, (mapped_token_id, mapped_slot)
         )
-
-
-def _raise_missing_mainchain_coords(
-    absent: torch.Tensor, required_mainchain_entries: tuple[tuple[int, int, str], ...]
-) -> None:
-    missing = [
-        f"pose={pose} residue={required_mainchain_entries[entry][2]}"
-        for entry, pose in torch.nonzero(absent.t(), as_tuple=False).cpu().tolist()
-    ]
-    tail = f"; ... and {len(missing) - 20} more" if len(missing) > 20 else ""
-    raise Atom37MappingError(
-        "Required mainchain coordinates are missing from both usable "
-        "Atom37/Biotite coordinate sources: "
-        + "; ".join(missing[:20])
-        + tail
-        + ". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "
-        "atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "
-        "are missing and never fall back to the reference."
-    )
 
 
 def _validate_effective_mainchain_coords(
@@ -1068,7 +1028,7 @@ def _validate_effective_mainchain_coords(
     )
     absent = ~torch.isfinite(canonical_coords[:, residues, atoms]).all(dim=-1)
     if bool(absent.any()):
-        _raise_missing_mainchain_coords(absent, required_mainchain_entries)
+        raise_missing_mainchain_coords(absent, required_mainchain_entries)
 
 
 def _populate_canonical_coords_from_atom37(

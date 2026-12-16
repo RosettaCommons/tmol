@@ -12,10 +12,9 @@ from tmol.io import build_context_from_atom_array
 from tmol_core.ligand._detect import _chem_comp_types_from_cif
 from tmol_core.ligand._registry import _applied_patch
 from tmol.score.elec._params import ElecParamResolver
-from tmol.tests.io.test_atomworks_corpus_regressions import (
-    _score_and_minimize,
-    assert_metal_bonds_are_coordination,
-)
+from tests.core.io.atomworks import assert_metal_bonds_are_coordination
+from tests.scientific.execution import score_and_minimize
+from tests.scientific.pose import assert_all_source_connections
 
 DATA = Path(__file__).parents[1] / "data" / "atomworks_regressions"
 
@@ -73,7 +72,7 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
     assert len(records) == 1
     assert all(p.K == 300 for p in records[0].length_parameters)
     assert all(p.K == 80 for p in records[0].angle_parameters)
-    _score_and_minimize(pose, context)
+    score_and_minimize(pose, context)
 
     # A context prepared with attached copies must not change the free molecules.
     solutes = array[np.isin(array.res_name, ("GOL", "IMD"))]
@@ -94,8 +93,8 @@ def test_free_and_attached_solutes_keep_distinct_chemistry(torch_device):
         return_context=True,
     )
     torch.testing.assert_close(reused.coords, fresh.coords)
-    reused_score, _ = _score_and_minimize(reused, context)
-    fresh_score, _ = _score_and_minimize(fresh, fresh_context)
+    reused_score, _ = score_and_minimize(reused, context)
+    fresh_score, _ = score_and_minimize(fresh, fresh_context)
     torch.testing.assert_close(reused_score, fresh_score)
 
 
@@ -121,7 +120,7 @@ def test_missing_ligand_carbon_reconstructs_and_backpropagates(torch_device):
     residue = types[int(pose.block_type_ind[0, block])]
     observed = np.isfinite(ligand.coord).all(axis=-1)
     indices = [residue.atom_to_idx[name] for name in ligand.atom_name[observed]]
-    _score_and_minimize(pose, context)
+    score_and_minimize(pose, context)
 
     # The tensor constructor must route gradients through the carbon and then
     # its dependent hydrogens, including passes that initially leave them NaN.
@@ -237,10 +236,6 @@ def test_plp_aldimine_keeps_its_double_bond_through_packing(torch_device):
     Its carbonyl oxygen O4A left, so C4A cannot cap a chain as an acyl carbon;
     the declared double bond keeps one hydrogen on C4A and none on N.
     """
-    from tmol.tests.io.test_atomworks_corpus_regressions import (
-        _assert_all_source_connections,
-    )
-
     array = atom_array_from_file(DATA / "plp_cap_5t4j.cif.zst")
     array = array[array.res_name != "HOH"]
     c4a = np.flatnonzero((array.res_name == "PLP") & (array.atom_name == "C4A"))
@@ -276,7 +271,7 @@ def test_plp_aldimine_keeps_its_double_bond_through_packing(torch_device):
     )
     # AtomWorks additionally carries five completely unresolved protein residues.
     assert int((~resolved).sum()) == 0
-    _assert_all_source_connections(pose, array[np.repeat(resolved, np.diff(starts))])
+    assert_all_source_connections(pose, array[np.repeat(resolved, np.diff(starts))])
     types = pose.packed_block_types.active_block_types
     blocks = {
         types[int(t)].name: block
@@ -302,7 +297,7 @@ def test_plp_aldimine_keeps_its_double_bond_through_packing(torch_device):
     (length,) = records[0].length_parameters
     # an imine, not the 1.47 A amine single bond
     assert 1.25 < length.x0 < 1.33
-    _score_and_minimize(pose, context)
+    score_and_minimize(pose, context)
 
 
 def test_single_atom_plp_backbone_preserves_chirality(monkeypatch):
@@ -385,7 +380,7 @@ def test_chromophore_with_one_terminal_patch_constructs_and_minimizes(torch_devi
         for port in (restype.down_connection_ind, restype.up_connection_ind):
             assert port >= 0
             assert pose.inter_residue_connections[0, block, port, 0] >= 0
-    _score_and_minimize(pose, context)
+    score_and_minimize(pose, context)
 
 
 def test_internal_representative_keeps_terminal_oxygen_names(torch_device):
@@ -465,7 +460,7 @@ def test_internal_representative_keeps_terminal_oxygen_names(torch_device):
                 pose.coords[0, indices].detach().cpu(), residue.coord
             )
         assert sorted(copies) == ["QUK", "QUK:cterm"]
-        _score_and_minimize(pose, context, max_iter=100)
+        score_and_minimize(pose, context, max_iter=100)
     assert definitions[0].atoms == definitions[1].atoms
     assert definitions[0].bonds == definitions[1].bonds
     assert definitions[0].icoors == definitions[1].icoors
@@ -518,7 +513,7 @@ def test_modified_nucleotide_aliases_construct_score_and_minimize(torch_device):
     expected = array.res_name[struc.get_residue_starts(array)]
     assert Counter(copies) == Counter(n for n in expected if n in {"U31", "C31"})
     assert set(copies) == {"U31", "C31"}
-    _score_and_minimize(pose, context, max_iter=100)
+    score_and_minimize(pose, context, max_iter=100)
     np.testing.assert_array_equal(array.coord, supplied)
     np.testing.assert_array_equal(array.atom_name, names)
 
@@ -586,7 +581,7 @@ def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
     pose = pose_stack_from_atom_array(
         array, device=torch_device, context=context, optimize_hydrogens=False
     )
-    _score_and_minimize(pose, context)
+    score_and_minimize(pose, context)
 
     from tmol import run_cart_min
     import tmol.pack._pack_rotamers as packing

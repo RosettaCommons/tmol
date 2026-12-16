@@ -2,6 +2,7 @@
 
 import os
 from contextlib import nullcontext
+from functools import partial
 from unittest.mock import patch
 
 import numpy as np
@@ -50,6 +51,70 @@ def both_backends(lanes):
     )
     j_dev = jax.devices()[0] if "jax-cuda" in lanes else jax.devices("cpu")[0]
     return torch, tmol.get_backend("torch"), t_dev, jax, tj, j_dev
+
+
+def score_and_minimize(pose, context, max_iter=10, fixed_iterations=False):
+    """Check finite gradients and strict per-pose energy descent with Armijo."""
+    from tmol_core.backend import get_backend
+    from tmol_core.runtime import backend_name_for_object
+
+    framework = backend_name_for_object(pose)
+    api = get_backend(framework)
+    assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
+    score = api.beta2016_score_function(
+        device=pose.device, param_db=context.parameter_database
+    )
+    options = dict(max_iter=max_iter, fixed_iterations=fixed_iterations)
+    if framework == "jax":
+        evaluate = score.render_whole_pose_scoring_module(pose).value_and_grad()
+        initial, grad = evaluate(pose.coords)
+        assert np.isfinite(to_numpy(grad)).all()
+        relaxed = api.run_cart_min(pose, score, optimizer_kwargs=options)
+        final, grad = evaluate(relaxed.coords)
+        assert np.isfinite(to_numpy(grad)).all()
+    else:
+        initial, final, relaxed = _minimize_torch(pose, score, options)
+    assert np.isfinite(to_numpy(initial)).all() and np.isfinite(to_numpy(final)).all()
+    assert np.all(to_numpy(final) < to_numpy(initial))
+    return initial, relaxed
+
+
+def _minimize_torch(pose, score, options):
+    """Check every Torch optimizer evaluation, including line search trials."""
+    import torch
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
+    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+    network = CartesianSfxnNetwork(score, pose)
+    initial = network().detach()
+    optimizer = LBFGS_Armijo(
+        network.parameters(),
+        segment_ids=network.segment_ids,
+        **options,
+    )
+
+    def closure():
+        optimizer.zero_grad()
+        energy = network()
+        energy.sum().backward()
+        assert torch.isfinite(energy).all()
+        assert torch.isfinite(network.masked_coords.grad).all()
+        return energy
+
+    optimizer.step(closure)
+    return initial, closure().detach(), network.pose_stack_from_dofs()
+
+
+def setup_torch_term(name, database, pose):
+    """Set up a raw Torch term, including all pose and palette annotations."""
+    from tmol import score
+
+    term = getattr(score, name)(database, device=pose.device)
+    for block in pose.packed_block_types.active_block_types:
+        term.setup_block_type(block)
+    term.setup_packed_block_types(pose.packed_block_types)
+    term.setup_poses(pose)
+    return term
 
 
 class Execution:
@@ -207,6 +272,73 @@ class Execution:
             )
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
+    def atom37_pose(
+        self,
+        coords,
+        structure,
+        context,
+        *,
+        builder=None,
+        tensor=None,
+        optimize=False,
+        backprop=True,
+    ):
+        """Construct an eager pose and a pullback for its packed coordinates."""
+        io = self.api().io
+        torch = self.framework == "torch"
+        x = coords.detach().requires_grad_() if torch else coords
+        options = dict(
+            optimize_hydrogens=optimize, backprop_compatible_rebuild=backprop
+        )
+        prepared = dict(opt_h=optimize, backprop_compatible_rebuild=backprop)
+        if tensor is not None:
+            pack, topology = tensor
+            pose = io.pose_stack_from_atom37(pack(x), **topology, **options)
+        elif builder is not None:
+            pose = builder(x, **(options if torch else prepared))
+        else:
+            pose = io.pose_stack_from_atom37_and_topology(
+                x, structure, context, **options
+            )
+
+        def pullback(weights=None):
+            if weights is None:
+                weights = np.broadcast_to(
+                    to_numpy(pose.real_atoms)[..., None], pose.coords.shape
+                ).copy()
+            weights = self.array(weights, np.float32)
+            if torch:
+                assert pose.coords.requires_grad
+                (grad,) = self.module.autograd.grad(
+                    pose.coords, x, grad_outputs=weights
+                )
+            else:
+                # Trace only coordinate replay. Chemistry must be prepared eagerly.
+                if tensor is None:
+                    plan = builder or io.prepare_atom37_pose_builder(structure, context)
+                    replay = plan.prepare(x, **prepared).coordinates
+                else:
+                    plan = io.prepare_atom37_tensor_builder(**topology)
+                    bound = plan.prepare(pack(x), **prepared)
+
+                    def replay(y):
+                        return bound.coordinates(pack(y))
+
+                actual, vjp = self.module.vjp(replay, x)
+                np.testing.assert_allclose(
+                    to_numpy(actual),
+                    to_numpy(pose.coords),
+                    rtol=1.3e-6,
+                    atol=1e-5,
+                    equal_nan=False,
+                )
+                (grad,) = vjp(weights)
+            grad = to_numpy(grad)
+            assert np.isfinite(grad).all()
+            return grad
+
+        return pose, pullback
+
     def canonical_form(self, atoms, **options):
         """Read prepared canonical fields using the active frontend's I/O path."""
         if self.framework == "torch":
@@ -221,6 +353,17 @@ class Execution:
         fields = canonical_form_from_biotite(atoms, prepare_input=True, **options)
         fields["res_not_connected"] = fields.pop("res_gap")
         return fields
+
+    def canonical_pose(self, fields, context, **options):
+        """Build from canonical fields using the context's own atom ordering."""
+        co, pbt = context.canonical_ordering, context.packed_block_types
+        if self.framework == "torch":
+            from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+
+            return _pose_stack_from_canonical_form(co, pbt, **fields, **options)
+        return self.api().io.pose_stack_from_canonical_form(
+            dict(fields, canonical_ordering=co), pbt, **options
+        )
 
     def molecule(self, case, terms=("gen_torsions",)):
         mod = self.api()
@@ -283,6 +426,52 @@ class Execution:
         return tuple(st.name for st in channels), np.array(
             [float(self.score_function.get_weight(st)) for st in channels]
         )
+
+    def term_renderer(self, term, database, pose, *, block_pairs=False, rotamers=None):
+        """Set up once so the test can render the same term again after a database switch."""
+        from tmol_core.scoring.channels import TERM_CLASSES
+        from tests.scientific.score import single_term
+
+        torch = self.framework == "torch"
+        if torch:
+            owner = setup_torch_term(TERM_CLASSES[term], database, pose)
+        else:
+            owner = single_term(self.api(), database, self.device, term)
+        if rotamers is not None:
+            options = {} if torch else dict(sum_terms=False, apply_weights=False)
+            return partial(
+                owner.render_rotamer_scoring_module, pose, rotamers, **options
+            )
+        render = (
+            owner.render_block_pair_scoring_module
+            if block_pairs
+            else owner.render_whole_pose_scoring_module
+        )
+        if torch:
+            return partial(render, pose)
+        return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
+
+    def rotamer_value_and_grad(self, scorer, coords, *, weight_end=1.7):
+        """Keep sparse pair identities while differentiating a weighted sum."""
+        if self.framework == "torch":
+            x = coords.detach().requires_grad_()
+            values, indices = scorer(x)
+        else:
+            values, pullback, indices = self.module.vjp(
+                scorer.prepare(coords), coords, has_aux=True
+            )
+        weights = self.xp.linspace(
+            0.3,
+            weight_end,
+            int(np.prod(values.shape)),
+            dtype=self.xp.float32,
+            device=self.device,
+        ).reshape(values.shape)
+        if self.framework == "torch":
+            (grad,) = self.module.autograd.grad((values * weights).sum(), x)
+        else:
+            (grad,) = pullback(weights.astype(values.dtype))
+        return tuple(map(to_numpy, (values, indices, grad, weights)))
 
     def score_and_grad(self, pose, sfxn, **options):
         scorer = sfxn.render_whole_pose_scoring_module(pose, **options)

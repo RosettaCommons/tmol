@@ -14,11 +14,6 @@ from tmol_core.io.structure_io import (
 MOL2 = DATA / "protein_ligand_test/ace.lig.mol2"
 
 
-@pytest.fixture
-def ubq_pdb():
-    return (DATA / "pdb/1ubq.pdb").read_text()
-
-
 def _sdf_text():
     fixture = DATA / "pdbbind_regressions/cyclic_acylguanidinium_3ge7.sdf.zst"
     return zstandard.decompress(fixture.read_bytes()).decode()

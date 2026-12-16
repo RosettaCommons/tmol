@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy
 import biotite.structure
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.runtime import to_numpy
 
 
 class Atom37MappingError(ValueError):
@@ -123,6 +124,51 @@ class Atom37Routing:
     source_indices: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
     target_indices: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
     canonical_shape: tuple[int, int, int]
+
+
+def raise_malformed_atom37_triplets(malformed, has_infinity, routing):
+    """Report source token and slot for at most 20 invalid coordinate triplets."""
+    malformed = to_numpy(malformed)
+    if isinstance(routing, Atom37Routing):
+        poses, tokens, slots = (
+            indices[malformed] for indices in routing.source_indices
+        )
+    else:
+        poses, atoms = numpy.nonzero(malformed)
+        tokens, slots = (to_numpy(indices)[atoms] for indices in routing[:2])
+    infinite = to_numpy(has_infinity)[malformed]
+    details = [
+        f"pose={pose} token_id={token} atom37_slot={slot} "
+        f"({'contains infinity' if inf else 'partial NaN'})"
+        for pose, token, slot, inf in zip(poses[:20], tokens, slots, infinite)
+    ]
+    tail = f"; ... and {len(poses) - 20} more" if len(poses) > 20 else ""
+    raise Atom37MappingError(
+        "Malformed mapped Atom37 coordinate triplet(s): "
+        + "; ".join(details)
+        + tail
+        + ". Each mapped triplet must be wholly finite or exactly "
+        "[NaN, NaN, NaN] for a missing atom."
+    )
+
+
+def raise_missing_mainchain_coords(absent, required_mainchain_entries):
+    """Report missing atoms in mainchain order, then by pose."""
+    entries, poses = numpy.nonzero(to_numpy(absent).T)
+    missing = [
+        f"pose={pose} residue={required_mainchain_entries[entry][2]}"
+        for entry, pose in zip(entries[:20], poses)
+    ]
+    tail = f"; ... and {len(entries) - 20} more" if len(entries) > 20 else ""
+    raise Atom37MappingError(
+        "Required mainchain coordinates are missing from both usable "
+        "Atom37/Biotite coordinate sources: "
+        + "; ".join(missing)
+        + tail
+        + ". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "
+        "atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "
+        "are missing and never fall back to the reference."
+    )
 
 
 def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
@@ -287,6 +333,29 @@ def expand_host_canonical_template(template: dict, count: int) -> dict:
     return expanded
 
 
+def canonical_atom_indices(
+    types, offsets, mapping, methyl_perms, canonical_types=None, *, atom_counts=None
+):
+    """Match packed atoms to their named sources, including renamed VAL/LEU branches."""
+    # Advanced indexing makes a private table, leaving cached type metadata intact.
+    mapped = mapping[types]
+    for (p, b), permutation in methyl_perms.items():
+        mapped[p, b, : len(permutation)] = mapped[p, b, permutation]
+    valid = (types[..., None] >= 0) & (mapped >= 0)
+    if atom_counts is not None:
+        valid &= numpy.arange(mapped.shape[-1]) < atom_counts[types, None]
+    p, b, atom = numpy.nonzero(valid)
+    residue = b
+    if canonical_types is not None:
+        # Replay reads the original input, which can still contain padding.
+        source = numpy.zeros_like(types)
+        source[types >= 0] = numpy.nonzero(canonical_types >= 0)[1]
+        residue = source[p, b]
+    canonical = numpy.array((p, residue, mapped[p, b, atom]), dtype=numpy.int32)
+    packed = numpy.array((p, b, atom, offsets[p, b] + atom), dtype=numpy.int32)
+    return canonical, packed
+
+
 def build_atom37_replay_indices(
     types,
     offsets,
@@ -296,72 +365,27 @@ def build_atom37_replay_indices(
     bt_canonical_atom_ind_map,
     leaves,
     metal_placements=None,
+    methyl_perms=None,
 ):
     """Build host index arrays mapping canonical Atom37 slots to packed atoms."""
-    atom_counts = numpy.asarray(
-        [len(bt.atoms) for bt in active_block_types], numpy.int32
+    canonical, packed = canonical_atom_indices(
+        types,
+        offsets,
+        bt_canonical_atom_ind_map[:, :max_n_atoms],
+        methyl_perms or {},
+        canonical_types,
+        atom_counts=numpy.asarray([len(bt.atoms) for bt in active_block_types]),
     )
-    atom_grid = numpy.arange(max_n_atoms, dtype=numpy.int32)[None, :]
-    canon_cols, pack_cols, leaf_cols = [], [], []
-    for p in range(types.shape[0]):
-        source_rows = numpy.flatnonzero(canonical_types[p] >= 0)
-        if not source_rows.size:
-            continue
-        b_idx = numpy.arange(source_rows.size, dtype=numpy.int32)
-        t = types[p, b_idx]
-        mapped = bt_canonical_atom_ind_map[t]
-        vb, va = numpy.nonzero((atom_grid < atom_counts[t, None]) & (mapped >= 0))
-        if not vb.size:
-            continue
-        vp = numpy.full(vb.size, p, dtype=numpy.int32)
-        canon_cols.append(
-            numpy.stack(
-                (
-                    vp,
-                    source_rows[vb].astype(numpy.int32),
-                    mapped[vb, va].astype(numpy.int32),
-                )
-            )
+    p, b, atom, flat = packed
+    leaf = leaves[types[p, b], atom]
+    if metal_placements is not None and len(metal_placements):
+        placed = {(int(i), int(a)) for i, a, _ in numpy.asarray(metal_placements)}
+        leaf &= numpy.fromiter(
+            ((i, a) not in placed for i, a in zip(p.tolist(), flat.tolist())),
+            dtype=bool,
+            count=leaf.size,
         )
-        pack_cols.append(
-            numpy.stack(
-                (
-                    vp,
-                    vb.astype(numpy.int32),
-                    va.astype(numpy.int32),
-                    (offsets[p, vb] + va).astype(numpy.int32),
-                )
-            )
-        )
-        leaf_cols.append(leaves[t[vb], va])
-    canonical_arr = (
-        numpy.concatenate(canon_cols, axis=1)
-        if canon_cols
-        else numpy.empty((3, 0), numpy.int32)
-    )
-    packed_arr = (
-        numpy.concatenate(pack_cols, axis=1)
-        if pack_cols
-        else numpy.empty((4, 0), numpy.int32)
-    )
-    leaf_arr = (
-        numpy.concatenate(leaf_cols).astype(bool, copy=False)
-        if leaf_cols
-        else numpy.empty((0,), bool)
-    )
-    if metal_placements is not None and leaf_arr.size:
-        placed = {(int(p), int(atom)) for p, atom, _ in numpy.asarray(metal_placements)}
-        if placed:
-            not_placed = numpy.fromiter(
-                (
-                    (p, f) not in placed
-                    for p, f in zip(packed_arr[0].tolist(), packed_arr[3].tolist())
-                ),
-                dtype=bool,
-                count=leaf_arr.size,
-            )
-            leaf_arr = leaf_arr & not_placed
-    return canonical_arr, packed_arr, leaf_arr
+    return canonical, packed, leaf
 
 
 def build_atom37_frozen_indices(

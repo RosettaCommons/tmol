@@ -115,11 +115,6 @@ jax.tree_util.register_pytree_node(
 # ---------------------------------------------------------------------------
 
 
-def _validate_atom_type_order(pbt, names):
-    if tuple(names[:-1]) != tuple(at.name for at in pbt.chem_db.atom_types):
-        raise ValueError("scoring database atom-type order differs from pose chemistry")
-
-
 def _validate_native_connections(pbt):
     if pbt.max_n_conn > 12:
         raise NotImplementedError(
@@ -131,8 +126,9 @@ def _ljlk_parameters(pose, database, *, soft_repulsive=False):
     pbt = pose.packed_block_types
 
     def prepare():
-        names, flags = atom_type_parameters(database.chemical.atom_types)
-        _validate_atom_type_order(pbt, names)
+        names, flags = atom_type_parameters(
+            database.chemical.atom_types, ordered_like=pbt.chem_db.atom_types
+        )
         lj = ljlk_type_parameters(names, database.scoring.ljlk)
         invalid = (
             frozenset(
@@ -564,7 +560,7 @@ def prepare_lk_ball(pose, database):
                 pbt.atom_types,
                 database.chemical,
                 database.scoring.ljlk,
-                validate_atom_types=lambda names: _validate_atom_type_order(pbt, names),
+                ordered_like=pbt.chem_db.atom_types,
             )
             return hb_p, lk
 

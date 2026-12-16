@@ -19,7 +19,7 @@ from tmol import (
 )
 from tmol.ligand import prepare_ligands
 from tmol.tests.data import data_path
-from tmol.tests.io.test_atomworks_corpus_regressions import _score_and_minimize
+from tests.scientific.execution import score_and_minimize
 
 FIXTURES = {
     "alpha_aa": "collagen_hyp_1bkv",
@@ -122,5 +122,5 @@ def test_noncanonical_parameter_replay_and_minimization(
             )
         )
     assert not moved, moved
-    _score_and_minimize(poses[-1], context, max_iter=5)
+    score_and_minimize(poses[-1], context, max_iter=5)
     np.testing.assert_array_equal(array.coord, supplied)

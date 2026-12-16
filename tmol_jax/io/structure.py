@@ -104,17 +104,17 @@ def pose_stack_from_residue_blocks(
         )
     pbt = context.packed_block_types
     complete_missing = build_missing_leaf_atoms or build_missing_context
-    leaves = (
+    flags = (
         prepare_leaf_atom_flags(
             pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-        ).is_leaf_atom
+        )
         if complete_missing
         else None
     )
     rows, coordinates, availability = prepare_residue_block_coordinates(
         blocks,
         pbt.active_block_types,
-        leaves=leaves,
+        leaves=flags.is_leaf_atom if flags is not None else None,
         build_missing_context=build_missing_context,
     )
     pose = PoseStackBuilder.from_block_types_and_coords(
@@ -127,7 +127,7 @@ def pose_stack_from_residue_blocks(
     )
     if complete_missing:
         pose = complete_missing_atoms(
-            pose, availability, build_context=build_missing_context
+            pose, availability, flags, build_context=build_missing_context
         )
     return (pose, context) if return_context else pose
 
@@ -281,11 +281,9 @@ def _apply_fragments_and_check_missing(pose, missing, fragment_mapping, backprop
             apply_fragment_connections_to_pose,
         )
 
-        metal = getattr(pose, "_canonical_metal_replay", None)
-        ctx_plan = getattr(pose, "_canonical_context_replay", ())
+        replay = pose._canonical_replay
         pose = apply_fragment_connections_to_pose(pose, fragment_mapping)
-        object.__setattr__(pose, "_canonical_metal_replay", metal)
-        object.__setattr__(pose, "_canonical_context_replay", ctx_plan)
+        object.__setattr__(pose, "_canonical_replay", replay)
     if backprop and bool(np.asarray(missing).any()):
         raise ValueError(format_missing_heavy_atoms_for_pose(pose, missing))
     return pose

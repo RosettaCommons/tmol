@@ -138,3 +138,58 @@ def test_elec_param_resolver_w_missing_partial_charge_exception_handling(
     assert (
         str(error.value) == f"'Elec charge for atom {first.res},{first.atom} not found'"
     )
+
+
+def test_exact_combined_variant_charge_precedes_single_patch(
+    backend, default_database, fresh_default_restype_set, ala
+):
+    combined = next(
+        r
+        for r in fresh_default_restype_set.residue_types
+        if r.base_name == "ALA" and set(r.name.split(":")[1:]) == {"nterm", "cterm"}
+    )
+    # An extra patch must not inherit a less-specific combined charge row.
+    extended = attr.evolve(combined, name=combined.name + ":other")
+    rows = (
+        PartialCharges("ALA", "CB", 0.1),
+        PartialCharges("ALA:nterm", "CB", 0.2),
+        PartialCharges(combined.name, "CB", 0.7),
+    )
+    elec = attr.evolve(
+        default_database.scoring.elec,
+        atom_charge_parameters=tuple(
+            r
+            for r in default_database.scoring.elec.atom_charge_parameters
+            if not (r.res.startswith("ALA") and r.atom == "CB")
+        )
+        + rows,
+        atom_cp_reps_parameters=default_database.scoring.elec.atom_cp_reps_parameters
+        + (
+            CountPairReps("ALA:nterm", "CB", "CA"),
+            CountPairReps(combined.name, "CB", "N"),
+        ),
+    )
+    lookup = backend.charge_lookup(elec)
+    for rt, expected in ((combined, 0.7), (extended, 0.2), (ala, 0.1)):
+        charges = lookup(rt)
+        assert charges[rt.atom_to_idx["CB"]] == np.float32(expected)
+    for rt, representative in ((combined, "N"), (extended, "CA"), (ala, "CB")):
+        mapping = backend.count_pair_reps(elec, rt)
+        assert mapping[rt.atom_to_idx["CB"]] == rt.atom_to_idx[representative]
+
+
+def test_missing_applicable_charge_raises_instead_of_nan(
+    backend, default_database, ala
+):
+    elec = attr.evolve(
+        default_database.scoring.elec,
+        atom_charge_parameters=tuple(
+            row
+            for row in default_database.scoring.elec.atom_charge_parameters
+            if not (row.res == "ALA" and row.atom == "CB")
+        )
+        + (PartialCharges("ALA:nterm", "CB", 0.2),),
+    )
+    lookup = backend.charge_lookup(elec)
+    with pytest.raises(KeyError, match="Elec charge for atom ALA,CB not found"):
+        lookup(ala)

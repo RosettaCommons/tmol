@@ -19,11 +19,6 @@ def big_pdb():
 
 
 @pytest.fixture(scope="session")
-def ubq_pdb():
-    return pdb.data["1ubq"]
-
-
-@pytest.fixture(scope="session")
 def kin_minimized_ubq_pdb():
     return pdb.data["kin_minimized_1ubq"]
 

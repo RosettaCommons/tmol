@@ -11,9 +11,12 @@ from tmol_core.io.atom37 import (
     atom37_slot_map_for_ordering as _core_slot_map,
     build_atom37_frozen_indices,
     build_atom37_replay_indices,
+    canonical_atom_indices,
     expand_host_canonical_template,
     prepare_atom37_biotite_topology,
     prepare_atom37_routing,
+    raise_malformed_atom37_triplets,
+    raise_missing_mainchain_coords,
 )
 from tmol_core.io.atomworks_encoding import (  # noqa: F401
     ATOMWORKS_NAME3S,
@@ -65,9 +68,10 @@ class _CoordinateReplay:
     ):
         self.pose = pose
         pbt = pose.packed_block_types
-        metadata, leaves = _canonical_metadata(pbt, ordering)
+        metadata, flags = _canonical_metadata(pbt, ordering)
         types, offsets = map(np.asarray, (pose.block_type_ind, pose.block_coord_offset))
-        metal = getattr(pose, "_canonical_metal_replay", None)
+        plan = pose._canonical_replay
+        metal = plan.metal
         c_arr, p_arr, leaf_arr = build_atom37_replay_indices(
             types,
             offsets,
@@ -75,8 +79,9 @@ class _CoordinateReplay:
             pbt.active_block_types,
             pbt.max_n_atoms,
             metadata.bt_canonical_atom_ind_map,
-            leaves,
+            flags.is_leaf_atom,
             None if metal is None else metal[0],
+            plan.methyl_perms,
         )
         observed = np.isfinite(np.asarray(canonical_coords)).all(-1)
         variable = np.zeros_like(observed)
@@ -110,7 +115,7 @@ class _CoordinateReplay:
             h_distances=h_distances,
             h_metadata=h_metadata,
             metal=metal,
-            context_plan=getattr(pose, "_canonical_context_replay", ()),
+            context_plan=plan.context,
         )
 
     def execution(self):
@@ -149,9 +154,8 @@ def _replay_coordinates(canonical_coords, state):
 
 
 class _PackedReplay:
-    def __init__(self, original, packed, frozen, canonical, ordering, types):
+    def __init__(self, original, packed, frozen, ordering, types):
         self.original, self.pose = original, packed
-        final = _CoordinateReplay(packed, canonical, ordering, types)
         old = original.pose
         self.frozen = jax.device_put(
             build_atom37_frozen_indices(
@@ -165,7 +169,17 @@ class _PackedReplay:
             ),
             packed.device,
         )
-        self.canonical, self.packed = final.canonical, final.packed
+        metadata, _ = _canonical_metadata(packed.packed_block_types, ordering)
+        self.canonical, self.packed = jax.device_put(
+            canonical_atom_indices(
+                np.asarray(packed.block_type_ind),
+                np.asarray(packed.block_coord_offset),
+                metadata.bt_canonical_atom_ind_map,
+                old._canonical_replay.methyl_perms,
+                types,
+            ),
+            packed.device,
+        )
 
     def execution(self):
         return _packed_coordinates, (
@@ -311,12 +325,17 @@ class PreparedAtom37PoseBuilder:
             raise ValueError("prepare Atom37 chemistry outside JAX transformations")
         canonical = self._canonical_coords(example_coords)
         source = np.asarray(self._mapped_source(example_coords))
-        if not np.all(np.isfinite(source).all(-1) | np.isnan(source).all(-1)):
-            raise Atom37MappingError("mapped triplets must be wholly finite or all NaN")
+        malformed = ~(np.isfinite(source).all(-1) | np.isnan(source).all(-1))
+        if malformed.any():
+            raise_malformed_atom37_triplets(
+                malformed, np.isinf(source).any(-1), self.routing
+            )
         canonical_host = np.asarray(canonical)
-        for residue, atom, name in self.mainchain:
-            if not np.isfinite(canonical_host[:, residue, atom]).all():
-                raise Atom37MappingError(f"missing required mainchain atom {name}")
+        if self.mainchain:
+            residues, atoms, _ = zip(*self.mainchain)
+            absent = ~np.isfinite(canonical_host[:, residues, atoms]).all(-1)
+            if absent.any():
+                raise_missing_mainchain_coords(absent, self.mainchain)
         cf = expand_host_canonical_template(self.template, example_coords.shape[0])
         _apply_polymer_breaks(cf, self.context.canonical_ordering)
         cf.update(
@@ -385,9 +404,7 @@ class PreparedAtom37PoseBuilder:
                 **complete_kw,
             )
             if packed is not pose:
-                replay = _PackedReplay(
-                    replay, packed, frozen, canonical, ordering, res_types
-                )
+                replay = _PackedReplay(replay, packed, frozen, ordering, res_types)
 
         outputs = {}
         if return_chain_ind:
@@ -395,12 +412,23 @@ class PreparedAtom37PoseBuilder:
         if return_block_has_missing_atoms:
             outputs["block_has_missing_atoms"] = details["block_has_missing_atoms"]
         if return_atom_mapping:
-            outputs.update(canonical_atom_mappings(packed, ordering))
+            metadata, _ = _canonical_metadata(packed.packed_block_types, ordering)
+            outputs.update(
+                canonical_atom_mappings(
+                    packed,
+                    metadata.bt_canonical_atom_ind_map,
+                    pose._canonical_replay.methyl_perms,
+                )
+            )
         if replay is None:
             return (packed, outputs) if outputs else packed
         return _BoundAtom37(self, example_coords, replay, outputs)
 
     def prepare(self, example_coords, **options):
+        """Bind chemistry and atom identities for coordinate derivatives.
+
+        Prepare again if the source methyl labels or other discrete assignments change.
+        """
         return self._build_prepared(example_coords, eager_only=False, **options)
 
     def __call__(self, coords, **options):
