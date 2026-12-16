@@ -40,22 +40,14 @@ from .pose_stack_construction import (
 )
 from .structure import (
     CanonicalOrdering,
+    _CANONICAL_OPTIONS,
     _apply_fragments_and_check_missing,
+    _apply_polymer_breaks,
     _canonical_form_from_plan,
     _device,
 )
 
 _binding_executors = {}
-_ATOM37_CANONICAL_OPTIONS = frozenset(
-    (
-        "find_additional_disulfides",
-        "find_additional_cyclic_closures",
-        "find_additional_metal_coordination",
-        "protonation_variants",
-        "metal_sites",
-        "require_all_metal_donors",
-    )
-)
 
 
 def atom37_slot_map_for_ordering(
@@ -326,6 +318,7 @@ class PreparedAtom37PoseBuilder:
             if not np.isfinite(canonical_host[:, residue, atom]).all():
                 raise Atom37MappingError(f"missing required mainchain atom {name}")
         cf = expand_host_canonical_template(self.template, example_coords.shape[0])
+        _apply_polymer_breaks(cf, self.context.canonical_ordering)
         cf.update(
             coords=canonical_host,
             atom_is_present=np.isfinite(canonical_host).all(-1),
@@ -473,7 +466,7 @@ def pose_stack_from_atom37_and_topology(
     return_block_has_missing_atoms=False,
     **canonical_options,
 ):
-    unknown = canonical_options.keys() - _ATOM37_CANONICAL_OPTIONS
+    unknown = canonical_options.keys() - _CANONICAL_OPTIONS
     if unknown:
         raise TypeError(
             "unsupported Atom37 constructor options: " + ", ".join(sorted(unknown))

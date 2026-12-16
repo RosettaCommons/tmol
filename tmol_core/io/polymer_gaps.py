@@ -24,6 +24,28 @@ def _polymer_ports(co, restypes):
     return tuple(result)
 
 
+def filter_disconnected_bonds(co, types, bonds, mask, *, as_index=numpy.asarray):
+    """Drop a bond only when one of its polymer connection atoms is masked.
+
+    Bond rows include a leading pose index. Preserve other connections on the
+    same residues, including side-chain crosslinks.
+    """
+    if bonds is None or not len(bonds):
+        return bonds
+    ports = co.polymer_conn_inds
+    down = as_index(ports.down_atom_for_co_restype)
+    up = as_index(ports.up_atom_for_co_restype)
+    pose, left, a, right, b = bonds.T
+
+    def disconnected(residue, atom):
+        kind = types[pose, residue]
+        return (mask[pose, residue, 0] & (atom == down[kind])) | (
+            mask[pose, residue, 1] & (atom == up[kind])
+        )
+
+    return bonds[~(disconnected(left, a) | disconnected(right, b))]
+
+
 def break_polymer_gaps(
     not_connected, bonds, inferred, coords, restypes, chain_id, co, threshold
 ):

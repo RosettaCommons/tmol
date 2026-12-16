@@ -7,6 +7,7 @@ import torch
 
 from tmol import fast_relax
 import tmol.relax._fast_relax as fast_relax_module
+import tmol_core.relax as shared_relax
 from tmol.relax._fast_relax import _graph_mode
 from tmol.optimization._minimizers import CartesianMinimizer
 
@@ -33,7 +34,6 @@ def test_accept_best_with_different_atom_counts(
 ):
     """Packing can change atom counts without changing every pose's winner."""
     from tmol import extended_pose_stack_from_sequences
-    from tmol.relax._fast_relax import _accept_best
 
     small = extended_pose_stack_from_sequences(["AGA", "AGA"], device=torch_device)
     large = extended_pose_stack_from_sequences(["AKA", "AKA"], device=torch_device)
@@ -79,7 +79,7 @@ def test_accept_best_with_different_atom_counts(
         "render_whole_pose_scoring_module",
         lambda pose: lambda coords: coords.new_tensor([1.0, 3.0]),
     )
-    result, scores = _accept_best(
+    result, scores = shared_relax.accept_best(
         sfxn, best, best.coords.new_tensor([2.0, 2.0]), candidate
     )
     torch.testing.assert_close(scores, best.coords.new_tensor([1.0, 2.0]))
@@ -155,7 +155,7 @@ def test_fast_relax_defaults_to_cartesian(
         chosen.append((args, kwargs))
         raise _MinimizerChosen
 
-    monkeypatch.setattr(fast_relax_module, "CartesianRelaxMinimizer", make)
+    monkeypatch.setattr(shared_relax, "CartesianRelaxMinimizer", make)
     with pytest.raises(_MinimizerChosen):
         fast_relax(pose_stack, get_relax_sfxn(default_database, torch_device))
     assert chosen == [((), {})]
@@ -182,16 +182,21 @@ def test_kinematic_relax_default_move_map(ubq_pdb, torch_device):
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    minimizer = KinematicRelaxMinimizer()
+    settings = {"rtol": 0.02, "patience": 3}
+    minimizer = KinematicRelaxMinimizer(max_iter=7, optimizer_kwargs=settings)
     seen = []
 
     def record(pose, sfxn, fold_forest, move_map, **kwargs):
-        seen.append(move_map)
+        seen.append((move_map, kwargs["optimizer_kwargs"]))
         return pose
 
     minimizer.minimizer = record
-    minimizer(pose_stack, None)
-    (move_map,) = seen
+    minimizer(pose_stack, None, rtol=0.005)
+    ((move_map, options),) = seen
+    assert options["max_iter"] == 7
+    assert options["patience"] == 3
+    assert options["rtol"] == 0.005
+    assert settings == {"rtol": 0.02, "patience": 3}
     assert move_map.move_all_mc and move_map.move_all_sc and move_map.move_all_jumps
 
 
@@ -730,8 +735,8 @@ def test_constraint_ramp_uses_original_weight(
         assert float(sfxn.get_weight(ScoreType.fa_ljrep)) == rep_start
         return best_pose, best_score
 
-    monkeypatch.setattr(fast_relax_module, "_accept_best", accept)
-    monkeypatch.setattr(fast_relax_module, "_relax_pack_min_step", step)
+    monkeypatch.setattr(shared_relax, "accept_best", accept)
+    monkeypatch.setattr(shared_relax, "relax_pack_min_step", step)
     schedule = [
         {"fa_rep_pack_frac": 0.5, "fa_rep_min_frac": 0.5, "cst_frac": frac}
         for frac in (0.5, 0.25, 0.0)
@@ -746,7 +751,7 @@ def test_constraint_ramp_uses_original_weight(
         sfxn.set_weight(ScoreType.constraint, 0.25)
         raise RuntimeError("interrupted minimization")
 
-    monkeypatch.setattr(fast_relax_module, "_relax_pack_min_step", fail)
+    monkeypatch.setattr(shared_relax, "relax_pack_min_step", fail)
     with pytest.raises(RuntimeError, match="interrupted minimization"):
         fast_relax(pose, sfxn, schedule=[1.0], num_repeats=1)
     assert float(sfxn.get_weight(ScoreType.fa_ljrep)) == rep_start

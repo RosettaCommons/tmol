@@ -74,6 +74,27 @@ def test_explicit_frontends_survive_switches():
                 assert isinstance(sampler.samplers[0], frontend.pack.DunbrackChiSampler)
 
 
+def test_relax_minimizers_follow_pose_across_backend_switches():
+    tmol = _require_tmol_frontend()
+    pytest.importorskip("jax")
+    minimizers = (
+        tmol.CartesianRelaxMinimizer(max_iter=1),
+        tmol.KinematicRelaxMinimizer(max_iter=1),
+    )
+    for name, other in (("torch", "jax"), ("jax", "torch")):
+        frontend = tmol.get_backend(name)
+        pose = frontend.pose_stack_from_file(
+            UBIQUITIN, residue_end=4, optimize_hydrogens=False
+        )
+        sfxn = frontend.beta2016_score_function()
+        with tmol.use_backend(other):
+            for minimize in minimizers:
+                result = minimize(pose, sfxn)
+                assert type(result.coords) is type(pose.coords)
+                assert result.coords.shape == pose.coords.shape
+                assert np.isfinite(np.asarray(result.coords)).all()
+
+
 def test_runtime_backend_switching_and_parity():
     tmol = _require_tmol_frontend()
     pytest.importorskip("torch")

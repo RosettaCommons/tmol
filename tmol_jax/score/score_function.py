@@ -330,7 +330,7 @@ class ScoreFunction(ScoreTermLifecycle):
         for term in self.all_terms():
             st = term.score_types_provided()[0]
             cloned.retrieve_term_for_score_type(st)
-            other = cloned._term_for_st[st.value]
+            other = cloned._term_for_channel(st)
             if type(other) is type(term) and hasattr(term, "_preparations"):
                 other._preparations._entries.update(term._preparations._entries)
         return cloned

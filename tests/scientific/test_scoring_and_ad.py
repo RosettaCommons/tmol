@@ -97,6 +97,29 @@ def test_score_configuration_changes(backend):
     score.set_options({})
     assert not score.configured_terms()[0].soft_repulsive
 
+    score.set_weight(st.ref, 1.0)
+    (ref,) = score.one_body_terms()
+    score.set_weight(st.rama, 1.0)
+    assert score.one_body_terms() == [ref]
+    ljlk_again, backbone = score.two_body_terms()
+    assert ljlk_again is ljlk and backbone is not term
+    assert score.all_terms() == [ljlk, backbone, ref]
+    assert score.all_score_types() == [
+        st.fa_ljatr,
+        st.fa_ljrep,
+        st.fa_lk,
+        st.rama,
+        st.omega,
+        st.ref,
+    ]
+    assert score.get_sorted_terms([ref, backbone, ljlk]) == (
+        score.all_terms(),
+        score.all_score_types(),
+    )
+    score.set_weight(st.ref, 0.0)
+    assert score.one_body_terms() == []
+    assert score.all_terms() == score.two_body_terms() == [ljlk, backbone]
+
 
 @pytest.mark.parametrize("name", sorted(PRESET_CASES))
 def test_beta2016_all_channels_and_derivatives(backend, name):

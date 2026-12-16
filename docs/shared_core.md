@@ -32,7 +32,8 @@ formula and keep the precision of their input arrays.
   before `omega`.
 - For changes to term metadata, update `ScoreTerm` and the registry in
   `channels.py`. Both frontends use `ScoreTermLifecycle` in `score_function.py`
-  to load weights, apply options and manage active terms. Setting the last
+  to load weights, apply options and manage active terms. A single channel
+  index determines term order and body-count groups. Setting the last
   nonzero weight of a term to zero removes it from the scorer.
 - For a changed kernel signature, update the shared argument layout and the
   bindings that pass it. The frontend files `tmol/score/_standard_terms.py`
@@ -70,6 +71,15 @@ A PyTorch-only checkout can run the stock term checks and the scientific
 scoring tests with `TMOL_TEST_BACKENDS=torch-cpu pytest tests/scientific/test_scoring_and_ad.py`.
 With both frontends available, use `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu` for
 the same tests.
+
+## Changing FastRelax
+
+Edit the default samplers, weight schedule, minimizer settings and per-pose
+acceptance in `tmol_core/relax.py`. The pose selects the backend even inside
+a different `tmol.use_backend(...)` scope. The frontend adapters supply
+packing random streams, synchronization and optimizer execution. Test
+changes with `tests/scientific/test_kinematics_and_optimization.py` and
+`tests/scientific/test_runtime_and_switching.py`.
 
 ## Core invariants
 
