@@ -13,6 +13,7 @@
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/score/elec/potentials/potentials.hh>
 #include <tmol/score/ljlk/potentials/ljlk.hh>
+#include <tmol/score/ljlk/potentials/ljlk_elec_tile.hh>
 #include <tmol/score/ljlk/potentials/ljlk_elec_ctx.hh>
 #include <tmol/utility/portable/array.hh>
 #include <tmol/utility/portable/device.hh>
@@ -28,27 +29,10 @@ using tmol::score::common::WorkgroupLane;
 enum { LJLK_ELEC_TILE = 32, LJLK_ELEC_MAX_N_CONN = 12 };
 
 template <typename Real>
-struct LJLKElecSingleResData {
-  int block_type;
-  int rot_coord_offset;
-  int n_atoms;
-  int n_conn;
-  TMOL_SHARED_PTR(Real) coords;
-  TMOL_SHARED_PTR(short) atom_types;
-  TMOL_SHARED_PTR(Real) charges;
-  TMOL_SHARED_PTR(unsigned char) ljlk_path_dist;
-  TMOL_SHARED_PTR(unsigned char) elec_path_dist;
-};
-
-template <typename Real>
 struct LJLKElecScoringData {
-  int pose_ind;
-  int block_ind1;
-  int block_ind2;
-  LJLKElecSingleResData<Real> r1;
-  LJLKElecSingleResData<Real> r2;
+  LJLKElecSingleResData<Real, short> r1;
+  LJLKElecSingleResData<Real, short> r2;
   int min_separation;
-  bool in_count_pair_striking_dist;
   bool crossover_3full;
   TMOL_SHARED_PTR(unsigned char) conn_seps;
   LJGlobalParams<Real> ljlk_global_params;
@@ -60,23 +44,6 @@ struct LJLKElecScoringData {
   Real total_weighted;
 };
 
-template <typename Real, int TILE, int MAX_CONN>
-struct LJLKElecSharedData {
-  Real coords1[TILE * 3];
-  Real coords2[TILE * 3];
-  short atom_types1[TILE];
-  short atom_types2[TILE];
-  Real charges1[TILE];
-  Real charges2[TILE];
-  int conn_ats1[MAX_CONN];
-  int conn_ats2[MAX_CONN];
-  unsigned char ljlk_path_dist1[MAX_CONN * TILE];
-  unsigned char ljlk_path_dist2[MAX_CONN * TILE];
-  unsigned char elec_path_dist1[MAX_CONN * TILE];
-  unsigned char elec_path_dist2[MAX_CONN * TILE];
-  unsigned char conn_seps[MAX_CONN * MAX_CONN];
-};
-
 template <typename Real, int TILE, int MAX_CONN, typename launch_t>
 union LJLKElecSharedMem {
   CTA_REAL_REDUCE_T_TYPEDEF;
@@ -84,34 +51,9 @@ union LJLKElecSharedMem {
 #if !TMOL_PORTABLE_METAL
   LJLKElecSharedMem() {}
 #endif
-  LJLKElecSharedData<Real, TILE, MAX_CONN> m;
+  LJLKElecSharedData<Real, TILE, MAX_CONN, short> m;
   CTA_REAL_REDUCE_T_VARIABLE;
 };
-
-// Count-pair separation across two blocks, by either term's bond-path table.
-template <int TILE, typename Real>
-TMOL_HOST_DEVICE_FUNC int ljlk_elec_inter_separation(
-    TMOL_THREAD LJLKElecScoringData<Real> const& data,
-    int atom1,
-    int atom2,
-    bool elec_path) {
-  int separation = data.min_separation;
-  if (data.in_count_pair_striking_dist) {
-    separation = common::count_pair::shared_mem_inter_block_separation<TILE>(
-        4,
-        atom1,
-        atom2,
-        data.r1.n_conn,
-        data.r2.n_conn,
-        elec_path ? data.r1.elec_path_dist : data.r1.ljlk_path_dist,
-        elec_path ? data.r2.elec_path_dist : data.r2.ljlk_path_dist,
-        data.conn_seps);
-  }
-  if (data.crossover_3full && (separation == 3 || separation == 4)) {
-    separation = 5;
-  }
-  return separation;
-}
 
 // The weighted LJ/LK + elec energy of one atom pair whose squared distance
 // is already known to lie inside the larger of the two cutoffs.
@@ -192,83 +134,36 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
     return;
   }
 
-  // Everything that does not depend on the tile pair.
-  auto initialize_common = ([&](int p,
-                                int r1,
-                                int r2,
-                                int b1,
-                                int b2,
-                                int bt1,
-                                int bt2,
-                                int na1,
-                                int na2,
-                                TMOL_THREAD Data& data,
-                                TMOL_SHARED_REF(Shared) sm) {
-    data.pose_ind = p;
-    data.block_ind1 = b1;
-    data.block_ind2 = b2;
-    data.r1.block_type = bt1;
-    data.r2.block_type = bt2;
-    data.r1.rot_coord_offset = ctx.rot_coord_offset[r1];
-    data.r2.rot_coord_offset = ctx.rot_coord_offset[r2];
-    data.r1.n_atoms = na1;
-    data.r2.n_atoms = na2;
-    data.r1.coords = sm.m.coords1;
-    data.r2.coords = sm.m.coords2;
-    data.r1.atom_types = sm.m.atom_types1;
-    data.r2.atom_types = sm.m.atom_types2;
-    data.r1.charges = sm.m.charges1;
-    data.r2.charges = sm.m.charges2;
-    data.r1.ljlk_path_dist = sm.m.ljlk_path_dist1;
-    data.r2.ljlk_path_dist = sm.m.ljlk_path_dist2;
-    data.r1.elec_path_dist = sm.m.elec_path_dist1;
-    data.r2.elec_path_dist = sm.m.elec_path_dist2;
-    data.conn_seps = sm.m.conn_seps;
-    data.crossover_3full = ctx.block_type_all_atoms_ligand_typed[bt1]
-                           && ctx.block_type_all_atoms_ligand_typed[bt2];
-    data.ljlk_global_params = ctx.ljlk_global_params[0];
-    data.elec_global_params = ctx.elec_global_params[0];
-    data.w_ljatr = ctx.score_weights[0];
-    data.w_ljrep = ctx.score_weights[1];
-    data.w_lk = ctx.score_weights[2];
-    data.w_elec = ctx.score_weights[3];
-    data.total_weighted = 0;
-  });
+  Data data{};
+  common::count_pair::prepare<DeviceDispatch, D, nt>(
+      ctx, pair, data, shared.m, lane);
+  bind_ljlk_elec_tiles(data, shared.m);
+  data.crossover_3full = pair.crossover_3full(ctx);
+  data.ljlk_global_params = ctx.ljlk_global_params[0];
+  data.elec_global_params = ctx.elec_global_params[0];
+  data.w_ljatr = ctx.score_weights[0];
+  data.w_ljrep = ctx.score_weights[1];
+  data.w_lk = ctx.score_weights[2];
+  data.w_elec = ctx.score_weights[3];
 
-  // Stage one tile of one residue: coordinates, atom types, charges, and --
-  // when the blocks are close enough in bonds to need count-pair -- the
-  // path distances from each connection atom under both terms' tables.
-  auto load_tile = ([&](int start,
-                        int count,
-                        bool count_pair,
-                        TMOL_THREAD LJLKElecSingleResData<Real> const& res,
-                        TMOL_SHARED_PTR(int) conn_ats) {
-    DeviceDispatch<D>::template copy_contiguous_data<nt, 3>(
-        res.coords,
-        reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
-            &ctx.rot_coords[res.rot_coord_offset + start]),
-        count * 3,
-        lane);
-    auto load_atoms = ([&](int tid) {
-      for (int atom = tid; atom < count; atom += nt) {
-        int const atid = start + atom;
-        res.atom_types[atom] =
-            short(ctx.block_type_atom_types[res.block_type][atid]);
-        res.charges[atom] = ctx.block_type_partial_charge[res.block_type][atid];
-        if (!count_pair) continue;
-        for (int conn = 0; conn < res.n_conn; ++conn) {
-          int const conn_atom = conn_ats[conn];
-          res.ljlk_path_dist[conn * TILE + atom] =
-              ctx.block_type_ljlk_path_distance[res.block_type][conn_atom]
-                                               [atid];
-          res.elec_path_dist[conn * TILE + atom] =
-              ctx.block_type_elec_inter_repr_path_distance[res.block_type]
-                                                          [conn_atom][atid];
-        }
-      }
-    });
-    DeviceDispatch<D>::template for_each_in_workgroup<nt>(load_atoms, lane);
-  });
+  auto load_tile =
+      [&](int,
+          int start,
+          int count,
+          TMOL_THREAD LJLKElecSingleResData<Real, short> const& res,
+          TMOL_SHARED_PTR(int const) conn_ats) {
+        load_ljlk_elec_tile<DeviceDispatch, D, nt, TILE>(
+            res,
+            conn_ats,
+            start,
+            count,
+            ctx.rot_coords,
+            ctx.block_type_atom_types,
+            ctx.block_type_partial_charge,
+            ctx.block_type_ljlk_path_distance,
+            ctx.block_type_elec_inter_repr_path_distance,
+            lane);
+      };
 
   // Sum the weighted energy of one tile pair into the running total.
   auto eval_tile_pair =
@@ -300,10 +195,13 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
             elec_sep = ctx.block_type_elec_intra_repr_path_distance
                            [pair_data.r1.block_type][global1][global2];
           } else {
-            ljlk_sep = ljlk_elec_inter_separation<TILE>(
-                pair_data, atom1, atom2, false);
-            elec_sep =
-                ljlk_elec_inter_separation<TILE>(pair_data, atom1, atom2, true);
+            ljlk_elec_separations<TILE>(
+                pair_data,
+                atom1,
+                atom2,
+                pair_data.crossover_3full,
+                ljlk_sep,
+                elec_sep);
           }
           result[0] = ljlk_elec_weighted_pair_energy<Real>(
               atom1,
@@ -316,196 +214,30 @@ TMOL_HOST_DEVICE_FUNC void ljlk_elec_eval_weighted_rotamer_energies(
           return result;
         });
         auto evaluate = ([&](int tid) {
-          tmol::portable::array<Real, 1> partial;
-          if (intra) {
-            partial = common::IntraResBlockEvaluation<
-                LJLKElecScoringData,
-                common::AllAtomPairSelector,
-                D,
-                TILE,
-                nt,
-                1,
-                Real,
-                Int>::
-                eval_intrares_atom_pairs(
-                    tid, start1, start2, pair_energy, data);
-          } else {
-            partial = common::InterResBlockEvaluation<
-                LJLKElecScoringData,
-                common::AllAtomPairSelector,
-                D,
-                TILE,
-                nt,
-                1,
-                Real,
-                Int>::
-                eval_interres_atom_pair(tid, start1, start2, pair_energy, data);
-          }
+          auto const partial =
+              common::evaluate_atom_pairs<TILE, tmol::portable::array<Real, 1>>(
+                  tid, nt, start1, start2, intra, data, pair_energy);
           data.total_weighted += partial[0];
         });
         DeviceDispatch<D>::template for_each_in_workgroup<nt>(evaluate, lane);
       });
 
-  // Inter-block: tile-invariant setup, including the count-pair connection
-  // data, which is shared by every tile pair.
-  auto load_tile_invariant_inter = ([&](int p,
-                                        int r1,
-                                        int r2,
-                                        int b1,
-                                        int b2,
-                                        int bt1,
-                                        int bt2,
-                                        int na1,
-                                        int na2,
-                                        TMOL_THREAD Data& data,
-                                        TMOL_SHARED_REF(Shared) sm) {
-    initialize_common(p, r1, r2, b1, b2, bt1, bt2, na1, na2, data, sm);
-    data.r1.n_conn = ctx.block_type_n_interblock_bonds[bt1];
-    data.r2.n_conn = ctx.block_type_n_interblock_bonds[bt2];
-    int const near_slot = common::count_pair::near_block_slot(
-        ctx.pose_stack_near_blocks[p][b1], b2);
-    data.min_separation = ctx.pose_stack_near_blocks[p][b1][near_slot][1];
-    data.in_count_pair_striking_dist = data.min_separation <= 4;
-    if (!data.in_count_pair_striking_dist) return;
-    auto load_connections = ([&](int tid) {
-      int const n1 = data.r1.n_conn;
-      int const n2 = data.r2.n_conn;
-      int const total = n1 + n2 + n1 * n2;
-      for (int index = tid; index < total; index += nt) {
-        if (index < n1) {
-          sm.m.conn_ats1[index] =
-              ctx.block_type_atoms_forming_chemical_bonds[bt1][index];
-        } else if (index < n1 + n2) {
-          sm.m.conn_ats2[index - n1] =
-              ctx.block_type_atoms_forming_chemical_bonds[bt2][index - n1];
-        } else {
-          int const pair_index = index - n1 - n2;
-          sm.m.conn_seps[pair_index] =
-              ctx.pose_stack_inter_block_bondsep[p][b1][near_slot]
-                                                [pair_index / n2]
-                                                [pair_index % n2];
-        }
-      }
-    });
-    DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-        load_connections, lane);
-  });
-  auto load_inter1 = ([&](int,
-                          int start,
-                          int count,
-                          TMOL_THREAD Data& data,
-                          TMOL_SHARED_REF(Shared) sm) {
-    load_tile(
-        start,
-        count,
-        data.in_count_pair_striking_dist,
-        data.r1,
-        sm.m.conn_ats1);
-  });
-  auto load_inter2 = ([&](int,
-                          int start,
-                          int count,
-                          TMOL_THREAD Data& data,
-                          TMOL_SHARED_REF(Shared) sm) {
-    load_tile(
-        start,
-        count,
-        data.in_count_pair_striking_dist,
-        data.r2,
-        sm.m.conn_ats2);
-  });
-  auto finish_inter_load =
-      ([&](int, int, TMOL_SHARED_REF(Shared), TMOL_THREAD Data&) {});
   auto eval_inter = ([&](TMOL_THREAD Data& data, int start1, int start2) {
     eval_tile_pair(data, start1, start2, false);
-  });
-
-  // Intra-block: separations come straight from the block type's tables, so
-  // no connection data is staged.
-  auto load_tile_invariant_intra = ([&](int p,
-                                        int r1,
-                                        int b1,
-                                        int bt1,
-                                        int na1,
-                                        TMOL_THREAD Data& data,
-                                        TMOL_SHARED_REF(Shared) sm) {
-    initialize_common(p, r1, r1, b1, b1, bt1, bt1, na1, na1, data, sm);
-    data.r1.n_conn = 0;
-    data.r2.n_conn = 0;
-    data.min_separation = 0;
-    data.in_count_pair_striking_dist = false;
-  });
-  auto load_intra1 = ([&](int,
-                          int start,
-                          int count,
-                          TMOL_THREAD Data& data,
-                          TMOL_SHARED_REF(Shared) sm) {
-    data.r1.coords = sm.m.coords1;
-    data.r1.atom_types = sm.m.atom_types1;
-    data.r1.charges = sm.m.charges1;
-    load_tile(start, count, false, data.r1, sm.m.conn_ats1);
-  });
-  auto load_intra2 = ([&](int,
-                          int start,
-                          int count,
-                          TMOL_THREAD Data& data,
-                          TMOL_SHARED_REF(Shared) sm) {
-    // A same-tile pass may have aliased r2 onto the "1" arrays.
-    data.r2.coords = sm.m.coords2;
-    data.r2.atom_types = sm.m.atom_types2;
-    data.r2.charges = sm.m.charges2;
-    load_tile(start, count, false, data.r2, sm.m.conn_ats2);
-  });
-  auto finish_intra_load = ([&](int tile1,
-                                int tile2,
-                                TMOL_SHARED_REF(Shared) sm,
-                                TMOL_THREAD Data& data) {
-    // A tile paired with itself is staged once, in the "1" arrays.
-    bool const same_tile = tile1 == tile2;
-    data.r1.coords = sm.m.coords1;
-    data.r1.atom_types = sm.m.atom_types1;
-    data.r1.charges = sm.m.charges1;
-    data.r2.coords = same_tile ? sm.m.coords1 : sm.m.coords2;
-    data.r2.atom_types = same_tile ? sm.m.atom_types1 : sm.m.atom_types2;
-    data.r2.charges = same_tile ? sm.m.charges1 : sm.m.charges2;
   });
   auto eval_intra = ([&](TMOL_THREAD Data& data, int start1, int start2) {
     eval_tile_pair(data, start1, start2, true);
   });
 
-  auto store_energy = ([&](TMOL_THREAD Data& data, TMOL_SHARED_REF(Shared) sm) {
-    auto reduce = ([&](int tid) {
-      Real const total = DeviceDispatch<D>::template reduce_in_workgroup<nt>(
-          data.total_weighted, sm, tmol::portable::plus_t<Real>(), lane);
-      if (tid == 0) ctx.output[0][0][0][cta] = total;
-    });
-    DeviceDispatch<D>::template for_each_in_workgroup<nt>(reduce, lane);
-  });
+  common::tile_evaluate_rot_pair<DeviceDispatch, D, TILE>(
+      pair, data, shared.m, load_tile, eval_inter, eval_intra, lane);
 
-  common::tile_evaluate_rot_pair<DeviceDispatch, D, Data, Data, Real, TILE>(
-      shared,
-      pair.pose,
-      pair.rot1,
-      pair.rot2,
-      pair.block1,
-      pair.block2,
-      pair.type1,
-      pair.type2,
-      ctx.block_type_n_atoms[pair.type1],
-      ctx.block_type_n_atoms[pair.type2],
-      load_tile_invariant_inter,
-      load_inter1,
-      load_inter2,
-      finish_inter_load,
-      eval_inter,
-      store_energy,
-      load_tile_invariant_intra,
-      load_intra1,
-      load_intra2,
-      finish_intra_load,
-      eval_intra,
-      store_energy,
-      lane);
+  auto reduce = [&](int tid) {
+    Real const total = DeviceDispatch<D>::template reduce_in_workgroup<nt>(
+        data.total_weighted, shared, tmol::portable::plus_t<Real>(), lane);
+    if (tid == 0) ctx.output[0][0][0][cta] = total;
+  };
+  DeviceDispatch<D>::template for_each_in_workgroup<nt>(reduce, lane);
 }
 
 }  // namespace potentials
