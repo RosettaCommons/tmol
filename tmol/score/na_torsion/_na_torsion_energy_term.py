@@ -4,9 +4,9 @@ from typing import TYPE_CHECKING
 
 from tmol_core.scoring.na_torsion_params import (
     NA_BLOCK_FIELDS,
+    NA_NATIVE_PARAMETER_FIELDS,
     NA_SCALAR_ATTRIBUTE_FIELDS,
     NA_TABLE_FIELDS,
-    NA_WEIGHT_FIELDS,
     pack_na_block_parameters,
 )
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
@@ -28,7 +28,9 @@ from ._params import (
     NaTorsionParams,
     _block_type_params,
     _polymer_index,
-    TORSION_NAMES,
+    BACKBONE_TORSIONS,
+    CHI,
+    SUGAR_TORSIONS,
     TORSION_IND,
     SYN_MEAN,
 )
@@ -43,16 +45,18 @@ from ._potentials import (
 )
 from tmol.utility import resolve_device
 
-N_TORSION = len(TORSION_NAMES)
-ALPHA, BETA, GAMMA, DELTA, EPSILON, ZETA = 0, 1, 2, 3, 4, 5
-CHI = TORSION_IND["chi1"]
-SUGAR_SLOTS = (DELTA, TORSION_IND["nu4"], TORSION_IND["nu0"], TORSION_IND["nu1"])
+ALPHA, BETA, GAMMA, DELTA, EPSILON, ZETA = map(
+    TORSION_IND.__getitem__, BACKBONE_TORSIONS
+)
+SUGAR_SLOTS = tuple(TORSION_IND[name] for name in SUGAR_TORSIONS)
 
 
 _BLOCK_ATTRS = tuple(f"na_torsion_{name}" for name in NA_BLOCK_FIELDS)
 _block_parameters = attrgetter(*_BLOCK_ATTRS)
 _subterm_parameters = attrgetter(*NA_TABLE_FIELDS, *NA_SCALAR_ATTRIBUTE_FIELDS)
-_weights = attrgetter(*NA_WEIGHT_FIELDS)
+_native_parameters = attrgetter(
+    *NA_NATIVE_PARAMETER_FIELDS, *NA_SCALAR_ATTRIBUTE_FIELDS
+)
 
 
 class NaTorsionEnergyTerm(EnergyTerm):
@@ -184,13 +188,11 @@ class NaTorsionEnergyTerm(EnergyTerm):
         return [
             has_na,
             *pose_stack.na_torsion_pose_params,
-            *self.subterm_attributes(pose_stack),
-            *_weights(self.params),
+            *_native_parameters(self.params),
         ]
 
     def subterm_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        """Arguments of na_torsion_subterms, which the eval functions take
-        first and then follow with the harmonic subterm weights."""
+        """Inputs to the differentiable reference implementation."""
         pbt = pose_stack.packed_block_types
         return [
             *_block_parameters(pbt),
@@ -205,7 +207,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
     ) -> list[torch.Tensor | bool]:
         """Resolve candidate torsion atom indices once when rendering."""
         pbt = pose_stack.packed_block_types
-        indices = _rotamer_indices(
+        base, is_na, torsions, _, torsion_ok, rings, ring_ok, prev = _rotamer_indices(
             rotamer_set.block_type_ind_for_rot,
             rotamer_set.pose_for_rot,
             rotamer_set.block_ind_for_rot,
@@ -216,48 +218,31 @@ class NaTorsionEnergyTerm(EnergyTerm):
             pbt.atom_downstream_of_conn,
             *_block_parameters(pbt),
         )
-        return [*self.get_score_term_attributes(pose_stack), *indices]
+        return [
+            self._pose_has_na(pose_stack),
+            base,
+            is_na,
+            torsions,
+            torsion_ok,
+            rings,
+            ring_ok,
+            prev,
+            *_native_parameters(self.params),
+        ]
 
 
 def _eval_na_torsion_for_pose(*args):
-    """Evaluate nucleic-acid torsion energies for packed rotamer coordinates."""
-    rot_coords = args[0]
-    has_na = args[13]
-    pose_topo = args[14:21]
-    block_coord_offset = args[26]
-    energy_tables = args[28:40]
-    pucker_temp, bin_blend, w_bb, w_chi, w_sugar, output_bp = args[40:46]
+    coords = args[0]
+    has_na, base, *params, output_bp = args[13:]
     if not has_na:
-        zero = torch.zeros(
-            block_coord_offset.shape, dtype=rot_coords.dtype, device=rot_coords.device
-        )
-        return _finish((zero, zero), output_bp)
-    if rot_coords.device.type in ("cpu", "cuda") and not output_bp:
+        scores = coords.new_zeros((2, *base.shape))
+    elif not output_bp and coords.device.type in ("cpu", "cuda"):
         from .potentials._compiled import _na_torsion_pose_score
 
-        return _na_torsion_pose_score(
-            rot_coords,
-            *pose_topo,
-            *energy_tables,
-            w_bb,
-            w_chi,
-            w_sugar,
-            pucker_temp,
-            bin_blend,
-        )
-    e_bb, e_chi, e_sugar, e_well = _pose_subterms(
-        rot_coords, *pose_topo, *energy_tables, pucker_temp, bin_blend
-    )
-    poly = _polymer_index(pose_topo[0])
-    harmonic = w_bb[poly] * e_bb + w_chi[poly] * e_chi + w_sugar[poly] * e_sugar
-    zero = torch.zeros_like(harmonic)
-    return _finish(
-        (
-            torch.where(pose_topo[1], harmonic, zero),
-            torch.where(pose_topo[1], e_well, zero),
-        ),
-        output_bp,
-    )
+        return _na_torsion_pose_score(coords, base, *params)
+    else:
+        scores = _na_entry_scores(coords, base, *params).reshape(2, *base.shape)
+    return (torch.diag_embed(scores) if output_bp else scores.sum(dim=2)), None
 
 
 def _resolve_uaids(
@@ -565,45 +550,15 @@ def _rotamer_indices(
 
 
 def _eval_na_torsion_for_rotamers(*args):
-    rot_coords, pose_ind_for_rot, bt_for_rot, n_rots_for_pose = (
-        args[0],
-        args[6],
-        args[7],
-        args[8],
-    )
-    has_na = args[14]
-    energy_tables = args[29:41]
-    pucker_temp, bin_blend, w_bb, w_chi, w_sugar = args[41:46]
-    rot_base, rot_is_na, rot_tor, _, rot_tor_ok, rot_ring, rot_ring_ok, rot_prev = args[
-        46:54
-    ]
-    output_bp = args[54]
+    rot_coords, pose_ind_for_rot, n_rots_for_pose = args[0], args[6], args[8]
+    has_na, *params, output_bp = args[14:]
     device, dtype = rot_coords.device, rot_coords.dtype
-    n_rots, n_poses = bt_for_rot.shape[0], n_rots_for_pose.shape[0]
-    if not has_na:
-        score = torch.zeros((2, n_rots), dtype=dtype, device=device)
-    else:
-        score = _na_rotamer_score(
-            rot_coords,
-            *(
-                t.unsqueeze(1)
-                for t in (
-                    rot_base,
-                    rot_is_na,
-                    rot_tor,
-                    rot_tor_ok,
-                    rot_ring,
-                    rot_ring_ok,
-                    rot_prev,
-                )
-            ),
-            *energy_tables,
-            w_bb,
-            w_chi,
-            w_sugar,
-            pucker_temp,
-            bin_blend,
-        )
+    n_rots, n_poses = pose_ind_for_rot.shape[0], n_rots_for_pose.shape[0]
+    score = (
+        _na_entry_scores(rot_coords, *params)
+        if has_na
+        else rot_coords.new_zeros((2, n_rots))
+    )
     if output_bp:
         rot_ind = torch.arange(n_rots, dtype=torch.int32, device=device)
         return score, torch.stack([pose_ind_for_rot.to(torch.int32), rot_ind, rot_ind])
@@ -612,14 +567,24 @@ def _eval_na_torsion_for_rotamers(*args):
     return out, torch.zeros((0,), dtype=torch.int32, device=device)
 
 
-def _finish(scores, output_block_pair_energies):
-    stacked = torch.stack(scores)  # (score type, pose, block)
-    if output_block_pair_energies:
-        return torch.diag_embed(stacked), None
-    return torch.sum(stacked, dim=2), None
+def _na_entry_scores(
+    coords, base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *params
+):
+    """Score each block or rotamer separately with the native entry kernel.
+
+    Atom and previous-block indices are already flat. Treating every entry
+    as one row preserves cross-residue derivatives and skips pose reduction.
+    """
+    topology = (base, is_na, torsions, torsion_ok, rings, ring_ok, prev)
+    rows = (t.reshape(base.numel(), 1, *t.shape[base.ndim :]) for t in topology)
+    if coords.device.type in ("cpu", "cuda") and not any(
+        p.requires_grad for p in params[:-2]
+    ):
+        return _NativeNaEntryScore.apply(coords, *rows, *params)
+    return _na_entry_score_torch(coords, *rows, *params)
 
 
-def _na_rotamer_score_torch(
+def _na_entry_score_torch(
     coords,
     base,
     is_na,
@@ -631,7 +596,7 @@ def _na_rotamer_score_torch(
     *parameters,
 ):
     # Reuse the whole-pose gather and portable equations for higher derivatives
-    # and devices without a native NA kernel. One row represents one candidate.
+    # and devices without a native NA kernel.
     (
         *energy_params,
         weight_bb,
@@ -661,7 +626,7 @@ def _na_rotamer_score_torch(
     return torch.where(is_na.unsqueeze(0), score, torch.zeros_like(score)).squeeze(-1)
 
 
-class _NativeNaRotamerScore(torch.autograd.Function):
+class _NativeNaEntryScore(torch.autograd.Function):
     @staticmethod
     def forward(ctx, *args):
         from .potentials._compiled import _na_torsion_native_score
@@ -676,7 +641,7 @@ class _NativeNaRotamerScore(torch.autograd.Function):
         args = (*ctx.saved_tensors, *ctx.constants)
         if torch.is_grad_enabled():
             # Preserve higher coordinate derivatives through the portable path.
-            score = _na_rotamer_score_torch(*args)
+            score = _na_entry_score_torch(*args)
             gradient = torch.autograd.grad(
                 score, args[0], grad_output, create_graph=True
             )[0]
@@ -685,11 +650,3 @@ class _NativeNaRotamerScore(torch.autograd.Function):
 
             gradient = _na_torsion_native_score(*args, grad_output, True)[1]
         return (gradient,) + (None,) * (len(args) - 1)
-
-
-def _na_rotamer_score(*args):
-    if args[0].device.type in ("cpu", "cuda") and not any(
-        value.requires_grad for value in args[1:-2] if value.is_floating_point()
-    ):
-        return _NativeNaRotamerScore.apply(*args)
-    return _na_rotamer_score_torch(*args)

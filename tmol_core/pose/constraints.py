@@ -421,6 +421,15 @@ class ConstraintSet:
         new_params = self._prepare_add_params(
             constraint_function, len(atoms_np), params
         )
+        # Check before padding to four atoms and merging parameter widths.
+        if atoms_np.ndim == 3 and atoms_np.shape[1] < getattr(
+            constraint_function, "_tmol_constraint_atoms", 0
+        ):
+            raise ValueError("constraint callback is missing required atoms")
+        if new_params.shape[1] < getattr(
+            constraint_function, "_tmol_constraint_parameters", 0
+        ):
+            raise ValueError("constraint callback is missing required parameters")
         functions, remaps = merge_constraint_functions(
             (self.constraint_functions, (constraint_function,))
         )
