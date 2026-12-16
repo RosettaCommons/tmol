@@ -21,7 +21,7 @@ Usage:
 
 In pre-commit mode the script fails if a recorded signature changed in a way
 that could break an existing caller (see ``breaking_reason``), or if its path
-disappeared. Each failure names a case, SIG001 to SIG012, explained under
+disappeared. Each failure names a case, COMPAT001 to COMPAT012, explained under
 "Signature compatibility" in docs/style_guide.md. New signatures, and changes that keep every existing call valid,
 such as a new optional keyword-only argument, are written to SNAPSHOT, and the
 script fails once so the updated snapshot can be staged with the change. To
@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import re
 import sys
 from pathlib import Path
@@ -54,7 +55,13 @@ HEADER = (
     "# Public TMol signatures, checked by scripts/check_api_signatures.py.\n"
     "# Regenerate with: python scripts/check_api_signatures.py --update\n"
 )
-GUIDE = '"Signature compatibility" in docs/style_guide.md'
+# Each case a failure names (COMPATnnn) is explained in the style guide under
+# a heading that is the code alone, with the case's name below it, so the
+# link built from the heading survives rewording the name.
+GUIDE = Path("docs") / "style_guide.md"
+GUIDE_URL = "https://rosettacommons.github.io/tmol/latest/style_guide.html"
+CASE = re.compile(r"\((COMPAT\d{3})\)$")
+CASE_HEADING = re.compile(r"^### (COMPAT\d{3})$", re.MULTILINE)
 PUBLIC_DUNDERS = {"__init__", "__call__"}
 DECORATOR_KINDS = {"staticmethod", "classmethod", "property", "overload"}
 LINE = re.compile(r"^(?:\[[^\]]*\] )?(?P<key>[^(]+)\(")
@@ -249,11 +256,11 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
     if old_prefix != new_prefix:
         before = old_prefix.strip() or "none"
         after = new_prefix.strip() or "none"
-        return f"decorators changed from {before} to {after} (SIG008)"
+        return f"decorators changed from {before} to {after} (COMPAT008)"
     if _text(old_func.returns) != _text(new_func.returns):
         return (
             f"return annotation changed from {_text(old_func.returns)} "
-            f"to {_text(new_func.returns)} (SIG007)"
+            f"to {_text(new_func.returns)} (COMPAT007)"
         )
     old_args, new_args = old_func.args, new_func.args
     old, old_positional = _parameters(old_args)
@@ -263,45 +270,45 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
         if before is None:
             continue
         if after is None:
-            return f"{stars}{before.arg} was removed (SIG009)"
+            return f"{stars}{before.arg} was removed (COMPAT009)"
         if _text(before.annotation) != _text(after.annotation):
             return (
                 f"annotation of {stars}{before.arg} changed from "
-                f"{_text(before.annotation)} to {_text(after.annotation)} (SIG007)"
+                f"{_text(before.annotation)} to {_text(after.annotation)} (COMPAT007)"
             )
     for name, (kind, annotation, default) in old.items():
         if name not in new:
-            return f"{name} was removed or renamed (SIG002)"
+            return f"{name} was removed or renamed (COMPAT002)"
         new_kind, new_annotation, new_default = new[name]
         if annotation != new_annotation:
             return (
                 f"annotation of {name} changed from {annotation} "
-                f"to {new_annotation} (SIG007)"
+                f"to {new_annotation} (COMPAT007)"
             )
         if default is not None and new_default is None:
-            return f"{name} lost its default {default}, so calls that omit it fail (SIG006)"
+            return f"{name} lost its default {default}, so calls that omit it fail (COMPAT006)"
         if default is not None and default != new_default:
-            return f"default of {name} changed from {default} to {new_default} (SIG006)"
+            return (
+                f"default of {name} changed from {default} to {new_default} (COMPAT006)"
+            )
         if kind != new_kind and (kind, new_kind) not in {
             ("positional-only", "positional"),
             ("keyword-only", "positional"),
         }:
             fails = "by keyword" if new_kind == "positional-only" else "by position"
-            return (
-                f"{name} became {new_kind}, so calls passing it {fails} fail (SIG005)"
-            )
+            return f"{name} became {new_kind}, so calls passing it {fails} fail (COMPAT005)"
     if new_positional[: len(old_positional)] != old_positional:
         return (
             f"positional parameters changed from ({', '.join(old_positional)}) "
             f"to ({', '.join(new_positional)}), so calls passing them by "
-            "position bind differently (SIG004)"
+            "position bind differently (COMPAT004)"
         )
     # Extra positional arguments used to go to *args; they must still do so.
     if old_args.vararg is not None and len(new_positional) != len(old_positional):
         added = new_positional[len(old_positional) :]
         return (
             f"{_names(added, new)} would now take positional arguments that "
-            f"calls used to send to *{old_args.vararg.arg} (SIG010)"
+            f"calls used to send to *{old_args.vararg.arg} (COMPAT010)"
         )
     # Extra keyword arguments used to go to **kwargs; they must still do so,
     # or a call passing one would now bind it to a parameter instead.
@@ -310,14 +317,14 @@ def breaking_reason(old_line: str, new_line: str) -> str | None:
         return (
             f"{_names(captured, new)} can now be passed by keyword, so calls that "
             f"sent {'it' if len(captured) == 1 else 'them'} to "
-            f"**{old_args.kwarg.arg} no longer do (SIG011)"
+            f"**{old_args.kwarg.arg} no longer do (COMPAT011)"
         )
     # Every new parameter needs a default, or existing calls would miss it.
     required = [n for n in new.keys() - old.keys() if new[n][2] is None]
     if required:
         return (
             f"new required parameter {_names(required, new)}, "
-            "which existing calls omit (SIG003)"
+            "which existing calls omit (COMPAT003)"
         )
     return None
 
@@ -340,7 +347,7 @@ def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
         elif len(pending) == 1 and len(unmatched) == 1:
             reasons.append(breaking_reason(line, unmatched[0]))
         else:
-            reasons.append(f"no compatible replacement for {line} (SIG012)")
+            reasons.append(f"no compatible replacement for {line} (COMPAT012)")
     return reasons
 
 
@@ -376,6 +383,27 @@ def _show(
             print(f"  + {line}")
     for reason in reasons:
         print(f"  breaks: {reason}")
+        case = CASE.search(reason)
+        if case is not None and case.group(1) in _case_anchors():
+            print(f"    More info: {GUIDE_URL}#{_case_anchors()[case.group(1)]}")
+
+
+def heading_anchor(heading: str) -> str:
+    """The anchor GitHub and MyST give a heading: lowercase, punctuation
+    other than ``-`` and ``_`` removed, spaces as hyphens."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+@functools.cache
+def _case_anchors() -> dict[str, str]:
+    """The anchor of each case's heading in this checkout's style guide."""
+    path = REPO_ROOT / GUIDE
+    if not path.is_file():
+        return {}
+    return {
+        match.group(1): heading_anchor(match.group(1))
+        for match in CASE_HEADING.finditer(path.read_text())
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -408,12 +436,11 @@ def main(argv: list[str] | None = None) -> int:
                 key,
                 old[key],
                 [],
-                ["the public path no longer exists (SIG001)"],
+                ["the public path no longer exists (COMPAT001)"],
             )
         print(
             f"\n{len(breaking)} changed and {len(removed)} removed public "
             "signature(s) would break existing callers.\n"
-            f"Each SIGnnn is explained under {GUIDE}.\n"
             "If the break is intended, accept it by updating the snapshot:\n"
             "  python scripts/check_api_signatures.py --update\n"
             f"  git add {SNAPSHOT}\n"

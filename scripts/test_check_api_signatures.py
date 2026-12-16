@@ -292,21 +292,21 @@ def test_redeclared_field_moves_only_in_attrs(repo, decorator, expected):
 @pytest.mark.parametrize(
     "old, new, code",
     [
-        ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "SIG008"),
-        ("m.f(x) -> int", "m.f(x) -> float", "SIG007"),
-        ("m.f(*args)", "m.f()", "SIG009"),
-        ("m.f(**kw: int)", "m.f(**kw: str)", "SIG007"),
-        ("m.f(x)", "m.f(y)", "SIG002"),
-        ("m.f(x: int)", "m.f(x: str)", "SIG007"),
-        ("m.f(x=1)", "m.f(x)", "SIG006"),
-        ("m.f(x=1)", "m.f(x=2)", "SIG006"),
-        ("m.f(x)", "m.f(*, x)", "SIG005"),
-        ("m.f(x)", "m.f(x, /)", "SIG005"),
-        ("m.f(a, b)", "m.f(b, a)", "SIG004"),
-        ("m.f(a, *args)", "m.f(a, b=1, *args)", "SIG010"),
-        ("m.f(x, /, **kw)", "m.f(x, **kw)", "SIG011"),
-        ("m.f(**kw)", "m.f(*, a=1, b=2, **kw)", "SIG011"),
-        ("m.f(x)", "m.f(x, *, y)", "SIG003"),
+        ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "COMPAT008"),
+        ("m.f(x) -> int", "m.f(x) -> float", "COMPAT007"),
+        ("m.f(*args)", "m.f()", "COMPAT009"),
+        ("m.f(**kw: int)", "m.f(**kw: str)", "COMPAT007"),
+        ("m.f(x)", "m.f(y)", "COMPAT002"),
+        ("m.f(x: int)", "m.f(x: str)", "COMPAT007"),
+        ("m.f(x=1)", "m.f(x)", "COMPAT006"),
+        ("m.f(x=1)", "m.f(x=2)", "COMPAT006"),
+        ("m.f(x)", "m.f(*, x)", "COMPAT005"),
+        ("m.f(x)", "m.f(x, /)", "COMPAT005"),
+        ("m.f(a, b)", "m.f(b, a)", "COMPAT004"),
+        ("m.f(a, *args)", "m.f(a, b=1, *args)", "COMPAT010"),
+        ("m.f(x, /, **kw)", "m.f(x, **kw)", "COMPAT011"),
+        ("m.f(**kw)", "m.f(*, a=1, b=2, **kw)", "COMPAT011"),
+        ("m.f(x)", "m.f(x, *, y)", "COMPAT003"),
         ("m.f(x)", "m.f(x, y=1)", None),
     ],
 )
@@ -347,9 +347,28 @@ def test_every_case_is_explained_in_the_style_guide():
 
     script = Path(check_api_signatures.__file__).read_text()
     guide = (Path(__file__).resolve().parents[1] / "docs/style_guide.md").read_text()
-    used = set(re.findall(r"\(SIG\d{3}\)", script))
-    explained = set(re.findall(r"^### (SIG\d{3}): ", guide, re.MULTILINE))
-    assert {code.strip("()") for code in used} == explained
+    used = {code.strip("()") for code in re.findall(r"\(COMPAT\d{3}\)", script)}
+    # A heading is the code alone, with the name below it, so rewording the
+    # name can't change the anchor the checker's links are built from.
+    cases = re.findall(r"^### (COMPAT\S*)(.*)\n\n\*\*(.+)\*\*$", guide, re.MULTILINE)
+    assert all(rest == "" for _, rest, _ in cases)
+    assert {code for code, _, _ in cases} == used
+    assert len(re.findall(r"^### COMPAT", guide, re.MULTILINE)) == len(used)
+
+
+@pytest.mark.parametrize(
+    "heading, anchor",
+    [
+        ("COMPAT011", "compat011"),
+        (
+            "SIG011: new keyword name where there was `**kwargs`",
+            "sig011-new-keyword-name-where-there-was-kwargs",
+        ),
+        ("What counts as public", "what-counts-as-public"),
+    ],
+)
+def test_heading_anchor_matches_github_and_myst(heading, anchor):
+    assert check_api_signatures.heading_anchor(heading) == anchor
 
 
 def test_kwargs_break_is_explained(repo, capsys):
@@ -363,9 +382,13 @@ def test_kwargs_break_is_explained(repo, capsys):
     out = capsys.readouterr().out
     assert (
         "  breaks: self, coords can now be passed by keyword, so calls that sent "
-        "them to **kwargs no longer do (SIG011)"
+        "them to **kwargs no longer do (COMPAT011)"
     ) in out
-    assert 'Each SIGnnn is explained under "Signature compatibility"' in out
+    assert (
+        "(COMPAT011)\n"
+        "    More info: "
+        "https://rosettacommons.github.io/tmol/latest/style_guide.html#compat011\n"
+    ) in out
 
 
 def test_unmatched_overload_is_named(repo, capsys):
@@ -375,7 +398,7 @@ def test_unmatched_overload_is_named(repo, capsys):
     out = capsys.readouterr().out
     for overload in ("tmol.pick(x: int) -> int", "tmol.pick(x: str) -> str"):
         assert (
-            f"  breaks: no compatible replacement for [overload] {overload} (SIG012)"
+            f"  breaks: no compatible replacement for [overload] {overload} (COMPAT012)"
         ) in out
 
 
@@ -384,7 +407,7 @@ def test_removed_signature_fails(repo, capsys):
     assert main(["--root", str(repo)]) == 1
     out = capsys.readouterr().out
     assert "removed: tmol.Thing.__call__" in out
-    assert "  breaks: the public path no longer exists (SIG001)" in out
+    assert "  breaks: the public path no longer exists (COMPAT001)" in out
 
 
 def test_unexported_function_counts_as_removed(repo, capsys):

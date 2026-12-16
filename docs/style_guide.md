@@ -1428,42 +1428,56 @@ without failing:
   positional ones;
 - a new overload, `*args` or `**kwargs`.
 
-Where a signature already has `*args` or `**kwargs`, SIG010 and SIG011 narrow
+Where a signature already has `*args` or `**kwargs`, COMPAT010 and COMPAT011 narrow
 this list.
 
-### SIG001: public path removed
+### COMPAT001
+
+**Public path removed**
 
 The function, class, method or module path no longer exists. This includes a
 definition that is no longer exported, or that moved out of a public module
 such as `tmol.dock.ga`. Imports and attribute access fail.
 
-### SIG002: parameter removed or renamed
+### COMPAT002
+
+**Parameter removed or renamed**
 
 Calls that pass it fail. A rename breaks calls that pass it by keyword, even if
 its position is unchanged.
 
-### SIG003: new required parameter
+### COMPAT003
+
+**New required parameter**
 
 Existing calls don't pass it.
 
-### SIG004: positional parameters reordered
+### COMPAT004
+
+**Positional parameters reordered**
 
 The existing positional parameters must stay first, in the same order. A swap,
 or a new parameter inserted before them, makes calls that pass by position bind
 values to the wrong parameters, often without an error.
 
-### SIG005: parameter kind changed
+### COMPAT005
+
+**Parameter kind changed**
 
 Becoming keyword-only breaks calls that pass it by position; becoming
 positional-only breaks calls that pass it by keyword.
 
-### SIG006: default removed or changed
+### COMPAT006
+
+**Default removed or changed**
 
 Without its default, calls that omit the parameter fail. With a different
 default, they still run but behave differently. Defaults are compared as source
 text, so `1` → `1.0` counts.
 
-### SIG007: annotation changed
+### COMPAT007
+
+**Annotation changed**
 
 This covers parameter and return annotations, including those of `*args` and
 `**kwargs`. Calls still run, but callers type-checked against the old
@@ -1472,24 +1486,32 @@ the result. Annotations are compared as source text, so the check can't tell
 widening from narrowing and reports both, as well as respellings such as
 `Optional[int]` → `int | None`.
 
-### SIG008: decorator changed
+### COMPAT008
+
+**Decorator changed**
 
 This covers `@staticmethod`, `@classmethod`, `@property` with its setter and
 deleter, `@overload`, and `async`. Each changes how the name is used: a property
 is read without a call, a class method receives the class first, and an async
 function returns a coroutine.
 
-### SIG009: `*args` or `**kwargs` removed
+### COMPAT009
+
+**`*args` or `**kwargs` removed**
 
 Calls that passed extra positional or keyword arguments fail.
 
-### SIG010: new positional parameter where there was `*args`
+### COMPAT010
+
+**New positional parameter where there was `*args`**
 
 Extra positional arguments used to go to `*args`. A new positional parameter
 takes the first of them instead: after `f(a, *args)` → `f(a, b=1, *args)`,
 `f(1, 2)` binds `b=2` and leaves `args` empty.
 
-### SIG011: new keyword name where there was `**kwargs`
+### COMPAT011
+
+**New keyword name where there was `**kwargs`**
 
 With `**kwargs`, every keyword the signature doesn't name is already accepted:
 it goes into `kwargs`, which is often forwarded to another function. So any
@@ -1506,7 +1528,9 @@ A new positional-only parameter can't be passed by keyword, so it is still
 allowed. In a method, removing the `/` also makes `self` passable by keyword,
 so `self` is named too.
 
-### SIG012: overload without a compatible replacement
+### COMPAT012
+
+**Overload without a compatible replacement**
 
 When overloads change, each recorded overload needs an identical or compatible
 current one. The check can't tell which new overload replaced which, so it
