@@ -39,6 +39,22 @@ formula and keep the precision of their input arrays.
   and `tmol_jax/score/terms.py` handle device placement, caching and dispatch.
   Keep the chemistry in the shared preparation step.
 
+### Which scoring paths share the math?
+
+The two frontends use the same CPU/CUDA energies and first coordinate
+derivatives for the 25 channels in `beta2016.sfxn`. Reference energies come
+from `tmol_core/scoring/ref.py`. For nucleic-acid torsions, Torch block-pair
+and rotamer scoring use the same native kernel with one row per entry. Keep
+the differentiable Torch reference in sync when changing this potential.
+It supports higher derivatives, trainable tables and devices without a
+native kernel. The tests compare per-block energies and gradients against it.
+
+For a built-in constraint, define the formula and declare its atom and
+parameter counts in `tmol_core/scoring/constraints.py`. Both frontends inherit
+`ConstraintFunctions`. For example, `harmonic_angle` takes three atoms, with
+the second at the vertex, and a target and standard deviation in radians.
+A collapsed arm gives zero angle and zero coordinate derivative.
+
 A PyTorch-only checkout can run the stock term checks and the scientific
 scoring tests with `TMOL_TEST_BACKENDS=torch-cpu pytest tests/scientific/test_scoring_and_ad.py`.
 With both frontends available, use `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu` for

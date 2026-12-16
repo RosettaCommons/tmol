@@ -16,6 +16,7 @@ from tmol_core.scoring.channels import (
     ONE_BODY_CHANNEL_NAMES,
     TERM_CHANNELS,
 )
+from tmol_core.scoring.constraints import constraint_scores
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import (
     dlpack_all_finite,
@@ -604,11 +605,9 @@ def sparse_constraint_scores(coords, state, parameters=None):
         raise ValueError("constraint parameters must retain the prepared shape")
     values = jnp.zeros(sources.shape, coords.dtype)
     for fn, rows in groups:
-        penalties = fn(coords[atoms[rows]], params[sources[rows]].astype(coords.dtype))
-        if penalties.shape != rows.shape:
-            raise ValueError(
-                "constraint callback must return one energy per constraint"
-            )
+        penalties = constraint_scores(
+            fn, coords[atoms[rows]], params[sources[rows]].astype(coords.dtype)
+        )
         values = values.at[rows].set(penalties)
     return values[None, :], indices
 

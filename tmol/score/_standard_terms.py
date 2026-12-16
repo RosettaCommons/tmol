@@ -1634,6 +1634,8 @@ _CONSTRAINT_OPS = _cphys.ConstraintOps(
     trunc=torch.trunc,
     sign=torch.sign,
     torsion=_constraint_torsion,
+    cross=torch.linalg.cross,
+    atan2=torch.atan2,
 )
 
 
@@ -1666,7 +1668,7 @@ class _ConstraintScoringPlan:
         return cls(fn_rows, pose_rows)
 
 
-class ConstraintEnergyTerm(EnergyTerm):
+class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     """Score coordinate and geometric constraints attached to a pose stack."""
 
     _term_key = "constraint"
@@ -1679,23 +1681,8 @@ class ConstraintEnergyTerm(EnergyTerm):
         super().__init__(param_db=param_db, device=device)
         self.device = device
 
+    _constraint_ops = _CONSTRAINT_OPS
     get_torsion_angle_test = staticmethod(_constraint_torsion)
-    harmonic = staticmethod(
-        lambda atoms, params: _cphys.harmonic(atoms, params, _CONSTRAINT_OPS)
-    )
-    harmonic_coordinate = staticmethod(
-        lambda atoms, params: _cphys.harmonic_coordinate(atoms, params, _CONSTRAINT_OPS)
-    )
-    bounded = staticmethod(
-        lambda atoms, params: _cphys.bounded(atoms, params, _CONSTRAINT_OPS)
-    )
-    harmonic_angle = staticmethod(
-        lambda atoms, params: _cphys.harmonic_angle(atoms, params, _CONSTRAINT_OPS)
-    )
-    circular_harmonic = staticmethod(
-        lambda atoms, params: _cphys.circularharmonic(atoms, params, _CONSTRAINT_OPS)
-    )
-    circularharmonic = circular_harmonic
 
     def get_pose_score_term_function(self) -> Callable:
         return self._constraint_pose_scores_positional
@@ -1802,8 +1789,10 @@ class ConstraintEnergyTerm(EnergyTerm):
         )
         for ind, rows in fn_rows:
             if rows.numel():
-                res = constraint_set.constraint_functions[ind](
-                    atom_coords[rows], params[rows]
+                res = _cphys.constraint_scores(
+                    constraint_set.constraint_functions[ind],
+                    atom_coords[rows],
+                    params[rows],
                 )
                 scores = scores.index_put((rows,), res.to(scores.dtype))
 

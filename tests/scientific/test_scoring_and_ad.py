@@ -163,6 +163,43 @@ def test_specialized_term_families_and_ad(backend, family, case, terms):
     backend.assert_directional_derivative(coords, grads, seed=417, rtol=3e-3, atol=3e-3)
 
 
+def test_constraint_angle_and_input_widths(backend):
+    """The middle atom is the vertex. A collapsed arm has zero derivative."""
+    api = backend.api()
+    score = api.ScoreFunction(
+        api.ParameterDatabase.get_default(), device=backend.device
+    )
+    score.set_weight(api.ScoreType.constraint, 1.0)
+    (term,) = score.all_terms()
+    xyz = np.array(
+        [[[0, 1, 0], [0, 0, 0], [1, 0, 0]], [[0, 0, 0], [0, 0, 0], [1, 0, 0]]],
+        np.float32,
+    )
+    params = np.array([[np.pi / 2 - 0.25, 0.5], [0, 1]], np.float32)
+    atoms = np.zeros((2, 3, 3), np.int32)
+    mod = backend.module
+    if backend.framework == "torch":
+        x = mod.tensor(xyz, device=backend.device, requires_grad=True)
+        a = mod.tensor(atoms, device=backend.device)
+        p = mod.tensor(params, device=backend.device)
+        value = term.harmonic_angle(atoms=x, params=p).sum()
+        (grad,) = mod.autograd.grad(value, x)
+    else:
+        x, a, p = mod.device_put((xyz, atoms, params), backend.device)
+        value, grad = mod.jit(
+            mod.value_and_grad(lambda z: term.harmonic_angle(xyz=z, params=p).sum())
+        )(x)
+    np.testing.assert_allclose(backend.numpy(value), 0.25, atol=1e-6)
+    expected = np.zeros_like(xyz)
+    expected[0] = [[-2, 0, 0], [2, 2, 0], [0, -2, 0]]
+    np.testing.assert_allclose(backend.numpy(grad), expected, atol=2e-6)
+    cs = api.ConstraintSet.create_empty(device=backend.device)
+    with pytest.raises(ValueError, match="required atoms"):
+        cs.add_constraints(term.harmonic_angle, a[:, :2], p)
+    with pytest.raises(ValueError, match="required parameters"):
+        cs.add_constraints(term.harmonic_angle, a, p[:, :1])
+
+
 def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
     """Test 1.1.0 movable_blocks parity, soft_rep, weight updates, constraints, and batching."""
     if backend.framework != "jax":
