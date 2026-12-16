@@ -28,20 +28,6 @@ def _hbond_rotamer_scores_shared(rot_coords, *rest):
     )
 
 
-def _hbond_rotamer_spheres(rot_coords, *rest):
-    return _bridge.rotamer_spheres(rot_coords, list(rest))
-
-
-def _hbond_rotamer_dispatch_page(first_rot_block_type, block_spheres, *rest):
-    return _bridge.rotamer_dispatch_page(
-        block_spheres,
-        [first_rot_block_type, *rest[:4]],
-        float(rest[4]),
-        int(rest[5]),
-        int(rest[6]),
-    )
-
-
 def _gen_hbond_bases(*args):
     return _bridge.hbond_bases(True, list(args))
 

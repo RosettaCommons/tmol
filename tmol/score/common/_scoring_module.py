@@ -1,6 +1,7 @@
 import torch
 
 from tmol.score.common._convert_float64 import _convert_float64
+from tmol_core.pack.streaming import block_pair_count, packing_windows
 
 
 @torch.inference_mode(False)
@@ -112,6 +113,24 @@ class TermScoringModule(torch.nn.Module):
         return self._static_tail_f64
 
 
+def _pose_scoring_parameters(pose_stack):
+    # Integer topology is shared by every term and never needs autograd.
+    return (
+        pose_stack.rot_coord_offset,
+        pose_stack.pose_ind_for_atom,
+        pose_stack.first_rot_for_block,
+        pose_stack.block_type_ind,
+        pose_stack.block_ind_for_rot,
+        pose_stack.pose_ind_for_rot,
+        pose_stack.block_type_ind_for_rot,
+        pose_stack.n_rots_for_pose,
+        pose_stack.rot_offset_for_pose,
+        pose_stack.n_rots_for_block,
+        pose_stack.rot_offset_for_block,
+        pose_stack.max_n_rots_per_pose,
+    )
+
+
 class TermPoseScoringModule(TermScoringModule):
     def __init__(
         self,
@@ -124,21 +143,7 @@ class TermPoseScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
 
-        # Integer topology is shared by every term and never needs autograd.
-        self.common_parameters = (
-            pose_stack.rot_coord_offset,
-            pose_stack.pose_ind_for_atom,
-            pose_stack.first_rot_for_block,
-            pose_stack.block_type_ind,
-            pose_stack.block_ind_for_rot,
-            pose_stack.pose_ind_for_rot,
-            pose_stack.block_type_ind_for_rot,
-            pose_stack.n_rots_for_pose,
-            pose_stack.rot_offset_for_pose,
-            pose_stack.n_rots_for_block,
-            pose_stack.rot_offset_for_block,
-            pose_stack.max_n_rots_per_pose,
-        )
+        self.common_parameters = _pose_scoring_parameters(pose_stack)
         self.n_poses, self.max_n_blocks = pose_stack.first_rot_for_block.shape
         self.block_neighbor_cutoff = block_neighbor_cutoff
         self._neighbor_block_type_n_atoms = pose_stack.packed_block_types.n_atoms
@@ -256,6 +261,24 @@ class TermBlockPairScoringModule(TermPoseScoringModule):
     def forward(self, coords, shared_block_neighbors=None):
         return self._score_flat(
             coords, coords.flatten(start_dim=0, end_dim=-2), shared_block_neighbors
+        )
+
+
+def _iter_rotamer_dispatches(common, n_atoms, reach, window):
+    """Compute spheres once and stream pair indices in native candidate order."""
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    coords, offsets = common[:2]
+    first_bt, rot_bt = common[4], common[7]
+    counts, starts, groups = common[10:13]
+    rot_spheres, block_spheres = bridge.rotamer_spheres(
+        coords, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
+    )
+    args = [first_bt, counts, starts, rot_spheres, groups]
+    for begin, size in packing_windows(block_pair_count(*first_bt.shape), window):
+        yield bridge.rotamer_dispatch_page(
+            block_spheres, args, reach, begin, begin + size
         )
 
 

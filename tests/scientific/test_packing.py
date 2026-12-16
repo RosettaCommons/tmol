@@ -460,15 +460,15 @@ def test_rotamer_candidate_order_across_pages(backend):
                     expected.append((0, x, y))
 
     if backend.framework == "torch":
-        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_dispatch_page
+        from tmol._load_ext import _load_bridge
 
         args = [
             backend.module.as_tensor(x, device=backend.requested_device) for x in inputs
         ]
 
         def page(first, stop):
-            return _hbond_rotamer_dispatch_page(
-                args[1], args[0], *args[2:], 2.0, first, stop
+            return _load_bridge().rotamer_dispatch_page(
+                args[0], args[1:], 2.0, first, stop
             )
 
     else:

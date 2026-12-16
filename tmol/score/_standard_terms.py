@@ -29,7 +29,11 @@ from tmol.score._bond_dependent_term import BondDependentTerm
 from tmol.score._energy_term import EnergyTerm, _ExactScoreOps
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
-from tmol.score.common._scoring_module import _coordinate_independent_score
+from tmol.score.common._scoring_module import (
+    _coordinate_independent_score,
+    _iter_rotamer_dispatches,
+    _pose_scoring_parameters,
+)
 from tmol.score.common._stack_condense import _tile_subset_indices
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -43,6 +47,8 @@ from tmol.score.lk_ball._params import (
 )
 from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
+from tmol_core.chemical.bonds import native_bond_inputs
+from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring import constraints as _cphys
 from tmol_core.scoring.backbone_torsion import (  # noqa: F401
     BackboneTorsionBlockTypeParams,
@@ -83,7 +89,11 @@ from tmol_core.scoring.genbonded import (  # noqa: F401
     GenBondedPreparation,
     _linear_centers,
 )
-from tmol_core.scoring.hbond import HBOND_TILE_FIELDS, LK_BALL_TILE_FIELDS
+from tmol_core.scoring.hbond import (
+    HBOND_TILE_FIELDS,
+    LK_BALL_TILE_FIELDS,
+    hbond_base_tiles,
+)
 from tmol_core.scoring.ljlk import (
     LJLK_NATIVE_TYPE_FIELDS,
     ljlk_global_columns,
@@ -127,17 +137,6 @@ _hbond_tiles = attrgetter(*HBOND_TILE_FIELDS)
 _lk_ball_tiles = attrgetter(*LK_BALL_TILE_FIELDS)
 _lk_ball_scoring_tiles = attrgetter(*LK_BALL_SCORING_FIELDS)
 _water_torsions = attrgetter(*WATER_TORSION_FIELDS)
-
-
-def _pbt_bond_args(pbt: PackedBlockTypes):
-    return (
-        pbt.n_atoms,
-        pbt.n_conn,
-        pbt.conn_atom,
-        pbt.n_all_bonds,
-        pbt.all_bonds,
-        pbt.atom_all_bond_ranges,
-    )
 
 
 def _set_attrs(obj, mapping: dict[str, Any]):
@@ -273,11 +272,7 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             self._ljlk_packed_key,
             build,
             fields=fields,
-            bindings=tuple(
-                (bt, f)
-                for bt in pbt.active_block_types
-                for f in ("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile")
-            ),
+            block_fields=("ljlk_heavy_atoms_in_tile", "ljlk_n_heavy_atoms_in_tile"),
         )
 
     def get_score_term_attributes(
@@ -463,7 +458,7 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
             self._packed_annotation_key,
             build,
             fields=(*bt_fields, "elec_all_atoms_ligand_typed"),
-            bindings=tuple((bt, f) for bt in pbt.active_block_types for f in bt_fields),
+            block_fields=bt_fields,
         )
 
     def get_score_term_attributes(
@@ -494,6 +489,43 @@ class ElecEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
 # ---------------------------------------------------------------------------
 # HBond
 # ---------------------------------------------------------------------------
+
+
+def _hbond_base_arguments(common_args, pose_stack, hb):
+    return (
+        *common_args[:2],
+        *common_args[3:8],
+        pose_stack.inter_residue_connections,
+        *native_bond_inputs(pose_stack.packed_block_types),
+        *hbond_base_tiles(_hbond_tiles(hb)),
+        hb.is_hydrogen,
+    )
+
+
+def _hbond_base_indices(pose_stack, hb, rotamer_set=None):
+    from tmol.score.hbond.potentials._compiled import _gen_hbond_base_indices
+
+    if rotamer_set is None:
+        common = (
+            pose_stack.coords.reshape(-1, 3).contiguous(),
+            *_pose_scoring_parameters(pose_stack),
+        )
+    else:
+        r = rotamer_set
+        common = (
+            r.coords.reshape(-1, 3),
+            r.coord_offset_for_rot.to(torch.int32),
+            None,
+            r.rot_offset_for_block.to(torch.int32),
+            r.first_rot_block_type.to(torch.int32),
+            r.block_ind_for_rot.to(torch.int32),
+            r.pose_for_rot.to(torch.int32),
+            r.block_type_ind_for_rot.to(torch.int32),
+        )
+    with torch.no_grad():
+        return _gen_hbond_base_indices(*_hbond_base_arguments(common, pose_stack, hb))[
+            1
+        ]
 
 
 class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
@@ -549,57 +581,6 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
-    @staticmethod
-    def _base_arguments(common_args, pose_stack, hb):
-        return (
-            common_args[0],
-            common_args[1],
-            common_args[3],
-            common_args[4],
-            common_args[5],
-            common_args[6],
-            common_args[7],
-            pose_stack.inter_residue_connections,
-            *_pbt_bond_args(pose_stack.packed_block_types),
-            hb.tile_n_donH,
-            hb.tile_n_acc,
-            hb.tile_donH_inds,
-            hb.tile_acc_inds,
-            hb.tile_acceptor_hybridization,
-            hb.is_hydrogen,
-        )
-
-    def _prepare_base_indices(self, pose_stack, hb, rotamer_set=None):
-        from tmol.score.hbond.potentials._compiled import _gen_hbond_base_indices
-
-        if rotamer_set is None:
-            common = (
-                pose_stack.coords.reshape(-1, 3),
-                pose_stack.rot_coord_offset,
-                None,
-                pose_stack.first_rot_for_block,
-                pose_stack.block_type_ind,
-                pose_stack.block_ind_for_rot,
-                pose_stack.pose_ind_for_rot,
-                pose_stack.block_type_ind_for_rot,
-            )
-        else:
-            r = rotamer_set
-            common = (
-                r.coords.reshape(-1, 3),
-                r.coord_offset_for_rot.to(torch.int32),
-                None,
-                r.rot_offset_for_block.to(torch.int32),
-                r.first_rot_block_type.to(torch.int32),
-                r.block_ind_for_rot.to(torch.int32),
-                r.pose_for_rot.to(torch.int32),
-                r.block_type_ind_for_rot.to(torch.int32),
-            )
-        with torch.no_grad():
-            return _gen_hbond_base_indices(
-                *self._base_arguments(common, pose_stack, hb)
-            )[1]
-
     def _hbond_score_args(
         self, common_args, pose_stack, hb, block_pair_scoring, base_indices
     ):
@@ -609,7 +590,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         with torch.no_grad():
             if base_indices is None:
                 derived_coords, derived_atom_inds = _gen_hbond_bases(
-                    *self._base_arguments(common_args, pose_stack, hb)
+                    *_hbond_base_arguments(common_args, pose_stack, hb)
                 )
             else:
                 derived_atom_inds = base_indices
@@ -620,7 +601,7 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             pose_stack.inter_residue_connections,
             pose_stack.inter_block_bondsep.near_blocks,
             pose_stack.inter_block_bondsep.bondsep,
-            *_pbt_bond_args(pbt),
+            *native_bond_inputs(pbt),
             pbt.bond_separation,
             *_hbond_tiles(hb),
             hb.is_hydrogen,
@@ -658,52 +639,21 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def iter_packing_rotamer_scores(
         self, *args
     ) -> Iterator[tuple[torch.Tensor | None, torch.Tensor]]:
-        from tmol.score.hbond.potentials._compiled import (
-            _hbond_rotamer_dispatch_page,
-            _hbond_rotamer_scores_shared,
-            _hbond_rotamer_spheres,
-        )
+        from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
 
-        *score_args, topology_only = args
-        common, (pose_stack, hb, base_inds, block_pair) = (
-            score_args[:-4],
-            score_args[-4:],
-        )
-        first_bt, n_rots, rot_off, lockstep = (
-            common[4],
-            common[10],
-            common[11],
-            common[12],
-        )
-        rot_sph, blk_sph = _hbond_rotamer_spheres(
-            common[0],
-            common[1],
-            first_bt,
-            common[7],
-            n_rots,
-            rot_off,
-            pose_stack.packed_block_types.n_atoms,
-        )
-        n_poses, max_b = first_bt.shape
-        n_cand = n_poses * (max_b * (max_b + 1) // 2)
+        common = args[:-5]
+        pose_stack, hb, base_inds, block_pair, topology_only = args[-5:]
         prep = (
             None
             if topology_only
             else self._hbond_score_args(common, pose_stack, hb, block_pair, base_inds)
         )
-        for begin in range(0, n_cand, _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW):
-            end = min(begin + _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW, n_cand)
-            idx = _hbond_rotamer_dispatch_page(
-                first_bt,
-                blk_sph,
-                n_rots,
-                rot_off,
-                rot_sph,
-                lockstep,
-                self.get_block_neighbor_cutoff(),
-                begin,
-                end,
-            )
+        for idx in _iter_rotamer_dispatches(
+            common,
+            pose_stack.packed_block_types.n_atoms,
+            self.get_block_neighbor_cutoff(),
+            _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
+        ):
             yield (
                 (None, idx)
                 if topology_only
@@ -711,14 +661,13 @@ class HBondEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             )
 
     def _hbond_attrs(self, pose_stack: PoseStack, rotamer_set=None):
-        self.setup_packed_block_types(pose_stack.packed_block_types)
-        ann = HBondDependentTerm.setup_packed_block_types(
-            self, pose_stack.packed_block_types
-        )
+        pbt = pose_stack.packed_block_types
+        self.setup_packed_block_types(pbt)
+        ann = pbt.hbpbt_params
         return [
             pose_stack,
             ann,
-            self._prepare_base_indices(pose_stack, ann, rotamer_set),
+            _hbond_base_indices(pose_stack, ann, rotamer_set),
         ]
 
     def get_score_term_attributes(self, pose_stack: PoseStack):
@@ -795,7 +744,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
                 **vars(
                     prepare_lk_ball_block(
                         block_type,
-                        HBondDependentTerm.setup_block_type(self, block_type),
+                        block_type.hbbt_params,
                         atom_params[0],
                         self._lk_ball_type_params,
                         self.tile_size,
@@ -826,7 +775,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
             self._lk_ball_packed_key,
             build,
             attr="lk_ball_params",
-            bindings=tuple((bt, "lk_ball_params") for bt in pbt.active_block_types),
+            block_fields=("lk_ball_params",),
         )
 
     def setup_poses(self, pose_stack: PoseStack) -> None:
@@ -836,19 +785,25 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
         pose_stack._lk_ball_allow_split_backward = (
             pose_stack.device.type == "cuda"
             and pose_stack.block_type_ind.numel() >= 512
-            and pose_stack.n_poses * blocks * (blocks + 1) // 2 >= 32768
+            and block_pair_count(pose_stack.n_poses, blocks) >= 32768
             and int((pose_stack.block_type_ind >= 0).sum()) >= 512
         )
 
-    def _water_generation_args(self, common_args, pose_stack, hb):
+    def _water_generation_args(
+        self, common_args, pose_stack, hb, *, global_params=None
+    ):
         gp = self.ljlk_param_resolver.global_params
         args = [
             *common_args,
             pose_stack.inter_residue_connections,
-            *_pbt_bond_args(pose_stack.packed_block_types),
+            *native_bond_inputs(pose_stack.packed_block_types),
             *_lk_ball_tiles(hb),
             hb.is_hydrogen,
-            self._lk_ball_water_gen_global_params,
+            (
+                self._lk_ball_water_gen_global_params
+                if global_params is None
+                else global_params
+            ),
             *_water_torsions(gp),
         ]
         if common_args[0].dtype == torch.float64:
@@ -948,7 +903,7 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
     def get_score_term_attributes(self, pose_stack: PoseStack):
         pbt = pose_stack.packed_block_types
         ann = self.setup_packed_block_types(pbt)
-        return [pose_stack, HBondDependentTerm.setup_packed_block_types(self, pbt), ann]
+        return [pose_stack, pbt.hbpbt_params, ann]
 
 
 # ---------------------------------------------------------------------------
@@ -1147,11 +1102,7 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
             self._packed_annotation_key,
             build,
             fields=_GENBONDED_PACKED_FIELDS,
-            bindings=tuple(
-                (bt, f)
-                for bt in pbt.active_block_types
-                for f in _GENBONDED_BLOCK_FIELDS
-            ),
+            block_fields=_GENBONDED_BLOCK_FIELDS,
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
@@ -1235,9 +1186,7 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
             self._packed_annotation_key,
             build,
             attr="backbone_torsion_params",
-            bindings=tuple(
-                (bt, "backbone_torsion_params") for bt in pbt.active_block_types
-            ),
+            block_fields=("backbone_torsion_params",),
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
@@ -1317,9 +1266,7 @@ class DisulfideEnergyTerm(EnergyTerm):
                 "disulfide_bt_is_mirrored",
                 "_disulfide_parameter_signs",
             ),
-            bindings=tuple(
-                (bt, "disulfide_connections") for bt in pbt.active_block_types
-            ),
+            block_fields=("disulfide_connections",),
         )
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
@@ -1398,7 +1345,7 @@ class DunbrackEnergyTerm(EnergyTerm):
             "_dunbrack_packed_annotation",
             self._annotation_key,
             build,
-            bindings=tuple((bt, "dunbrack_attrs") for bt in pbt.active_block_types),
+            block_fields=("dunbrack_attrs",),
         )
         pbt.dunbrack_packed_block_data = cached
         return cached
@@ -1563,7 +1510,7 @@ class RefEnergyTerm(EnergyTerm):
                 device=self.device,
             ),
             attr="ref_weights",
-            bindings=tuple((bt, "ref_weight") for bt in pbt.active_block_types),
+            block_fields=("ref_weight",),
         )
 
     def get_pose_score_term_function(self) -> Callable:

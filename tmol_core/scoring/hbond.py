@@ -37,6 +37,12 @@ LK_BALL_TILE_FIELDS = (
 )
 
 
+def hbond_base_tiles(tiles):
+    """Select the geometric fields in native base-generation order."""
+    n_don, n_acc, donors, acceptors, _, _, hybridization = tiles
+    return n_don, n_acc, donors, acceptors, hybridization
+
+
 @dataclass
 class HBondPairData:
     donor_names: tuple

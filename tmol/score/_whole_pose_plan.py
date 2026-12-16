@@ -15,9 +15,9 @@ from tmol.score._standard_terms import (
     _hbond_tiles,
     _lk_ball_tiles,
     _lk_ball_scoring_tiles,
-    _pbt_bond_args,
     _water_torsions,
 )
+from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.channels import FUSED_PAIR_TERMS
 from tmol_core.scoring.plan import (
@@ -78,7 +78,7 @@ def _hydrogen_bond_payload(module, bit, ports):
     pose, hb, data = module.term_parameters[:3]
     owner = module.term_score_poses.__self__
     pbt = pose.packed_block_types
-    _, n_conn, conn_atom, *bonds = _pbt_bond_args(pbt)
+    _, n_conn, conn_atom, *bonds = native_bond_inputs(pbt)
     prefix = (
         _i32(n_conn),
         _pad_dim1(_i32(conn_atom), ports, -1),

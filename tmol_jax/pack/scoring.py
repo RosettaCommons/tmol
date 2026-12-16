@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.pack.correlation import correlation_indices
-from tmol_core.pack.streaming import packing_windows
+from tmol_core.pack.streaming import block_pair_count, packing_windows
 from tmol_core.scoring.constraints import constraint_scores
 from tmol_core.scoring.channels import FUSED_PAIR_CHANNEL_NAMES, ONE_BODY_CHANNEL_NAMES
 from tmol_jax._compilation import jit_without_autotuning
@@ -127,8 +127,7 @@ def nonbonded_candidate_groups(
     )
     if isinstance(spheres, jax.core.Tracer):
         raise TypeError("dynamic candidate pairs must be prepared outside jit/vmap")
-    poses, blocks = rotamers.first_rot_block_type.shape
-    candidates = poses * blocks * (blocks + 1) // 2
+    candidates = block_pair_count(*rotamers.first_rot_block_type.shape)
     count = candidates - begin if count is None else count
     if not 0 <= begin <= candidates or not 0 <= count <= candidates - begin:
         raise ValueError("invalid conformer candidate window")
@@ -970,8 +969,7 @@ class RotamerScorer:
                 raise ValueError("packing page sizes must be positive integers")
         if self.rotamers.correlated_groups:
             raise ValueError("correlated packing requires the complete score table")
-        poses, blocks = self.rotamers.n_rots_for_block.shape
-        count = poses * blocks * (blocks + 1) // 2
+        count = block_pair_count(*self.rotamers.n_rots_for_block.shape)
         eager_dl = self.sum_terms and self.apply_weights
         spatial_groups, seen_topology = {}, set()
         for idx_e, (entry, slot, w_host) in enumerate(

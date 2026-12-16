@@ -1,5 +1,7 @@
 """PyTorch CUDA-readiness binding for shared ``tmol_core.cache`` annotations."""
 
+from itertools import product
+
 import torch
 
 from tmol.utility import resolve_device
@@ -53,7 +55,7 @@ def _store_annotation(owner, attribute, key, value, *, fields=(), bindings=()):
 
 
 def _get_or_store_annotation(
-    owner, attribute, key, build, *, fields=(), bindings=(), attr=None
+    owner, attribute, key, build, *, fields=(), block_fields=(), attr=None
 ):
     cached = _cached_annotation(owner, attribute, key)
     if cached is not None:
@@ -62,6 +64,8 @@ def _get_or_store_annotation(
     if attr is not None:
         setattr(owner, attr, value)
         fields = fields or (attr,)
+    # Enumerate residue bindings only when publishing a new palette.
+    bindings = product(owner.active_block_types, block_fields) if block_fields else ()
     return _store_annotation(
         owner, attribute, key, value, fields=fields, bindings=bindings
     )

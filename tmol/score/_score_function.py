@@ -28,6 +28,7 @@ from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
     _ljlk_elec_payload,
+    _iter_rotamer_dispatches,
     _scoring_weights,
 )
 from tmol.score._standard_terms import HBondEnergyTerm
@@ -1981,31 +1982,15 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         )
         return scores, indices
 
-    def iter_packing_dispatches(self, coords):
-        from tmol.score.hbond.potentials._compiled import (
-            _hbond_rotamer_dispatch_page,
-            _hbond_rotamer_spheres,
+    @staticmethod
+    def _dispatches(args):
+        # The fused term payload starts with near blocks, bond separation and atom counts.
+        return _iter_rotamer_dispatches(
+            args, args[16], args[-1], _PACK_ROTAMER_BLOCK_PAIR_WINDOW
         )
 
-        na = self._native_arguments(coords)
-        rot_sph, blk_sph = _hbond_rotamer_spheres(
-            na[0], na[1], na[4], na[7], na[10], na[11], na[16]
-        )
-        n_poses, max_b = na[3].shape
-        for begin, count in packing_windows(
-            n_poses * max_b * (max_b + 1) // 2, _PACK_ROTAMER_BLOCK_PAIR_WINDOW
-        ):
-            yield _hbond_rotamer_dispatch_page(
-                na[4],
-                blk_sph,
-                na[10],
-                na[11],
-                rot_sph,
-                na[12],
-                na[-1],
-                begin,
-                begin + count,
-            )
+    def iter_packing_dispatches(self, coords):
+        return self._dispatches(self._native_arguments(coords))
 
     def iter_packing_entries(self, coords, score_weights, *, topology_only):
         from tmol.score.ljlk.potentials._compiled import (
@@ -2015,7 +2000,7 @@ class _FusedLJLKAndElecRotamerModule(torch.nn.Module):
         if score_weights.dtype != coords.dtype:
             score_weights = score_weights.to(dtype=coords.dtype)
         na, empty = self._native_arguments(coords), score_weights.new_empty(0)
-        for dispatch in self.iter_packing_dispatches(coords):
+        for dispatch in self._dispatches(na):
             for begin, count in packing_windows(
                 dispatch.shape[1], _PACK_FUSED_ROTAMER_SCORE_WINDOW
             ):
