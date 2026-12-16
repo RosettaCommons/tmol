@@ -13,8 +13,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.data import DATA
+
 ROOT = Path(__file__).resolve().parents[2]
-UBIQUITIN = ROOT / "tmol/tests/data/pdb/1ubq.pdb"
+UBIQUITIN = DATA / "pdb/1ubq.pdb"
 
 
 def test_default_frontend_and_device(request):

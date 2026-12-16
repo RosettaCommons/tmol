@@ -1,12 +1,12 @@
 import functools
 import importlib
-import os
 
 import numpy
 import pandas
+import pytest
 import torch
-import yaml
 
+from tests.data import term_baseline
 from tmol import pose_stack_from_file, PoseStackBuilder
 from tmol.io._canonical_ordering import (
     _default_canonical_ordering,
@@ -145,107 +145,26 @@ class EnergyTermTestBase:
     energy_term_class = None
 
     @classmethod
-    def get_test_baseline_data_filename(cls, testname):
-        dirname = os.path.join(
-            "tmol", "tests", "data", "term_baselines", cls.energy_term_class.__name__
-        )
-        if not os.path.exists(dirname):
-            os.makedirs(dirname)
-        filename = os.path.join(dirname, testname + ".yaml")
-        return filename
-
-    # save the baselines to disk
-    @classmethod
-    def save_test_baseline_data(cls, testname, data):
-        filename = cls.get_test_baseline_data_filename(testname)
-        with open(filename, "w") as outfile:
-            yaml.safe_dump(data, outfile, sort_keys=False)
-
-    @classmethod
-    def block_pair_to_dict(cls, data):
-        out = cls.recursive_reformat_to_dicts(
-            data, names=["term", "pose", "res", "res"]
-        )
-        return out
-
-    @classmethod
-    def whole_pose_to_dict(cls, data):
-        out = cls.recursive_reformat_to_dicts(data, names=["term", "pose"])
-        return out
-
-    @classmethod
-    def recursive_reformat_to_dicts(cls, data, names, dim=0):
-        if dim == len(names):
-            return float(data)
-        else:
-            return {
-                names[dim]
-                + str(ind): cls.recursive_reformat_to_dicts(val, names, dim + 1)
-                for ind, val in enumerate(data)
-            }
-
-    @classmethod
-    def recursive_reformat_from_dicts(cls, data):
-        if isinstance(data, dict):
-            return [cls.recursive_reformat_from_dicts(val) for key, val in data.items()]
-        else:
-            return data
-
-    # fetch the baselines from disk, or NULL if they dont exist yet
-    @classmethod
-    def get_test_baseline_data(cls, testname):
-        filename = cls.get_test_baseline_data_filename(testname)
-        try:
-            with open(filename, "r") as infile:
-                return numpy.array(
-                    cls.recursive_reformat_from_dicts(yaml.safe_load(infile))
-                )
-        except FileNotFoundError as err:
-            raise Exception(
-                "Baselines not found for "
-                + cls.__name__
-                + ":"
-                + testname
-                + ". Re-run with update_baselines=True"
-            ) from err
+    def _setup_term(cls, pose_stack, param_db, device):
+        term = cls.energy_term_class(param_db=param_db, device=device)
+        for bt in pose_stack.packed_block_types.active_block_types:
+            term.setup_block_type(bt)
+        term.setup_packed_block_types(pose_stack.packed_block_types)
+        term.setup_poses(pose_stack)
+        return term
 
     @classmethod
     def get_whole_pose_scorer(cls, pose_stack, param_db, device):
-        energy_term = cls.energy_term_class(param_db=param_db, device=device)
-
-        for bt in pose_stack.packed_block_types.active_block_types:
-            energy_term.setup_block_type(bt)
-        energy_term.setup_packed_block_types(pose_stack.packed_block_types)
-        energy_term.setup_poses(pose_stack)
-
-        return energy_term.render_whole_pose_scoring_module(pose_stack)
+        term = cls._setup_term(pose_stack, param_db, device)
+        return term.render_whole_pose_scoring_module(pose_stack)
 
     @classmethod
     def get_block_pair_scorer(cls, pose_stack, param_db, device):
-        energy_term = cls.energy_term_class(param_db=param_db, device=device)
-
-        for bt in pose_stack.packed_block_types.active_block_types:
-            energy_term.setup_block_type(bt)
-        energy_term.setup_packed_block_types(pose_stack.packed_block_types)
-        energy_term.setup_poses(pose_stack)
-
-        return energy_term.render_block_pair_scoring_module(pose_stack)
+        term = cls._setup_term(pose_stack, param_db, device)
+        return term.render_block_pair_scoring_module(pose_stack)
 
     @classmethod
-    def get_block_pair_dispatch_indices(cls, nres, device):
-        i_p = []
-        i_r1 = []
-        i_r2 = []
-        for i in range(nres):
-            for j in range(nres):
-                if i <= j:
-                    i_p += [0]
-                    i_r1 += [i]
-                    i_r2 += [j]
-        return torch.tensor([i_p, i_r1, i_r2], dtype=torch.int32, device=device)
-
-    @classmethod
-    def test_whole_pose_scoring_10(
+    def check_whole_pose_scoring_10(
         cls,
         pdb,
         default_database,
@@ -256,7 +175,6 @@ class EnergyTermTestBase:
         atol=1e-5,
         rtol=1e-3,
     ):
-        n_poses = 10
         n_poses = 10
 
         p1 = pose_stack_from_pdb_and_resnums(pdb, torch_device, resnums)
@@ -270,12 +188,11 @@ class EnergyTermTestBase:
         coords = torch.nn.Parameter(pn.coords.clone())
         scores = pose_scorer(coords).cpu().detach().numpy()
 
-        if update_baseline:
-            cls.save_test_baseline_data(
-                cls.test_whole_pose_scoring_10.__name__, cls.whole_pose_to_dict(scores)
-            )
-        gold_vals = cls.get_test_baseline_data(cls.test_whole_pose_scoring_10.__name__)
-
+        gold_vals = term_baseline(
+            cls.energy_term_class.__name__,
+            "test_whole_pose_scoring_10",
+            update=scores if update_baseline else None,
+        )
         assert_allclose(gold_vals, scores, atol, rtol)
 
     @classmethod
@@ -322,7 +239,7 @@ class EnergyTermTestBase:
         )
 
     @classmethod
-    def test_whole_pose_scoring_jagged(
+    def check_whole_pose_scoring_jagged(
         cls,
         pdb,
         default_database,
@@ -345,19 +262,15 @@ class EnergyTermTestBase:
         pose_scorer = cls.get_whole_pose_scorer(pn, default_database, torch_device)
         scores = pose_scorer(pn.coords).cpu().detach().numpy()
 
-        if update_baseline:
-            cls.save_test_baseline_data(
-                cls.test_whole_pose_scoring_jagged.__name__,
-                cls.whole_pose_to_dict(scores),
-            )
-        gold_vals = cls.get_test_baseline_data(
-            cls.test_whole_pose_scoring_jagged.__name__
+        gold_vals = term_baseline(
+            cls.energy_term_class.__name__,
+            "test_whole_pose_scoring_jagged",
+            update=scores if update_baseline else None,
         )
-
         assert_allclose(gold_vals, scores, atol, rtol)
 
     @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
+    def check_block_scoring_matches_whole_pose_scoring(
         cls,
         pdb,
         default_database,
@@ -384,7 +297,7 @@ class EnergyTermTestBase:
         assert_allclose(full_pose_scores, block_pair_scores.sum((2, 3)), atol, rtol)
 
     @classmethod
-    def test_block_scoring(
+    def check_block_scoring(
         cls,
         pdb,
         default_database,
@@ -408,15 +321,11 @@ class EnergyTermTestBase:
         coords = torch.nn.Parameter(p1.coords.clone())
         scores = block_pair_scorer(coords).to_dense().cpu().detach().numpy()
 
-        test_name = (
-            cls.test_block_scoring.__name__
-            if (override_baseline_name is None)
-            else override_baseline_name
+        gold_vals = term_baseline(
+            cls.energy_term_class.__name__,
+            override_baseline_name or "test_block_scoring",
+            update=scores if update_baseline else None,
         )
-        if update_baseline:
-            cls.save_test_baseline_data(test_name, cls.block_pair_to_dict(scores))
-        gold_vals = cls.get_test_baseline_data(test_name)
-
         assert_allclose(gold_vals, scores, atol, rtol)
 
     @classmethod
@@ -464,6 +373,41 @@ class EnergyTermTestBase:
         )
 
 
+class EnergyTermGradChecks(EnergyTermTestBase):
+    """Torch autograd checks with term-specific residue ranges and tolerances."""
+
+    grad_resnums = ((0, 4),)
+    block_resnums = ((0, 4),)
+    grad_nondet_tol = 0.0
+    block_nondet_tol = 0.0
+
+    @pytest.fixture
+    def term_pdb(self, ubq_pdb):
+        return ubq_pdb
+
+    def test_whole_pose_scoring_gradcheck(
+        self, term_pdb, default_database, torch_device
+    ):
+        super().test_whole_pose_scoring_gradcheck(
+            term_pdb,
+            default_database,
+            torch_device,
+            resnums=self.grad_resnums,
+            nondet_tol=self.grad_nondet_tol,
+        )
+
+    def test_block_scoring_reweighted_gradcheck(
+        self, term_pdb, default_database, torch_device
+    ):
+        super().test_block_scoring_reweighted_gradcheck(
+            term_pdb,
+            default_database,
+            torch_device,
+            resnums=self.block_resnums,
+            nondet_tol=self.block_nondet_tol,
+        )
+
+
 # We use Ref as dummy for generic energy term tests. This new class ensures it gets its own test data directory
 class DummyEnergyTerm(RefEnergyTerm):
     pass
@@ -473,26 +417,18 @@ class EnergyTermBaseTester(EnergyTermTestBase):
     energy_term_class = DummyEnergyTerm
 
 
-# This test just makes sure the updating_baseline functionality works (only tests the '10' variant currently)
-def test_energy_term_base_write_baseline_smoke(ubq_pdb, default_database, torch_device):
-    test_class = EnergyTermBaseTester()
-    test_class.test_whole_pose_scoring_10(
+def test_energy_term_base_write_baseline_smoke(
+    ubq_pdb, default_database, torch_device, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("tests.data.DATA", tmp_path)
+    EnergyTermBaseTester.check_whole_pose_scoring_10(
         ubq_pdb, default_database, torch_device, update_baseline=True
     )
 
 
-# This test makes sure that the 'jagged' test of the DummyEnergyTerm (Ref) fails. The baselines for the Dummy term's 'jagged' test have been manually modified and should always fail
 def test_energy_term_fail(ubq_pdb, default_database, torch_device):
-    test_class = EnergyTermBaseTester()
-    failed = False
-
-    try:
-        test_class.test_whole_pose_scoring_jagged(
-            ubq_pdb, default_database, torch_device, update_baseline=False
+    """The dummy term's jagged baseline is deliberately incorrect."""
+    with pytest.raises(AssertionError):
+        EnergyTermBaseTester.check_whole_pose_scoring_jagged(
+            ubq_pdb, default_database, torch_device
         )
-        failed = True
-    except AssertionError:
-        pass
-
-    if failed:
-        raise AssertionError("Test passed with bad baselines.")

@@ -669,47 +669,26 @@ def pose_stack_from_atom_array(  # noqa: C901
         ("context", None if context is None else context.packed_block_types.device),
         ("atom37_coords", atom37_coords),
     )
-    if context is not None:
-        if param_db is not None or ligand_params_files:
-            raise ValueError(
-                "Pass either context= or param_db=/ligand_params_files, not both; the context "
-                "already carries its parameter database."
-            )
-        if prepare_ligands:
-            raise ValueError(
-                "context= already contains prepared ligands; do not also pass prepare_ligands=True."
-            )
-    else:
-        if prepare_ligands and atom37_coords is None:
-            biotite_structure = _with_input_hydrogens(
-                biotite_structure,
-                ligand_ph,
-                None,
-                (param_db or _paramdb_for_biotite()).chemical,
-                kwargs.get("find_additional_metal_coordination", True),
-            )
-        context = build_context_from_atom_array(
-            biotite_structure,
-            device=device,
-            param_db=param_db,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            strict_atom_types=strict_atom_types,
-            strict_ligands=strict_ligands,
-            ligand_params_files=ligand_params_files,
-            chem_comp_types=chem_comp_types,
-            ligand_seed=ligand_seed,
-            ligand_hydrogens=ligand_hydrogens,
-            ligand_params_output=ligand_params_output,
-        )
-    if atom37_coords is None:
-        biotite_structure = _with_input_hydrogens(
-            biotite_structure,
-            ligand_ph,
-            context.canonical_ordering,
-            context.parameter_database.chemical,
-            kwargs.get("find_additional_metal_coordination", True),
-        )
+    biotite_structure, context = _structure_context.prepare_pose_input(
+        biotite_structure,
+        context,
+        build_context=build_context_from_atom_array,
+        default_database=ParameterDatabase.get_default,
+        input_hydrogens=_with_input_hydrogens,
+        atom37_coords=atom37_coords,
+        find_metal_coordination=kwargs.get("find_additional_metal_coordination", True),
+        device=device,
+        param_db=param_db,
+        prepare_ligands=prepare_ligands,
+        ligand_ph=ligand_ph,
+        strict_atom_types=strict_atom_types,
+        strict_ligands=strict_ligands,
+        ligand_params_files=ligand_params_files,
+        chem_comp_types=chem_comp_types,
+        ligand_seed=ligand_seed,
+        ligand_hydrogens=ligand_hydrogens,
+        ligand_params_output=ligand_params_output,
+    )
     fragment_mapping = None
     if context.fragment_definitions:
         from tmol.ligand._fragmentation import _expand_fragmented_ligands

@@ -257,7 +257,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
         cls, ubq_pdb, default_database, torch_device
     ):
         resnums = [(0, 10)]
-        return super().test_block_scoring(
+        return super().check_block_scoring(
             ubq_pdb,
             default_database,
             torch_device,
@@ -272,7 +272,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
         cls, ubq_pdb, default_database, torch_device
     ):
         with pytest.raises(Exception):
-            super().test_whole_pose_scoring_10(
+            super().check_whole_pose_scoring_10(
                 ubq_pdb,
                 default_database,
                 torch_device,
@@ -282,7 +282,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
 
     @classmethod
     def test_whole_pose_scoring_10(cls, ubq_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
+        return super().check_whole_pose_scoring_10(
             ubq_pdb,
             default_database,
             torch_device,
@@ -294,7 +294,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
     def test_whole_pose_scoring_jagged(
         cls, ubq_pdb, default_database, torch_device: torch.device
     ):
-        return super().test_whole_pose_scoring_jagged(
+        return super().check_whole_pose_scoring_jagged(
             ubq_pdb,
             default_database,
             torch_device,
@@ -320,7 +320,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
     def test_block_scoring_matches_whole_pose_scoring(
         cls, ubq_pdb, default_database, torch_device
     ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
+        return super().check_block_scoring_matches_whole_pose_scoring(
             ubq_pdb,
             default_database,
             torch_device,
@@ -330,7 +330,7 @@ class TestConstraintEnergyTerm(EnergyTermTestBase):
     @classmethod
     def test_block_scoring(cls, ubq_pdb, default_database, torch_device):
         resnums = [(0, 6)]
-        return super().test_block_scoring(
+        return super().check_block_scoring(
             ubq_pdb,
             default_database,
             torch_device,

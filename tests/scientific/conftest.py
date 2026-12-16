@@ -47,3 +47,39 @@ def backend(request, monkeypatch):
         )
     with use_backend(execution.framework), execution.device_ctx():
         yield execution
+
+
+@pytest.fixture
+def api(backend):
+    return backend.api()
+
+
+@pytest.fixture
+def default_database(api):
+    return api.ParameterDatabase.get_default()
+
+
+@pytest.fixture
+def device(backend):
+    return backend.device
+
+
+@pytest.fixture
+def default_restype_set(api):
+    return api.chemical.ResidueTypeSet.get_default()
+
+
+@pytest.fixture
+def fresh_default_restype_set(api, default_database):
+    return api.chemical.ResidueTypeSet.from_database(default_database.chemical)
+
+
+@pytest.fixture
+def conformer_execution(api):
+    """Supply the selected refinement adapter to direct calls into core chemistry."""
+    from importlib import import_module
+    from tmol_core.ligand.execution import use_conformer_execution
+
+    executor = import_module(f"{api.__name__}.ligand._conformer_generation")
+    with use_conformer_execution(executor):
+        yield executor

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
 
-from .molecules import DOMAIN_CASES, fragment_fixture
+from tests.data import DATA
 
-DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
+from .molecules import DOMAIN_CASES, fragment_fixture
 
 
 def _independent_annealer_tables(counts, baseline=5.0):

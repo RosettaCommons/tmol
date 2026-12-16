@@ -5,7 +5,7 @@ array built in a test.
 
 ## CIF -> dG path
 
-Single-ligand CIFs used by `tmol/tests/ligand/test_cif_to_dg.py` to exercise
+Single-ligand CIFs used by `tests/scientific/ligand/test_cif_to_dg.py` to exercise
 the unified CIF/atom-array -> SMILES -> params -> score path.
 
 Each ligand is provided in two variants to cover both ingestion shapes:

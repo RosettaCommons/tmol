@@ -30,6 +30,6 @@ then read that mol2 verbatim. Pass
 `--seed` to fix the conformer, or `--no-protonate` to pin an
 already-protonated SMILES.
 
-Parity of the pipeline against RosettaVS is covered by the test suite
-(`tmol/tests/ligand/`, e.g. `test_dud_ligands.py`, `test_smiles_semantic.py`)
-against committed ground truth under `tmol/tests/data/`.
+The [DUD scoring checks](../../tests/scientific/ligand/test_dud_ligands.py)
+and [SMILES checks](../../tmol/tests/ligand/test_smiles_semantic.py)
+compare against RosettaVS references under `tmol/tests/data/`.

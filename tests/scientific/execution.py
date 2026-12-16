@@ -118,6 +118,15 @@ class Execution:
     def coords(self):
         return self.numpy(self.pose.coords)
 
+    def array(self, values, dtype=None):
+        """Transfer fixture values without narrowing 64-bit inputs on JAX."""
+        from tmol_core.runtime import get_runtime
+
+        host = np.asarray(values, dtype=dtype)
+        wide = self.framework == "jax" and host.dtype.itemsize == 8
+        with self.module.enable_x64() if wide else nullcontext():
+            return get_runtime().from_numpy(host, device=self.device)
+
     def numpy(self, value):
         return (
             value.detach().cpu().numpy()

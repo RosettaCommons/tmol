@@ -8,6 +8,7 @@ import jax
 import numpy as np
 
 from tmol_core._compat import lazy_exports as _lazy_exports
+from tmol_core.io import structure_context as _structure_context
 from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
 from tmol_core.io.canonical_records import (  # noqa: F401
@@ -263,9 +264,8 @@ def pose_stack_from_pdb(
 
 
 def _input_hydrogens(structure, ph, ordering, chemistry, find_metal_coordination):
-    from tmol_core.io import structure_context as _common
 
-    return _common._with_input_hydrogens(
+    return _structure_context._with_input_hydrogens(
         structure,
         ph,
         ordering,
@@ -307,12 +307,11 @@ def build_context_from_atom_array(
     ligand_params_output=None,
 ):
     """Prepare reusable chemistry and parameter context for molecular AtomArrays."""
-    from tmol_core.io import structure_context as _common
     from tmol_jax.ligand import prepare_ligands as ligand_preparer
 
     device = _device(device)
     with jax.default_device(device):
-        prepared = _common.prepare_structure_context(
+        prepared = _structure_context.prepare_structure_context(
             biotite_structure,
             parameter_database=param_db,
             default_database=ParameterDatabase.get_default,
@@ -384,28 +383,28 @@ def pose_stack_from_atom_array(
 
     device = _device(device)
     with jax.default_device(device):
-        if context is not None:
-            if param_db is not None or ligand_params_files or prepare_ligands:
-                raise ValueError(
-                    "context already carries prepared chemistry; do not also pass a database or preparation options"
-                )
-            if context.packed_block_types.n_atoms.device != device:
-                raise ValueError("context and requested device must match")
-        else:
-            context = build_context_from_atom_array(
-                biotite_structure,
-                device=device,
-                param_db=param_db,
-                prepare_ligands=prepare_ligands,
-                ligand_ph=ligand_ph,
-                strict_atom_types=strict_atom_types,
-                strict_ligands=strict_ligands,
-                ligand_params_files=ligand_params_files,
-                chem_comp_types=chem_comp_types,
-                ligand_seed=ligand_seed,
-                ligand_hydrogens=ligand_hydrogens,
-                ligand_params_output=ligand_params_output,
-            )
+        if context is not None and context.packed_block_types.n_atoms.device != device:
+            raise ValueError("context and requested device must match")
+        structure, context = _structure_context.prepare_pose_input(
+            biotite_structure,
+            context,
+            build_context=build_context_from_atom_array,
+            default_database=ParameterDatabase.get_default,
+            input_hydrogens=_input_hydrogens,
+            atom37_coords=atom37_coords,
+            find_metal_coordination=find_additional_metal_coordination,
+            device=device,
+            param_db=param_db,
+            prepare_ligands=prepare_ligands,
+            ligand_ph=ligand_ph,
+            strict_atom_types=strict_atom_types,
+            strict_ligands=strict_ligands,
+            ligand_params_files=ligand_params_files,
+            chem_comp_types=chem_comp_types,
+            ligand_seed=ligand_seed,
+            ligand_hydrogens=ligand_hydrogens,
+            ligand_params_output=ligand_params_output,
+        )
         if atom37_coords is not None:
             from .atom37 import pose_stack_from_atom37_and_topology
 
@@ -425,13 +424,6 @@ def pose_stack_from_atom_array(
                 find_additional_metal_coordination=find_additional_metal_coordination,
                 **kwargs,
             )
-        structure = _input_hydrogens(
-            biotite_structure,
-            ligand_ph,
-            context.canonical_ordering,
-            context.parameter_database.chemical,
-            find_additional_metal_coordination,
-        )
         fragment_mapping = None
         if context.fragment_definitions:
             from tmol_core.ligand._fragmentation import _expand_fragmented_ligands

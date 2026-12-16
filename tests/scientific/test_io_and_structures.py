@@ -8,12 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.data import DATA
 from tmol_core.backend import get_backend
 
 from .execution import assert_fd
 from .molecules import fragment_fixture
-
-DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
 
 WEIRD_MOLECULES = (
     "pdb/1ubq.pdb",

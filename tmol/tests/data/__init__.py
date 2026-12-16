@@ -1,50 +1,14 @@
 from ._util import LazyContentsMapping, LazyFileMapping  # noqa: F401
 
-import io
 import pytest
 import os
 import torch
 import biotite.structure.io
-import zstandard
-from pathlib import Path
+from tests.data import data_path, read_text, load_cif_structure  # noqa: F401
 
 from . import pdb  # noqa: E402
 
 _CIF_DATA_DIR = os.path.join(os.path.dirname(__file__), "cif")
-
-
-def data_path(*parts: str) -> Path:
-    """Absolute path to a file/dir under ``tmol/tests/data``.
-
-    Anchored to this package's own location, so it is robust to test modules
-    moving between directories (unlike ``Path(__file__).parent.parent / ...``
-    in a test file, which breaks if the file's depth changes).
-    """
-    return Path(__file__).parent.joinpath(*parts)
-
-
-def read_text(path) -> str:
-    """Read a text fixture, transparently decompressing ``.zst`` files.
-
-    A ``.zst`` path falls back to the plain file when the repository keeps that
-    fixture uncompressed (the tutorials download a few as plain files).
-    """
-    path = Path(path)
-    if path.suffix == ".zst" and not path.exists():
-        path = path.with_suffix("")
-    raw = path.read_bytes()
-    if path.suffix == ".zst":
-        raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
-    return raw.decode()
-
-
-def load_cif_structure(path, **kwargs):
-    """First model of a (possibly ``.zst``-compressed) CIF as an ``AtomArray``."""
-    import biotite.structure.io.pdbx as pdbx
-
-    cif = pdbx.CIFFile.read(io.StringIO(read_text(path)))
-    structure = pdbx.get_structure(cif, model=1, **kwargs)
-    return structure
 
 
 def load_cif(pdb_code):

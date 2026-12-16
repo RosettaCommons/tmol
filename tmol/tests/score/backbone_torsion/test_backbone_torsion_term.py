@@ -4,7 +4,7 @@ import torch
 
 from tmol import pose_stack_from_file
 from tmol.score import BackboneTorsionEnergyTerm
-from tmol.tests.score.common import EnergyTermTestBase
+from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device):
@@ -95,57 +95,7 @@ def test_reject_incomplete_omega_table(ubq_pdb, default_database, torch_device):
         scorer(pose.coords)
 
 
-class TestBackboneTorsionEnergyTerm(EnergyTermTestBase):
+class TestBackboneTorsionEnergyTerm(EnergyTermGradChecks):
     energy_term_class = BackboneTorsionEnergyTerm
-
-    @classmethod
-    def test_whole_pose_scoring_10(cls, ubq_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_jagged(
-        cls,
-        ubq_pdb,
-        default_database,
-        torch_device: torch.device,
-    ):
-        return super().test_whole_pose_scoring_jagged(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_gradcheck(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(6, 12)]
-        return super().test_whole_pose_scoring_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums
-        )
-
-    @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
-            ubq_pdb, default_database, torch_device
-        )
-
-    @classmethod
-    def test_block_scoring(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(0, 4)]
-        return super().test_block_scoring(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-            update_baseline=False,
-        )
-
-    @classmethod
-    def test_block_scoring_reweighted_gradcheck(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        resnums = [(6, 12)]
-        return super().test_block_scoring_reweighted_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums
-        )
+    grad_resnums = ((6, 12),)
+    block_resnums = ((6, 12),)

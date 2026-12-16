@@ -1,17 +1,16 @@
 import io
-from pathlib import Path
 
 import numpy
 import pytest
 import zstandard
 
+from tests.data import DATA
 from tmol_core.io.structure_io import (
     _infer_format,
     atom_array_from_file,
     file_from_atom_array,
 )
 
-DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
 MOL2 = DATA / "protein_ligand_test/ace.lig.mol2"
 
 
