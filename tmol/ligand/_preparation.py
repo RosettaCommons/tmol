@@ -443,6 +443,32 @@ def _failure_error(
     return LigandPreparationError(message, failures=failures)
 
 
+def _fragment_annotation_error(
+    res_name: str,
+    err: Exception,
+    *,
+    structure: struc.AtomArray,
+    component_type: Optional[str] = None,
+) -> LigandPreparationError:
+    """The recorded error for an invalid fragment annotation on ``res_name``."""
+    from tmol.ligand._fragmentation import FRAGMENT_ID_ANNOTATION
+
+    message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
+    return _failure_error(
+        f"{res_name}: {message}",
+        (
+            _failure(
+                res_name,
+                "fragment",
+                message,
+                structure=structure,
+                component_type=component_type,
+                cause=err,
+            ),
+        ),
+    )
+
+
 def _skip_or_raise(
     strict_ligands: bool,
     message: str,
@@ -2324,8 +2350,11 @@ def prepare_ligands(  # noqa: C901
             dropping it. If False, such residues are logged as warnings and
             skipped, leaving them to be filtered out during pose construction.
             Either way each failure is described by a
-            :class:`LigandPreparationFailure`: in the error's ``failures``, or
-            as the ``ligand_failure`` attribute of the warning's log record.
+            :class:`LigandPreparationFailure`. A raised error carries them in
+            its ``failures``; in both modes each is also logged at DEBUG on the
+            logger named :data:`FAILURE_LOGGER_NAME`, as the
+            ``ligand_failure`` attribute of the record. That logger is silent
+            unless a handler is attached and its level set to DEBUG.
         return_cut_partners: Internal option. If True, append the residue
             names whose covalent bonds were cut. A ligand skipped under
             ``strict_ligands=False`` loses its bonds here, and a caller
@@ -2395,7 +2424,12 @@ def prepare_ligands(  # noqa: C901
         if not has_fragments and ligand_name in first_residue_by_name:
             continue
         residue = atom_array[start:end]
-        fragment_ids = _fragment_ids_from_atom_array(residue)
+        try:
+            fragment_ids = _fragment_ids_from_atom_array(residue)
+        except ValueError as err:
+            raise _fragment_annotation_error(
+                ligand_name, err, structure=atom_array
+            ) from err
         layout = (
             None
             if fragment_ids is None
@@ -2466,18 +2500,8 @@ def prepare_ligands(  # noqa: C901
             try:
                 definition = _build_ligand_fragment_definition(prep, source)
             except Exception as err:
-                message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
-                raise _failure_error(
-                    f"{prep.residue_type.name}: {message}",
-                    (
-                        _failure(
-                            prep.residue_type.name,
-                            "fragment",
-                            message,
-                            structure=atom_array,
-                            cause=err,
-                        ),
-                    ),
+                raise _fragment_annotation_error(
+                    prep.residue_type.name, err, structure=atom_array
                 ) from err
             add_fragment_definition(prep.residue_type.name, definition)
         if fragment_definitions_by_name:
@@ -2737,19 +2761,11 @@ def prepare_ligands(  # noqa: C901
             try:
                 definition = _build_ligand_fragment_definition(prep, lig.atom_array)
             except Exception as err:
-                message = f"invalid {FRAGMENT_ID_ANNOTATION} annotation ({err})"
-                raise _failure_error(
-                    f"{lig.res_name}: {message}",
-                    (
-                        _failure(
-                            lig.res_name,
-                            "fragment",
-                            message,
-                            structure=atom_array,
-                            component_type=lig.component_type,
-                            cause=err,
-                        ),
-                    ),
+                raise _fragment_annotation_error(
+                    lig.res_name,
+                    err,
+                    structure=atom_array,
+                    component_type=lig.component_type,
                 ) from err
             if add_fragment_definition(lig.res_name, definition):
                 preparations.extend(definition.fragment_preparations)
