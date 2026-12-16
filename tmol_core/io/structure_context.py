@@ -713,6 +713,60 @@ def _with_input_hydrogens(
     )
 
 
+def prepare_pose_input(
+    structure,
+    context,
+    *,
+    build_context,
+    default_database,
+    input_hydrogens,
+    atom37_coords,
+    find_metal_coordination,
+    param_db,
+    prepare_ligands,
+    ligand_ph,
+    **options,
+):
+    """Use the same protonation states for ligand typing and pose construction."""
+    if context is not None:
+        if param_db is not None or options.get("ligand_params_files"):
+            raise ValueError(
+                "Pass either context= or param_db=/ligand_params_files, not both; the context "
+                "already carries its parameter database."
+            )
+        if prepare_ligands:
+            raise ValueError(
+                "context= already contains prepared ligands; do not also pass prepare_ligands=True."
+            )
+    else:
+        if prepare_ligands and atom37_coords is None:
+            # Keep residue-specific hydrogen assignments. Once a ligand has been
+            # registered, the second pass defers to its prepared chemistry.
+            structure = input_hydrogens(
+                structure,
+                ligand_ph,
+                None,
+                (param_db or default_database()).chemical,
+                find_metal_coordination,
+            )
+        context = build_context(
+            structure,
+            param_db=param_db,
+            prepare_ligands=prepare_ligands,
+            ligand_ph=ligand_ph,
+            **options,
+        )
+    if atom37_coords is None:
+        structure = input_hydrogens(
+            structure,
+            ligand_ph,
+            context.canonical_ordering,
+            context.parameter_database.chemical,
+            find_metal_coordination,
+        )
+    return structure, context
+
+
 @dataclass(frozen=True)
 class ContextPreparation:
     structure: object

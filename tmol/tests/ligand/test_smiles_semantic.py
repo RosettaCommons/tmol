@@ -16,7 +16,7 @@ from dataclasses import replace
 
 import pytest
 
-from tmol.tests.ligand import (
+from tests.core.ligand import (
     compare_semantic,
     parse_reference_params,
     load_parity_manifest,

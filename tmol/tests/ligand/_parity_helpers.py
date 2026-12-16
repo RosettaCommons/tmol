@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from tmol.tests.ligand._params_reference import BOND_TOKEN_TO_TYPE
+from tests.core.ligand._params_reference import BOND_TOKEN_TO_TYPE
 from tmol.ligand import (
     prepare_single_ligand,
     nonstandard_residue_info_from_smiles_via_mol2,
@@ -53,7 +53,7 @@ def chi_axes_equivalent(prep, ref, *, view=None) -> bool:
     :func:`compare_semantic`, then compare the resulting axis sets. Returns
     ``False`` if no isomorphism exists (e.g. a mutated reference graph).
     """
-    from tmol.tests.ligand import _heavy_atom_name_mapping
+    from tests.core.ligand import _heavy_atom_name_mapping
 
     if view is None:
         view = reference_view_from_params(ref)

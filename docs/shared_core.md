@@ -115,32 +115,34 @@ python scripts/build_jax_native.py --outdir dist/jax
 
 ## Writing a shared test
 
-Put a normal pytest function in `tests/scientific/test_*.py`. Pytest selects
-the active frontend and default device for each case, even if the test has no
-fixture arguments. Resolve the API **inside the test** so it follows that choice.
+Put scientific checks under `tests/scientific/`. Each pytest case runs on
+every selected frontend and device. Request `api` for the active frontend and
+`default_database` for its parameter database. For example, this check runs
+unchanged on PyTorch and JAX.
 
 ```python
-from tmol_core.backend import get_backend
-
-
-def test_rama_weight():
-    api = get_backend()
-    score = api.ScoreFunction(api.ParameterDatabase.get_default())
+def test_rama_weight(api, default_database, device):
+    score = api.ScoreFunction(default_database, device=device)
     score.set_weight(api.ScoreType.rama, 0.5)
     assert float(score.get_weight(api.ScoreType.rama)) == 0.5
 ```
 
-For array or gradient checks, request the optional `backend` fixture. Use
-`backend.numpy(value)` to compare arrays and `backend.score_and_grad(pose, score)`
-to get NumPy energies and coordinate gradients. Keep framework imports and
-autodiff details in `tests/scientific/execution.py`. A module-level import
-from a specific frontend will stay bound to that frontend in every case.
+Tests without fixture arguments also run on each backend. Call
+`tmol_core.backend.get_backend()` inside the test or helper. Module-level
+frontend imports stay bound to the same API across cases.
+
+For array or gradient checks, request `backend`. Use `backend.array(values)`
+to place inputs on the selected device, `backend.numpy(value)` to compare
+results and `backend.score_and_grad(pose, score)` to get NumPy energies and
+coordinate gradients. The term regression tests in
+`tests/scientific/test_term_baselines.py` use the same reference files for
+both frontends. Keep framework imports and autodiff details in
+`tests/scientific/execution.py`.
 
 ```bash
-pytest tests/scientific
-pytest tests/scientific --backend torch
-pytest tests/scientific --backend jax
-pytest tests/scientific --backend torch-cpu,jax-cpu -v
+pytest tests/core tests/scientific --backend torch
+pytest tests/core tests/scientific --backend jax
+pytest tests/core tests/scientific --backend torch-cpu,jax-cpu -v
 ```
 
 The default matrix includes `torch-cpu`, `torch-cuda`, `torch-mps`, `jax-cpu`

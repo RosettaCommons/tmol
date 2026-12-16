@@ -12,6 +12,7 @@ import weakref
 import numpy as np
 import pytest
 
+from tests.data import DATA
 from tmol_core import backend as backend_registry, relax
 from tmol_core.cache import AnnotationKey, PreparationCache
 from tmol_core.chemical import default as chem_default, packed, restypes
@@ -43,7 +44,6 @@ from tmol_core.scoring import (
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "tmol/tests/data"
 BLOCKED = ("torch", "jax", "jaxlib", "tmol", "tmol_jax")
 
 

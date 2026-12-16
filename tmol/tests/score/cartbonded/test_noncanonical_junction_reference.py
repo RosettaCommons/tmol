@@ -21,7 +21,7 @@ def test_gamma_junction_length_angle_energy_and_gradient(
     from tmol.ligand import write_params_file, load_params_file
     from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol.ligand._registry import _rebuild_canonical_ordering
-    from tmol.tests.ligand.test_nonstandard_backbones import _residue
+    from tests.core.ligand.test_nonstandard_backbones import _residue
 
     if junction == "fixture":
         pose, context = pose_stack_from_file(
@@ -218,7 +218,7 @@ def test_cap_junction_forces(torch_device, tmp_path, cap, connection, sequence):
     from tmol.ligand import write_params_file, load_params_file
     from tmol_core.ligand._registry import _inject_ligand_preparations
     from tmol.ligand._registry import _rebuild_canonical_ordering
-    from tmol.tests.ligand.test_nonstandard_backbones import _residue_bonded_only_at
+    from tests.core.ligand.test_nonstandard_backbones import _residue_bonded_only_at
     from tmol_core.ligand._polymer_profile import _cap_polymer_profile
     from tmol.tests.score.cartbonded.test_explicit_connection_parameters import (
         harmonic_reference,

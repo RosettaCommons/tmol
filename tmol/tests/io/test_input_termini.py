@@ -11,7 +11,7 @@ from tmol_core.io.input_termini import (
     _with_stated_termini,
 )
 from tmol.tests.data import data_path
-from tmol.tests.io.test_protonation import _hydrogens_on
+from tests.scientific.io.test_protonation import _hydrogens_on
 from tmol.tests.ligand.test_ligand_entry_paths import _score_and_minimize_ligand
 
 

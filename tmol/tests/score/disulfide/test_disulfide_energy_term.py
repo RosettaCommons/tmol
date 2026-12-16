@@ -1,10 +1,11 @@
+import pytest
 import torch
 
 from tmol import pose_stack_from_file
 from tmol.score import DisulfideEnergyTerm
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
-from tmol.tests.score.common import EnergyTermTestBase
+from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device: torch.device):
@@ -75,60 +76,11 @@ def test_pose_without_disulfides_uses_zero_term(
     whole_pose(coords).sum().backward()
 
 
-class TestDisulfideEnergyTerm(EnergyTermTestBase):
+class TestDisulfideEnergyTerm(EnergyTermGradChecks):
     energy_term_class = DisulfideEnergyTerm
+    grad_resnums = None
+    block_resnums = ((2, 4), (21, 23))
 
-    @classmethod
-    def test_whole_pose_scoring_10(cls, disulfide_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
-            disulfide_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_jagged(
-        cls,
-        disulfide_pdb,
-        default_database,
-        torch_device: torch.device,
-    ):
-        return super().test_whole_pose_scoring_jagged(
-            disulfide_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_gradcheck(
-        cls, disulfide_pdb, default_database, torch_device
-    ):
-        return super().test_whole_pose_scoring_gradcheck(
-            disulfide_pdb,
-            default_database,
-            torch_device,
-        )
-
-    @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
-        cls, disulfide_pdb, default_database, torch_device
-    ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
-            disulfide_pdb, default_database, torch_device
-        )
-
-    @classmethod
-    def test_block_scoring(cls, disulfide_pdb, default_database, torch_device):
-        resnums = [(2, 4), (21, 23)]
-        return super().test_block_scoring(
-            disulfide_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-            update_baseline=False,
-        )
-
-    @classmethod
-    def test_block_scoring_reweighted_gradcheck(
-        cls, disulfide_pdb, default_database, torch_device
-    ):
-        resnums = [(2, 4), (21, 23)]
-        return super().test_block_scoring_reweighted_gradcheck(
-            disulfide_pdb, default_database, torch_device, resnums=resnums
-        )
+    @pytest.fixture
+    def term_pdb(self, disulfide_pdb):
+        return disulfide_pdb

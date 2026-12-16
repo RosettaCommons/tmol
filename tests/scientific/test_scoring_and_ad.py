@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import attr
 import numpy as np
 import pytest
+
+from tests.data import DATA
 
 from .execution import both_backends
 from .molecules import (
@@ -20,7 +21,6 @@ from .molecules import (
     NA_CASES,
 )
 
-DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
 BETA2016_CHANNELS = set(
     "fa_ljatr fa_ljrep fa_lk fa_elec hbond lk_ball_iso lk_ball lk_bridge lk_bridge_uncpl "
     "rama omega disulfide metal_coordination cart_lengths cart_angles cart_torsions "

@@ -4,7 +4,7 @@ import attrs
 from tmol.database.scoring import CartBondedDatabase
 from tmol.score import CartBondedEnergyTerm
 from tmol import PackedBlockTypes
-from tmol.tests.score.common import EnergyTermTestBase
+from tmol.tests.score.common import EnergyTermGradChecks
 
 
 def test_smoke(default_database, torch_device: torch.device):
@@ -163,57 +163,14 @@ def test_hack_cartbonded_params(
             assert dflt_param == new_param
 
 
-class TestCartBondedEnergyTerm(EnergyTermTestBase):
+class TestCartBondedEnergyTerm(EnergyTermGradChecks):
     energy_term_class = CartBondedEnergyTerm
-
-    @classmethod
-    def test_whole_pose_scoring_10(cls, ubq_pdb, default_database, torch_device):
-        return super().test_whole_pose_scoring_10(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_jagged(
-        cls,
-        ubq_pdb,
-        default_database,
-        torch_device: torch.device,
-    ):
-        return super().test_whole_pose_scoring_jagged(
-            ubq_pdb, default_database, torch_device, update_baseline=False
-        )
-
-    @classmethod
-    def test_whole_pose_scoring_gradcheck(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(0, 4)]
-        return super().test_whole_pose_scoring_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums
-        )
-
-    @classmethod
-    def test_block_scoring_matches_whole_pose_scoring(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        return super().test_block_scoring_matches_whole_pose_scoring(
-            ubq_pdb, default_database, torch_device
-        )
-
-    @classmethod
-    def test_block_scoring(cls, ubq_pdb, default_database, torch_device):
-        resnums = [(0, 4)]
-        return super().test_block_scoring(
-            ubq_pdb,
-            default_database,
-            torch_device,
-            resnums=resnums,
-            update_baseline=False,
-        )
 
     @classmethod
     def test_disulfide_scoring(cls, pdb_6DMZ, default_database, torch_device):
         # Near-zero diagonal terms vary across GPU and CPU hardware.
         atol = 5e-5
-        return super().test_block_scoring(
+        return super().check_block_scoring(
             pdb_6DMZ,
             default_database,
             torch_device,
@@ -222,11 +179,4 @@ class TestCartBondedEnergyTerm(EnergyTermTestBase):
             atol=atol,
         )
 
-    @classmethod
-    def test_block_scoring_reweighted_gradcheck(
-        cls, ubq_pdb, default_database, torch_device
-    ):
-        resnums = [(0, 4)]
-        return super().test_block_scoring_reweighted_gradcheck(
-            ubq_pdb, default_database, torch_device, resnums=resnums, nondet_tol=1e-5
-        )
+    block_nondet_tol = 1e-05

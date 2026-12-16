@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
+from tests.data import DATA
+
 from .execution import assert_fd
 from .molecules import BACKBONE_CASES, DOMAIN_CASES
-
-DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
 
 
 @pytest.mark.parametrize(
