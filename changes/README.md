@@ -1,0 +1,18 @@
+# Release note fragments
+
+Each pull request that changes what users see adds a fragment here. At release,
+`towncrier build` turns the fragments into `docs/release_notes/<version>.md` and
+deletes them. See "Release notes" in `docs/contributor_guide.md`.
+
+A fragment is named `<pull request>.<type>.md`, for example `712.feature.md`, or
+`+<name>.<type>.md` when it has no pull request number yet. It holds one or two
+sentences in Markdown, written for users.
+
+| Type | For |
+|---|---|
+| `breaking` | A change that breaks existing calls. One row of the migration table: `` | `old(call)` | `new(call)` | what changed | `` |
+| `deprecation` | A name or behaviour that still works but warns, and the release that removes it |
+| `feature` | New functionality |
+| `bugfix` | A fix to incorrect behaviour |
+| `performance` | Faster or lighter, with the same results |
+| `docs` | User-facing documentation and tutorials |

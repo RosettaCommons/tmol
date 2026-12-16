@@ -83,7 +83,8 @@ formatting and checked API rules.
 
 ## Pull requests
 
-Before opening a PR:
+Before opening a PR, add a [release note fragment](#release-notes) if the
+change affects users, and run:
 
 ```bash
 pre-commit run --all-files
@@ -94,6 +95,51 @@ make -C docs html
 
 If your change touches CUDA kernels, packing, scoring terms, or minimization,
 include the relevant GPU tests or explain why they were not run locally.
+
+## Release notes
+
+Release notes are built from fragments with
+[towncrier](https://towncrier.readthedocs.io/). A pull request that changes
+what users see adds one fragment to `changes/`, named
+`<pull request>.<type>.md`, for example `712.feature.md`. Before the pull
+request has a number, name it `+<short-name>.<type>.md`; the number can be
+added once it exists, so the notes link to it. Write one or two sentences for
+users, in Markdown.
+
+| Type | For |
+|---|---|
+| `breaking` | A change that breaks existing calls |
+| `deprecation` | A name or behaviour that still works but warns, and the release that removes it |
+| `feature` | New functionality |
+| `bugfix` | A fix to incorrect behaviour |
+| `performance` | Faster or lighter, with the same results |
+| `docs` | User-facing documentation and tutorials |
+
+A `breaking` fragment is one row of the release's migration table, an existing
+call, its replacement and what changed:
+
+```markdown
+| `pose_stack_from_file(path, device)` | `pose_stack_from_file(path, device=device)` | `device` is keyword-only |
+```
+
+Internal changes, such as refactors, tests and CI, need no fragment. Preview the
+notes for the pending fragments with:
+
+```bash
+towncrier build --draft --version NEXT
+```
+
+## Making a release
+
+1. Set the new version in `pyproject.toml`, and the version and `tmol==` pin
+   in `packages/cu12/pyproject.toml` and `packages/cu13/pyproject.toml`.
+2. Run `towncrier build --version X.Y.Z --yes`. It writes
+   `docs/release_notes/X.Y.Z.md` from the fragments and removes them.
+3. Add a short introduction under the title of the new notes, edit the
+   generated text where needed, and add the file to the release notes in
+   `docs/index.rst`.
+4. Merge, then push the tag `vX.Y.Z`. The publish workflow uses the notes file
+   as the GitHub release text.
 
 ## API documentation
 
