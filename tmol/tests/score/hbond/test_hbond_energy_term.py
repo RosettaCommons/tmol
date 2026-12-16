@@ -35,6 +35,79 @@ def test_hbond_in_sfxn(default_database, torch_device):
     assert isinstance(sfxn.all_terms()[0], HBondEnergyTerm)
 
 
+def _current_rotamers(pose, default_database):
+    task = PackerTask(pose, PackerPalette())
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(IncludeCurrentSampler())
+    pose, rotamers = build_rotamers(
+        pose, SetPackerTask.from_packer_task(task), pose.packed_block_types.chem_db
+    )
+    term = HBondEnergyTerm(param_db=default_database, device=pose.device)
+    for block in pose.packed_block_types.active_block_types:
+        term.setup_block_type(block)
+    term.setup_packed_block_types(pose.packed_block_types)
+    term.setup_poses(pose)
+    return pose, rotamers, term
+
+
+@pytest.mark.parametrize(
+    "pdb, first, acceptor, connection, oxygen, other_bonds",
+    [
+        # TRP H-N-CA-C-N-CA-CB-CG-CD-OE1 GLU
+        ("bysize_040_res_5uoi.pdb", 2, 3, "N", "OE1", 4),
+        # ASP OD1-CG-CB-CA-C-N-H ALA
+        ("bysize_055_res_2jwu.pdb", 21, 21, "C", "OD1", 2),
+    ],
+)
+def test_inter_residue_hbond_exclusions(
+    pdb,
+    first,
+    acceptor,
+    connection,
+    oxygen,
+    other_bonds,
+    default_database,
+    torch_device,
+    monkeypatch,
+):
+    """Both paths span at least five bonds, in opposite donor directions."""
+    second = first + 1
+    pose = pose_stack_from_file(
+        data_path("pdb", pdb), device=torch_device, optimize_hydrogens=False
+    )
+    pose, rotamers, term = _current_rotamers(pose, default_database)
+    score = term.render_block_pair_scoring_module(pose)
+    coords = pose.coords.detach().requires_grad_()
+    energy = score(coords)[0, 0, first, second]
+    assert energy < -0.5
+    gradient = torch.autograd.grad(energy, coords)[0]
+    assert gradient.abs().max() > 0
+
+    sparse = term.render_rotamer_scoring_module(pose, rotamers)
+    rot_coords = rotamers.coords.detach().requires_grad_()
+    values, indices = sparse(rot_coords)
+    blocks = rotamers.block_ind_for_rot[indices[1:].long()]
+    selected = (blocks[0] == first) & (blocks[1] == second)
+    sparse_energy = values[0, selected].sum()
+    torch.testing.assert_close(sparse_energy, energy)
+    sparse_grad = torch.autograd.grad(sparse_energy, rot_coords)[0]
+    torch.testing.assert_close(sparse_grad, gradient.reshape_as(sparse_grad))
+
+    # Vary only the acceptor's path to the connection. Its list position
+    # stays fixed. Four bonds exclude the pair and five restore its energy.
+    types = pose.packed_block_types
+    index = int(pose.block_type_ind[0, acceptor])
+    atoms = types.active_block_types[index].atom_to_idx
+    paths = types.bond_separation.clone()
+    monkeypatch.setattr(types, "bond_separation", paths)
+    for bonds in (4, 5):
+        paths[index, atoms[connection], atoms[oxygen]] = bonds - other_bonds
+        actual = score(coords.detach())[0, 0, first, second]
+        torch.testing.assert_close(
+            actual, energy.detach() if bonds == 5 else energy.new_zeros(())
+        )
+
+
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
@@ -47,19 +120,7 @@ def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    task = PackerTask(pose, PackerPalette())
-    task.restrict_to_repacking()
-    task.add_conformer_sampler(IncludeCurrentSampler())
-    pose, rotamers = build_rotamers(
-        pose,
-        SetPackerTask.from_packer_task(task),
-        pose.packed_block_types.chem_db,
-    )
-    term = HBondEnergyTerm(param_db=default_database, device=torch_device)
-    for block in pose.packed_block_types.active_block_types:
-        term.setup_block_type(block)
-    term.setup_packed_block_types(pose.packed_block_types)
-    term.setup_poses(pose)
+    pose, rotamers, term = _current_rotamers(pose, default_database)
     scorer = term.render_rotamer_scoring_module(pose, rotamers)
     scorer.n_score_types = 1
     monkeypatch.setattr(_hbond_energy_term, "_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW", 7)
