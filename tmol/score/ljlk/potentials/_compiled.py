@@ -55,12 +55,6 @@ def _ljlk_rotamer_scores(rot_coords, *rest):
     )
 
 
-def _ljlk_elec_rotamer_dispatch(rot_coords, *rest):
-    return _bridge.ljlk_elec_rotamer_dispatch(
-        rot_coords, list(rest[:7]), float(rest[7]), int(rest[8]), int(rest[9])
-    )
-
-
 def _ljlk_elec_weighted_rotamer_scores(rot_coords, *rest):
     return _bridge.ljlk_elec_weighted_rotamer_scores(
         rot_coords,

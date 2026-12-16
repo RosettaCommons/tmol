@@ -22,6 +22,7 @@ from tmol.score._score_function import (
 )
 from tmol.score._whole_pose_plan import _hbond_arguments, _lk_ball_arguments
 from tmol.score.common._scoring_module import (
+    _iter_rotamer_dispatches,
     _PoseInputs,
     _RotamerInputs,
     TermRotamerScoringModule,
@@ -134,21 +135,11 @@ def _tensor_hbond_rotamers(*args: Any):
 
 def _iter_tensor_hbond_rotamers(*args: Any):
     from tmol.score._standard_terms import _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW as win
-    from tmol.score.hbond.potentials._compiled import (
-        _hbond_rotamer_dispatch_page,
-        _hbond_rotamer_scores_shared,
-        _hbond_rotamer_spheres,
-    )
+    from tmol.score.hbond.potentials._compiled import _hbond_rotamer_scores_shared
 
     c, p, (bp, topo_only) = args[:14], args[14:-2], args[-2:]
-    sph, blk = _hbond_rotamer_spheres(c[0], c[1], c[4], c[7], c[10], c[11], p[3])
-    n_poses, n_blocks = c[4].shape
-    n_cand = n_poses * n_blocks * (n_blocks + 1) // 2
     prep = None if topo_only else _hbond_score_args(c, p, bp)
-    for begin in range(0, n_cand, win):
-        idx = _hbond_rotamer_dispatch_page(
-            c[4], blk, c[10], c[11], sph, c[12], 5.5, begin, min(begin + win, n_cand)
-        )
+    for idx in _iter_rotamer_dispatches(c, p[3], 5.5, win):
         yield (None, idx) if topo_only else _hbond_rotamer_scores_shared(*prep, idx)
 
 

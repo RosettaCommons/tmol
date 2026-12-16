@@ -16,7 +16,9 @@ from tmol_core.pack.correlation import (
 from tmol_core.pack.streaming import (
     PACK_FUSED_ROTAMER_SCORE_WINDOW,
     PACK_ROTAMER_BLOCK_PAIR_WINDOW,
+    block_pair_count,
     build_streaming_interaction_graph,
+    rotamer_pair_bound,
     complete_table_fits_window,
 )
 from tmol_jax._compilation import jit_without_autotuning
@@ -377,9 +379,9 @@ def complete_table_bound(
 ):
     counts = np.asarray(scorer.rotamers.n_rots_for_pose, dtype=np.int64)
     n_rots = int(counts.sum())
-    pair_bound = sum(int(n) * (int(n) + 1) // 2 for n in counts)
+    pair_bound = rotamer_pair_bound(counts)
     poses, blocks = scorer.rotamers.n_rots_for_block.shape
-    block_pairs = poses * blocks * (blocks + 1) // 2
+    block_pairs = block_pair_count(poses, blocks)
     if block_pairs > block_pair_window:
         return None
     reaches, itemsize = scorer._reaches, coords.dtype.itemsize

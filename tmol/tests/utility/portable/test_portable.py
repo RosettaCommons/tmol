@@ -161,7 +161,10 @@ def test_project_header_guards():
     )
     + [
         "tmol/score/common/bonded.hh",
+        "tmol/score/common/count_pair.hh",
+        "tmol/score/ljlk/potentials/ljlk_elec_tile.hh",
         "tmol/score/cartbonded/potentials/cartbonded_pair.hh",
+        "tmol/score/disulfide/potentials/potentials.hh",
         "tmol/score/dunbrack/potentials/dunbrack_pose_kernels.hh",
         "tmol/score/genbonded/potentials/genbonded_pair.hh",
         "tmol/score/common/sphere_overlap.impl.hh",
@@ -174,7 +177,13 @@ def test_kernel_header_is_self_contained(tmp_path, header):
     source.write_text(f"#include <{header}>\n")
     flags = (
         _torch_flags()
-        if header.endswith(("sphere_overlap.impl.hh", "unresolved_atom.hh"))
+        if header.endswith(
+            (
+                "sphere_overlap.impl.hh",
+                "unresolved_atom.hh",
+                "disulfide/potentials/potentials.hh",
+            )
+        )
         else []
     )
     proc = _compile(source, tmp_path / "standalone", defines=flags)
@@ -189,6 +198,7 @@ def test_kernel_header_is_self_contained(tmp_path, header):
         "dihedral_precision.cc",
         "native_buffers.cc",
         "block_pair.cc",
+        "tile_pairs.cc",
         "bonded_paths.cc",
     ],
 )

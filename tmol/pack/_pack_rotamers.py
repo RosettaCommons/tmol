@@ -42,7 +42,9 @@ from tmol_core.pack.pose_imposition import (
 )
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import (
+    block_pair_count,
     build_streaming_interaction_graph,
+    rotamer_pair_bound,
     complete_table_fits_window,
     interaction_graph_chunk_size,
     packing_chunks,
@@ -397,11 +399,8 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
         return False
     from tmol.score import _score_function
 
-    n_poses, max_n_blocks = rotamer_set.n_rots_for_block.shape
-    block_pairs = n_poses * max_n_blocks * (max_n_blocks + 1) // 2
-    pair_bound = sum(
-        int(n) * (int(n) + 1) // 2 for n in rotamer_set.n_rots_for_pose.cpu().tolist()
-    )
+    block_pairs = block_pair_count(*rotamer_set.n_rots_for_block.shape)
+    pair_bound = rotamer_pair_bound(rotamer_set.n_rots_for_pose.cpu().tolist())
     score_bound = pair_bound * 3
     return not complete_table_fits_window(
         block_pairs,

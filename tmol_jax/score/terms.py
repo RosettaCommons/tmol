@@ -7,8 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
-from tmol_core.chemical.bonds import pack_bond_topology
+from tmol_core.chemical.bonds import native_bond_inputs, pack_bond_topology
 from tmol_core.database.content_hash import _content_hash
+from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.backbone_torsion import (
@@ -34,6 +35,7 @@ from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
     LK_BALL_TILE_FIELDS,
+    hbond_base_tiles,
     native_hbond_parameters,
     prepare_hbond_palette,
 )
@@ -106,17 +108,6 @@ jax.tree_util.register_pytree_node(
     lambda s: ((s.parameters,), (s.target, s.channels, s.reach, s.precise_gradient)),
     lambda m, c: IndependentNonbondedState(*m[:2], c[0], *m[2:]),
 )
-
-
-def _pbt_bond_arrays(pbt, bonds):
-    return (
-        pbt.n_atoms,
-        pbt.n_conn,
-        pbt.conn_atoms,
-        bonds["n_all_bonds"],
-        bonds["all_bonds"],
-        bonds["atom_all_bond_ranges"],
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +240,7 @@ def pose_block_neighbors(coords, topology, reach, movable_blocks=None):
     """Compute compact block neighbors once as a non-differentiated index buffer."""
     offsets, block_ind, pose_ind, block_types, n_atoms = topology
     poses, blocks = block_types.shape
-    capacity = 1 + poses * blocks * (blocks + 1) // 2
+    capacity = 1 + block_pair_count(poses, blocks)
 
     @jax.custom_jvp
     def compute(x):
@@ -469,31 +460,26 @@ def _hbond_base_indices(operands, *, op, n_coords):
 def prepare_hbond(pose, database, *, rotamers=None):
     pbt, device = pose.packed_block_types, pose.coords.device
     topo = _pose_topology(pose)
-    _, hb = prepare_hbond_metadata(pbt, database)
-    bonds = prepare_bond_metadata(pbt)
-    params = prepared_palette(
-        pbt,
-        database,
-        "hbond_parameters",
-        lambda: native_hbond_parameters(database.chemical, database.scoring.hbond),
-    )
-    chem = prepared_palette(
-        pbt,
-        database,
-        "hbond",
-        lambda: jax.device_put(
+
+    def build_chem():
+        _, hb = prepare_hbond_metadata(pbt, database)
+        bonds = prepare_bond_metadata(pbt)
+        params = native_hbond_parameters(database.chemical, database.scoring.hbond)
+        return jax.device_put(
             (
-                *_pbt_bond_arrays(pbt, bonds),
+                native_bond_inputs(pbt, bonds),
                 hb["is_hydrogen"],
                 bonds["bond_separation"],
-                *(hb[n] for n in HBOND_TILE_FIELDS),
+                tuple(hb[n] for n in HBOND_TILE_FIELDS),
                 params["pair_param_table"],
                 np.ascontiguousarray(params["pair_poly_table"]).view(np.uint8),
                 params["global_param_table"],
             ),
             device=device,
-        ),
-        device=device,
+        )
+
+    bonds, hydrogen, separation, tiles, *params = prepared_palette(
+        pbt, database, "hbond", build_chem, device=device
     )
     if rotamers is None:
         t = (
@@ -521,12 +507,12 @@ def prepare_hbond(pose, database, *, rotamers=None):
         extra = (jax.device_put(rotamers.block_type_ind_for_rot, device=device),)
         n_coords = rotamers.coords.shape[0]
     inds = _hbond_base_indices(
-        (*t[:6], *(chem[i] for i in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14)), *extra),
+        (*t[:6], *bonds, hydrogen, *hbond_base_tiles(tiles), *extra),
         op=0 if rotamers is None else 1,
         n_coords=n_coords,
     )
     register("tmol_hbond" if rotamers is None else "tmol_rotamer_hbond")
-    return (*t, *chem, inds, *extra)
+    return (*t, *bonds, hydrogen, separation, *tiles, *params, inds, *extra)
 
 
 def hbond_energy(coords, params, *, precise=False, neighbors=None):
@@ -585,7 +571,7 @@ def prepare_lk_ball(pose, database):
         hb, lk = prepared_palette(pbt, database, "lk_ball", meta)
         bonds = prepare_bond_metadata(pbt)
         prefix = (
-            *_pbt_bond_arrays(pbt, bonds),
+            *native_bond_inputs(pbt, bonds),
             hb["is_hydrogen"],
             *(hb[n] for n in LK_BALL_TILE_FIELDS),
             native_water_gen_global_parameters(gp),

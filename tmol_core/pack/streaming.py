@@ -142,6 +142,16 @@ def complete_table_fits_window(
     )
 
 
+def block_pair_count(poses, blocks):
+    """Count upper-triangular block pairs, including each diagonal."""
+    return poses * blocks * (blocks + 1) // 2
+
+
+def rotamer_pair_bound(counts):
+    """Bound all within-pose pairs using host counts and wide integer arithmetic."""
+    return sum(n * (n + 1) // 2 for n in map(int, counts))
+
+
 def packing_windows(count, window):
     """Yield bounded (start, count) ranges in canonical candidate order."""
     if window <= 0:

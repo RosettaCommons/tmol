@@ -52,9 +52,7 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
     int pair_shard = 0,
     int pair_shards = 1) {
   using Real = typename Ctx::Scalar;
-  using Int = typename Ctx::Index;
   constexpr int nt = Shared::nt;
-  constexpr int max_important_bond_separation = 4;
   common::BlockPair pair;
   tmol::portable::array<Real, 3> weights{};
   if (!pair.load<Mode>(ctx, cta, weights)) return;
@@ -157,101 +155,40 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
             separation);
       };
 
-  auto load_tile_invariant_interres_data = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                               int pose_ind,
-                                               int rot_ind1,
-                                               int rot_ind2,
-                                               int block_ind1,
-                                               int block_ind2,
-                                               int block_type1,
-                                               int block_type2,
-                                               int n_atoms1,
-                                               int n_atoms2,
-                                               TMOL_THREAD LJLKScoringData<
-                                                   Real>& inter_dat,
-                                               TMOL_SHARED_REF(Shared) shared) {
-    ljlk_load_tile_invariant_interres_data<DeviceDispatch, D, nt, Int, Real>(
-        ctx.rot_coord_offset,
-        ctx.pose_stack_near_blocks,
-        ctx.block_type_n_interblock_bonds,
-        ctx.block_type_atoms_forming_chemical_bonds,
-        ctx.pose_stack_inter_block_bondsep,
-        ctx.global_params,
-        max_important_bond_separation,
-        pose_ind,
-        rot_ind1,
-        rot_ind2,
-        block_ind1,
-        block_ind2,
-        block_type1,
-        block_type2,
-        n_atoms1,
-        n_atoms2,
-        inter_dat,
-        shared.m,
+  LJLKScoringData<Real> data{};
+  common::count_pair::prepare<DeviceDispatch, D, nt>(
+      ctx, pair, data, shared.m, lane);
+  data.global_params = ctx.global_params[0];
+  data.r1.coords = shared.m.coords1;
+  data.r2.coords = shared.m.coords2;
+  data.r1.atom_types = shared.m.atom_types1;
+  data.r2.atom_types = shared.m.atom_types2;
+  data.r1.path_dist = shared.m.path_dist1;
+  data.r2.path_dist = shared.m.path_dist2;
+
+  auto load_tile = [&](int,
+                       int start,
+                       int count,
+                       TMOL_THREAD LJLKSingleResData<Real>& res,
+                       TMOL_SHARED_PTR(int const) conn_ats) {
+    DeviceDispatch<D>::template copy_contiguous_data<nt, 3>(
+        res.coords,
+        reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
+            &ctx.rot_coords[res.rot_coord_offset + start]),
+        count * 3,
         lane);
+    auto copy_atom_types = [&](int tid) {
+      for (int i = tid; i < count; i += nt) {
+        res.atom_types[i] =
+            short(ctx.block_type_atom_types[res.block_type][start + i]);
+      }
+    };
+    DeviceDispatch<D>::template for_each_in_workgroup<nt>(
+        copy_atom_types, lane);
+
+    common::count_pair::load_paths<DeviceDispatch, D, nt, ljlk_tile_size>(
+        ctx.block_type_path_distance, res, conn_ats, start, count, lane);
   };
-
-  auto load_interres1_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom1,
-          int n_atoms_to_load1,
-          TMOL_THREAD LJLKScoringData<Real>& inter_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        ljlk_load_interres1_tile_data_to_shared<
-            DeviceDispatch,
-            D,
-            nt,
-            ljlk_tile_size,
-            ljlk_max_n_conn,
-            Real,
-            Int>(
-            ctx.rot_coords,
-            ctx.block_type_atom_types,
-            ctx.type_params,
-            ctx.block_type_path_distance,
-            tile_ind,
-            start_atom1,
-            n_atoms_to_load1,
-            inter_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_interres2_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom2,
-          int n_atoms_to_load2,
-          TMOL_THREAD LJLKScoringData<Real>& inter_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        ljlk_load_interres2_tile_data_to_shared<
-            DeviceDispatch,
-            D,
-            nt,
-            ljlk_tile_size,
-            ljlk_max_n_conn,
-            Real,
-            Int>(
-            ctx.rot_coords,
-            ctx.block_type_atom_types,
-            ctx.type_params,
-            ctx.block_type_path_distance,
-            tile_ind,
-            start_atom2,
-            n_atoms_to_load2,
-            inter_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_interres_data_from_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int,
-          int,
-          TMOL_SHARED_REF(Shared),
-          TMOL_THREAD LJLKScoringData<Real>&) {};
 
   auto eval_interres_atom_pair_scores =
       [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
@@ -259,22 +196,16 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
           int start_atom1,
           int start_atom2) {
         auto eval_scores_for_atom_pairs = [&](int tid) {
-          auto LJLK = common::InterResBlockEvaluation<
-              LJLKScoringData,
-              AllAtomPairSelector,
-              D,
+          auto LJLK = common::evaluate_atom_pairs<
               ljlk_tile_size,
-              nt,
-              3,
-              Real,
-              Int>::
-              eval_interres_atom_pair(
-                  tid + pair_shard * nt,
-                  start_atom1,
-                  start_atom2,
-                  score_inter_ljlk_atom_pair,
-                  inter_dat,
-                  nt * pair_shards);
+              tmol::portable::array<Real, 3>>(
+              tid + pair_shard * nt,
+              nt * pair_shards,
+              start_atom1,
+              start_atom2,
+              false,
+              inter_dat,
+              score_inter_ljlk_atom_pair);
           inter_dat.total_ljatr += tmol::portable::get<0>(LJLK);
           inter_dat.total_ljrep += tmol::portable::get<1>(LJLK);
           inter_dat.total_lk += tmol::portable::get<2>(LJLK);
@@ -283,113 +214,22 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
             eval_scores_for_atom_pairs, lane);
       };
 
-  auto load_tile_invariant_intrares_data = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                               int pose_ind,
-                                               int rot_ind1,
-                                               int block_ind1,
-                                               int block_type1,
-                                               int n_atoms1,
-                                               TMOL_THREAD LJLKScoringData<
-                                                   Real>& intra_dat,
-                                               TMOL_SHARED_REF(Shared) shared) {
-    ljlk_load_tile_invariant_intrares_data<DeviceDispatch, D, nt, Int, Real>(
-        ctx.rot_coord_offset,
-        ctx.global_params,
-        max_important_bond_separation,
-        pose_ind,
-        rot_ind1,
-        block_ind1,
-        block_type1,
-        n_atoms1,
-        intra_dat,
-        shared.m,
-        lane);
-  };
-
-  auto load_intrares1_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom1,
-          int n_atoms_to_load1,
-          TMOL_THREAD LJLKScoringData<Real>& intra_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        ljlk_load_intrares1_tile_data_to_shared<
-            DeviceDispatch,
-            D,
-            nt,
-            ljlk_tile_size,
-            ljlk_max_n_conn,
-            Real,
-            Int>(
-            ctx.rot_coords,
-            ctx.block_type_atom_types,
-            ctx.type_params,
-            tile_ind,
-            start_atom1,
-            n_atoms_to_load1,
-            intra_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_intrares2_tile_data_to_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind,
-          int start_atom2,
-          int n_atoms_to_load2,
-          TMOL_THREAD LJLKScoringData<Real>& intra_dat,
-          TMOL_SHARED_REF(Shared) shared) {
-        ljlk_load_intrares2_tile_data_to_shared<
-            DeviceDispatch,
-            D,
-            nt,
-            ljlk_tile_size,
-            ljlk_max_n_conn,
-            Real,
-            Int>(
-            ctx.rot_coords,
-            ctx.block_type_atom_types,
-            ctx.type_params,
-            tile_ind,
-            start_atom2,
-            n_atoms_to_load2,
-            intra_dat,
-            shared.m,
-            lane);
-      };
-
-  auto load_intrares_data_from_shared =
-      [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-          int tile_ind1,
-          int tile_ind2,
-          TMOL_SHARED_REF(Shared) shared,
-          TMOL_THREAD LJLKScoringData<Real>& intra_dat) {
-        ljlk_load_intrares_data_from_shared(
-            tile_ind1, tile_ind2, shared.m, intra_dat);
-      };
-
   auto eval_intrares_atom_pair_scores =
       [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
           TMOL_THREAD LJLKScoringData<Real>& intra_dat,
           int start_atom1,
           int start_atom2) {
         auto eval_scores_for_atom_pairs = [&](int tid) {
-          auto LJLK = common::IntraResBlockEvaluation<
-              LJLKScoringData,
-              AllAtomPairSelector,
-              D,
+          auto LJLK = common::evaluate_atom_pairs<
               ljlk_tile_size,
-              nt,
-              3,
-              Real,
-              Int>::
-              eval_intrares_atom_pairs(
-                  tid + pair_shard * nt,
-                  start_atom1,
-                  start_atom2,
-                  score_intra_ljlk_atom_pair,
-                  intra_dat,
-                  nt * pair_shards);
+              tmol::portable::array<Real, 3>>(
+              tid + pair_shard * nt,
+              nt * pair_shards,
+              start_atom1,
+              start_atom2,
+              true,
+              intra_dat,
+              score_intra_ljlk_atom_pair);
           intra_dat.total_ljatr += tmol::portable::get<0>(LJLK);
           intra_dat.total_ljrep += tmol::portable::get<1>(LJLK);
           intra_dat.total_lk += tmol::portable::get<2>(LJLK);
@@ -398,80 +238,44 @@ TMOL_HOST_DEVICE_FUNC void ljlk_evaluate_pair(
             eval_scores_for_atom_pairs, lane);
       };
 
-  auto store_calculated_energies = [TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(
-                                       TMOL_THREAD LJLKScoringData<Real>&
-                                           score_dat,
-                                       TMOL_SHARED_REF(Shared) storage) {
-    // NVCC needs captures outside constexpr branches.
-    (void)ctx;
-    (void)cta;
-    (void)lane;
-    (void)cpu_pose_accum;
-    if constexpr (Mode != PairEvaluationMode::Backward) {
-      auto reduce_energies = [&](int tid) {
-        (void)ctx;
-        (void)cta;
-        (void)cpu_pose_accum;
-        auto reduce = [&](Real value) {
-          return DeviceDispatch<D>::template reduce_in_workgroup<nt>(
-              value, storage, tmol::portable::plus_t<Real>(), lane);
-        };
-        Real const totals[] = {
-            reduce(score_dat.total_ljatr),
-            reduce(score_dat.total_ljrep),
-            reduce(score_dat.total_lk)};
-        if (tid != 0) return;
-        for (int term = 0; term < 3; ++term) {
-          if constexpr (Ctx::is_rotamer) {
-            ctx.output[term][cta] = totals[term];
+  common::tile_evaluate_rot_pair<DeviceDispatch, D, ljlk_tile_size>(
+      pair,
+      data,
+      shared.m,
+      load_tile,
+      eval_interres_atom_pair_scores,
+      eval_intrares_atom_pair_scores,
+      lane);
+
+  if constexpr (Mode != PairEvaluationMode::Backward) {
+    auto reduce_energies = [&](int tid) {
+      auto reduce = [&](Real value) {
+        return DeviceDispatch<D>::template reduce_in_workgroup<nt>(
+            value, shared, tmol::portable::plus_t<Real>(), lane);
+      };
+      Real const totals[] = {
+          reduce(data.total_ljatr),
+          reduce(data.total_ljrep),
+          reduce(data.total_lk)};
+      if (tid != 0) return;
+      for (int term = 0; term < 3; ++term) {
+        if constexpr (Ctx::is_rotamer) {
+          ctx.output[term][cta] = totals[term];
+        } else {
+          int const p = pair.pose;
+          if (ctx.output_block_pair_energies) {
+            ctx.output[term][p][pair.block1][pair.block2] = totals[term];
+          } else if constexpr (D == tmol::Device::CPU) {
+            cpu_pose_accum[3 * p + term] += totals[term];
           } else {
-            int const p = score_dat.pose_ind;
-            if (ctx.output_block_pair_energies) {
-              ctx.output[term][p][score_dat.block_ind1][score_dat.block_ind2] =
-                  totals[term];
-            } else if constexpr (D == tmol::Device::CPU) {
-              cpu_pose_accum[3 * p + term] += totals[term];
-            } else {
-              accumulate<D, Real>::add(ctx.output[term][p][0][0], totals[term]);
-            }
+            accumulate<D, Real>::add(ctx.output[term][p][0][0], totals[term]);
           }
         }
-      };
-      DeviceDispatch<D>::template for_each_in_workgroup<nt>(
-          reduce_energies, lane);
-    }
-  };
-
-  common::tile_evaluate_rot_pair<
-      DeviceDispatch,
-      D,
-      LJLKScoringData<Real>,
-      LJLKScoringData<Real>,
-      Real,
-      ljlk_tile_size>(
-      shared,
-      pair.pose,
-      pair.rot1,
-      pair.rot2,
-      pair.block1,
-      pair.block2,
-      pair.type1,
-      pair.type2,
-      ctx.block_type_n_atoms[pair.type1],
-      ctx.block_type_n_atoms[pair.type2],
-      load_tile_invariant_interres_data,
-      load_interres1_tile_data_to_shared,
-      load_interres2_tile_data_to_shared,
-      load_interres_data_from_shared,
-      eval_interres_atom_pair_scores,
-      store_calculated_energies,
-      load_tile_invariant_intrares_data,
-      load_intrares1_tile_data_to_shared,
-      load_intrares2_tile_data_to_shared,
-      load_intrares_data_from_shared,
-      eval_intrares_atom_pair_scores,
-      store_calculated_energies,
-      lane);
+      }
+    };
+    DeviceDispatch<D>::template for_each_in_workgroup<nt>(
+        reduce_energies, lane);
+  }
 }
 
 }  // namespace potentials

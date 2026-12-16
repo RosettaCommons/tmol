@@ -28,6 +28,33 @@ from tmol.tests.ligand.test_protein_ligand_ddg import (
 PLI_DATA_DIR = data_path("protein_ligand_test")
 
 
+@pytest.mark.parametrize(
+    "dims, message",
+    [
+        ((1, 2), "dims must contain 3"),
+        ((1 << 32, 1 << 32, 1), "overflows"),
+        ((1 << 20, 1 << 12, 1), "32-bit work indices"),
+    ],
+)
+def test_native_grid_checks_dimensions_before_allocation(dims, message):
+    from tmol.score.gridscore.potentials.compiled import build_grid as native_grid
+
+    # These invalid dimensions must fail before reading any scoring tables.
+    empty = torch.empty(0)
+    with pytest.raises((RuntimeError, OverflowError), match=message):
+        native_grid(
+            torch.zeros((1, 3)),
+            empty,
+            empty,
+            empty,
+            torch.zeros(1, dtype=torch.int64),
+            *([empty] * 9),
+            torch.tensor(dims, dtype=torch.int64),
+            0.5,
+            False,
+        )
+
+
 def test_grid_geometry_index_conventions():
     ligand_coords = torch.tensor(
         [[-8.0, 1.0, 2.0], [8.0, 1.0, 2.0]], dtype=torch.float64

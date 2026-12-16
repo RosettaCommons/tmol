@@ -3,6 +3,7 @@
 #include <tmol/score/common/diamond_macros.hh>
 #include <cmath>
 
+#include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/geom.hh>
 #include <tmol/score/common/tuple.hh>
 #include <tmol/score/common/tuple_operators.hh>

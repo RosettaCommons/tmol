@@ -4,9 +4,15 @@ import numpy
 
 
 def tile_subset_indices(indices, tile_size, return_args=False, max_entry=None):
+    """Group selected atoms by tile, preserving order and padding with -1.
+
+    Each slot stores the tile-local offset or, with return_args, the position
+    in the input array. An inclusive max_entry keeps trailing tiles even when
+    no atoms are selected.
+    """
     indices = numpy.asarray(indices)
     if max_entry is None:
-        max_entry = numpy.amax(indices)
+        max_entry = int(indices.max()) if indices.size else -1
     n_tiles = max_entry // tile_size + 1
     tiled_indices = numpy.full_like(indices, -1, shape=(n_tiles * tile_size,))
     n_in_tile = numpy.full_like(indices, 0, shape=(n_tiles,))
