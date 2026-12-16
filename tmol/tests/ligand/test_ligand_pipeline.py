@@ -190,6 +190,7 @@ class TestFullPipeline:
                 "connection",
                 "fragment",
                 "database",
+                "params",
             }
 
     def test_failure_names_the_step_that_raised(
@@ -270,6 +271,95 @@ class TestFullPipeline:
         assert not logging.getLogger(FAILURE_LOGGER_NAME).isEnabledFor(logging.DEBUG)
         assert not any(hasattr(record, "ligand_failure") for record in caplog.records)
         assert any("Skipping HEM" in record.getMessage() for record in caplog.records)
+
+    def test_inherited_debug_does_not_record_failures(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch
+    ) -> None:
+        """Only the failure logger's own level enables records, not a global DEBUG."""
+        import logging
+
+        from tmol.ligand import _preparation
+
+        def no_records(*args, **kwargs):
+            raise AssertionError("built a failure record nobody asked for")
+
+        monkeypatch.setattr(_preparation, "_failure", no_records)
+        caplog.set_level(logging.DEBUG)  # the root logger, as basicConfig sets it
+        assert logging.getLogger(FAILURE_LOGGER_NAME).level == logging.NOTSET
+
+        prepare_ligands(cif_155c_with_hem, param_db=param_db, strict_ligands=False)
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_raising_handler_does_not_change_the_outcome(
+        self, cif_155c_with_hem, param_db, caplog, monkeypatch, strict
+    ) -> None:
+        """A failing handler is reported, and loading skips or raises as usual."""
+        import logging
+
+        from tmol.ligand import LigandPreparationError, _preparation
+
+        class Broken(logging.Handler):
+            def emit(self, record):
+                raise OSError("disk full")
+
+        failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
+        caplog.set_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME)
+        monkeypatch.setattr(failure_logger, "handlers", [Broken()])
+        monkeypatch.setattr(_preparation, "_handler_error_reported", False)
+
+        if strict:
+            with pytest.raises(LigandPreparationError, match="not supported") as raised:
+                prepare_ligands(cif_155c_with_hem, param_db=param_db)
+            assert raised.value.failures
+        else:
+            param_db, _ = prepare_ligands(
+                cif_155c_with_hem, param_db=param_db, strict_ligands=False
+            )
+            assert "HEM" not in {r.name for r in param_db.chemical.residues}
+        assert _preparation._handler_error_reported
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_conflicting_params_files_are_recorded(
+        self, param_db, caplog, tmp_path, strict
+    ) -> None:
+        """Two params files that disagree about a residue fail at the params stage."""
+        import logging
+
+        from tmol import atom_array_from_file
+        from tmol.ligand import LigandPreparationError
+        from tmol.ligand._registry import ParamsConflictError
+
+        source = PLI_DATA_DIR / "ace.xtal-lig.mmff94.tmol"
+        first = tmp_path / "first.tmol"
+        second = tmp_path / "second.tmol"
+        text = source.read_text()
+        first.write_text(text)
+        changed = "{res: LG1, atom: O1, charge: -0.32}"
+        second.write_text(
+            text.replace("{res: LG1, atom: O1, charge: -0.57}", changed, 1)
+        )
+        assert changed in second.read_text()
+        array = atom_array_from_file(PLI_DATA_DIR / "ace.tmol.nomin.cif")
+
+        with caplog.at_level(logging.DEBUG, logger=FAILURE_LOGGER_NAME):
+            with pytest.raises(LigandPreparationError) as raised:
+                prepare_ligands(
+                    array,
+                    param_db=param_db,
+                    params_files=[str(first), str(second)],
+                    strict_ligands=strict,
+                )
+
+        assert isinstance(raised.value.__cause__, ParamsConflictError)
+        (failure,) = raised.value.failures
+        assert (failure.res_name, failure.stage) == ("LG1", "params")
+        assert "first.tmol" in failure.message and "second.tmol" in failure.message
+        logged = [
+            record.ligand_failure
+            for record in caplog.records
+            if hasattr(record, "ligand_failure")
+        ]
+        assert logged == [failure]
 
     def test_failure_survives_pickling(self) -> None:
         """Failures cross process boundaries, as in multiprocessing pipelines."""

@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 
 LigandPreparationStage = Literal[
-    "unsupported", "preparation", "connection", "fragment", "database"
+    "unsupported", "preparation", "connection", "fragment", "database", "params"
 ]
 LigandPreparationStep = Literal[
     "bond_orders",
@@ -89,9 +89,13 @@ class LigandPreparationFailure:
     ``ligand_failure`` attribute. This covers skipped residues
     (``strict_ligands=False``) and failures that raise
     :class:`LigandPreparationError`, which carries the same records in
-    ``failures``. The logger is silent until enabled, so recording failures
-    changes nothing users see. To receive them without affecting other
-    output, enable only that logger and stop it propagating::
+    ``failures``. The logger is silent until its own level is set to DEBUG
+    (a DEBUG level inherited from the root logger doesn't count), so recording
+    failures changes nothing users see and costs nothing until then. A
+    handler that raises is reported once as a warning and otherwise ignored:
+    preparation goes on, and strict loads raise their own error. To receive
+    the records without affecting other output, enable only that logger and
+    stop it propagating::
 
         failure_logger = logging.getLogger("tmol.ligand.failures")
         failure_logger.setLevel(logging.DEBUG)
@@ -117,6 +121,9 @@ class LigandPreparationFailure:
               inconsistent.
             - ``"database"``: the parameter database already defines the name
               with chemistry that does not match this input.
+            - ``"params"``: the ``params_files`` given conflict, with each
+              other or with the database, over this residue's definition or
+              something it uses, such as an atom type or patch.
         message: Human-readable reason, as logged or raised.
         step: For the ``"preparation"`` stage, the part that raised, or None
             where it is not known:
@@ -333,6 +340,23 @@ def _failure(
     failed is often the one whose chemistry cannot be read, and the record
     must still be built.
     """
+    try:
+        details = _failure_details(res_name, structure, residue, coordinating_atoms)
+    except Exception:  # noqa: BLE001  the record must not replace the failure
+        details = {}
+    return LigandPreparationFailure(
+        res_name=res_name,
+        stage=stage,
+        message=message,
+        step=None if cause is None else _failed_step(cause),
+        component_type=component_type,
+        cause=cause,
+        **details,
+    )
+
+
+def _failure_details(res_name, structure, residue, coordinating_atoms) -> dict:
+    """The fields of a failure record read from the residue's atoms."""
     connections = None
     bounds = None if structure is None else _first_residue_bounds(structure, res_name)
     if bounds is not None:
@@ -376,15 +400,7 @@ def _failure(
             component_definition=_component_definition(res_name, residue),
             has_bond_orders=_has_bond_orders(residue),
         )
-    return LigandPreparationFailure(
-        res_name=res_name,
-        stage=stage,
-        message=message,
-        step=None if cause is None else _failed_step(cause),
-        component_type=component_type,
-        cause=cause,
-        **details,
-    )
+    return details
 
 
 def _polymer_preparation_error(atom_array, message: str) -> LigandPreparationError:
@@ -403,19 +419,53 @@ _failure_logger = logging.getLogger(FAILURE_LOGGER_NAME)
 
 
 def _recording_failures() -> bool:
-    """Whether anything listens for failure records."""
-    return _failure_logger.isEnabledFor(logging.DEBUG)
+    """Whether failure records are wanted.
+
+    Only a level set on the failure logger itself turns recording on. A DEBUG
+    level inherited from the root logger, as ``logging.basicConfig(level=
+    logging.DEBUG)`` sets, would otherwise pay for the chemistry lookups and
+    send records to handlers that never asked for them.
+    """
+    level = _failure_logger.level
+    return level != logging.NOTSET and _failure_logger.isEnabledFor(logging.DEBUG)
+
+
+_handler_error_reported = False
+
+
+def _report_recording_error(error: Exception) -> None:
+    """Warn, once per process, that recording a failure raised ``error``.
+
+    Recording is for collecting failures in the background, so it must never
+    change what a load does: a handler that raises, for example writing to a
+    full or unmounted share, is reported and otherwise ignored.
+    """
+    global _handler_error_reported
+    if not _handler_error_reported:
+        _handler_error_reported = True
+        logger.warning(
+            "Recording a ligand failure on %r raised %s: %s; preparation goes "
+            "on, and further errors are not reported",
+            FAILURE_LOGGER_NAME,
+            type(error).__name__,
+            error,
+        )
 
 
 def _record_failure(failure: LigandPreparationFailure) -> None:
     """Log ``failure`` on the failure logger, as the record's ``ligand_failure``."""
-    _failure_logger.debug(
-        "%s: %s failure: %s",
-        failure.res_name,
-        failure.stage,
-        failure.message,
-        extra={"ligand_failure": failure},
-    )
+    if not _recording_failures():
+        return
+    try:
+        _failure_logger.debug(
+            "%s: %s failure: %s",
+            failure.res_name,
+            failure.stage,
+            failure.message,
+            extra={"ligand_failure": failure},
+        )
+    except Exception as error:  # noqa: BLE001  see _report_recording_error
+        _report_recording_error(error)
 
 
 def _skip(build_failure, message: str, *args) -> None:
@@ -427,7 +477,12 @@ def _skip(build_failure, message: str, *args) -> None:
     """
     logger.warning(message, *args)
     if _recording_failures():
-        _record_failure(build_failure())
+        try:
+            failure = build_failure()
+        except Exception as error:  # noqa: BLE001  see _report_recording_error
+            _report_recording_error(error)
+        else:
+            _record_failure(failure)
 
 
 def _failure_error(
@@ -465,6 +520,41 @@ def _fragment_annotation_error(
                 component_type=component_type,
                 cause=err,
             ),
+        ),
+    )
+
+
+def _conflicting_residues(err, preparations) -> list[str]:
+    """The residues in ``preparations`` that a params conflict concerns.
+
+    A conflict names a residue, or something residues use: an atom type, a
+    patch or a bonded-parameter set. With neither, the whole set of files was
+    rejected, so every residue in it is.
+    """
+    names = [prep.residue_type.name for prep in preparations]
+    if err.name in names:
+        return [err.name]
+    users = [
+        prep.residue_type.name
+        for prep in preparations
+        if err.name in (prep.atom_type_elements or {})
+        or err.name in (prep.additional_cartbonded_params or {})
+        or err.name in (prep.variant_partial_charges or {})
+        or any(variant.name == err.name for variant in prep.adds_patches)
+    ]
+    return sorted(set(users or names)) or [err.name]
+
+
+def _params_conflict_error(err, preparations, params_files, structure):
+    """A recorded "params" failure for each residue ``err`` concerns."""
+    files = ", ".join(map(str, params_files))
+    message = f"params_files conflict over {err.kind} {err.name!r} ({files}): {err}"
+    names = _conflicting_residues(err, preparations)
+    return _failure_error(
+        message,
+        tuple(
+            _failure(name, "params", message, structure=structure, cause=err)
+            for name in names
         ),
     )
 
@@ -2453,13 +2543,19 @@ def prepare_ligands(  # noqa: C901
     params_preparations: list[LigandPreparation] = []
     if params_files:
         from tmol.ligand._params_file import _load_params_files
+        from tmol.ligand._registry import ParamsConflictError
 
-        params_preparations = _load_params_files(params_files)
-        param_db = _inject_ligand_preparations(
-            param_db,
-            params_preparations,
-            strict_atom_types=strict_atom_types,
-        )
+        try:
+            params_preparations = _load_params_files(params_files)
+            param_db = _inject_ligand_preparations(
+                param_db,
+                params_preparations,
+                strict_atom_types=strict_atom_types,
+            )
+        except ParamsConflictError as err:
+            raise _params_conflict_error(
+                err, params_preparations, params_files, atom_array
+            ) from err
 
     fragment_source_preparations = {
         prep.residue_type.name: prep for prep in params_preparations

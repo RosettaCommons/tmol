@@ -394,6 +394,22 @@ def _terminus_charge_entries(param_db, patched_chemdb, residue_type) -> dict:
     return entries
 
 
+class ParamsConflictError(ValueError):
+    """Ligand definitions disagree, with each other or with the database.
+
+    ``kind`` says what disagrees, such as ``"residue preparations"`` or
+    ``"atom type elements"``, and ``name`` names it: a residue, atom type,
+    patch or bonded-parameter set.
+    """
+
+    def __init__(self, message: str, *, kind: str = "", name: str = "") -> None:
+        # Defaults let pickle rebuild it from the message; it then restores
+        # kind and name from the instance dict.
+        super().__init__(message)
+        self.kind = kind
+        self.name = name
+
+
 def _unique_preparations(preparations):
     """One complete definition per name; shared metadata stays on its sources."""
     unique = {}
@@ -404,7 +420,11 @@ def _unique_preparations(preparations):
         if previous is None:
             unique[name] = prep
         elif any(getattr(previous, f) != getattr(prep, f) for f in fields):
-            raise ValueError(f"Conflicting residue preparations: {name}")
+            raise ParamsConflictError(
+                f"Conflicting residue preparations: {name}",
+                kind="residue preparations",
+                name=name,
+            )
     return list(unique.values())
 
 
@@ -412,7 +432,9 @@ def _merge_named_parameters(pairs, kind):
     merged = {}
     for name, value in pairs:
         if name in merged and merged[name] != value:
-            raise ValueError(f"Conflicting {kind}: {name}")
+            raise ParamsConflictError(
+                f"Conflicting {kind}: {name}", kind=kind, name=name
+            )
         merged[name] = value
     return merged
 
@@ -432,7 +454,11 @@ def _charges_from_rows(rows):
     for res, atom, charge in rows:
         charges = merged.setdefault(res, {})
         if atom in charges and charges[atom] != charge:
-            raise ValueError(f"Conflicting partial charges: {(res, atom)}")
+            raise ParamsConflictError(
+                f"Conflicting partial charges: {(res, atom)}",
+                kind="partial charges",
+                name=res,
+            )
         charges[atom] = charge
     return merged
 
@@ -465,8 +491,10 @@ def _batch_atom_type_elements(preparations, chemical=None):
                 atom_type.name in elements
                 and elements[atom_type.name] != atom_type.element
             ):
-                raise ValueError(
-                    f"Atom type element disagrees with database: {atom_type.name}"
+                raise ParamsConflictError(
+                    f"Atom type element disagrees with database: {atom_type.name}",
+                    kind="atom type elements",
+                    name=atom_type.name,
                 )
     return elements
 
@@ -485,7 +513,11 @@ def _additional_cartbonded_params(preparations):
         for name, params in (prep.additional_cartbonded_params or {}).items():
             previous = extra.get(name, own.get(name))
             if previous is not None and previous != params:
-                raise ValueError(f"Conflicting bonded parameters: {name}")
+                raise ParamsConflictError(
+                    f"Conflicting bonded parameters: {name}",
+                    kind="bonded parameters",
+                    name=name,
+                )
             extra[name] = params
     return extra
 
@@ -594,7 +626,11 @@ def _inject_additions(param_db, preparations, strict_atom_types):
         for variant in prep.adds_patches:
             if variant.name in known_variants:
                 if variant != known_variants[variant.name]:
-                    raise ValueError(f"Conflicting patch definition: {variant.name}")
+                    raise ParamsConflictError(
+                        f"Conflicting patch definition: {variant.name}",
+                        kind="patch definition",
+                        name=variant.name,
+                    )
             else:
                 known_variants[variant.name] = variant
                 variants.append(variant)

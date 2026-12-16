@@ -251,8 +251,9 @@ Each failed residue is described by a `tmol.ligand.LigandPreparationFailure`.
 It records:
 
 - The residue name, the stage that failed (`"unsupported"`, `"preparation"`,
-  `"connection"`, `"fragment"` or `"database"`), and for preparation failures
-  the step that raised, such as `"smiles"`, `"conformer"` or `"atom_typing"`.
+  `"connection"`, `"fragment"`, `"database"` or `"params"`, for params files
+  that disagree about the residue), and for preparation failures the step that
+  raised, such as `"smiles"`, `"conformer"` or `"atom_typing"`.
 - A message, the declared component type and the underlying exception.
 - The residue's chemistry as preparation saw it: SMILES, formula, atom count,
   formal charges and net charge.
@@ -278,9 +279,11 @@ except LigandPreparationError as error:
 Every failure, in strict and lenient loads alike, is also logged at DEBUG on
 the `tmol.ligand.failures` logger (`tmol.ligand.FAILURE_LOGGER_NAME`), with the
 same object as the log record's `ligand_failure` attribute. That logger is
-silent until enabled, so this changes nothing users see. To collect failures in
-the background, enable only that logger and keep its records out of other
-output:
+silent until its own level is set to DEBUG, so this changes nothing users see; a
+DEBUG level inherited from the root logger does not enable it. A handler that
+raises is reported once as a warning and otherwise ignored, so the load still
+skips or raises as it would have. To collect failures in the background, enable
+only that logger and keep its records out of other output:
 
 ```python
 import logging
