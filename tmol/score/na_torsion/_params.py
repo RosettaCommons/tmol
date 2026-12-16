@@ -37,11 +37,6 @@ from tmol_core.scoring.na_torsion import (  # noqa: F401
 )
 
 
-def _polymer_index(base):
-    """0 for DNA, 1 for RNA. Non-nucleotides (base < 0) fall to 0 and are masked."""
-    return base.clamp_min(0) // N_BASE_PER_POLYMER
-
-
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class NaTorsionParams(ValidateAttrs):
     """Device-resident nucleic-acid torsion distributions and well energies."""

@@ -24,10 +24,8 @@ from tmol.score._annotation_cache import (
     _get_or_store_annotation,
 )
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.score.na_torsion import pucker_weights  # monkeypatchable by tests
 from tmol.score.na_torsion._params import (
     N_BASE_PER_POLYMER,
-    N_PUCKER,
     SYN_MEAN,
     NaTorsionParams,
 )
@@ -1040,36 +1038,6 @@ class NaChiRotamerSampler(NaChiSamplerBase):
             sample_syn=sample_syn,
             device=device,
         )
-
-    def _compute_pucker(self, be, pose, host, active_gbt, c_poses, c_blocks):
-        pucker = numpy.full(len(c_poses), -1, dtype=numpy.int64)
-        if not len(active_gbt):
-            return pucker
-        cache = pose.packed_block_types.na_chi_sampler_cache
-        ug, inv = numpy.unique(
-            c_poses[active_gbt] * pose.max_n_blocks + c_blocks[active_gbt],
-            return_inverse=True,
-        )
-        up = torch.as_tensor(
-            ug // pose.max_n_blocks, dtype=torch.int64, device=pose.device
-        )
-        ub = torch.as_tensor(
-            ug % pose.max_n_blocks, dtype=torch.int64, device=pose.device
-        )
-        ring_local = cache["ring"][pose.block_type_ind64[up, ub]]
-        ok = ring_local >= 0
-        index = (
-            pose.block_coord_offset64[up, ub].unsqueeze(-1) + ring_local
-        ).clamp_min(0)
-        flat = up.unsqueeze(-1) * pose.coords.shape[1] + index
-        raw = pose.coords.reshape(-1, 3)[flat.reshape(-1)].reshape(*index.shape, 3)
-        xyz = torch.where(ok.unsqueeze(-1), raw, torch.zeros_like(raw))
-        w = pucker_weights(
-            xyz.reshape(-1, 5, 3), self.params.pucker_temperature
-        ).reshape(up.shape[0], N_PUCKER)
-        val = torch.where(ok.all(-1), w.argmax(dim=-1), torch.full_like(up, -1))
-        pucker[active_gbt] = val.cpu().numpy()[inv]
-        return pucker
 
     def _fill_na_samples(
         self, be, pose, cache, host, c_types, pucker, active, steps, counts, n_rots

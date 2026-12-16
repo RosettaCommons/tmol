@@ -5,12 +5,15 @@ import torch
 from tmol import ParameterDatabase, pose_stack_from_file
 from tmol.score import NaTorsionEnergyTerm
 from tmol.score.na_torsion._na_torsion_energy_term import (
-    _na_torsion_subterms,
-    _pose_subterms,
+    _native_parameters,
     _subterm_parameters,
 )
-from tmol.score.na_torsion._params import _polymer_index
-from tmol.score.na_torsion._potentials import _wrap_degrees
+from tmol_core.scoring.na_torsion import N_BASE_PER_POLYMER
+from tmol_core.scoring.na_torsion_reference import (
+    _wrap_degrees,
+    na_torsion_scores,
+    na_torsion_subterms,
+)
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 
@@ -116,27 +119,6 @@ def test_stacked_poses_scale_linearly(n_poses, fixture, request, torch_device):
     )
 
 
-def _subterms(term, ps):
-    return _na_torsion_subterms(
-        ps.coords.flatten(0, -2), ps.block_type_ind, *term.subterm_attributes(ps)
-    )
-
-
-def _reference_block_scores(term, ps, coords):
-    p = term.params
-    bb, chi, sugar, well = _pose_subterms(
-        coords.flatten(0, -2), *ps.na_torsion_pose_params, *_subterm_parameters(p)
-    )
-    poly = _polymer_index(ps.na_torsion_pose_params[0])
-    harmonic = p.weight_bb[poly] * bb + p.weight_chi[poly] * chi
-    harmonic = harmonic + p.weight_sugar[poly] * sugar
-    mask = ps.na_torsion_pose_params[1]
-    zero = torch.zeros_like(harmonic)
-    return torch.stack(
-        [torch.where(mask, harmonic, zero), torch.where(mask, well, zero)]
-    )
-
-
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
 @pytest.mark.parametrize("n_poses", [1, 3])
 @pytest.mark.parametrize("per_block", [False, True])
@@ -151,7 +133,11 @@ def test_native_scores_and_gradients_match_reference(
     term.setup_packed_block_types(ps.packed_block_types)
     term.setup_poses(ps)
     coords = ps.coords.detach().requires_grad_(True)
-    reference = _reference_block_scores(term, ps, coords)
+    reference = na_torsion_scores(
+        coords.reshape(-1, 3),
+        *ps.na_torsion_pose_params,
+        *_native_parameters(term.params),
+    )
     if per_block:
         pairs = term.render_block_pair_scoring_module(ps)(coords)
         native = pairs.diagonal(dim1=-2, dim2=-1)
@@ -170,15 +156,45 @@ def test_native_scores_and_gradients_match_reference(
 
 
 def test_block_pair_higher_derivatives(dna_pdb, torch_device):
-    """Native first derivatives must leave a differentiable path for grad-grad."""
+    """Check a Hessian-vector product against differences of native gradients."""
     term, ps = _term_and_pose(dna_pdb, torch_device)
     score = term.render_block_pair_scoring_module(ps)
-    coords = ps.coords.detach().requires_grad_(True)
-    values = score(coords)
-    (grad,) = torch.autograd.grad(values.sum(), coords, create_graph=True)
-    (second,) = torch.autograd.grad(grad.square().sum(), coords)
-    assert torch.isfinite(second).all()
+    coords = ps.coords.double().requires_grad_()
+    direction = torch.sin(
+        torch.arange(coords.numel(), device=torch_device, dtype=coords.dtype)
+    ).reshape_as(coords)
+    direction = direction / direction.norm()
+
+    def gradient(x, create_graph=False):
+        return torch.autograd.grad(score(x).sum(), x, create_graph=create_graph)[0]
+
+    (second,) = torch.autograd.grad(gradient(coords, True), coords, direction)
+    step = 1e-5
+    finite_diff = (
+        gradient(coords + step * direction) - gradient(coords - step * direction)
+    ) / (2 * step)
+    torch.testing.assert_close(second, finite_diff, rtol=1e-4, atol=1e-5)
     assert second.abs().max() > 0
+
+
+def test_trainable_table_gradient(dna_pdb, torch_device):
+    """Whole-pose and per-block reductions must both differentiate the tables."""
+    term, ps = _term_and_pose(dna_pdb, torch_device)
+
+    def gradient(render):
+        scorer = render(ps)
+        means = next(
+            p
+            for p in scorer.term_parameters
+            if isinstance(p, torch.Tensor) and p.is_floating_point()
+        )
+        means.requires_grad_(True)
+        return torch.autograd.grad(scorer(ps.coords).sum(), means)[0]
+
+    whole = gradient(term.render_whole_pose_scoring_module)
+    blocks = gradient(term.render_block_pair_scoring_module)
+    assert whole.abs().max() > 0
+    torch.testing.assert_close(whole, blocks)
 
 
 @pytest.mark.parametrize("per_block", [False, True])
@@ -245,9 +261,14 @@ def test_native_cuda_pose_scoring_is_graph_capture_safe(
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 def test_subterms_sum_to_the_totals(fixture, request, torch_device):
     term, ps = _term_and_pose(request.getfixturevalue(fixture), torch_device)
-    bb, chi, sugar, well, mask, base = _subterms(term, ps)
+    base, mask = ps.na_torsion_pose_params[:2]
+    bb, chi, sugar, well = na_torsion_subterms(
+        ps.coords.reshape(-1, 3),
+        *ps.na_torsion_pose_params,
+        *_subterm_parameters(term.params),
+    )
     p = term.params
-    poly = _polymer_index(base)
+    poly = base.clamp_min(0) // N_BASE_PER_POLYMER
     harmonic = (
         p.weight_bb[poly] * bb + p.weight_chi[poly] * chi + p.weight_sugar[poly] * sugar
     )
@@ -340,43 +361,6 @@ def test_gradcheck(fixture, request, torch_device):
 def test_wrap_degrees_range(delta):
     w = float(_wrap_degrees(torch.tensor(delta)))
     assert -180.0 <= w < 180.0
-
-
-@pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])
-def test_resolve_uaids_without_connection_slots(torch_device, pose_slots, type_slots):
-    """Compact isolated types preserve local atoms without dummy connections."""
-    from tmol.score.na_torsion._na_torsion_energy_term import _resolve_uaids
-
-    device = torch_device
-    uaids = (
-        torch.tensor(
-            [[0, -1, 0], [2, -1, 0], [-1, 0, 0], [-1, -1, -1]],
-            dtype=torch.int32,
-            device=device,
-        )
-        .reshape(1, 1, 1, 4, 3)
-        .expand(2, 2, 1, 4, 3)
-    )
-    types = torch.tensor([[0, 0], [0, -1]], dtype=torch.int32, device=device)
-    offsets = torch.tensor([[0, 3], [0, -1]], dtype=torch.int32, device=device)
-
-    def resolve(n_pose_slots, n_type_slots):
-        return _resolve_uaids(
-            uaids,
-            types,
-            offsets,
-            torch.full((2, 2, n_pose_slots, 2), -1, dtype=torch.int32, device=device),
-            torch.full((1, n_type_slots, 3), -1, dtype=torch.int32, device=device),
-        )
-
-    pose, atoms, valid = resolve(pose_slots, type_slots)
-    expected_pose, expected_atoms, expected_valid = resolve(1, 1)
-    torch.testing.assert_close(valid, expected_valid, rtol=0, atol=0)
-    torch.testing.assert_close(pose[valid], expected_pose[valid], rtol=0, atol=0)
-    torch.testing.assert_close(atoms[valid], expected_atoms[valid], rtol=0, atol=0)
-    assert int(valid.sum()) == 6
-    assert not bool(valid[..., 2:].any())
-    assert not bool(valid[1, 1].any())
 
 
 @pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])

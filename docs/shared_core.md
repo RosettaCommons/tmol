@@ -43,11 +43,22 @@ formula and keep the precision of their input arrays.
 
 The two frontends use the same CPU/CUDA energies and first coordinate
 derivatives for the 25 channels in `beta2016.sfxn`. Reference energies come
-from `tmol_core/scoring/ref.py`. For nucleic-acid torsions, Torch block-pair
-and rotamer scoring use the same native kernel with one row per entry. Keep
-the differentiable Torch reference in sync when changing this potential.
-It supports higher derivatives, trainable tables and devices without a
-native kernel. The tests compare per-block energies and gradients against it.
+from `tmol_core/scoring/ref.py`.
+
+For nucleic-acid torsions, both frontends use the native kernel for
+whole-pose energies and first coordinate derivatives. Torch also uses it
+with one row per block or rotamer. Scoring, packing, minimization and
+FastRelax need at most first derivatives.
+
+Keep the array reference in `tmol_core/scoring/na_torsion_reference.py`
+and the native potential in sync. The reference takes the same topology
+and tables. Both samplers use its sugar-pucker weights. Torch uses it for
+trainable tables, devices without a native kernel, and higher derivatives
+when differentiating block-pair or rotamer scores with `create_graph=True`.
+The native whole-pose path is first-order on both frontends. JAX treats the
+tables as constants there. Tests compare the reference with native energies
+and gradients, and check a Torch Hessian-vector product against finite
+differences of native gradients.
 
 For a built-in constraint, define the formula and declare its atom and
 parameter counts in `tmol_core/scoring/constraints.py`. Both frontends inherit

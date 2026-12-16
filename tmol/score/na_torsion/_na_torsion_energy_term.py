@@ -9,6 +9,7 @@ from tmol_core.scoring.na_torsion_params import (
     NA_TABLE_FIELDS,
     pack_na_block_parameters,
 )
+from tmol_core.scoring.na_torsion_reference import na_torsion_scores
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 
 if TYPE_CHECKING:
@@ -24,32 +25,8 @@ from tmol.database import ParameterDatabase
 from tmol.chemical import RefinedResidueType
 from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
-from ._params import (
-    NaTorsionParams,
-    _block_type_params,
-    _polymer_index,
-    BACKBONE_TORSIONS,
-    CHI,
-    SUGAR_TORSIONS,
-    TORSION_IND,
-    SYN_MEAN,
-)
-from ._potentials import (
-    _bi_bii_weight,
-    _blended_devsq,
-    _dihedral,
-    pucker_weights,
-    _syn_weight,
-    _triple_bin_weights,
-    _wrap_degrees,
-)
+from ._params import NaTorsionParams, _block_type_params
 from tmol.utility import resolve_device
-
-ALPHA, BETA, GAMMA, DELTA, EPSILON, ZETA = map(
-    TORSION_IND.__getitem__, BACKBONE_TORSIONS
-)
-SUGAR_SLOTS = tuple(TORSION_IND[name] for name in SUGAR_TORSIONS)
-
 
 _BLOCK_ATTRS = tuple(f"na_torsion_{name}" for name in NA_BLOCK_FIELDS)
 _block_parameters = attrgetter(*_BLOCK_ATTRS)
@@ -235,42 +212,10 @@ def _eval_na_torsion_for_pose(*args):
     coords = args[0]
     has_na, base, *params, output_bp = args[13:]
     if not has_na:
-        scores = coords.new_zeros((2, *base.shape))
-    elif not output_bp and coords.device.type in ("cpu", "cuda"):
-        from .potentials._compiled import _na_torsion_pose_score
-
-        return _na_torsion_pose_score(coords, base, *params)
-    else:
-        scores = _na_entry_scores(coords, base, *params).reshape(2, *base.shape)
-    return (torch.diag_embed(scores) if output_bp else scores.sum(dim=2)), None
-
-
-def _resolve_uaids(
-    uaids,
-    block_type,
-    block_coord_offset,
-    inter_res_conn,
-    atom_downstream_of_conn,
-):
-    from tmol_core.chemical.atom_resolution import resolve_uaids
-
-    device = uaids.device
-    arrays = [
-        t.detach().cpu().numpy()
-        for t in (
-            uaids,
-            block_type,
-            block_coord_offset,
-            inter_res_conn,
-            atom_downstream_of_conn,
-        )
-    ]
-    pose, atoms, valid = resolve_uaids(*arrays)
-    return (
-        torch.as_tensor(pose, device=device).broadcast_to(valid.shape),
-        torch.as_tensor(atoms, device=device),
-        torch.as_tensor(valid, device=device),
-    )
+        shape = (*base.shape, base.shape[-1]) if output_bp else base.shape[:1]
+        return coords.new_zeros((2, *shape)), None
+    scores, aux = _na_scores(coords, base, *params, reduce=not output_bp)
+    return (torch.diag_embed(scores) if output_bp else scores), aux
 
 
 def _pose_indices(*args):
@@ -282,228 +227,6 @@ def _pose_indices(*args):
         torch.as_tensor(value, device=device)
         for value in prepare_na_torsion_topology(*arrays, args[-1])
     )
-
-
-def _pose_subterms(
-    rot_coords,
-    base,
-    is_na,
-    torsion_indices,
-    torsion_ok,
-    ring_indices,
-    ring_ok,
-    prev,
-    *energy_params,
-):
-    """Evaluate coordinate-dependent NA terms using pre-resolved topology."""
-    xyz = rot_coords[torsion_indices.reshape(-1)].reshape(*torsion_indices.shape, 3)
-    xyz = torch.where(
-        torsion_ok.unsqueeze(-1).unsqueeze(-1), xyz, torch.zeros_like(xyz)
-    )
-    ring_xyz = rot_coords[ring_indices.reshape(-1)].reshape(*ring_indices.shape, 3)
-    ring_xyz = torch.where(ring_ok.unsqueeze(-1), ring_xyz, torch.zeros_like(ring_xyz))
-
-    n_poses, max_n_blocks = base.shape
-
-    def flat(tensor):
-        return tensor.reshape(n_poses * max_n_blocks, *tensor.shape[2:])
-
-    energies = _subterm_energies(
-        flat(xyz),
-        flat(torsion_ok),
-        flat(ring_xyz),
-        flat(base),
-        flat(prev),
-        *energy_params,
-    )
-    shape = (n_poses, max_n_blocks)
-    return tuple(energy.reshape(shape) for energy in energies)
-
-
-def _na_torsion_subterms(
-    rot_coords,
-    block_type_ind_for_rot,
-    bt_base,
-    bt_uaids,
-    bt_ring,
-    bt_down,
-    atom_downstream_of_conn,
-    block_coord_offset,
-    inter_residue_connections,
-    *energy_params,
-):
-    """Per-block (bb, chi, sugar, well) energies, the mask, and the base index.
-
-    The base index carries the polymer, which the caller needs in order to pick
-    the per-polymer subterm weights.
-    """
-    n_poses = block_coord_offset.shape[0]
-    indices = _pose_indices(
-        block_type_ind_for_rot,
-        bt_base,
-        bt_uaids,
-        bt_ring,
-        bt_down,
-        atom_downstream_of_conn,
-        block_coord_offset,
-        inter_residue_connections,
-        rot_coords.shape[0] // n_poses,
-    )
-    base, is_na = indices[:2]
-    energies = _pose_subterms(rot_coords, *indices, *energy_params)
-    return (*energies, is_na, base)
-
-
-def _subterm_energies(
-    xyz,
-    tor_ok,
-    ring_xyz,
-    base,
-    prev,
-    backbone_means,
-    backbone_sdev,
-    sugar_means,
-    chi_means,
-    sdev_sugar,
-    sdev_chi,
-    well_pucker,
-    well_alpha_gamma,
-    well_bibii_pucker,
-    well_alphanext_bibii,
-    well_chi_syn,
-    is_north,
-    pucker_temperature,
-    bin_blend_sdev,
-):
-    """(bb, chi, sugar, well) energies for a flat list of nucleotides.
-
-    xyz: (N, n_torsion, 4, 3) torsion atoms, tor_ok: (N, n_torsion),
-    ring_xyz: (N, 5, 3), base: (N), prev: (N) index into N of the preceding
-    nucleotide, -1 if there is none.
-    """
-    dtype = xyz.dtype
-    is_na = base >= 0
-    # DNA and RNA share the functional form and nothing else; every table below
-    # that is not per-base is gathered on this index
-    poly = _polymer_index(base)
-    tors = _dihedral(xyz[..., 0, :], xyz[..., 1, :], xyz[..., 2, :], xyz[..., 3, :])
-    tors = torch.where(tor_ok, tors, torch.zeros_like(tors)) % 360.0
-    zero = torch.zeros(tors.shape[:-1], dtype=dtype, device=tors.device)
-
-    # a residue whose sugar ring did not resolve has no pucker: its ring
-    #    coordinates are zeros, and a distribution over them means nothing
-    has_ring = is_na & (ring_xyz.abs().sum((-1, -2)) > 0)
-    pucker = pucker_weights(ring_xyz, pucker_temperature).to(dtype)
-    pucker = torch.where(has_ring.unsqueeze(-1), pucker, torch.zeros_like(pucker))
-
-    # --- backbone -----------------------------------------------------------
-    means = backbone_means.to(dtype)[poly]
-    sdev_bb = backbone_sdev.to(dtype)[poly]
-    e_bb = zero
-
-    bin_w = {}
-    for tor in (ALPHA, GAMMA):
-        ang = tors[..., tor]
-        w = _triple_bin_weights(ang, means[:, tor, :3], bin_blend_sdev)
-        bin_w[tor] = w
-        e_bb = e_bb + torch.where(
-            tor_ok[..., tor],
-            _blended_devsq(ang, means[:, tor, :3], w) / sdev_bb[:, tor] ** 2,
-            zero,
-        )
-
-    w_bi = _bi_bii_weight(tors[..., EPSILON], tors[..., ZETA])
-    both = tor_ok[..., EPSILON] & tor_ok[..., ZETA]
-    for tor in (EPSILON, ZETA):
-        ang = tors[..., tor]
-        w = torch.stack([w_bi, 1.0 - w_bi], dim=-1)
-        e_bb = e_bb + torch.where(
-            both,
-            _blended_devsq(ang, means[:, tor, :2], w) / sdev_bb[:, tor] ** 2,
-            zero,
-        )
-
-    # beta is binned on the previous residue's BI/BII state;
-    # fall back to BI mean when there is no preceding nucleotide
-    prev_safe = prev.clamp_min(0)
-    prev_ok = (prev >= 0) & both[prev_safe]
-    w_beta = torch.where(prev_ok, w_bi[prev_safe], torch.ones_like(w_bi))
-    ang = tors[..., BETA]
-    e_bb = e_bb + torch.where(
-        tor_ok[..., BETA],
-        _blended_devsq(
-            ang, means[:, BETA, :2], torch.stack([w_beta, 1.0 - w_beta], dim=-1)
-        )
-        / sdev_bb[:, BETA] ** 2,
-        zero,
-    )
-
-    # --- chi ----------------------------------------------------------------
-    chi = tors[..., CHI]
-    w_syn = _syn_weight(chi)
-    dev_pucker = _wrap_degrees(
-        chi.unsqueeze(-1) - chi_means.to(dtype)[base.clamp_min(0)]
-    )
-    dev_syn = _wrap_degrees(chi - SYN_MEAN).unsqueeze(-1)
-    w_syn1 = w_syn.unsqueeze(-1)
-    e_chi = (pucker * ((1.0 - w_syn1) * dev_pucker**2 + w_syn1 * dev_syn**2)).sum(
-        -1
-    ) / sdev_chi.to(dtype)[poly] ** 2
-    e_chi = torch.where(tor_ok[..., CHI], e_chi, zero)
-
-    # --- sugar --------------------------------------------------------------
-    e_sugar = zero
-    for slot, tor in enumerate(SUGAR_SLOTS):
-        dev = _wrap_degrees(
-            tors[..., tor].unsqueeze(-1) - sugar_means.to(dtype)[poly][:, :, slot]
-        )
-        e_sugar = e_sugar + torch.where(
-            tor_ok[..., tor], (pucker * dev**2).sum(-1), zero
-        )
-    e_sugar = e_sugar / sdev_sugar.to(dtype)[poly] ** 2
-
-    # --- wells --------------------------------------------------------------
-    # -ln P of each bin assignment
-    e_well = torch.where(has_ring, (pucker * well_pucker.to(dtype)[poly]).sum(-1), zero)
-
-    w_a, w_g = bin_w[ALPHA], bin_w[GAMMA]
-    e_well = e_well + torch.where(
-        tor_ok[..., ALPHA] & tor_ok[..., GAMMA],
-        torch.einsum("ni,nij,nj->n", w_a, well_alpha_gamma.to(dtype)[poly], w_g),
-        zero,
-    )
-
-    w_bibii = torch.stack([w_bi, 1.0 - w_bi], dim=-1)
-    w_north = (pucker * is_north.to(dtype)).sum(-1)
-    w_ns = torch.stack([w_north, 1.0 - w_north], dim=-1)
-    e_well = e_well + torch.where(
-        both,
-        torch.einsum("nb,nbs,ns->n", w_bibii, well_bibii_pucker.to(dtype)[poly], w_ns),
-        zero,
-    )
-
-    w_bprev = torch.stack([w_beta, 1.0 - w_beta], dim=-1)
-    e_well = e_well + torch.where(
-        prev_ok & tor_ok[..., ALPHA],
-        torch.einsum(
-            "ni,nib,nb->n", w_a, well_alphanext_bibii.to(dtype)[poly], w_bprev
-        ),
-        zero,
-    )
-
-    syn_table = well_chi_syn.to(dtype)[..., base.clamp_min(0)].permute(2, 0, 1)
-    e_well = e_well + torch.where(
-        tor_ok[..., CHI],
-        torch.einsum(
-            "ns,nsp,np->n",
-            torch.stack([1.0 - w_syn, w_syn], dim=-1),
-            syn_table,
-            pucker,
-        ),
-        zero,
-    )
-
-    return e_bb, e_chi, e_sugar, e_well
 
 
 def _rotamer_indices(
@@ -555,7 +278,7 @@ def _eval_na_torsion_for_rotamers(*args):
     device, dtype = rot_coords.device, rot_coords.dtype
     n_rots, n_poses = pose_ind_for_rot.shape[0], n_rots_for_pose.shape[0]
     score = (
-        _na_entry_scores(rot_coords, *params)
+        _na_scores(rot_coords, *params, reduce=False)[0]
         if has_na
         else rot_coords.new_zeros((2, n_rots))
     )
@@ -567,63 +290,28 @@ def _eval_na_torsion_for_rotamers(*args):
     return out, torch.zeros((0,), dtype=torch.int32, device=device)
 
 
-def _na_entry_scores(
-    coords, base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *params
+def _na_scores(
+    coords, base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *params, reduce
 ):
-    """Score each block or rotamer separately with the native entry kernel.
-
-    Atom and previous-block indices are already flat. Treating every entry
-    as one row preserves cross-residue derivatives and skips pose reduction.
-    """
+    """Select the same differentiation path for poses, blocks and rotamers."""
     topology = (base, is_na, torsions, torsion_ok, rings, ring_ok, prev)
-    rows = (t.reshape(base.numel(), 1, *t.shape[base.ndim :]) for t in topology)
-    if coords.device.type in ("cpu", "cuda") and not any(
+    # Native derivatives cover coordinates only. The last two inputs are scalars.
+    if coords.device.type not in ("cpu", "cuda") or any(
         p.requires_grad for p in params[:-2]
     ):
-        return _NativeNaEntryScore.apply(coords, *rows, *params)
-    return _na_entry_score_torch(coords, *rows, *params)
+        scores = na_torsion_scores(coords, *topology, *params)
+        return (scores.sum(-1) if reduce else scores), None
 
+    if reduce:
+        from .potentials._compiled import _na_torsion_pose_score
 
-def _na_entry_score_torch(
-    coords,
-    base,
-    is_na,
-    torsion_indices,
-    torsion_ok,
-    ring_indices,
-    ring_ok,
-    prev,
-    *parameters,
-):
-    # Reuse the whole-pose gather and portable equations for higher derivatives
-    # and devices without a native NA kernel.
-    (
-        *energy_params,
-        weight_bb,
-        weight_chi,
-        weight_sugar,
-        pucker_temperature,
-        bin_blend_sdev,
-    ) = parameters
-    bb, chi, sugar, well = _pose_subterms(
-        coords,
-        base,
-        is_na,
-        torsion_indices,
-        torsion_ok,
-        ring_indices,
-        ring_ok,
-        prev,
-        *energy_params,
-        pucker_temperature,
-        bin_blend_sdev,
-    )
-    poly = _polymer_index(base)
-    harmonic = (
-        weight_bb[poly] * bb + weight_chi[poly] * chi + weight_sugar[poly] * sugar
-    )
-    score = torch.stack((harmonic, well))
-    return torch.where(is_na.unsqueeze(0), score, torch.zeros_like(score)).squeeze(-1)
+        return _na_torsion_pose_score(coords, *topology, *params)
+
+    # Atom and previous-block indices are flat, so a row per entry skips
+    # reduction while preserving derivatives through neighboring residues.
+    rows = (t.reshape(base.numel(), 1, *t.shape[base.ndim :]) for t in topology)
+    scores = _NativeNaEntryScore.apply(coords, *rows, *params)
+    return scores.reshape(2, *base.shape), None
 
 
 class _NativeNaEntryScore(torch.autograd.Function):
@@ -641,7 +329,7 @@ class _NativeNaEntryScore(torch.autograd.Function):
         args = (*ctx.saved_tensors, *ctx.constants)
         if torch.is_grad_enabled():
             # Preserve higher coordinate derivatives through the portable path.
-            score = _na_entry_score_torch(*args)
+            score = na_torsion_scores(*args).squeeze(-1)
             gradient = torch.autograd.grad(
                 score, args[0], grad_output, create_graph=True
             )[0]

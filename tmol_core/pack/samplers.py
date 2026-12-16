@@ -101,13 +101,18 @@ def _checked_sample_count(counts: Array, expanded_limit: int, limit: int) -> int
     )
 
 
+def _sample_on_host(be, array):
+    # Dynamic JAX gathers otherwise compile once per active candidate count.
+    return be.name == "jax" or be.device_kind(be.device_of(array)) == "cpu"
+
+
 def _check_task_sample_budget(task: Any, samples: list[Any]) -> None:
     budget = getattr(task, "chi_sample_budget", None)
     shape = task.per_block_orig_block_type.shape
     if budget is None or not all(shape):
         return
     be = backend_for_array(samples[0][0])
-    if be.name == "jax" or be.device_kind(be.device_of(samples[0][0])) == "cpu":
+    if _sample_on_host(be, samples[0][0]):
         _core_check_task_sample_budget(
             shape,
             be.to_numpy(task.cons_bt_pose),
@@ -944,30 +949,35 @@ class NaChiSamplerBase(ChiSampler):
         pucker = np.full(len(c_poses), -1, dtype=np.int64)
         if not len(active_gbt):
             return pucker
-        coords_np = be.to_numpy(pose.coords)
-        types_np = be.to_numpy(pose.block_type_ind).astype(np.int64, copy=False)
-        offsets_np = be.to_numpy(pose.block_coord_offset).astype(np.int64, copy=False)
-        ug, inv = np.unique(
+        # Measure each active sugar once, even when several bases are allowed.
+        unique, inverse = np.unique(
             c_poses[active_gbt] * pose.max_n_blocks + c_blocks[active_gbt],
             return_inverse=True,
         )
-        up, ub = ug // pose.max_n_blocks, ug % pose.max_n_blocks
-        bt, ring_table = types_np[up, ub], host["ring"]
-        rings = (
-            ring_table[np.maximum(bt, 0)]
-            if ring_table.shape[0]
-            else np.full((len(ug), 5), -1, dtype=np.int64)
-        )
-        flat = (
-            np.maximum(offsets_np[up, ub, None] + rings, 0)
-            + up[:, None] * coords_np.shape[1]
-        )
+        coords = pose.coords
+        on_host = _sample_on_host(be, coords)
+        # For small accelerator batches only the five ring atoms need to cross
+        # to the host. For large batches keep both indices and weights on device.
+        if on_host or len(unique) <= 384:
+            types = be.to_numpy(pose.block_type_ind)
+            offsets = be.to_numpy(pose.block_coord_offset)
+            ring_table = host["ring"]
+            if on_host:
+                coords = be.to_numpy(coords)
+        else:
+            unique = be.from_numpy(unique, device=pose.device)
+            types, offsets = pose.block_type_ind64, pose.block_coord_offset64
+            ring_table = pose.packed_block_types.na_chi_sampler_cache["ring"]
+        rows, blocks = unique // pose.max_n_blocks, unique % pose.max_n_blocks
+        bt = types[rows, blocks]
+        rings = ring_table[bt.clip(0)]
+        flat = rows[:, None] * coords.shape[1] + offsets[rows, blocks, None] + rings
         pucker[active_gbt] = na_sampling_pucker(
-            coords_np.reshape(-1, 3),
+            coords.reshape(-1, 3),
             flat,
             (rings >= 0) & (bt[:, None] >= 0),
-            float(be.to_numpy(self._param_value("pucker_temperature"))),
-        )[inv]
+            self._param_value("pucker_temperature"),
+        )[inverse]
         return pucker
 
     def _fill_na_samples(

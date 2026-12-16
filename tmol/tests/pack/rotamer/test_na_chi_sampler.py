@@ -3,7 +3,7 @@
 import torch
 import pytest
 
-import tmol.pack.rotamer._na_chi_sampler as na_chi_sampler_module
+from tmol_core.scoring import na_torsion_reference
 
 from tmol.io._canonical_ordering import (
     _default_canonical_ordering,
@@ -168,13 +168,13 @@ def test_na_sampler_measures_only_enabled_na_puckers(
     assert 0 < expected < task.cons_bt_block_type.shape[0]
 
     calls = []
-    original = na_chi_sampler_module.pucker_weights
+    original = na_torsion_reference.pucker_weights
 
     def record_pucker_count(xyz, temperature):
         calls.append(xyz.shape[0])
         return original(xyz, temperature)
 
-    monkeypatch.setattr(na_chi_sampler_module, "pucker_weights", record_pucker_count)
+    monkeypatch.setattr(na_torsion_reference, "pucker_weights", record_pucker_count)
     sampler.sample_chi_for_poses(poses, task)
 
     assert calls == [expected]

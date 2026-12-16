@@ -386,3 +386,26 @@ def test_empty_and_mixed_conformer_scans():
     np.testing.assert_array_equal(nodes, [0, 1, 0, 3, 0, 4, 1, 2, 4, 5])
     np.testing.assert_array_equal(scans, [0, 2, 4, 0, 2])
     np.testing.assert_array_equal(gens, [[0, 0], [6, 3], [10, 5]])
+
+
+@pytest.mark.parametrize("pose_slots,type_slots", [(0, 0), (0, 1), (1, 0)])
+def test_resolve_uaids_without_connection_slots(pose_slots, type_slots):
+    """Compact isolated types preserve local atoms without dummy connections."""
+    from tmol_core.chemical.atom_resolution import resolve_uaids
+
+    uaids = np.broadcast_to(
+        [[0, -1, 0], [2, -1, 0], [-1, 0, 0], [-1, -1, -1]], (2, 2, 1, 4, 3)
+    )
+    pose, atoms, valid = resolve_uaids(
+        uaids,
+        np.array([[0, 0], [0, -1]]),
+        np.array([[0, 3], [0, -1]]),
+        np.full((2, 2, pose_slots, 2), -1),
+        np.full((1, type_slots, 3), -1),
+    )
+    np.testing.assert_array_equal(
+        np.broadcast_to(pose, valid.shape)[valid], [0, 0, 0, 0, 1, 1]
+    )
+    np.testing.assert_array_equal(atoms[valid], [0, 2, 3, 5, 0, 2])
+    assert not valid[..., 2:].any()
+    assert not valid[1, 1].any()

@@ -163,6 +163,31 @@ def test_specialized_term_families_and_ad(backend, family, case, terms):
     backend.assert_directional_derivative(coords, grads, seed=417, rtol=3e-3, atol=3e-3)
 
 
+def test_jax_na_torsion_reference(backend):
+    """The differentiable reference accepts a JAX term's native arguments under jit."""
+    if backend.framework != "jax":
+        pytest.skip("JAX jit contract")
+    import jax
+    from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+    from tmol_core.scoring.na_torsion_reference import na_torsion_scores
+
+    backend.molecule(NA_CASES["mixed_batch"], terms=("na_torsion", "na_torsion_well"))
+    (term,) = backend.score_function.all_terms()
+    state = term.setup_for_pose_stack(backend.pose)
+    scalars = tuple(float(state.attributes[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS)
+
+    def reference(x, params):
+        return na_torsion_scores(x.reshape(-1, 3), *params, *scalars).sum()
+
+    with backend.device_ctx():
+        energy, grad = jax.jit(jax.value_and_grad(reference))(
+            backend.pose.coords, state.parameters
+        )
+        values, native_grad = backend.value_and_grad(backend.coords())
+    np.testing.assert_allclose(energy, values.sum(), rtol=2e-5, atol=2e-3)
+    np.testing.assert_allclose(grad, native_grad, rtol=5e-4, atol=5e-2)
+
+
 def test_constraint_angle_and_input_widths(backend):
     """The middle atom is the vertex. A collapsed arm has zero derivative."""
     api = backend.api()

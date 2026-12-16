@@ -115,6 +115,27 @@ def _repack_task(backend, pose, sfxn, *, bump=False):
     return task
 
 
+def test_na_sampling_pucker_matches_scoring(backend):
+    """Match small and large selections, masking absent atoms before the gather."""
+    from tmol_core.pack.na_sampling import na_sampling_pucker
+    from tmol_core.runtime import get_runtime
+    from tmol_core.scoring.na_torsion_reference import pucker_weights
+
+    be = get_runtime(backend.framework)
+    xyz = np.random.default_rng(42).standard_normal((512, 5, 3)).astype(np.float32)
+    expected = pucker_weights(xyz, 0.05).argmax(-1)
+    indices = np.arange(xyz.shape[0] * 5).reshape(-1, 5)
+    indices[2, 0] = -1
+    expected[2] = -1
+    coords = be.from_numpy(xyz.reshape(-1, 3), device=backend.device)
+    for count in (24, len(indices)):
+        rings = indices[:count]
+        if count == len(indices):
+            rings = be.from_numpy(rings, device=backend.device)
+        actual = na_sampling_pucker(coords, rings, rings >= 0, 0.05)
+        np.testing.assert_array_equal(actual, expected[:count])
+
+
 def test_rotamer_scoring_matches_whole_pose_and_imposition_ad(backend):
     """Verify sparse rotamer scoring matches whole-pose beta2016 and imposition AD is finite."""
     if backend.framework != "jax":
