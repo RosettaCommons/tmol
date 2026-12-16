@@ -33,6 +33,33 @@ constexpr int tile_size = 32;
 // past it. The unfused kernels hold the same number.
 constexpr int max_n_conn = 12;
 
+// Consecutive candidates often share the first rotamer and backbone
+// coordinates of the second. Keep one tile per worker, scoped to this
+// call. Only unchanged columns can reuse their unweighted atom scores.
+template <typename Scores>
+struct RotamerTileCache {
+  common::BlockPair previous{-1};
+  int previous_offset = 0;
+  bool reuse[tile_size];
+  Scores scores[tile_size][tile_size];
+
+  template <typename Coords>
+  void prepare(common::BlockPair pair, Coords coords, int offset, int count) {
+    bool const same = previous.pose == pair.pose && previous.rot1 == pair.rot1
+                      && previous.block2 == pair.block2
+                      && previous.type2 == pair.type2;
+    for (int j = 0; j < count; ++j) {
+      reuse[j] = same;
+      if (!same) continue;
+      auto const& a = coords[previous_offset + j];
+      auto const& b = coords[offset + j];
+      reuse[j] = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+    }
+    previous = pair;
+    previous_offset = offset;
+  }
+};
+
 template <typename Real>
 struct ScoringData {
   int pose_ind;
@@ -300,6 +327,7 @@ auto ljlk_elec_native_forward(
   // discarded by autograd.
   constexpr bool compute_scores = !require_gradient || !rotamer_pairs;
   using PairScores = tmol::portable::array<Real, compute_scores ? 4 : 0>;
+  using Cache = RotamerTileCache<PairScores>;
 
   int const n_atoms = rot_coords.size(0);
   int const n_poses = first_rot_for_block.size(0);
@@ -353,8 +381,9 @@ auto ljlk_elec_native_forward(
   auto eval_pair = ([=] TMOL_DEVICE_FUNC(
                         int candidate, auto pair_mode_tag, int pair_shard = 0) {
     constexpr auto pair_mode = decltype(pair_mode_tag)::value;
+    constexpr Cache* cache = nullptr;
 #else
-  auto eval_neighbor = ([=] TMOL_DEVICE_FUNC(int candidate) {
+  auto eval_neighbor = ([=](int candidate, Cache* cache = nullptr) {
     constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
     int const pair_shard = 0;
 #endif
@@ -439,6 +468,16 @@ auto ljlk_elec_native_forward(
         pose_stack_near_blocks,
         pose_stack_inter_block_bondsep);
     bind_ljlk_elec_tiles(data, shared.m);
+#ifndef __NVCC__
+    if (cache) {
+      if (block_ind1 == block_ind2 || data.r1.n_atoms > tile_size
+          || data.r2.n_atoms > tile_size)
+        cache = nullptr;
+      else
+        cache->prepare(
+            pair, rot_coords, data.r2.rot_coord_offset, data.r2.n_atoms);
+    }
+#endif
     data.pose_ind = pose_ind;
     data.output_ind = candidate;
     data.ljlk_global_params = ljlk_global_params[0];
@@ -535,7 +574,13 @@ auto ljlk_elec_native_forward(
           for (int atom1 = 0; atom1 < n_atoms1; ++atom1) {
             int const first_atom2 = same_tile ? atom1 + 1 : 0;
             for (int atom2 = first_atom2; atom2 < n_atoms2; ++atom2) {
-              auto pair_scores = pair_score(start1, start2, atom1, atom2, data);
+              PairScores pair_scores;
+              if (cache && cache->reuse[atom2]) {
+                pair_scores = cache->scores[atom1][atom2];
+              } else {
+                pair_scores = pair_score(start1, start2, atom1, atom2, data);
+                if (cache) cache->scores[atom1][atom2] = pair_scores;
+              }
               common::for_<PairScores::size()>([&](auto term) {
                 scores[term.value] += pair_scores[term.value];
               });
@@ -659,8 +704,16 @@ auto ljlk_elec_native_forward(
       DeviceOperations<D>::template foreach_workgroup<launch_t>(
           mgr, n_outputs, eval_neighbor);
     } else {
+#ifdef __NVCC__
       DeviceOperations<D>::template foreach_independent_workgroup<launch_t>(
           mgr, n_outputs, eval_neighbor);
+#else
+      DeviceOperations<D>::foreach_independent_range(
+          n_outputs, [&](int begin, int end) {
+            Cache cache;
+            for (int i = begin; i < end; ++i) eval_neighbor(i, &cache);
+          });
+#endif
     }
   } else {
     if (implicit_self_pairs) {

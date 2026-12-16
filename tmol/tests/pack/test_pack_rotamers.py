@@ -629,6 +629,16 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
 
     with torch.no_grad():
         full_values, full_indices = fused_group(rotamer_set.coords, fused_weights)
+        if torch_device.type == "cpu":
+            # Break up runs that share a first rotamer. Atom reuse must
+            # preserve every score regardless of candidate order.
+            order = full_indices[2].argsort(stable=True)
+            reordered, _ = _score_function._FusedLJLKAndElecRotamerFunction.apply(
+                *fused_group._native_arguments(rotamer_set.coords),
+                fused_weights,
+                full_indices[:, order].contiguous(),
+            )
+            assert torch.equal(reordered, full_values[:, order])
         monkeypatch.setattr(_score_function, "_PACK_ROTAMER_BLOCK_PAIR_WINDOW", 11)
         packing_dispatch = torch.cat(
             list(fused_group.iter_packing_dispatches(rotamer_set.coords)), dim=1
