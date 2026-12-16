@@ -494,7 +494,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">PUCKER_SLOTS</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">PUCKER_SLOTS</span><span class="p">,</span> <span class="n">SYN_RANGE</span>
 
 <span class="n">RAD</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mf">180.0</span>
 
@@ -586,8 +586,13 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_syn_weight</span><span class="p">(</span><span class="n">chi</span><span class="p">,</span> <span class="n">width</span><span class="o">=</span><span class="mf">5.0</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Soft version of Rosetta's chi in (20, 100) syn window."""</span>
-    <span class="n">chi</span> <span class="o">=</span> <span class="n">chi</span> <span class="o">%</span> <span class="mf">360.0</span>
-    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sigmoid</span><span class="p">((</span><span class="n">chi</span> <span class="o">-</span> <span class="mf">20.0</span><span class="p">)</span> <span class="o">/</span> <span class="n">width</span><span class="p">)</span> <span class="o">*</span> <span class="n">torch</span><span class="o">.</span><span class="n">sigmoid</span><span class="p">((</span><span class="mf">100.0</span> <span class="o">-</span> <span class="n">chi</span><span class="p">)</span> <span class="o">/</span> <span class="n">width</span><span class="p">)</span>
+    <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span> <span class="o">=</span> <span class="n">SYN_RANGE</span>
+    <span class="n">half_width</span> <span class="o">=</span> <span class="p">(</span><span class="n">upper</span> <span class="o">-</span> <span class="n">lower</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span>
+    <span class="c1"># Wrap opposite the center so the two sigmoid tails meet at equal weight.</span>
+    <span class="n">delta</span> <span class="o">=</span> <span class="n">_wrap_degrees</span><span class="p">(</span><span class="n">chi</span> <span class="o">-</span> <span class="p">(</span><span class="n">lower</span> <span class="o">+</span> <span class="n">upper</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">sigmoid</span><span class="p">((</span><span class="n">half_width</span> <span class="o">+</span> <span class="n">delta</span><span class="p">)</span> <span class="o">/</span> <span class="n">width</span><span class="p">)</span> <span class="o">*</span> <span class="n">torch</span><span class="o">.</span><span class="n">sigmoid</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">half_width</span> <span class="o">-</span> <span class="n">delta</span><span class="p">)</span> <span class="o">/</span> <span class="n">width</span>
+    <span class="p">)</span>
 </pre></div>
 
                 </article>

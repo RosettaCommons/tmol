@@ -24,6 +24,9 @@ energy.sum().backward()
 assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 ```
 
+Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
+for the final energy and `orientation_score=` for the OptH search.
+
 To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
 scorer for you. Use `EnergyTensorPlan.from_file(path, device=device)` to start from a file.
@@ -45,8 +48,11 @@ with EnergyTensorStore(root, device=device) as store:
   `heavy_coords`. Use a list of `[n_heavy, 3]` arrays or a padded
   `[batch, max_n_heavy, 3]` array. Trailing padding is ignored.
 - Keys, samples, per-pose seeds and energies follow batch order. A single seed
-  applies to every sample. Differentiate the total score with the selected
-  hydrogens held fixed. Use `sum_terms=False` for per-term diagnostics only.
+  applies to every sample. Use `sum_terms=False` for per-term diagnostics only.
+- Total-score gradients include how hydrogens move with their heavy atoms.
+  OptH chooses an orientation once per evaluation. Both backends hold that
+  choice fixed while differentiating the hydrogen positions. The energy can
+  change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
   Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
 - To normalize VAL/LEU labels in PyTorch, pass `methyl_branches` to `score_batch`.
