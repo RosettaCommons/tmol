@@ -19,6 +19,7 @@ from tmol_core.pack.annealing import (
 )
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.scoring.channels import term_name
+from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     PLAN_BONDED_SPECS,
     PLAN_SPATIAL,
@@ -39,6 +40,7 @@ from tmol_core.scoring.tensor_store import (
     BaseScoringTensorParameters,
     BaseEnergyTensorStore,
     ScoreRecord,
+    NA_PARAMETER_SLOTS,
     CONNECTION_INDEX,
     score_topology,
     is_zstd_tensor_record,
@@ -571,6 +573,29 @@ class _RefDecoder:
 
     # The archive schema is shared with Torch. Convert each term to the
     # native order once for the pose, rotamer and fused scoring paths.
+    def na_torsion(self, p, *, rotamers):
+        index = "i64_u8" if rotamers else "i32"
+        return NaTorsionTermState(
+            (
+                self(p[1], index),
+                self(p[2]),
+                self(p[3], index),
+                self(p[4]),
+                self(p[5], index),
+                self(p[6]),
+                self(p[7], index),
+                *self.many(p, NA_PARAMETER_SLOTS, self.fmode),
+            ),
+            {
+                name: np.float64(self(ref))
+                for name, ref in zip(
+                    NA_SCALAR_ATTRIBUTE_FIELDS,
+                    p[NA_PARAMETER_SLOTS.stop :],
+                    strict=True,
+                )
+            },
+        )
+
     def nonbonded(self, p, ports, *, elec):
         if elec:
             return (
@@ -849,21 +874,8 @@ class _JaxRotamerScorer:
             elif cname == "NaTorsion":
                 if not bool(dec.raw(p[0])):
                     continue
-                na_p = (
-                    dec(p[32], "i64_u8"),
-                    dec(p[33]),
-                    dec(p[34], "i64_u8"),
-                    dec(p[36]),
-                    dec(p[37], "i64_u8"),
-                    dec(p[38]),
-                    dec(p[39], "i64_u8"),
-                    *dec.many(p, (*range(15, 27), 29, 30, 31), "f32"),
-                )
-                attrs = (
-                    ("pucker_temperature", float(dec(p[27]))),
-                    ("bin_blend_sdev", float(dec(p[28]))),
-                )
-                add(sparse_na_torsion_scores, (na_p, attrs, c[5]), tw)
+                params, attrs = dec.na_torsion(p, rotamers=True)
+                add(sparse_na_torsion_scores, (params, tuple(attrs.items()), c[5]), tw)
             elif cname == "Ref":
                 per_type = np.asarray(dec.raw(p[2]), dtype=np.float32)
                 bti_r = np.asarray(dec.raw(c_refs[6]), dtype=np.int32)
@@ -1118,7 +1130,6 @@ def _eval_single_pose_term_jax(  # noqa: C901
         ports = dec.raw(p[CONNECTION_INDEX[cname]]).shape[2]
     else:
         ports = 0
-    fm = dec.fmode
     if cname in ("LJLK", "Elec"):
         is_el = cname == "Elec"
         topo_nb = (*dec.many(cp, (0, 2, 4, 5, 3), "i32"), dec(p[0], "i32"), dec(p[1]))
@@ -1182,22 +1193,7 @@ def _eval_single_pose_term_jax(  # noqa: C901
         if not bool(dec.raw(p[0])):
             z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)
             return [z, z]
-        na_s = NaTorsionTermState(
-            (
-                dec(p[1], "i32"),
-                dec(p[2]),
-                dec(p[3], "i32"),
-                dec(p[4]),
-                dec(p[5], "i32"),
-                dec(p[6]),
-                dec(p[7], "i32"),
-                *dec.many(p, (*range(15, 27), 29, 30, 31), fm),
-            ),
-            {
-                "pucker_temperature": np.float64(dec(p[27])),
-                "bin_blend_sdev": np.float64(dec(p[28])),
-            },
-        )
+        na_s = dec.na_torsion(p, rotamers=False)
         return list(NaTorsionEnergyTerm.evaluate(na_s, coords).values())
     if cname == "Ref":
         return [dec.flat_float(p[1])]

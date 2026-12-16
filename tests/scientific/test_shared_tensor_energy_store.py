@@ -262,6 +262,45 @@ def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
         )
 
 
+def test_na_pose_and_rotamer_records_between_pytorch_and_jax(tmp_path):
+    """Include NA torsions in OptH as well as in the final energy."""
+    torch, tm, t_dev, jax, tj, j_dev = both_backends()
+    backends = ((torch, tm, t_dev), (jax, tj, j_dev))
+    with jax.enable_x64():
+        for module, api, device in backends:
+            pose = api.pose_stack_from_file(
+                DATA / "3zp8.pdb",
+                residue_end=5,
+                optimize_hydrogens=False,
+                device=device,
+            )
+            plan = api.score.EnergyTensorPlan.from_pose(
+                pose, orientation_score=api.beta2016_score_function(device=device)
+            )
+            state = plan._state
+            for record in (state["scoring"], state["packing"]["scoring"]):
+                (na,) = [t for t in record["terms"] if t["name"] == "NaTorsion"]
+                assert na["arguments"][0] == ("scalar", True)
+                assert all(ref[0] == "local" for ref in na["arguments"][1:8])
+                assert all(ref[0] == "shared" for ref in na["arguments"][8:-2])
+            path = tmp_path / f"{module.__name__}.bin"
+            plan.save(path)
+            inputs = [_jitter(plan.bind(), pose, np.random.default_rng(42), 0.01)]
+            results = []
+            for reader, target, dev in backends:
+                bound = target.score.EnergyTensorPlan.load(path, device=dev)
+                results.append(
+                    _value_and_grad(
+                        reader, dev, lambda xs: bound(xs[0], seed=9), inputs
+                    )
+                )
+            _compare(*results)
+            # A stale record must fail before a backend indexes into the old layout.
+            na["arguments"] = na["arguments"][:-1]
+            with pytest.raises(ValueError, match="NaTorsion tensor layout"):
+                plan.bind()
+
+
 def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path):
     torch, t_api, t_dev, jax, j_api, j_dev = both_backends()
     import tmol.score

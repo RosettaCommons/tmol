@@ -23,6 +23,10 @@ import numpy as np
 import zstandard
 
 from tmol_core.runtime import Array, Device, DType
+from tmol_core.scoring.na_torsion_params import (
+    NA_NATIVE_PARAMETER_FIELDS,
+    NA_SCALAR_ATTRIBUTE_FIELDS,
+)
 
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
@@ -338,6 +342,19 @@ def is_zstd_tensor_record(path: Path) -> bool:
     return magic == b"\x28\xb5\x2f\xfd"
 
 
+# Pose and rotamer records have the same layout: presence flag, seven
+# resolved topology arrays, native parameter tables, then scalar attributes.
+NA_PARAMETER_SLOTS = range(8, 8 + len(NA_NATIVE_PARAMETER_FIELDS))
+_NA_ARGUMENT_COUNT = NA_PARAMETER_SLOTS.stop + len(NA_SCALAR_ATTRIBUTE_FIELDS)
+
+
+def _check_na_arguments(count):
+    if count != _NA_ARGUMENT_COUNT:
+        raise ValueError(
+            "Incompatible NaTorsion tensor layout. Rebuild the tensor store."
+        )
+
+
 _SHARED_SPECS = {
     "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
     "CartBonded": ((), slice(1, None)),
@@ -349,13 +366,15 @@ _SHARED_SPECS = {
     "LJLK": ((10, 11), range(2, 10)),
     "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
     "MetalCoordination": ((), slice(1, None)),
-    "NaTorsion": (tuple(range(15, 32)), range(8, 13)),
+    "NaTorsion": (NA_PARAMETER_SLOTS, ()),
     "Ref": ((), (2,)),
 }
 
 
 def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozenset[int]:
     """Indices into the on-disk argument list, shared by both exporters."""
+    if name == "NaTorsion":
+        _check_na_arguments(count)
     global_args, block_args = _SHARED_SPECS[name]
     indices = set(global_args)
     if share_blocks:
@@ -414,6 +433,9 @@ class ScoreRecord:
             or state.get("rotamers") is not rotamers
         ):
             raise ValueError("Incompatible tensor scoring schema or runtime")
+        for term in state["terms"]:
+            if term["name"] == "NaTorsion" and not term["zero"]:
+                _check_na_arguments(len(term["arguments"]))
 
     def encode(self, value, shared=False):
         if type(value) in (int, float, bool, type(None)):

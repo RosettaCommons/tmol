@@ -25,11 +25,7 @@ from tmol_core.scoring.lk_ball import (
     native_lk_ball_global_parameters,
     native_water_gen_global_parameters,
 )
-from tmol_core.scoring.na_torsion_params import (
-    NA_NATIVE_PARAMETER_FIELDS,
-    prepare_na_torsion_parameters,
-)
-from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
+from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
@@ -227,64 +223,40 @@ def _export_term_numpy(  # noqa: C901
             *(_as_host_i32(v) for v in blocks.values()),
         )
     elif cname == "NaTorsion":
-        packed = na_block_parameters(pbt)
-        has_na = bool(np.any(packed["base"][bti[bti >= 0]] >= 0))
-        if not is_rot and not has_na:
-            return zero
-        downstream = _as_host_i32(atom_downstream_of_conn(pbt))
-        bco = _as_host_i32(pose_stack.block_coord_offset)
-        blocks = tuple(
-            np.ascontiguousarray(packed[k]) for k in ("base", "uaids", "ring", "down")
-        )
-        topo_na = prepare_na_torsion_topology(
-            _as_host_i32(pose_stack.block_type_ind_for_rot),
-            *blocks,
-            downstream,
-            bco,
-            conns,
-            int(pose_stack.coords.shape[1]),
-        )
-        na_p = prepare_na_torsion_parameters(db.scoring.na_torsion)
+        if rotamers is None:
+            params, attrs = term.setup_for_pose_stack(pose_stack)
+            if not params:
+                return zero
+            has_na = True
+        else:
+            from tmol_jax.pack.scoring import _prepare_na_torsion
+
+            base = na_block_parameters(pbt)["base"]
+            has_na = bool(np.any(base[bti[bti >= 0]] >= 0))
+            with jax.default_device(dev):
+                params, attributes, _ = _prepare_na_torsion(pose_stack, rotamers, term)
+            attrs = dict(attributes)
+
+        # The archive stores int64 indices even with JAX x64 disabled. Pose
+        # kernels use int32, while rotamer kernels carry int64 as eight bytes.
+        def index(value):
+            if is_rot:
+                return np.ascontiguousarray(value).view(np.int64).squeeze(-1)
+            return np.ascontiguousarray(value, dtype=np.int64)
+
+        base, is_na, torsions, torsion_ok, rings, ring_ok, prev, *tables = params
         args = (
             has_na,
-            *map(np.ascontiguousarray, topo_na),
-            *blocks,
-            downstream,
-            bco,
-            conns,
-            *(np.ascontiguousarray(na_p[k]) for k in NA_NATIVE_PARAMETER_FIELDS[:-3]),
-            float(na_p["pucker_temperature"]),
-            float(na_p["bin_blend_sdev"]),
-            *(np.ascontiguousarray(na_p[k]) for k in NA_NATIVE_PARAMETER_FIELDS[-3:]),
+            index(base),
+            np.asarray(is_na),
+            index(torsions),
+            np.asarray(torsion_ok),
+            index(rings),
+            np.asarray(ring_ok),
+            index(prev),
+            *map(np.ascontiguousarray, tables),
+            *(float(attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS),
         )
-        if rotamers is not None:
-            from tmol_jax.pack.scoring import _na_topology, _rot_head
-
-            with jax.default_device(dev):
-                base, prev, is_na, tors, atom_ok, tors_ok, ring, ring_ok = _na_topology(
-                    (
-                        rotamers.block_type_ind_for_rot,
-                        rotamers.pose_for_rot,
-                        rotamers.block_ind_for_rot,
-                        *_rot_head(rotamers),
-                        pose_stack.inter_residue_connections,
-                        *jax.device_put((downstream, *blocks), dev),
-                    )
-                )
-
-            def i64(arr):
-                return np.ascontiguousarray(arr).view(np.int64).squeeze(-1)
-
-            args += (
-                i64(base),
-                np.asarray(is_na),
-                i64(tors),
-                np.asarray(atom_ok),
-                np.asarray(tors_ok),
-                i64(ring),
-                np.asarray(ring_ok),
-                i64(prev),
-            )
     elif cname == "Ref":
         ref_w = term.block_type_values(pbt)
         block_ref, pose_ref = reference_energies(bti, ref_w)
