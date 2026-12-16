@@ -20,7 +20,7 @@ Usage:
   python scripts/check_api_signatures.py --update  # accept every change
 
 In pre-commit mode the script fails if a recorded signature changed in a way
-that could break an existing caller (see ``compatible``), or if its path
+that could break an existing caller (see ``breaking_reason``), or if its path
 disappeared. New signatures, and changes that keep every existing call valid,
 such as a new optional keyword-only argument, are written to SNAPSHOT, and the
 script fails once so the updated snapshot can be staged with the change. To
@@ -222,57 +222,103 @@ def _same_or_default_added(old, new) -> bool:
     return old[1] == new[1] and (old[2] is None or old[2] == new[2])
 
 
-def compatible(old_line: str, new_line: str) -> bool:
-    """Whether every call that matched ``old_line`` still matches ``new_line``.
+def _names(names, params) -> str:
+    """``names``, in their order among ``params``."""
+    return ", ".join(name for name in params if name in names)
 
-    Allowed: new optional parameters after the existing positional ones or
-    among the keyword-only ones, a default for a required parameter, a
-    keyword-only parameter becoming positional-or-keyword after the existing
-    positional ones, a positional-only parameter becoming positional-or-keyword,
-    and a new ``*args`` or ``**kwargs``. Where there was already a ``*args``,
-    no positional parameter may be added, and where there was already a
+
+def breaking_reason(old_line: str, new_line: str) -> str | None:
+    """Why some call that matched ``old_line`` fails or changes with ``new_line``.
+
+    None if every such call still binds its arguments the same way. Allowed:
+    new optional parameters after the existing positional ones or among the
+    keyword-only ones, a default for a required parameter, a keyword-only
+    parameter becoming positional-or-keyword after the existing positional
+    ones, a positional-only parameter becoming positional-or-keyword, and a
+    new ``*args`` or ``**kwargs``. Where there was already a ``*args``, no
+    positional parameter may be added, and where there was already a
     ``**kwargs``, no name may become passable by keyword: calls passing such
-    arguments used to reach ``*args`` or ``**kwargs``. Anything else, including
-    a changed annotation, default, return type or decorator, is a breaking
-    change.
+    arguments used to reach ``*args`` or ``**kwargs``. Anything else,
+    including a changed annotation, default, return type or decorator, is a
+    breaking change.
     """
     old_prefix, old_func = _parse_line(old_line)
     new_prefix, new_func = _parse_line(new_line)
-    if old_prefix != new_prefix or _text(old_func.returns) != _text(new_func.returns):
-        return False
+    if old_prefix != new_prefix:
+        before = old_prefix.strip() or "none"
+        after = new_prefix.strip() or "none"
+        return f"decorators changed from {before} to {after}"
+    if _text(old_func.returns) != _text(new_func.returns):
+        return (
+            f"return annotation changed from {_text(old_func.returns)} "
+            f"to {_text(new_func.returns)}"
+        )
     old_args, new_args = old_func.args, new_func.args
     old, old_positional = _parameters(old_args)
     new, new_positional = _parameters(new_args)
-    for variadic in ("vararg", "kwarg"):
+    for variadic, stars in (("vararg", "*"), ("kwarg", "**")):
         before, after = getattr(old_args, variadic), getattr(new_args, variadic)
-        if before is not None and (
-            after is None or _text(before.annotation) != _text(after.annotation)
-        ):
-            return False
-    # Extra positional arguments used to go to *args; they must still do so.
-    if old_args.vararg is not None and len(new_positional) != len(old_positional):
-        return False
-    # Extra keyword arguments used to go to **kwargs; they must still do so,
-    # or a call passing one would now bind it to a parameter instead.
-    if old_args.kwarg is not None and _keyword_names(new) - _keyword_names(old):
-        return False
-    if new_positional[: len(old_positional)] != old_positional:
-        return False
-    for name, before in old.items():
-        if name not in new or not _same_or_default_added(before, new[name]):
-            return False
-        kinds = (before[0], new[name][0])
-        if kinds[0] != kinds[1] and kinds not in {
+        if before is None:
+            continue
+        if after is None:
+            return f"{stars}{before.arg} was removed"
+        if _text(before.annotation) != _text(after.annotation):
+            return (
+                f"annotation of {stars}{before.arg} changed from "
+                f"{_text(before.annotation)} to {_text(after.annotation)}"
+            )
+    for name, (kind, annotation, default) in old.items():
+        if name not in new:
+            return f"{name} was removed or renamed"
+        new_kind, new_annotation, new_default = new[name]
+        if annotation != new_annotation:
+            return f"annotation of {name} changed from {annotation} to {new_annotation}"
+        if default is not None and new_default is None:
+            return f"{name} lost its default {default}, so calls that omit it fail"
+        if default is not None and default != new_default:
+            return f"default of {name} changed from {default} to {new_default}"
+        if kind != new_kind and (kind, new_kind) not in {
             ("positional-only", "positional"),
             ("keyword-only", "positional"),
         }:
-            return False
+            fails = "by keyword" if new_kind == "positional-only" else "by position"
+            return f"{name} became {new_kind}, so calls passing it {fails} fail"
+    if new_positional[: len(old_positional)] != old_positional:
+        return (
+            f"positional parameters changed from ({', '.join(old_positional)}) "
+            f"to ({', '.join(new_positional)}), so calls passing them by "
+            "position bind differently"
+        )
+    # Extra positional arguments used to go to *args; they must still do so.
+    if old_args.vararg is not None and len(new_positional) != len(old_positional):
+        added = new_positional[len(old_positional) :]
+        return (
+            f"{_names(added, new)} would now take positional arguments that "
+            f"calls used to send to *{old_args.vararg.arg}"
+        )
+    # Extra keyword arguments used to go to **kwargs; they must still do so,
+    # or a call passing one would now bind it to a parameter instead.
+    captured = _keyword_names(new) - _keyword_names(old)
+    if old_args.kwarg is not None and captured:
+        one = len(captured) == 1
+        return (
+            f"{_names(captured, new)} can now be passed by keyword: a call that sent "
+            f"{'it' if one else 'one of them'} to **{old_args.kwarg.arg} now "
+            "binds it to a parameter instead, or fails if the same parameter "
+            "is also passed by position"
+        )
     # Every new parameter needs a default, or existing calls would miss it.
-    return all(new[name][2] is not None for name in new.keys() - old.keys())
+    required = [n for n in new.keys() - old.keys() if new[n][2] is None]
+    if required:
+        return (
+            f"new required parameter {_names(required, new)}, which existing calls omit"
+        )
+    return None
 
 
-def _group_compatible(old_lines: list[str], new_lines: list[str]) -> bool:
-    """Every old line (e.g. each overload) has its own equal or compatible line."""
+def _group_reasons(old_lines: list[str], new_lines: list[str]) -> list[str]:
+    """Why the new lines break the old ones; empty if each old line (e.g. each
+    overload) has its own equal or compatible new line."""
     unmatched = list(new_lines)
     pending = []
     for line in old_lines:
@@ -280,26 +326,41 @@ def _group_compatible(old_lines: list[str], new_lines: list[str]) -> bool:
             unmatched.remove(line)
         else:
             pending.append(line)
+    reasons = []
     for line in pending:
-        match = next((n for n in unmatched if compatible(line, n)), None)
-        if match is None:
-            return False
-        unmatched.remove(match)
-    return True
+        match = next((n for n in unmatched if breaking_reason(line, n) is None), None)
+        if match is not None:
+            unmatched.remove(match)
+        elif len(pending) == 1 and len(unmatched) == 1:
+            reasons.append(breaking_reason(line, unmatched[0]))
+        else:
+            reasons.append(f"no compatible replacement for {line}")
+    return reasons
 
 
 def compare(recorded: list[str], current: list[str]):
-    """(breaking, extended, removed, added) keys between snapshot and source."""
+    """(breaking, extended, removed, added) between snapshot and source.
+
+    ``breaking`` maps each broken key to the reasons it breaks; the others
+    are lists of keys.
+    """
     old, new = _group(recorded), _group(current)
     differing = sorted(k for k in old.keys() & new.keys() if old[k] != new[k])
-    extended = [k for k in differing if _group_compatible(old[k], new[k])]
-    breaking = [k for k in differing if k not in extended]
+    reasons = {k: _group_reasons(old[k], new[k]) for k in differing}
+    breaking = {k: r for k, r in reasons.items() if r}
+    extended = [k for k in differing if k not in breaking]
     removed = sorted(old.keys() - new.keys())
     added = sorted(new.keys() - old.keys())
     return breaking, extended, removed, added
 
 
-def _show(label: str, key: str, before: list[str], after: list[str]) -> None:
+def _show(
+    label: str,
+    key: str,
+    before: list[str],
+    after: list[str],
+    reasons=(),
+) -> None:
     print(f"{label}: {key}")
     for line in before:
         if line not in after:
@@ -307,6 +368,8 @@ def _show(label: str, key: str, before: list[str], after: list[str]) -> None:
     for line in after:
         if line not in before:
             print(f"  + {line}")
+    for reason in reasons:
+        print(f"  breaks: {reason}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -331,8 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     breaking, extended, removed, added = compare(recorded, current)
     old, new = _group(recorded), _group(current)
     if breaking or removed:
-        for key in breaking:
-            _show("changed", key, old[key], new[key])
+        for key, reasons in breaking.items():
+            _show("changed", key, old[key], new[key], reasons)
         for key in removed:
             _show("removed", key, old[key], [])
         print(

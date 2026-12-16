@@ -169,6 +169,7 @@ def test_breaking_change_fails_and_keeps_snapshot(repo, old, new, capsys):
     assert main(["--root", str(repo)]) == 1
     captured = capsys.readouterr()
     assert "changed:" in captured.out
+    assert "  breaks: " in captured.out
     assert "--update" in captured.out and "git add" in captured.out
     assert (repo / SNAPSHOT).read_text() == before
 
@@ -286,6 +287,58 @@ def test_redeclared_field_moves_only_in_attrs(repo, decorator, expected):
         f"tmol.rec.Sub.__init__{expected}"
         in check_api_signatures.collect_signatures(repo)
     )
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        ("[classmethod] m.f(cls)", "[staticmethod] m.f(cls)", "decorators changed"),
+        ("m.f(x) -> int", "m.f(x) -> float", "return annotation changed"),
+        ("m.f(*args)", "m.f()", "*args was removed"),
+        ("m.f(**kw: int)", "m.f(**kw: str)", "annotation of **kw changed"),
+        ("m.f(x)", "m.f(y)", "x was removed or renamed"),
+        ("m.f(x: int)", "m.f(x: str)", "annotation of x changed from int to str"),
+        ("m.f(x=1)", "m.f(x)", "x lost its default 1"),
+        ("m.f(x=1)", "m.f(x=2)", "default of x changed from 1 to 2"),
+        ("m.f(x)", "m.f(*, x)", "calls passing it by position fail"),
+        ("m.f(x)", "m.f(x, /)", "calls passing it by keyword fail"),
+        ("m.f(a, b)", "m.f(b, a)", "positional parameters changed from (a, b)"),
+        ("m.f(a, *args)", "m.f(a, b=1, *args)", "b would now take positional"),
+        ("m.f(x, /, **kw)", "m.f(x, **kw)", "x can now be passed by keyword"),
+        ("m.f(**kw)", "m.f(*, a=1, b=2, **kw)", "a, b can now be passed by keyword"),
+        ("m.f(x)", "m.f(x, *, y)", "new required parameter y"),
+        ("m.f(x)", "m.f(x, y=1)", None),
+    ],
+)
+def test_breaking_reason_names_the_break(old, new, reason):
+    found = check_api_signatures.breaking_reason(old, new)
+    if reason is None:
+        assert found is None
+    else:
+        assert reason in found
+
+
+def test_kwargs_break_is_explained(repo, capsys):
+    _edit(
+        repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
+    )
+    assert main(["--root", str(repo), "--update"]) == 0
+    _edit(repo, "self, coords, /, **kwargs", "self, coords, **kwargs")
+    assert main(["--root", str(repo)]) == 1
+    # The / also made self positional-only, so it is named too.
+    assert (
+        "  breaks: self, coords can now be passed by keyword: a call that sent "
+        "one of them to **kwargs now binds it to a parameter instead"
+    ) in capsys.readouterr().out
+
+
+def test_unmatched_overload_is_named(repo, capsys):
+    _edit(repo, "def pick(x: str) -> str", "def pick(x: bytes) -> bytes")
+    _edit(repo, "def pick(x: int) -> int", "def pick(x: float) -> float")
+    assert main(["--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "  breaks: no compatible replacement for [overload] tmol.pick(x: int)" in out
+    assert "  breaks: no compatible replacement for [overload] tmol.pick(x: str)" in out
 
 
 def test_removed_signature_fails(repo, capsys):
