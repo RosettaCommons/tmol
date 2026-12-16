@@ -30,9 +30,16 @@ def _wrap_degrees(delta):
     return (delta + 180.0) % 360.0 - 180.0
 
 
+def _dot(a, b):
+    if isinstance(a, np.ndarray):
+        # Contract the final axis without a temporary array for every ring.
+        return np.einsum("...i,...i->...", a, b)
+    return (a * b).sum(-1)
+
+
 def _unit(v, ops):
     # Clamp before sqrt so a masked zero vector has finite higher derivatives.
-    sq = (v * v).sum(-1)
+    sq = _dot(v, v)
     return v / ops.sqrt(sq.clip(1e-18))[..., None]
 
 
@@ -41,10 +48,10 @@ def _dihedral(xyz, ops):
     axis = _unit(c - b, ops)
     v = a - b
     w = d - c
-    v = v - (v * axis).sum(-1)[..., None] * axis
-    w = w - (w * axis).sum(-1)[..., None] * axis
-    x = (v * w).sum(-1)
-    y = (ops.cross(axis, v) * w).sum(-1)
+    v = v - _dot(v, axis)[..., None] * axis
+    w = w - _dot(w, axis)[..., None] * axis
+    x = _dot(v, w)
+    y = _dot(ops.cross(axis, v), w)
     # A collinear or absent torsion has zero angle and zero subgradient.
     singular = (x == 0) & (y == 0)
     return ops.atan2(ops.where(singular, 0, y), ops.where(singular, 1, x)) / _RAD
@@ -70,7 +77,7 @@ def pucker_weights(ring: Array, temperature: Array | float) -> Array:
     # Normalize the plane normal, edge and apex direction in one batch.
     vectors = ops.stack((ops.cross(b - a, c - b), d - c, e - 0.5 * (d + a)))
     unit = _unit(vectors, ops)
-    plane, side = (unit[0] * unit[1:]).sum(-1)
+    plane, side = _dot(unit[0], unit[1:])
     # Choose the zero subgradient of abs at an exactly planar ring.
     deviation = ops.where(plane == 0, 0, abs(plane))
     deviation = deviation - ops.amin(deviation, -1)[..., None]
