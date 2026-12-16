@@ -569,7 +569,9 @@ nonzero weight of a term to zero removes it from the scorer.</p></li>
 <li><p>For a changed kernel signature, update the shared argument layout and the
 bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
 and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
-Keep the chemistry in the shared preparation step.</p></li>
+For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
 </ul>
 <section id="which-scoring-paths-share-the-math">
 <h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
