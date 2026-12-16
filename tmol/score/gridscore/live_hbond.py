@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar, Sequence
 
-import attr
 import torch
 
 from tmol.database import ParameterDatabase
@@ -17,9 +16,12 @@ from ._common import (
     build_cell_list,
     cell_grid,
     derived_atom_indices,
+    live_energy,
     validate_ligand_coords,
+    pad_variant_tables,
+    stack_variant_tables,
 )
-from ._movable import movable_atoms as movable_atoms_of
+from ._movable import ligand_variants, live_query_atoms
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,12 @@ class LiveHBondData(LiveData):
     indices, so every pose supplies its own current base geometry.
     """
 
+    _variant_fields = (
+        "ligand_donor_atoms",
+        "ligand_donor_types",
+        "ligand_acceptor_atoms",
+        "ligand_acceptor_types",
+    )
     _float64_fields: ClassVar[frozenset] = frozenset({"pair_polynomials"})
 
     n_ligand_atoms: int
@@ -74,22 +82,7 @@ def _padded_variant_tables(base, variant_sites, width):
             torch.cat((v_aa, acceptor_atoms[keep_a])),
             torch.cat((v_at, acceptor_types[keep_a])),
         )
-    n_donor = max(t[0].shape[0] for t in tables.values())
-    n_acceptor = max(t[2].shape[0] for t in tables.values())
-
-    def pad(atoms, types, rows, arity):
-        if atoms.shape[0] == rows:
-            return atoms, types
-        extra = rows - atoms.shape[0]
-        return (
-            torch.cat((atoms, atoms.new_zeros((extra, arity)))),
-            torch.cat((types, types.new_full((extra,), -1))),
-        )
-
-    for index, (da, dt, aa, at) in tables.items():
-        da, dt = pad(da, dt, n_donor, 2)
-        aa, at = pad(aa, at, n_acceptor, 3)
-        tables[index] = (da, dt, aa, at)
+    pad_variant_tables(tables, (0, -1, 0, -1))
     return tables
 
 
@@ -145,29 +138,10 @@ def ligand_variant_sites(
     ``atom_maps`` is block type index -> ``[slot] -> that form's local atom``,
     -1 where the form has no atom for a slot.
     """
-    from tmol.pose import select_blocks
-
-    one = select_blocks(pose_stack, [ligand_block])
-    width = one.max_n_pose_atoms
+    term = HBondEnergyTerm(param_db, device=pose_stack.device)
+    term.setup_packed_block_types(pose_stack.packed_block_types)
     sites = {}
-    for index, atom_map in atom_maps.items():
-        local = atom_map.to(device=one.device, dtype=torch.int64)
-        inverse = torch.full((width,), -1, dtype=torch.int64, device=one.device)
-        present = local >= 0
-        inverse[local[present]] = torch.nonzero(present).squeeze(1)
-        coords = one.coords.clone()
-        coords[0, local[present]] = one.coords[0, torch.nonzero(present).squeeze(1)]
-        types = torch.full_like(one.block_type_ind64, index)
-        variant = attr.evolve(
-            one,
-            coords=coords,
-            block_type_ind=types.to(torch.int32),
-            block_type_ind64=types,
-        )
-        term = HBondEnergyTerm(param_db, device=variant.device)
-        for block_type in variant.packed_block_types.active_block_types:
-            term.setup_block_type(block_type)
-        term.setup_packed_block_types(variant.packed_block_types)
+    for index, variant, inverse in ligand_variants(pose_stack, ligand_block, atom_maps):
         donors, acceptors = _hbond_sites(variant, derived_atom_indices(variant))
         donor, hydrogen, donor_type = donors
         acceptor, base, base0, acceptor_type = acceptors
@@ -196,22 +170,12 @@ def build_live_hbond_data(
     default; required with ``sidechain_blocks``).
     """
 
-    if pose_stack.n_poses != 1:
-        raise ValueError("live hbond construction requires one pose")
-    if sidechain_blocks and movable_atoms is None:
-        raise ValueError("sidechain_blocks require the compact movable_atoms")
     device = pose_stack.device
-    moving = movable_atoms_of(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
+    moving, is_query = live_query_atoms(
+        pose_stack, ligand_block, sidechain_blocks, extra_blocks, movable_atoms, "hbond"
+    )
     atom_map = moving.atom_map
-    is_query = torch.ones(moving.n_atoms, dtype=torch.bool, device=device)
-    if movable_atoms is not None:
-        is_query = torch.zeros(moving.n_atoms, dtype=torch.bool, device=device)
-        chosen = torch.as_tensor(list(movable_atoms), dtype=torch.int64, device=device)
-        is_query[chosen] = True
-
     term = HBondEnergyTerm(param_db, device=device)
-    for block_type in pose_stack.packed_block_types.active_block_types:
-        term.setup_block_type(block_type)
     term.setup_packed_block_types(pose_stack.packed_block_types)
     donors, acceptors = _hbond_sites(pose_stack, derived_atom_indices(pose_stack))
     donor, hydrogen, donor_type = donors
@@ -298,35 +262,8 @@ def set_hbond_pose_variants(data: LiveHBondData, block_types) -> None:
     """Point the kernel's ligand tables at each pose's own bound form."""
     if not data.variant_sites:
         return
-    unknown = sorted(set(int(b) for b in block_types) - set(data.variant_sites))
-    if unknown:
-        raise ValueError(f"ligand block types {unknown} have no hbond sites")
-    rows = [data.variant_sites[int(b)] for b in block_types]
-    for position, name in enumerate(
-        (
-            "ligand_donor_atoms",
-            "ligand_donor_types",
-            "ligand_acceptor_atoms",
-            "ligand_acceptor_types",
-        )
-    ):
-        current = getattr(data, name)
-        # Rows are built once on the reference data; each scorer holds its own
-        # device and dtype copy of the live tables.
-        stacked = (
-            torch.stack([row[position] for row in rows])
-            .to(device=current.device, dtype=current.dtype)
-            .contiguous()
-        )
-        if current.shape == stacked.shape:
-            current.copy_(stacked)
-        else:
-            object.__setattr__(data, name, stacked)
-
-
-def _validate_ligand_coords(data: LiveHBondData, ligand_coords: torch.Tensor) -> None:
-    validate_ligand_coords(
-        ligand_coords, data.n_ligand_atoms, data.receptor_donors, "hbond"
+    data._set_variant_tables(
+        stack_variant_tables(data.variant_sites, block_types, "hbond sites"),
     )
 
 
@@ -357,28 +294,12 @@ def _live_hbond_op(
     )
 
 
-class _LiveHBondAutograd(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, ligand_coords: torch.Tensor, data: LiveHBondData):
-        energies, gradients = _live_hbond_op(data, ligand_coords)
-        ctx.save_for_backward(gradients)
-        return energies
-
-    @staticmethod
-    def backward(ctx, grad_energies):
-        (gradients,) = ctx.saved_tensors
-        return gradients * grad_energies[:, None, None], None
-
-
 def score_ligand_hbond(
     data: LiveHBondData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return unweighted live interface hbond energy for every ligand pose."""
 
-    _validate_ligand_coords(data, ligand_coords)
-    if ligand_coords.requires_grad:
-        return _LiveHBondAutograd.apply(ligand_coords, data)
-    return _live_hbond_op(data, ligand_coords)[0]
+    return live_energy(_live_hbond_op, data, ligand_coords, "hbond")
 
 
 def score_ligand_hbond_with_gradients(
@@ -386,6 +307,6 @@ def score_ligand_hbond_with_gradients(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return unweighted live hbond energies and analytic ligand gradients."""
 
-    _validate_ligand_coords(data, ligand_coords)
+    validate_ligand_coords(ligand_coords, data.n_ligand_atoms, "hbond")
     with torch.no_grad():
         return _live_hbond_op(data, ligand_coords.detach())

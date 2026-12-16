@@ -12,10 +12,15 @@ import torch
 from tmol.pose._pose_stack_builder import PoseStackBuilder
 from tmol.score import ScoreFunction
 from tmol.score._score_types import ScoreType
-from tmol.score.gridscore.live_hbond import build_live_hbond_data, score_ligand_hbond
+from tmol.score.gridscore.live_hbond import (
+    build_live_hbond_data,
+    score_ligand_hbond,
+    set_hbond_pose_variants,
+)
 from tmol.score.gridscore.live_lk_ball import (
     build_live_lk_ball_data,
     score_ligand_lk_ball,
+    set_lk_ball_pose_variants,
 )
 from tmol.tests.ligand.test_ligand_receptor_perterm_baseline import (
     _GOLDEN_PER_TERM,
@@ -111,3 +116,39 @@ def test_live_lk_ball_rejects_covalently_connected_ligand():
         build_live_lk_ball_data(connected, ligand, param_db)
     # Retaining the partner makes the same bond legal.
     build_live_lk_ball_data(connected, ligand, param_db, extra_blocks=(receptor,))
+
+
+@pytest.mark.parametrize(
+    "build, update, score",
+    [
+        (build_live_hbond_data, set_hbond_pose_variants, score_ligand_hbond),
+        (build_live_lk_ball_data, set_lk_ball_pose_variants, score_ligand_lk_ball),
+    ],
+)
+def test_live_variant_tables_reuse_storage(build, update, score, torch_device):
+    pose, params = _load_target_pose(next(iter(_TARGETS)))
+    ligand = _ligand_block(pose)
+    index = int(pose.block_type_ind64[0, ligand])
+    slots = torch.arange(pose.block_type(0, ligand).n_atoms).flip(0)
+    data = build(pose, ligand, params, ligand_atom_maps={index: slots}).to(
+        torch_device, torch.float32
+    )
+    coords = _ligand_coords(pose, ligand).to(torch_device, torch.float32)
+    coords.requires_grad_()
+    expected = score(data, coords)
+    (grad,) = torch.autograd.grad(expected.sum(), coords)
+    update(data, [index, index])
+    addresses = [t.data_ptr() for t in data._pose_tables()]
+    for table in data._pose_tables():
+        table.zero_()
+    update(data, iter([index, index]))
+    assert [t.data_ptr() for t in data._pose_tables()] == addresses
+    batch = coords.flip(1).repeat(2, 1, 1)
+    actual = score(data, batch)
+    (actual_grad,) = torch.autograd.grad(actual.sum(), batch)
+    torch.testing.assert_close(actual, expected.expand_as(actual), rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(
+        actual_grad, grad.flip(1).expand_as(batch), rtol=1e-5, atol=1e-5
+    )
+    with pytest.raises(ValueError, match="ligand block types"):
+        update(data, [index, -1])

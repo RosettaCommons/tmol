@@ -967,21 +967,6 @@ def _write_into(buffers: Optional[tuple], values: Optional[tuple]) -> Optional[t
     return buffers
 
 
-_HBOND_POSE_TABLES = (
-    "ligand_donor_atoms",
-    "ligand_donor_types",
-    "ligand_acceptor_atoms",
-    "ligand_acceptor_types",
-)
-_LK_BALL_POSE_TABLES = (
-    "ligand_polar_atoms",
-    "ligand_water_kinds",
-    "ligand_water_atoms",
-    "ligand_water_params",
-    "ligand_water_is_ring",
-)
-
-
 def _kinematic_layout(objective: _LightweightGridObjective) -> tuple:
     """Every index tensor a population's kinematics and gradient scatter read."""
     return (
@@ -1721,15 +1706,15 @@ class GridBackend(ScoringBackend):
         if self.live_lk_ball is not None:
             set_lk_ball_pose_variants(self.live_lk_ball, block_types)
         for scorer in self._scorers.values():
-            # Pushed here, not only on fetch: a replayed graph fetches nothing.
+            if scorer.live_hbond is not None and self.live_hbond.variant_sites:
+                scorer.live_hbond._set_variant_tables(self.live_hbond._pose_tables())
+            if scorer.live_lk_ball is not None and self.live_lk_ball.variant_waters:
+                scorer.live_lk_ball._set_pose_tables(
+                    self.live_lk_ball._pose_tables(), scorer._grid_slot_of
+                )
+            # set_pose_atom_state refreshes grid polar types from the new water rows.
             scorer.set_pose_atom_state(*self._pose_atom_state)
             scorer.set_intra_topology(*(self._pose_intra_state or (None,)))
-            if scorer.live_hbond is not None:
-                set_hbond_pose_variants(scorer.live_hbond, block_types)
-            if scorer.live_lk_ball is not None:
-                set_lk_ball_pose_variants(
-                    scorer.live_lk_ball, block_types, scorer._grid_slot_of
-                )
 
     def _intra_topology(self, pose_stack: PoseStack):
         """Per-pose ligand block types, bonds and movable-slot order.
@@ -2031,12 +2016,9 @@ class GridBackend(ScoringBackend):
                 *(scorer._lk_tables or ()),
                 *(scorer._intra_packing or ()),
             ]
-            for data, names in (
-                (scorer.live_hbond, _HBOND_POSE_TABLES),
-                (scorer.live_lk_ball, _LK_BALL_POSE_TABLES),
-            ):
+            for data in (scorer.live_hbond, scorer.live_lk_ball):
                 if data is not None:
-                    tables += [getattr(data, name) for name in names]
+                    tables.extend(data._pose_tables())
         return tuple(None if t is None else t.data_ptr() for t in tables)
 
     def _minimizer_for(
