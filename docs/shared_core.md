@@ -69,10 +69,9 @@ parameter counts in `tmol_core/scoring/constraints.py`. Both frontends inherit
 the second at the vertex, and a target and standard deviation in radians.
 A collapsed arm gives zero angle and zero coordinate derivative.
 
-A PyTorch-only checkout can run the stock term checks and the scientific
-scoring tests with `TMOL_TEST_BACKENDS=torch-cpu pytest tests/scientific/test_scoring_and_ad.py`.
-With both frontends available, use `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu` for
-the same tests.
+Add a [shared scientific test](#writing-a-shared-test) for a new term. Run
+`pytest tests/scientific/test_scoring_and_ad.py` to check the stock terms,
+energies and gradients on the available backends.
 
 ## Changing FastRelax
 
@@ -114,8 +113,46 @@ python scripts/build_jax.py --outdir dist/jax
 python scripts/build_jax_native.py --outdir dist/jax
 ```
 
-Run `pytest tests/core` for framework-neutral core contracts, `pytest tests/release`
-for packaging/metadata invariants, and `TMOL_TEST_BACKENDS=torch-cpu,jax-cpu pytest tests/scientific`
-for cross-frontend scientific parity.
+## Writing a shared test
+
+Put a normal pytest function in `tests/scientific/test_*.py`. Pytest selects
+the active frontend and default device for each case, even if the test has no
+fixture arguments. Resolve the API **inside the test** so it follows that choice.
+
+```python
+from tmol_core.backend import get_backend
+
+
+def test_rama_weight():
+    api = get_backend()
+    score = api.ScoreFunction(api.ParameterDatabase.get_default())
+    score.set_weight(api.ScoreType.rama, 0.5)
+    assert float(score.get_weight(api.ScoreType.rama)) == 0.5
+```
+
+For array or gradient checks, request the optional `backend` fixture. Use
+`backend.numpy(value)` to compare arrays and `backend.score_and_grad(pose, score)`
+to get NumPy energies and coordinate gradients. Keep framework imports and
+autodiff details in `tests/scientific/execution.py`. A module-level import
+from a specific frontend will stay bound to that frontend in every case.
+
+```bash
+pytest tests/scientific
+pytest tests/scientific --backend torch
+pytest tests/scientific --backend jax
+pytest tests/scientific --backend torch-cpu,jax-cpu -v
+```
+
+The default matrix includes `torch-cpu`, `torch-cuda`, `torch-mps`, `jax-cpu`
+and `jax-cuda`. Unavailable runtimes and devices skip. Metal uses CPU tensors
+with offload enabled. The command-line option overrides `TMOL_TEST_BACKENDS`.
+Use `--collect-only -q` to inspect case IDs and `-rs` to see skipped cases.
+
+Use `@pytest.mark.jax_only` for JAX internals such as JIT tracing and
+`@pytest.mark.cross_backend` for comparisons that load both frameworks in
+one test. Comparisons run once when both frameworks are selected. Keep
+PyTorch internals in `tmol/tests/`, host-only tests in `tests/core/` and
+packaging checks in `tests/release/`. A JAX-only selection excludes the
+Torch suite from repository-wide discovery.
 
 Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.

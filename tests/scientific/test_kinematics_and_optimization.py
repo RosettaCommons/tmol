@@ -22,10 +22,9 @@ DATA = Path(__file__).resolve().parents[2] / "tmol/tests/data"
         ("mixed_batch", DOMAIN_CASES["mixed_batch"]),
     ],
 )
+@pytest.mark.jax_only
 def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
     """Verify inverse -> forward roundtrip and DOF gradient matching finite differences."""
-    if backend.framework != "jax":
-        pytest.skip("JAX KinematicForest direct AD test")
     import jax
     import tmol_jax as tj
     from tmol_jax.kinematics.pose import PoseStackKinematics
@@ -33,65 +32,59 @@ def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
     backend.molecule(case, terms=())
     backend.use_beta2016()
     pose = backend.pose
-    with backend.device_ctx():
-        kin = PoseStackKinematics(pose, tj.FoldForest.reasonable_fold_forest(pose))
-        mm = tj.MoveMap.from_pose_stack(pose)
-        mm.move_all_sc = True
-        mask = kin.resolve_move_map(mm)
-        assert mask.shape[1] == 6 and kin.forest.n_nodes > 0
-        bound = kin.bind()
-        dofs = bound.initial_dofs
-        np.testing.assert_allclose(
-            np.asarray(bound(dofs)), np.asarray(pose.coords), rtol=1e-4, atol=2e-3
+    kin = PoseStackKinematics(pose, tj.FoldForest.reasonable_fold_forest(pose))
+    mm = tj.MoveMap.from_pose_stack(pose)
+    mm.move_all_sc = True
+    mask = kin.resolve_move_map(mm)
+    assert mask.shape[1] == 6 and kin.forest.n_nodes > 0
+    bound = kin.bind()
+    dofs = bound.initial_dofs
+    np.testing.assert_allclose(
+        np.asarray(bound(dofs)), np.asarray(pose.coords), rtol=1e-4, atol=2e-3
+    )
+    scorer = backend.score_function.render_whole_pose_scoring_module(pose)
+    loss = lambda x: scorer(bound(x)).sum()  # noqa: E731
+    val, grad = jax.jit(jax.value_and_grad(loss))(dofs)
+    g_np = np.asarray(grad)
+    assert np.isfinite(float(val)) and np.isfinite(g_np).all()
+    if np.linalg.norm(g_np) > 1e-4:
+        active = np.asarray(mask) & (np.abs(g_np) > 0)
+        assert_fd(
+            loss,
+            dofs,
+            grad,
+            seed=77,
+            step=2e-3,
+            device=backend.device,
+            mask=active if active.any() else (np.abs(g_np) > 0),
         )
-        scorer = backend.score_function.render_whole_pose_scoring_module(pose)
-        loss = lambda x: scorer(bound(x)).sum()  # noqa: E731
-        val, grad = jax.jit(jax.value_and_grad(loss))(dofs)
-        g_np = np.asarray(grad)
-        assert np.isfinite(float(val)) and np.isfinite(g_np).all()
-        if np.linalg.norm(g_np) > 1e-4:
-            active = np.asarray(mask) & (np.abs(g_np) > 0)
-            assert_fd(
-                loss,
-                dofs,
-                grad,
-                seed=77,
-                step=2e-3,
-                device=backend.device,
-                mask=active if active.any() else (np.abs(g_np) > 0),
-            )
 
 
-@pytest.mark.parametrize("optimizer", ("armijo", "strong_wolfe"))
+@pytest.mark.parametrize(
+    "optimizer", ("armijo", pytest.param("strong_wolfe", marks=pytest.mark.jax_only))
+)
 def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     """Verify full and masked Cartesian minimization lowers energy & preserves frozen atoms."""
-    if backend.framework != "jax" and optimizer != "armijo":
-        pytest.skip("Torch public run_cart_min uses Armijo")
+    from tmol_core.runtime import get_runtime
+
     mod = backend.api()
-    with backend.device_ctx():
-        pose = mod.pose_stack_from_file(
-            str(DATA / "pdb/1ubq.pdb"),
-            device=backend.device,
-            residue_start=0,
-            residue_end=10,
-        )
-        sfxn = mod.beta2016_score_function(device=backend.device)
-        scorer = sfxn.render_whole_pose_scoring_module(pose)
-        e0 = float(scorer(pose.coords).sum())
-        kw = (
-            {"max_iter": 10}
-            if optimizer == "strong_wolfe"
-            else {"optimizer_kwargs": {"max_iter": 10}}
-        )
-        if backend.framework == "torch":
-            e1 = float(scorer(mod.run_cart_min(pose, sfxn, **kw).coords).sum())
-            assert np.isfinite(e1) and e1 <= e0 + 1e-3
-            return
-        full_pose, res = mod.run_cart_min(
-            pose, sfxn, optimizer=optimizer, return_result=True, **kw
-        )
-        e1 = float(scorer(full_pose.coords).sum())
-        assert np.isfinite(e1) and e1 <= e0 + 1e-3 and np.isfinite(float(res["fun"]))
+    pose = mod.pose_stack_from_file(
+        str(DATA / "pdb/1ubq.pdb"),
+        device=backend.device,
+        residue_start=0,
+        residue_end=10,
+    )
+    sfxn = mod.beta2016_score_function(device=backend.device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    e0 = float(scorer(pose.coords).sum())
+    kw = (
+        {"max_iter": 10, "optimizer": optimizer}
+        if optimizer == "strong_wolfe"
+        else {"optimizer_kwargs": {"max_iter": 10}}
+    )
+    if backend.framework == "jax":
+        full_pose, res = mod.run_cart_min(pose, sfxn, return_result=True, **kw)
+        assert np.isfinite(float(res["fun"]))
         if optimizer == "armijo":
             bare = mod.run_cart_min(pose, sfxn, **kw)
             # CUDA atomic reductions also vary across identical full runs.
@@ -101,13 +94,23 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
                 rtol=0,
                 atol=3e-5 if backend.device.platform == "gpu" else 0,
             )
-        mask = np.zeros(pose.coords.shape, dtype=bool)
-        mask[0, :30, :] = True
-        part = mod.run_cart_min(pose, sfxn, coord_mask=mask, optimizer=optimizer, **kw)
-        assert float(scorer(part.coords).sum()) <= e0 + 1e-3
-        np.testing.assert_array_equal(
-            np.asarray(part.coords)[~mask], np.asarray(pose.coords)[~mask]
-        )
+    else:
+        full_pose = mod.run_cart_min(pose, sfxn, **kw)
+    e1 = float(scorer(full_pose.coords).sum())
+    assert np.isfinite(e1) and e1 <= e0 + 1e-3
+
+    mask = np.zeros(pose.coords.shape[:2], dtype=bool)
+    mask[0, :30] = True
+    # Also exercise JAX's per-coordinate mask on the strong Wolfe path.
+    selection = (
+        np.repeat(mask[..., None], 3, axis=-1) if optimizer == "strong_wolfe" else mask
+    )
+    movable = get_runtime().from_numpy(selection, device=pose.device)
+    part = mod.run_cart_min(pose, sfxn, coord_mask=movable, **kw)
+    assert float(scorer(part.coords).sum()) <= e0 + 1e-3
+    np.testing.assert_array_equal(
+        backend.numpy(part.coords)[~mask], backend.numpy(pose.coords)[~mask]
+    )
 
 
 @pytest.mark.parametrize("relpath", ("pdb/1ubq.pdb", "pdb/cyclic_peptide_1jbl.pdb"))
@@ -115,57 +118,49 @@ def test_kinematic_minimization_and_fast_relax(backend, relpath):
     """Verify run_kin_min and fast_relax on linear and cyclic poses."""
     mod = backend.api()
     kw = {"residue_start": 0, "residue_end": 10} if "1ubq" in relpath else {}
-    with backend.device_ctx():
-        pose = mod.pose_stack_from_file(
-            str(DATA / relpath), device=backend.device, **kw
+    pose = mod.pose_stack_from_file(str(DATA / relpath), device=backend.device, **kw)
+    sfxn = mod.beta2016_score_function(device=backend.device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    e0 = float(scorer(pose.coords).sum())
+    mm = mod.MoveMap.from_pose_stack(pose)
+    mm.move_all_sc = True
+    kin_out = mod.run_kin_min(
+        pose,
+        sfxn,
+        mod.FoldForest.reasonable_fold_forest(pose),
+        mm,
+        optimizer_kwargs={"max_iter": 8},
+    )
+    e_kin = float(scorer(kin_out.coords).sum())
+    assert np.isfinite(e_kin) and e_kin <= e0 + 1e-2
+    if "1ubq" in relpath:
+        rel = mod.fast_relax(pose, sfxn, seed=11, num_repeats=1, schedule=[0.5, 1.0])
+        assert np.isfinite(
+            float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
         )
-        sfxn = mod.beta2016_score_function(device=backend.device)
-        scorer = sfxn.render_whole_pose_scoring_module(pose)
-        e0 = float(scorer(pose.coords).sum())
-        mm = mod.MoveMap.from_pose_stack(pose)
-        mm.move_all_sc = True
-        kin_out = mod.run_kin_min(
-            pose,
-            sfxn,
-            mod.FoldForest.reasonable_fold_forest(pose),
-            mm,
-            optimizer_kwargs={"max_iter": 8},
-        )
-        e_kin = float(scorer(kin_out.coords).sum())
-        assert np.isfinite(e_kin) and e_kin <= e0 + 1e-2
-        if "1ubq" in relpath:
-            rel = mod.fast_relax(
-                pose, sfxn, seed=11, num_repeats=1, schedule=[0.5, 1.0]
-            )
-            assert np.isfinite(
-                float(sfxn.render_whole_pose_scoring_module(rel)(rel.coords).sum())
-            )
 
 
 @pytest.mark.parametrize("split", (0, 2))
+@pytest.mark.jax_only
 def test_short_armijo_checkpoint_resumes(backend, split):
-    if backend.framework != "jax":
-        pytest.skip("JAX Armijo checkpoint")
     import jax.numpy as jnp
     from tmol_jax.optimization import armijo_minimize
 
-    with backend.device_ctx():
+    def objective(x):
+        return (x**2 * jnp.array([0.25, 1.5, 3.0], dtype=x.dtype)).sum(axis=1)
 
-        def objective(x):
-            return (x**2 * jnp.array([0.25, 1.5, 3.0], dtype=x.dtype)).sum(axis=1)
-
-        x = jnp.array([[3.0, -2.0, 1.0], [1.0, 4.0, -3.0]], dtype=jnp.float32)
-        settings = dict(
-            history_size=8,
-            fixed_iterations=True,
-            atol=None,
-            segment_ids=np.repeat([[0], [1]], 3, axis=1),
-        )
-        expected = armijo_minimize(objective, x, max_iter=6, **settings)
-        first = armijo_minimize(objective, x, max_iter=split, **settings)
-        resumed = armijo_minimize(
-            objective, first["x"], max_iter=6 - split, checkpoint=first["checkpoint"]
-        )
-        assert resumed["n_iter"] == expected["n_iter"] == 6
-        np.testing.assert_allclose(resumed["x"], expected["x"], atol=1e-5)
-        np.testing.assert_allclose(resumed["fun"], expected["fun"], atol=1e-5)
+    x = jnp.array([[3.0, -2.0, 1.0], [1.0, 4.0, -3.0]], dtype=jnp.float32)
+    settings = dict(
+        history_size=8,
+        fixed_iterations=True,
+        atol=None,
+        segment_ids=np.repeat([[0], [1]], 3, axis=1),
+    )
+    expected = armijo_minimize(objective, x, max_iter=6, **settings)
+    first = armijo_minimize(objective, x, max_iter=split, **settings)
+    resumed = armijo_minimize(
+        objective, first["x"], max_iter=6 - split, checkpoint=first["checkpoint"]
+    )
+    assert resumed["n_iter"] == expected["n_iter"] == 6
+    np.testing.assert_allclose(resumed["x"], expected["x"], atol=1e-5)
+    np.testing.assert_allclose(resumed["fun"], expected["fun"], atol=1e-5)

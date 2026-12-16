@@ -28,7 +28,7 @@ version=$("${work}/env/bin/python" -I -c \
 (
   cd "${work}/source"
   export JAX_ENABLE_X64=true
-  TMOL_TEST_BACKENDS=jax-cpu JAX_PLATFORMS=cpu "${work}/env/bin/python" -I -m pytest -ra tests
+  JAX_PLATFORMS=cpu "${work}/env/bin/python" -I -m pytest --backend jax-cpu -ra tests
   JAX_PLATFORMS=cpu "${work}/env/bin/python" -I \
     "${GITHUB_WORKSPACE}/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "${version}" \

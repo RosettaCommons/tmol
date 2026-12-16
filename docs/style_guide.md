@@ -1247,7 +1247,7 @@ See `tmol/score/lk_ball/potentials/gen_pose_waters_ctx.hh` for an example.
 | ARCH3 | Adapters check inputs, borrow views, select the device and stream, bind storage and call shared operations. Keep formulas and traversal in shared code. |
 | ARCH4 | Version the native interface. Catch standard and unknown exceptions before they cross a C or FFI boundary. Preserve the status, error text or failure sentinel expected by the caller. |
 | ARCH5 | Keep internal symbols hidden. Restrict `--use_fast_math` to the opt-in nonbonded CUDA translation units. Use `detail::TuMathTag` to keep exact and fast instantiations distinct at link time. |
-| ARCH6 | Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add shared cases in `tests/scientific/`. |
+| ARCH6 | Preserve public defaults, output layouts, error behaviour and numerical tolerances across the supported frontends and devices. Add [shared tests](shared_core.md#writing-a-shared-test) in `tests/scientific/`. |
 
 ### Native kernel rules (`KER1`–`KER8`)
 
@@ -1270,7 +1270,7 @@ on the machine, then run the affected GPU lanes before merging a device change.
 ```bash
 pre-commit run clang-format --all-files
 python -m pytest -q tmol/tests/utility/portable/test_portable.py
-TMOL_TEST_BACKENDS=torch-cpu,jax-cpu python -m pytest -q tests/core tests/scientific
+python -m pytest -q tests/core tests/scientific --backend torch-cpu,jax-cpu
 ```
 
 The portability tests check that `#pragma once` is the first directive in
