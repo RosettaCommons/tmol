@@ -34,7 +34,6 @@ from tmol.score.common._scoring_module import (
     _iter_rotamer_dispatches,
     _pose_scoring_parameters,
 )
-from tmol.score.common._stack_condense import _tile_subset_indices
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.score.elec._params import ElecParamResolver
@@ -49,6 +48,7 @@ from tmol.utility import resolve_device
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.chemical.bonds import native_bond_inputs
 from tmol_core.pack.streaming import block_pair_count
+from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring import constraints as _cphys
 from tmol_core.scoring.backbone_torsion import (  # noqa: F401
     BackboneTorsionBlockTypeParams,
@@ -209,7 +209,7 @@ class LJLKEnergyTerm(AtomTypeDependentTerm, BondDependentTerm):
         atom_params = super().setup_block_type(block_type)
 
         def build():
-            heavy, counts = _tile_subset_indices(atom_params[1], self.tile_size)
+            heavy, counts = tile_subset_indices(atom_params[1], self.tile_size)
             block_type.ljlk_heavy_atoms_in_tile = heavy
             block_type.ljlk_n_heavy_atoms_in_tile = counts
             return (heavy, counts)

@@ -451,3 +451,34 @@ def test_arg_tile_subset_indices_numpy_w_max_n_entries(numpy_dtype):
     gold_n_in_tile = numpy.array([4, 3, 0], dtype=numpy_dtype)
     numpy.testing.assert_equal(gold_tiled_subset_orig_inds, tiled_subset_orig_inds)
     numpy.testing.assert_equal(gold_n_in_tile, n_in_tile)
+
+
+@pytest.mark.parametrize("shape", [(0, 3), (2, 0), (3, 5)])
+def test_empty_selection(shape, torch_device):
+    selection = torch.zeros(shape, dtype=torch.bool, device=torch_device)
+    expected = numpy.empty((shape[0], 0), dtype=numpy.int64)
+    numpy.testing.assert_equal(
+        sc._condense_numpy_inds(selection.cpu().numpy()), expected
+    )
+    actual = sc._condense_torch_inds(selection, device=torch_device)
+    torch.testing.assert_close(actual, torch.as_tensor(expected, device=torch_device))
+
+
+def test_condense_subset_gradients_and_fill(torch_device):
+    values = torch.randn(2, 3, 2, device=torch_device, requires_grad=True)
+    keep = torch.tensor(
+        [[False, True, False], [True, False, True]], device=torch_device
+    )
+    result = sc._condense_subset(values, keep, default_fill=13)
+    torch.testing.assert_close(result[0, 1], values.new_full((2,), 13))
+    (grad,) = torch.autograd.grad(result.sum(), values)
+    torch.testing.assert_close(grad, keep[..., None].expand_as(values).to(values))
+
+
+@pytest.mark.parametrize("max_entry, n_tiles", [(None, 0), (11, 2)])
+def test_empty_tiles(max_entry, n_tiles, torch_device):
+    indices = torch.empty(0, dtype=torch.int32, device=torch_device)
+    for tile in (sc._tile_subset_indices, sc._arg_tile_subset_indices):
+        padded, counts = tile(indices, 8, max_entry)
+        torch.testing.assert_close(padded, indices.new_full((n_tiles * 8,), -1))
+        torch.testing.assert_close(counts, indices.new_zeros(n_tiles))
