@@ -212,6 +212,11 @@ def _parameters(arguments: ast.arguments):
     return params, [p.arg for p in positional]
 
 
+def _keyword_names(params) -> set[str]:
+    """The parameter names a caller can pass by keyword."""
+    return {name for name, (kind, _, _) in params.items() if kind != "positional-only"}
+
+
 def _same_or_default_added(old, new) -> bool:
     """Same annotation, and the same default or a default where there was none."""
     return old[1] == new[1] and (old[2] is None or old[2] == new[2])
@@ -224,8 +229,12 @@ def compatible(old_line: str, new_line: str) -> bool:
     among the keyword-only ones, a default for a required parameter, a
     keyword-only parameter becoming positional-or-keyword after the existing
     positional ones, a positional-only parameter becoming positional-or-keyword,
-    and a new ``*args`` or ``**kwargs``. Anything else, including a changed
-    annotation, default, return type or decorator, is a breaking change.
+    and a new ``*args`` or ``**kwargs``. Where there was already a ``*args``,
+    no positional parameter may be added, and where there was already a
+    ``**kwargs``, no name may become passable by keyword: calls passing such
+    arguments used to reach ``*args`` or ``**kwargs``. Anything else, including
+    a changed annotation, default, return type or decorator, is a breaking
+    change.
     """
     old_prefix, old_func = _parse_line(old_line)
     new_prefix, new_func = _parse_line(new_line)
@@ -242,6 +251,10 @@ def compatible(old_line: str, new_line: str) -> bool:
             return False
     # Extra positional arguments used to go to *args; they must still do so.
     if old_args.vararg is not None and len(new_positional) != len(old_positional):
+        return False
+    # Extra keyword arguments used to go to **kwargs; they must still do so,
+    # or a call passing one would now bind it to a parameter instead.
+    if old_args.kwarg is not None and _keyword_names(new) - _keyword_names(old):
         return False
     if new_positional[: len(old_positional)] != old_positional:
         return False

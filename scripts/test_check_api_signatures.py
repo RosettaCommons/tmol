@@ -222,6 +222,72 @@ def test_removing_variadic_arguments_breaks(repo):
     assert main(["--root", str(repo)]) == 1
 
 
+@pytest.mark.parametrize(
+    "new, compatible",
+    [
+        # x can now be passed by keyword, where it used to reach **kwargs
+        ("coords, **kwargs", False),
+        # a new keyword-only argument would capture a key **kwargs received
+        ("coords, /, *, scale=1.0, **kwargs", False),
+        # so would a new positional-or-keyword one
+        ("coords, /, scale=1.0, **kwargs", False),
+        # a new positional-only argument cannot be passed by keyword
+        ("coords, scale=1.0, /, **kwargs", True),
+        ("coords, /, *args, **kwargs", True),
+    ],
+)
+def test_keyword_names_cannot_take_arguments_from_kwargs(repo, new, compatible):
+    _edit(
+        repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
+    )
+    assert main(["--root", str(repo), "--update"]) == 0
+    _edit(repo, "self, coords, /, **kwargs", f"self, {new}")
+    assert main(["--root", str(repo)]) == 1
+    recorded = (repo / SNAPSHOT).read_text()
+    assert ("self, " + new in recorded) is compatible
+
+
+@pytest.mark.parametrize(
+    "decorator, expected",
+    [
+        ("attr.s(auto_attribs=True)", "(b: int, a: int=1)"),
+        ("attrs.define", "(b: int, a: int=1)"),
+        ("dataclasses.dataclass", "(a: int=1, b: int=2)"),
+    ],
+)
+def test_redeclared_field_moves_only_in_attrs(repo, decorator, expected):
+    # attrs moves a field a subclass redeclares to the subclass's place in the
+    # constructor; a dataclass keeps it where the base declared it.
+    default = " = 2" if decorator.startswith("dataclasses") else ""
+    _write(
+        repo,
+        "tmol/rec/__init__.py",
+        '__all__ = ["Sub"]\nfrom tmol.rec._impl import Sub\n',
+    )
+    _write(
+        repo,
+        "tmol/rec/_impl.py",
+        f"""
+        import attr
+        import attrs
+        import dataclasses
+
+        @{decorator}
+        class Base:
+            a: int
+            b: int{default}
+
+        @{decorator}
+        class Sub(Base):
+            a: int = 1
+        """,
+    )
+    assert (
+        f"tmol.rec.Sub.__init__{expected}"
+        in check_api_signatures.collect_signatures(repo)
+    )
+
+
 def test_removed_signature_fails(repo, capsys):
     _edit(repo, "    def __call__(self, coords):\n        pass\n", "")
     assert main(["--root", str(repo)]) == 1
