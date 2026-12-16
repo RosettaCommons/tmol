@@ -317,6 +317,20 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
     )
 
 
+def test_polymer_break_keeps_sidechain_bonds(ordering):
+    from tmol_core.io.polymer_gaps import filter_disconnected_bonds
+
+    types = np.full((1, 2), ordering.restype_io_equiv_classes.index("CYS"))
+    atom = ordering.restypes_atom_index_mapping["CYS"]
+    bonds = np.array(
+        [[0, 0, atom["C"], 1, atom["N"]], [0, 0, atom["SG"], 1, atom["SG"]]]
+    )
+    mask = np.zeros((1, 2, 2), dtype=bool)
+    mask[0, 1, 0] = True
+    kept = filter_disconnected_bonds(ordering, types, bonds, mask)
+    np.testing.assert_array_equal(kept, bonds[1:])
+
+
 def test_move_map_paired_selections_and_explicit_false():
     from tmol_core.kinematics.move_map import MoveMap
 

@@ -107,6 +107,39 @@ def test_pdb_cif_export_roundtrip_and_ligand_fragmentation(backend):
             assert np.isfinite(np.asarray(v)).all() and np.isfinite(np.asarray(g)).all()
 
 
+@pytest.mark.parametrize("atom37", [False, True])
+def test_explicit_polymer_breaks(backend, atom37):
+    """Cut only the requested bond, even when poses share an input topology."""
+    from tmol_core.io.structure_io import load_sliced_atom_array
+    from tmol_core.runtime import get_runtime
+
+    runtime = get_runtime(backend.framework)
+    atoms = load_sliced_atom_array(DATA / "pdb/1ubq.pdb", residue_end=5)
+    mask = np.zeros((2 if atom37 else 1, 5, 2), dtype=bool)
+    mask[0, 1, 1] = mask[0, 2, 0] = True
+    coords = None
+    if atom37:
+        atoms.set_annotation("token_id", np.arange(len(atoms)))
+        atoms.set_annotation("atom37_slot", np.ones(len(atoms), dtype=np.int64))
+        coords = np.full((2, len(atoms), 37, 3), np.nan, np.float32)
+        coords[:, :, 1] = atoms.coord
+        coords = runtime.from_numpy(coords, device=backend.device)
+
+    with backend.device_ctx():
+        pose = backend.api().pose_stack_from_atom_array(
+            atoms,
+            device=backend.device,
+            optimize_hydrogens=False,
+            res_not_connected=runtime.from_numpy(mask, device=backend.device),
+            atom37_coords=coords,
+        )
+    neighbors = backend.numpy(pose.inter_residue_connections)[..., 0]
+    assert 2 not in neighbors[0, 1] and 1 not in neighbors[0, 2]
+    assert 0 in neighbors[0, 1] and 3 in neighbors[0, 2]
+    if atom37:
+        assert 2 in neighbors[1, 1] and 1 in neighbors[1, 2]
+
+
 @pytest.mark.parametrize("opt_h", (False, True))
 def test_atom37_atomworks_roundtrip_and_ad(backend, opt_h):
     """Test AtomWorks/Atom37 eager + prepared construction and finite-diff AD."""

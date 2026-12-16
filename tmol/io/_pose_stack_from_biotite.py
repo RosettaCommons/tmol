@@ -76,6 +76,7 @@ from tmol_core.io.optimize_hydrogens import (
     format_missing_ligand_atoms_error,
     format_nan_coords_error,
 )
+from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 from tmol_core.io.structure_export import (
     _biotite_from_canonical_form_impl,
     _renumbered_for_cif as _core_renumbered_for_cif,
@@ -737,20 +738,13 @@ def pose_stack_from_atom_array(  # noqa: C901
             raise ValueError(
                 "res_not_connected must be a boolean [pose, residue, 2] tensor on the pose device"
             )
-        bonds = cf.covalent_bonds
-        if bonds is not None:
-            ports = context.canonical_ordering.polymer_conn_inds
-            remove = torch.zeros(len(bonds), dtype=torch.bool, device=device)
-            for direction, names in enumerate(
-                (ports.down_atom_for_co_restype, ports.up_atom_for_co_restype)
-            ):
-                lookup = torch.tensor(names, device=device)
-                for column in (1, 3):
-                    pose, residue = bonds[:, 0], bonds[:, column]
-                    remove |= disconnected[pose, residue, direction] & (
-                        bonds[:, column + 1] == lookup[cf.res_types[pose, residue]]
-                    )
-            bonds = bonds[~remove]
+        bonds = filter_disconnected_bonds(
+            context.canonical_ordering,
+            cf.res_types,
+            cf.covalent_bonds,
+            disconnected,
+            as_index=lambda values: torch.as_tensor(values, device=device),
+        )
         cf = attr.evolve(cf, res_not_connected=disconnected, covalent_bonds=bonds)
 
     return _pose_stack_from_canonical_form_and_context(

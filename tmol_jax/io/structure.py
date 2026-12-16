@@ -131,6 +131,35 @@ def pose_stack_from_residue_blocks(
     return (pose, context) if return_context else pose
 
 
+_CANONICAL_OPTIONS = frozenset(
+    (
+        "find_additional_disulfides",
+        "find_additional_cyclic_closures",
+        "find_additional_metal_coordination",
+        "protonation_variants",
+        "metal_sites",
+        "require_all_metal_donors",
+        "res_not_connected",
+    )
+)
+
+
+def _apply_polymer_breaks(cf, co):
+    """Map the public connection mask to open polymer ends in a prepared input."""
+    from tmol_core.io.polymer_gaps import filter_disconnected_bonds
+
+    mask = cf.pop("res_not_connected", None)
+    if mask is None:
+        return
+    mask = np.asarray(mask)
+    if mask.dtype != np.bool_ or mask.shape != (*cf["res_types"].shape, 2):
+        raise ValueError("res_not_connected must be a boolean [pose, residue, 2] array")
+    cf["res_gap"] = mask
+    cf["covalent_bonds"] = filter_disconnected_bonds(
+        co, cf["res_types"], cf.get("covalent_bonds"), mask
+    )
+
+
 def _canonical_form_from_plan(plan):
     aliases = {
         "res_labels": "res_num",
@@ -419,15 +448,9 @@ def pose_stack_from_atom_array(
         )
         cf["canonical_ordering"] = context.canonical_ordering
         cf["find_additional_metal_coordination"] = find_additional_metal_coordination
-        for name in (
-            "find_additional_disulfides",
-            "find_additional_cyclic_closures",
-            "protonation_variants",
-            "metal_sites",
-            "require_all_metal_donors",
-        ):
-            if name in kwargs:
-                cf[name] = kwargs.pop(name)
+        for name in _CANONICAL_OPTIONS & kwargs.keys():
+            cf[name] = kwargs.pop(name)
+        _apply_polymer_breaks(cf, context.canonical_ordering)
         pose, extra = pose_stack_from_canonical_form(
             cf,
             context.packed_block_types,
