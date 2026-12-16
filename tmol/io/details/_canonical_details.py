@@ -25,7 +25,6 @@ from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility._auto_number import AutoNumber
-from tmol_core.chemical import _metal_table
 from tmol_core.io import canonical as _canonical
 from tmol_core.io import canonical_selection as _sel
 from tmol_core.io import connections as _connections
@@ -53,7 +52,6 @@ from tmol_core.io.missing_atoms import (  # noqa: F401
     LIGAND_HYDROGEN_MODES,
     validate_ligand_hydrogens as _validate_ligand_hydrogens,
 )
-from tmol_core.io.protonation import select_protonation_variants_host
 
 logger = logging.getLogger(__name__)
 
@@ -75,10 +73,6 @@ class HisTautomerResolution(AutoNumber):
 
 def __getattr__(name):
     return getattr(_metal_common, name)
-
-
-def _to_host(value):
-    return value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else value
 
 
 # ---- Left justification ----
@@ -303,79 +297,6 @@ def _his_atom_inds_tensor(his_inds: HisSpecialCaseIndices, device: torch.device)
     return torch.tensor(
         histidine_atom_indices(his_inds), dtype=torch.int32, device=device
     )
-
-
-def _select_protonation_variants(
-    canonical_ordering,
-    chemical_db,
-    res_types,
-    variants,
-    atom_is_present,
-    metal_assignments=(),
-    extra_bonds=None,
-):
-    out = select_protonation_variants_host(
-        canonical_ordering,
-        chemical_db,
-        res_types.detach().cpu().numpy(),
-        variants.detach().cpu().numpy(),
-        atom_is_present.detach().cpu().numpy(),
-        metal_assignments=metal_assignments,
-        extra_bonds=None if extra_bonds is None else extra_bonds.detach().cpu().numpy(),
-    )
-    return torch.from_numpy(out).to(device=variants.device, dtype=variants.dtype)
-
-
-# ---- Metal detection & virtual placement ----
-
-
-def _find_metal_geometries(
-    canonical_ordering,
-    chemical_db,
-    res_types,
-    coords,
-    table=None,
-    geometries=None,
-    tolerance=0.55,
-    excluded_donor_residues=None,
-    declared_sites=None,
-    find_additional=True,
-    required_donors=None,
-    require_all_donors=False,
-    protonated_donors=None,
-):
-    table = _metal_table() if table is None else table
-    tables = _metal_common._build_canonical_metal_tables(
-        canonical_ordering, chemical_db, table
-    )
-    if (
-        not tables.ion_for_class
-        and not tables.cluster_for_class
-        and not (declared_sites or required_donors or geometries)
-    ):
-        return torch.zeros_like(res_types, dtype=torch.int32), []
-    variants, assignments = _metal_common.find_metal_geometries(
-        canonical_ordering,
-        chemical_db,
-        res_types.cpu().numpy(),
-        lambda: coords.detach().cpu().numpy(),
-        table,
-        geometries,
-        tolerance,
-        (
-            None
-            if excluded_donor_residues is None
-            else excluded_donor_residues.cpu().numpy()
-        ),
-        declared_sites,
-        find_additional,
-        required_donors,
-        require_all_donors,
-        protonated_donors=(
-            None if protonated_donors is None else _to_host(protonated_donors)
-        ),
-    )
-    return torch.from_numpy(variants).to(res_types.device), assignments
 
 
 def _with_donor_patches(pbt: PackedBlockTypes, patches) -> PackedBlockTypes:

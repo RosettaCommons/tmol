@@ -9,14 +9,12 @@ import torch
 
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
 from tmol.io._pose_stack_construction import _declared_metal_sites
-from tmol.io.details._canonical_details import (
-    _find_metal_geometries,
-    _place_site_virtuals,
-)
+from tmol.io.details._canonical_details import _place_site_virtuals
 from tmol.io.details._missing_atoms import (
     _build_missing_by_context,
     _build_missing_leaf_atoms,
 )
+from tmol_core.io.metal_detection import find_metal_geometries
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 
@@ -78,7 +76,7 @@ def _metal_topology_plan(
         )
         return (
             tuple(canonical.coords.shape),
-            canonical.res_types,
+            canonical.res_types.cpu().numpy(),
             selected,
             packed_indices,
             declared,
@@ -196,11 +194,11 @@ def rebuild_missing_atoms(
         )
         packed_now = pack(block, float("nan"))
         coordinates.reshape(-1, 3)[selected] = packed_now.reshape(-1, 3)[packed_indices]
-        _, assignments = _find_metal_geometries(
+        _, assignments = find_metal_geometries(
             ordering,
             pbt.chem_db,
             res_types,
-            coordinates,
+            lambda: coordinates.detach().cpu().numpy(),
             declared_sites=declared,
             required_donors=required,
             find_additional=False,

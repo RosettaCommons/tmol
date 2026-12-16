@@ -1,64 +1,69 @@
 import attr
 import cattr
-from cattrs.errors import ClassValidationError
 import numpy
 import pytest
-from tmol_core.chemical.ideal_coords import _normalize, _build_ideal_coords
-from tmol_core.chemical.restypes import RefinedResidueType
+from cattrs.errors import ClassValidationError
+
 from tmol_core.chemical import RawResidueType
+from tmol_core.chemical.ideal_coords import _build_ideal_coords, _normalize
+from tmol_core.chemical.restypes import RefinedResidueType
+
+
+def _refined(database, name):
+    residue = next(r for r in database.chemical.residues if r.name == name)
+    return cattr.structure(cattr.unstructure(residue), RefinedResidueType)
+
+
+def _assert_downstream(residue, connection, atoms):
+    index = residue.connection_to_cidx[connection]
+    numpy.testing.assert_array_equal(
+        residue.atom_downstream_of_conn[index, : len(atoms)],
+        [residue.atom_to_idx[name] for name in atoms],
+    )
 
 
 def test_refined_residue_construction_smoke(default_database):
-    chem_db = default_database.chemical
-    ala_rt = next(r for r in chem_db.residues if r.name == "ALA")
-
-    ala_rrt = cattr.structure(cattr.unstructure(ala_rt), RefinedResidueType)
-
-    lower_conn = ala_rrt.connection_to_cidx["down"]
-    assert ala_rrt.atom_downstream_of_conn[lower_conn, 0] == ala_rrt.atom_to_idx["N"]
-    assert ala_rrt.atom_downstream_of_conn[lower_conn, 1] == ala_rrt.atom_to_idx["CA"]
-    assert ala_rrt.atom_downstream_of_conn[lower_conn, 2] == ala_rrt.atom_to_idx["C"]
-    upper_conn = ala_rrt.connection_to_cidx["up"]
-    assert ala_rrt.atom_downstream_of_conn[upper_conn, 0] == ala_rrt.atom_to_idx["C"]
-    assert ala_rrt.atom_downstream_of_conn[upper_conn, 1] == ala_rrt.atom_to_idx["CA"]
-    assert ala_rrt.atom_downstream_of_conn[upper_conn, 2] == ala_rrt.atom_to_idx["N"]
-
-    assert ala_rrt.atom_downstream_of_conn.shape == (2, len(ala_rrt.atoms))
+    ala = _refined(default_database, "ALA")
+    _assert_downstream(ala, "down", ("N", "CA", "C"))
+    _assert_downstream(ala, "up", ("C", "CA", "N"))
+    assert ala.atom_downstream_of_conn.shape == (2, len(ala.atoms))
 
 
-def test_refined_residue_icoor_mapping(default_database):
-    chem_db = default_database.chemical
-    r = next(r for r in chem_db.residues if r.name == "LEU")
-    leu_rt = cattr.structure(cattr.unstructure(r), RefinedResidueType)
+def test_patched_residue_construction_smoke(default_database):
+    ala = _refined(default_database, "ALA:nterm")
+    assert "down" not in ala.connection_to_cidx
+    _assert_downstream(ala, "up", ("C", "CA", "N"))
+    assert ala.atom_downstream_of_conn.shape == (1, len(ala.atoms))
 
-    assert leu_rt.at_to_icoor_ind.shape[0] == leu_rt.n_atoms
+    capped = _refined(default_database, "ALA:cterm:nterm")
+    assert "up" not in capped.connection_to_cidx
+    assert "down" not in capped.connection_to_cidx
 
-    for i, at in enumerate(leu_rt.atoms):
-        assert leu_rt.at_to_icoor_ind[i] == leu_rt.icoors_index[at.name]
+
+@pytest.mark.parametrize("name", ["LEU", "LEU:nterm"])
+def test_refined_residue_icoor_mapping(default_database, name):
+    residue = _refined(default_database, name)
+    assert residue.at_to_icoor_ind.shape[0] == residue.n_atoms
+    for i, atom in enumerate(residue.atoms):
+        assert residue.at_to_icoor_ind[i] == residue.icoors_index[atom.name]
 
 
-def test_refined_residue_ideal_coords(default_database):
-    chem_db = default_database.chemical
-    r = next(r for r in chem_db.residues if r.name == "LEU")
-    leu_rt = cattr.structure(cattr.unstructure(r), RefinedResidueType)
-
-    n_ind = leu_rt.icoors_index["N"]
-    ca_ind = leu_rt.icoors_index["CA"]
-    cb_ind = leu_rt.icoors_index["CB"]
-
-    cb_ang = numpy.arccos(
-        numpy.dot(
-            _normalize(leu_rt.ideal_coords[n_ind, :] - leu_rt.ideal_coords[ca_ind, :]),
-            _normalize(leu_rt.ideal_coords[cb_ind, :] - leu_rt.ideal_coords[ca_ind, :]),
-        )
-    )
-
-    cb_dis = numpy.linalg.norm(
-        leu_rt.ideal_coords[ca_ind, :] - leu_rt.ideal_coords[cb_ind]
-    )
-
-    assert abs(cb_ang - (numpy.pi - leu_rt.icoors_geom[cb_ind, 1])) < 1e-5
-    assert abs(cb_dis - leu_rt.icoors_geom[cb_ind, 2]) < 1e-5
+@pytest.mark.parametrize(
+    "name, atoms",
+    [
+        pytest.param("LEU", ("N", "CA", "CB"), id="LEU"),
+        pytest.param("LEU:cterm", ("O", "C", "OXT"), id="LEU:cterm"),
+    ],
+)
+def test_refined_residue_ideal_coords(default_database, name, atoms):
+    residue = _refined(default_database, name)
+    a, center, b = (residue.icoors_index[atom] for atom in atoms)
+    xyz = residue.ideal_coords
+    first, second = xyz[a] - xyz[center], xyz[b] - xyz[center]
+    angle = numpy.arccos(numpy.dot(_normalize(first), _normalize(second)))
+    distance = numpy.linalg.norm(second)
+    assert abs(angle - (numpy.pi - residue.icoors_geom[b, 1])) < 1e-5
+    assert abs(distance - residue.icoors_geom[b, 2]) < 1e-5
 
 
 def test_refined_residue_ordered_torsions(default_database):

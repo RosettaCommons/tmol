@@ -536,7 +536,6 @@ def resolve_canonical_variants_host(
     extra_bonds=None,
     grow_palette,
     resolve_histidine,
-    find_metal_geometries_fn=None,
     on_metal_swaps=None,
     skip_single_res_disulfide=False,
 ):
@@ -583,12 +582,7 @@ def resolve_canonical_variants_host(
     else:
         exp_arr = None
 
-    metal_fn = (
-        find_metal_geometries
-        if find_metal_geometries_fn is None
-        else find_metal_geometries_fn
-    )
-    metal_variants, assignments = metal_fn(
+    metal_variants, assignments = find_metal_geometries(
         co,
         pbt.chem_db,
         types,
