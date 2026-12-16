@@ -561,7 +561,10 @@ device to <code class="docutils literal notranslate"><span class="pre">&quot;cud
 </pre></div>
 </div>
 <p>Both backends accept a configured <code class="docutils literal notranslate"><span class="pre">ScoreFunction</span></code> in <code class="docutils literal notranslate"><span class="pre">from_pose</span></code>. Use <code class="docutils literal notranslate"><span class="pre">scorer=</span></code>
-for the final energy and <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> for the OptH search.</p>
+for the final energy and <code class="docutils literal notranslate"><span class="pre">orientation_score=</span></code> for the OptH search.
+For custom ligands, load with <code class="docutils literal notranslate"><span class="pre">prepare_ligands=True,</span> <span class="pre">return_context=True</span></code> and
+unpack <code class="docutils literal notranslate"><span class="pre">pose,</span> <span class="pre">context</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">scorer=beta2016_score_function(context.parameter_database,</span> <span class="pre">device=device)</span></code>
+to <code class="docutils literal notranslate"><span class="pre">from_pose</span></code> or <code class="docutils literal notranslate"><span class="pre">writer.add_pose</span></code> so both stages use the prepared ligand parameters.</p>
 <p>To save and reuse the plan, call <code class="docutils literal notranslate"><span class="pre">plan.save(&quot;pose.bin&quot;)</span></code> and then
 <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">EnergyTensorPlan.load(&quot;pose.bin&quot;,</span> <span class="pre">device=device)</span></code>. Loading binds the
 scorer for you. Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_file(path,</span> <span class="pre">device=device)</span></code> to start from a file.</p>

@@ -634,7 +634,10 @@
     <span class="p">)</span>
 
     <span class="n">c</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="p">(</span><span class="n">bp</span><span class="p">,</span> <span class="n">nb</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">13</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">13</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
-    <span class="n">w</span> <span class="o">=</span> <span class="n">_gen_pose_waters</span><span class="p">(</span><span class="o">*</span><span class="n">c</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">29</span><span class="p">],</span> <span class="n">c</span><span class="p">[</span><span class="mi">12</span><span class="p">],</span> <span class="o">*</span><span class="n">p</span><span class="p">[:</span><span class="mi">20</span><span class="p">])</span>
+    <span class="c1"># JAX records encode the absence of lockstep groups as False. Only</span>
+    <span class="c1"># per-term water placement needs the explicit per-block tensor.</span>
+    <span class="n">groups</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full_like</span><span class="p">(</span><span class="n">c</span><span class="p">[</span><span class="mi">4</span><span class="p">],</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="k">if</span> <span class="n">p</span><span class="p">[</span><span class="mi">29</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">False</span> <span class="k">else</span> <span class="n">p</span><span class="p">[</span><span class="mi">29</span><span class="p">]</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">_gen_pose_waters</span><span class="p">(</span><span class="o">*</span><span class="n">c</span><span class="p">[:</span><span class="mi">12</span><span class="p">],</span> <span class="n">groups</span><span class="p">,</span> <span class="n">c</span><span class="p">[</span><span class="mi">12</span><span class="p">],</span> <span class="o">*</span><span class="n">p</span><span class="p">[:</span><span class="mi">20</span><span class="p">])</span>
     <span class="k">return</span> <span class="n">_lk_ball_pose_score</span><span class="p">(</span>
         <span class="o">*</span><span class="n">c</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="o">*</span><span class="n">p</span><span class="p">[</span><span class="mi">20</span><span class="p">:</span><span class="mi">22</span><span class="p">],</span> <span class="o">*</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="mi">4</span><span class="p">],</span> <span class="o">*</span><span class="n">p</span><span class="p">[</span><span class="mi">22</span><span class="p">:</span><span class="mi">29</span><span class="p">],</span> <span class="n">w</span><span class="p">,</span> <span class="n">bp</span><span class="p">,</span> <span class="n">nb</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">30</span><span class="p">]</span>
     <span class="p">)</span>
@@ -1018,15 +1021,6 @@
 <span class="w">    </span><span class="sd">"""Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""</span>
 
     <span class="n">_param_cls</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_pose_from_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.io._pose_stack_from_biotite</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_file</span>
-
-        <span class="k">return</span> <span class="n">pose_stack_from_file</span><span class="p">(</span>
-            <span class="n">path</span><span class="p">,</span> <span class="n">optimize_hydrogens</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-        <span class="p">)</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_host_state</span><span class="p">(</span><span class="n">state</span><span class="p">):</span>

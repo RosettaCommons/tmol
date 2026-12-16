@@ -26,6 +26,9 @@ assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 
 Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
 for the final energy and `orientation_score=` for the OptH search.
+For custom ligands, load with `prepare_ligands=True, return_context=True` and
+unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
+to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
 
 To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
