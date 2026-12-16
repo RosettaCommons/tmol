@@ -646,6 +646,11 @@ every mainchain and sidechain torsion and every jump; pass one to restrict it:</
 <p>Each minimizer checks its move map type: a <code class="docutils literal notranslate"><span class="pre">CartesianMoveMap</span></code> cannot be given
 to the kinematic minimizer, nor a <code class="docutils literal notranslate"><span class="pre">MoveMap</span></code> to the Cartesian one. Any callable
 following the <code class="docutils literal notranslate"><span class="pre">tmol.relax.RelaxMinimizer</span></code> protocol can also be passed.</p>
+<p>Both built-in minimizers accept <code class="docutils literal notranslate"><span class="pre">max_iter</span></code> and <code class="docutils literal notranslate"><span class="pre">optimizer_kwargs</span></code> for
+L-BFGS with Armijo line search. For example,
+<code class="docutils literal notranslate"><span class="pre">KinematicRelaxMinimizer(max_iter=20,</span> <span class="pre">optimizer_kwargs={&quot;rtol&quot;:</span> <span class="pre">0.01})</span></code>
+limits each minimization to 20 iterations. A schedule entry with
+<code class="docutils literal notranslate"><span class="pre">min_rtol</span></code> overrides <code class="docutils literal notranslate"><span class="pre">rtol</span></code> for that stage only.</p>
 <p>Default repacking uses the score function’s parameter database, including
 nucleic-acid chi sampling and joint conformers for covalently attached groups.
 Free ligands retain their current conformation during packing and can move in
