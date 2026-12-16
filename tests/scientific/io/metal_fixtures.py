@@ -58,11 +58,6 @@ def residue_index(pose_stack, chain, label):
     raise KeyError((chain, label))
 
 
-def block_type_names(pose_stack):
-    bts = pose_stack.packed_block_types.active_block_types
-    return [bts[i].name if i >= 0 else None for i in pose_stack.block_type_ind[0]]
-
-
 def metal_bonds(pose_stack):
     """{(metal, site): (donor, donor atom)} for every filled metal site."""
     pbt = pose_stack.packed_block_types

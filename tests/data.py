@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 
+import pytest
 import zstandard
 
 DATA = Path(__file__).resolve().parents[1] / "tmol/tests/data"
@@ -32,6 +33,48 @@ def read_text(path) -> str:
     if path.suffix == ".zst":
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
     return raw.decode()
+
+
+def load_structure(directory, name):
+    """Read all models with their experimental occupancies and B factors."""
+    from biotite.structure.io import load_structure as read
+
+    return read(data_path(directory, name), extra_fields=["occupancy", "b_factor"])
+
+
+@pytest.fixture
+def biotite_1ubq():
+    return load_structure("pdb", "1ubq.pdb")
+
+
+@pytest.fixture
+def biotite_1ubq_err():
+    return load_structure("pdb", "1ubq_err.pdb")
+
+
+@pytest.fixture
+def biotite_1ubq_cif():
+    return load_structure("cif", "1UBQ.cif")
+
+
+@pytest.fixture
+def biotite_1r21():
+    return load_structure("pdb", "1R21.pdb")
+
+
+@pytest.fixture
+def biotite_1bl8():
+    return load_structure("pdb", "1BL8.pdb")
+
+
+@pytest.fixture
+def biotite_dna():
+    return load_structure("pdb", "1bna.pdb")
+
+
+@pytest.fixture
+def biotite_protein_dna():
+    return load_structure("pdb", "1ysa.pdb")
 
 
 def load_cif_structure(path, **kwargs):

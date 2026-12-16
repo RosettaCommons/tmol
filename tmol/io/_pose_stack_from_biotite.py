@@ -79,7 +79,6 @@ from tmol_core.io.optimize_hydrogens import (
 from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 from tmol_core.io.structure_export import (
     _biotite_from_canonical_form_impl,
-    _renumbered_for_cif as _core_renumbered_for_cif,
     atom_array_from_pose_stack as _core_atom_array_from_pose_stack,
 )
 from tmol_core.io.structure_io import (  # noqa: F401
@@ -98,7 +97,6 @@ if TYPE_CHECKING:
     from tmol.ligand._fragmentation import FragmentedLigandPoseMapping
 
 _MAX_PREPARED_BATCH_SIZES = 4
-RESIDUE_ANNOTATIONS = ("hetero", "is_polymer", "chain_type")
 _filter_supported_atoms_and_connectivity = (
     _structure_context._filter_supported_atoms_and_connectivity
 )
@@ -982,10 +980,6 @@ def _assert_no_nan_coords(
 
 
 # ---- Biotite / Atom37 / AtomWorks / File / Sequence adapters ----
-
-
-def _renumbered_for_cif(structure):
-    return _core_renumbered_for_cif(structure)
 
 
 def _validate_atom37_coords(

@@ -12,6 +12,7 @@ import numpy as np
 from tmol_core.cache import AnnotationKey
 from tmol_core.io.canonical import prepare_canonical_selection
 from tmol_core.io.canonical_records import left_justify_canonical_host
+from tmol_core.io.canonical_selection import validate_canonical_coordinate_shape
 from tmol_core.io.methyl_branches import (
     _ORIENTATION_ROUNDOFF_BOUND,
     methyl_type_tables_np,
@@ -123,8 +124,7 @@ def _canonical_coordinates(cf, co):
         raise TypeError("canonical coordinates require float32 or float64")
     if coords.dtype == np.dtype("float64") and not jax.config.x64_enabled:
         raise ValueError("float64 coordinates require jax_enable_x64=True")
-    if coords.ndim != 4 or coords.shape[-1] != 3 or min(coords.shape[:3]) == 0:
-        raise ValueError("coords must have nonempty shape [poses, residues, atoms, 3]")
+    validate_canonical_coordinate_shape(coords.shape)
     shape = coords.shape[:2]
     present = np.asarray(
         cf.get("atom_is_present", np.isfinite(coords).all(axis=-1)), bool
