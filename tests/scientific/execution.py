@@ -138,6 +138,47 @@ class Execution:
 
     numpy = staticmethod(to_numpy)
 
+    def _elec_resolver(self, elec, chem_db=None):
+        from tmol.score.elec._params import ElecParamResolver
+
+        return ElecParamResolver.from_database(elec, self.device, chem_db=chem_db)
+
+    def charge_lookup(self, elec, chem_db=None):
+        """Resolve host charges from the selected frontend's parameter database."""
+        if self.framework == "torch":
+            return self._elec_resolver(elec, chem_db).get_partial_charges_for_block
+
+        from tmol_core.scoring import elec as params
+
+        table = params.partial_charge_table(elec)
+        return lambda block: params.partial_charges_for_block(
+            block, table, chem_db=chem_db
+        )
+
+    def count_pair_reps(self, elec, block):
+        if self.framework == "torch":
+            return self._elec_resolver(elec).get_bonded_path_length_mapping_for_block(
+                block
+            )
+
+        from tmol_core.scoring import elec as params
+
+        return params.representative_mapping_for_block(
+            block, params.count_pair_table(elec)
+        )
+
+    def prepare_elec(self, database):
+        """Reuse one electrostatics term across repeated setups of a pose."""
+        if self.framework == "torch":
+            from tmol.score import ElecEnergyTerm
+
+            term = ElecEnergyTerm(database, device=self.device)
+            return lambda pose: term.setup_packed_block_types(pose.packed_block_types)
+
+        from tmol_jax.score.terms import ElecEnergyTerm
+
+        return ElecEnergyTerm(database).setup_for_pose_stack
+
     def minimizer_map(self, pose, edges, moves):
         """Return the resolved mask and its atom, jump and root indices."""
         if self.framework == "torch":
