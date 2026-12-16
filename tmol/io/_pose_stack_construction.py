@@ -26,7 +26,10 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
-from tmol_core.io.canonical_selection import resolve_canonical_variants_host
+from tmol_core.io.canonical_selection import (
+    resolve_canonical_variants_host,
+    validate_canonical_coordinate_shape,
+)
 from tmol_core.io.metal_detection import declared_metal_sites, plan_metal_redetection
 from tmol_core.io.metal_geometry import _unit
 
@@ -138,13 +141,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             atom_b_factor,
         )
 
-    if res_types.shape[1] == 0:
-        raise ValueError(
-            "pose_stack_from_canonical_form: no recognized residues found in input. "
-            "Check that residue names match entries in the CanonicalOrdering and that "
-            "the structure was parsed via biotite (HETATM records are supported) rather "
-            "than the internal PDB parser (ATOM records only)."
-        )
+    validate_canonical_coordinate_shape(coords.shape)
 
     device = res_types.device
 

@@ -8,11 +8,11 @@ from tmol_core.io import atom_array_from_file
 from tmol_core.chemical import _site_connections
 from tmol_core.kinematics.fold_forest import EdgeType, FoldForest
 from tests.data import data_path
+from tests.scientific.pose import block_type_names
 from .metal_fixtures import (
     EXPECTED,
     EXPECTED_ZINC_DONORS,
     FIXTURE_DIR,
-    block_type_names,
     labeled_metal_bonds,
     metal_bonds,
     residue_index,

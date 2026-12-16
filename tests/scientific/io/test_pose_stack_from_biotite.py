@@ -1,0 +1,264 @@
+"""Build and round-trip Biotite structures through either frontend."""
+
+import biotite.structure as struc
+from biotite.structure.io.pdbx import CIFFile, set_structure
+import numpy as np
+import pytest
+
+from tests.data import data_path, load_structure
+from tests.scientific.pose import block_type_names
+from tmol_core.io import atom_array_from_file
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
+from tmol_core.ligand import nonstandard_residue_info_from_mol2
+from tmol_core.runtime import to_numpy
+
+_CI_CIF_CODES = [
+    "1UBQ",  # small, clean protein
+    "1R21",  # NMR ensemble (multi-model)
+    "1BL8",  # missing sidechains
+    "6H9V",  # OXT edge case
+    "3N0I",  # OXT edge case, multi-chain
+    "6C4C",  # non-standard hydrogen naming
+    "3AA0",  # Crash on export with mismatch of CO and PBT n-atoms
+]
+
+
+@pytest.mark.parametrize("pdb_code", _CI_CIF_CODES)
+def test_load_score_roundtrip_cif(api, device, build_pose, pdb_code, tmp_path):
+    """Load a local CIF, build a pose, score and re-export the first model."""
+    atoms = load_structure("cif", f"{pdb_code}.cif")
+    pose = build_pose(atoms[0] if isinstance(atoms, struc.AtomArrayStack) else atoms)
+    sfxn = api.beta2016_score_function(device=device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    assert np.isfinite(to_numpy(scorer.unweighted_scores(pose.coords))).all()
+    api.file_from_pose_stack(pose, tmp_path / f"{pdb_code}_roundtrip.cif")
+
+
+def _write_cif(atoms, tmp_path):
+    cif = CIFFile()
+    set_structure(cif, atoms)
+    path = tmp_path / "roundtrip.cif"
+    cif.write(path)
+    return path
+
+
+@pytest.mark.parametrize("hydrogen_offset", [0.0, 0.173])
+def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
+    api, backend, device, build_pose, biotite_1ubq, tmp_path, hydrogen_offset
+):
+    starts = struc.get_residue_starts(biotite_1ubq)
+    initial = build_pose(biotite_1ubq[: starts[3]])
+    authored = api.atom_array_from_pose_stack(initial)
+    hydrogens = authored.element == "H"
+    assert hydrogens.any()
+    authored.coord[hydrogens] += np.array(
+        [hydrogen_offset, -0.119 * bool(hydrogen_offset), 0.087 * bool(hydrogen_offset)]
+    )
+    authored.coord[:] = np.round(authored.coord, 3)
+
+    before = build_pose(authored)
+    before_array = api.atom_array_from_pose_stack(before)
+    np.testing.assert_array_equal(before_array.atom_name, authored.atom_name)
+    np.testing.assert_array_equal(before_array.coord, authored.coord)
+
+    path = _write_cif(before_array, tmp_path)
+    parsed = atom_array_from_file(path)
+    after = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
+    after_array = api.atom_array_from_pose_stack(after)
+
+    np.testing.assert_array_equal(parsed.atom_name, before_array.atom_name)
+    np.testing.assert_array_equal(after_array.atom_name, before_array.atom_name)
+    np.testing.assert_array_equal(after_array.element, before_array.element)
+    np.testing.assert_allclose(after_array.coord, before_array.coord, atol=5e-4)
+    np.testing.assert_allclose(
+        to_numpy(after.coords),
+        to_numpy(before.coords),
+        rtol=0,
+        atol=5e-4,
+        equal_nan=False,
+        strict=True,
+    )
+
+    sfxn = api.beta2016_score_function(device=device)
+    before_score, before_grad = backend.score_and_grad(before, sfxn)
+    after_score, after_grad = backend.score_and_grad(after, sfxn)
+    np.testing.assert_allclose(
+        after_score, before_score, rtol=1e-6, atol=1e-6, equal_nan=False, strict=True
+    )
+    np.testing.assert_allclose(
+        after_grad, before_grad, rtol=1e-5, atol=1e-5, equal_nan=False, strict=True
+    )
+
+
+def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
+    api, device, build_pose, tmp_path
+):
+    from biotite.structure import info
+
+    authored = info.residue("HIS")
+    authored.chain_id[:] = "A"
+    authored.res_id[:] = 1
+    authored = authored[authored.atom_name != "HE2"]
+    hd1 = authored.atom_name == "HD1"
+    assert hd1.sum() == 1
+    authored.coord[hd1] += np.array([0.173, -0.119, 0.087])
+    authored.coord[:] = np.round(authored.coord, 3)
+
+    before = build_pose(authored)
+    before_array = api.atom_array_from_pose_stack(before)
+    assert "HD1" in before_array.atom_name
+    assert "HE2" not in before_array.atom_name
+    np.testing.assert_array_equal(
+        before_array.coord[before_array.atom_name == "HD1"], authored.coord[hd1]
+    )
+
+    path = _write_cif(before_array, tmp_path)
+    after = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
+    after_array = api.atom_array_from_pose_stack(after)
+    assert "HD1" in after_array.atom_name
+    assert "HE2" not in after_array.atom_name
+    np.testing.assert_allclose(
+        after_array.coord[after_array.atom_name == "HD1"],
+        before_array.coord[before_array.atom_name == "HD1"],
+        atol=5e-4,
+    )
+
+
+def test_pose_stack_from_biotite_1ubq_err_smoke(build_pose, biotite_1ubq_err):
+    # The input contains a residue with an unrecognized name.
+    starts = struc.get_residue_starts(biotite_1ubq_err)
+    build_pose(biotite_1ubq_err[starts[-5] : starts[-1]])
+
+
+def test_pose_stack_from_biotite_1ubq_cif_smoke(build_pose, biotite_1ubq_cif):
+    build_pose(biotite_1ubq_cif)
+
+
+def test_pose_stack_from_and_to_biotite_1ubq_smoke(api, build_pose, biotite_1ubq):
+    api.atom_array_from_pose_stack(build_pose(biotite_1ubq))
+
+
+def test_pose_stack_from_and_to_biotite_1ubq_defaults_absent_metadata(
+    api, build_pose, biotite_1ubq
+):
+    biotite_1ubq.del_annotation("occupancy")
+    biotite_1ubq.del_annotation("b_factor")
+    restored = api.atom_array_from_pose_stack(build_pose(biotite_1ubq))
+    np.testing.assert_array_equal(restored.occupancy, DEFAULT_ATOM_OCCUPANCY)
+    np.testing.assert_array_equal(restored.b_factor, DEFAULT_ATOM_B_FACTOR)
+
+
+def test_pose_stack_from_and_to_biotite_1ubq_keeps_explicit_occupancy(
+    api, build_pose, biotite_1ubq
+):
+    biotite_1ubq.occupancy[:] = 0.5
+    biotite_1ubq.occupancy[biotite_1ubq.res_id == 1] = 0.0
+    restored = api.atom_array_from_pose_stack(build_pose(biotite_1ubq))
+    heavy = restored.element != "H"
+    first = restored.res_id == 1
+    np.testing.assert_array_equal(restored.occupancy[heavy & first], 0.0)
+    np.testing.assert_array_equal(restored.occupancy[heavy & ~first], 0.5)
+
+
+def test_pose_stack_from_biotite_1ubq_slice_smoke(build_pose, biotite_1ubq):
+    starts = struc.get_residue_starts(biotite_1ubq)
+    build_pose(biotite_1ubq[: starts[30]])
+
+
+def test_pose_stack_from_biotite_n_term_smoke(build_pose, biotite_1r21):
+    starts = struc.get_residue_starts(biotite_1r21)
+    build_pose(biotite_1r21[0, : starts[3]])
+
+
+def test_pose_stack_from_biotite_c_term_smoke(build_pose, biotite_1r21):
+    starts = struc.get_residue_starts(biotite_1r21)
+    build_pose(biotite_1r21[0, starts[-5] : starts[-1]])
+
+
+def test_pose_stack_from_biotite_his_d_smoke(build_pose, biotite_1r21):
+    starts = struc.get_residue_starts(biotite_1r21)
+    build_pose(biotite_1r21[0, starts[52] : starts[55]])
+
+
+def test_pose_stack_from_biotite_missing_sidechain_smoke(api, build_pose, biotite_1bl8):
+    api.atom_array_from_pose_stack(build_pose(biotite_1bl8))
+
+
+def test_pose_stack_from_biotite_missing_single_sidechain_smoke(
+    api, build_pose, biotite_1bl8
+):
+    starts = struc.get_residue_starts(biotite_1bl8)
+    api.atom_array_from_pose_stack(build_pose(biotite_1bl8[: starts[6]]))
+
+
+def test_ligand_build_from_mol2_bond_orders(build_pose, default_database):
+    """The mol2 carboxylate bond orders must not produce hydroxyl hydrogens."""
+    mol2_path = data_path("protein_ligand_test", "ace.lig.mol2")
+    atoms = nonstandard_residue_info_from_mol2(
+        str(mol2_path), res_name="LG1"
+    ).atom_array
+    pose, context = build_pose(
+        atoms, prepare_ligands=True, param_db=default_database, return_context=True
+    )
+    assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
+
+    chem = context.parameter_database.chemical
+    lg1 = next(rt for rt in chem.residues if rt.name == "LG1")
+    element = {at.name: at.element for at in chem.atom_types}
+    elements = {a.name: element[a.atom_type] for a in lg1.atoms}
+    for a, b, *_ in lg1.bonds:
+        assert {elements[a], elements[b]} != {"H", "O"}, (a, b)
+
+
+@pytest.mark.parametrize("stem", ["capped_peptide_ace_nme", "capped_peptide_ace_nh2"])
+def test_a_capped_peptide_builds_a_pose_stack(stem, build_pose, default_database):
+    """A terminal cap is a whole residue type with no terminus patch."""
+    structure = atom_array_from_file(data_path("ncaa_fixtures", f"{stem}.cif"))
+    pose = build_pose(structure, prepare_ligands=True, param_db=default_database)
+    assert pose.n_poses == 1
+    assert int(pose.max_n_blocks) == 3
+    names = [name for name in block_type_names(pose) if name is not None]
+    assert names[0] == "ACE"
+    assert names[-1] == ("NME" if stem.endswith("nme") else "NH2")
+
+
+def test_an_amide_cap_places_its_hydrogens_in_the_amide_plane(
+    api, build_pose, default_database
+):
+    """NH2's hydrogens have no in-residue reference. The partner supplies it."""
+    structure = atom_array_from_file(
+        data_path("ncaa_fixtures", "capped_peptide_ace_nh2.cif")
+    )
+    pose, context = build_pose(
+        structure, prepare_ligands=True, param_db=default_database, return_context=True
+    )
+    arr = api.atom_array_from_pose_stack(pose, context.canonical_ordering)
+
+    def coord(resid, name):
+        return arr.coord[(arr.res_id == resid) & (arr.atom_name == name)][0]
+
+    last = max(arr.res_id)
+    N, H1, H2 = (coord(last, n) for n in ("N", "H1", "H2"))
+    C, CA = (coord(last - 1, n) for n in ("C", "CA"))
+
+    assert np.linalg.norm(N - H1) == pytest.approx(1.02, abs=0.05)
+    assert np.linalg.norm(N - H2) == pytest.approx(1.02, abs=0.05)
+    for a, b, c in ((H1, N, H2), (C, N, H1), (C, N, H2)):
+        assert np.degrees(struc.angle(a, b, c)) == pytest.approx(120.0, abs=1.0)
+
+    # trans and cis to the partner's own substituent: what makes it planar
+    assert abs(np.degrees(struc.dihedral(CA, C, N, H1))) == pytest.approx(
+        180.0, abs=1.0
+    )
+    assert abs(np.degrees(struc.dihedral(CA, C, N, H2))) == pytest.approx(0.0, abs=1.0)
+
+
+def test_nothing_buildable_is_refused_with_the_reason(build_pose):
+    """A CA-only trace and an empty structure leave no residue to build."""
+    trace = atom_array_from_file(
+        data_path("sweep_regressions", "ca_trace_1a1d.cif.zst")
+    )
+    with pytest.raises(ValueError, match="3 polymer residues lack mainchain atoms"):
+        build_pose(trace)
+    with pytest.raises(ValueError, match="no recognized residues"):
+        build_pose(trace[:0], prepare_ligands=True)

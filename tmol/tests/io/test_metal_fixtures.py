@@ -12,11 +12,11 @@ from tmol import atom_array_from_file, pose_stack_from_atom_array, PoseStackBuil
 from tmol.io._pose_stack_deconstruction import _canonical_form_from_pose_stack
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 from tmol.io._write_pose_stack_pdb import _write_pose_stack_pdb
+from tests.scientific.pose import block_type_names
 from tests.scientific.io.metal_fixtures import (
     EXPECTED,
     EXPECTED_ZINC_DONORS,
     FIXTURE_DIR,
-    block_type_names,
     build_metal_fixture,
     labeled_metal_bonds,
     metal_bonds,

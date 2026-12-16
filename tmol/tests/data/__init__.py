@@ -3,20 +3,9 @@ from ._util import LazyContentsMapping, LazyFileMapping  # noqa: F401
 import pytest
 import os
 import torch
-import biotite.structure.io
 from tests.data import data_path, read_text, load_cif_structure  # noqa: F401
 
 from . import pdb  # noqa: E402
-
-_CIF_DATA_DIR = os.path.join(os.path.dirname(__file__), "cif")
-
-
-def load_cif(pdb_code):
-    """Load a CIF from the bundled test data directory."""
-    path = os.path.join(_CIF_DATA_DIR, f"{pdb_code}.cif")
-    return biotite.structure.io.load_structure(
-        path, extra_fields=["occupancy", "b_factor"]
-    )
 
 
 @pytest.fixture(scope="session")
@@ -85,23 +74,6 @@ def protein_dna_pdb():
     # 1YSA, the GCN4 bZIP dimer bound to DNA: two DNA chains and two protein
     # chains. Waters stripped and hydrogens added by Rosetta.
     return pdb.data["1YSA"]
-
-
-def _load_pdb_structure(name):
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", name)
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
-
-
-@pytest.fixture()
-def biotite_dna():
-    return _load_pdb_structure("1bna.pdb")
-
-
-@pytest.fixture()
-def biotite_protein_dna():
-    return _load_pdb_structure("1ysa.pdb")
 
 
 @pytest.fixture(scope="session")
@@ -212,50 +184,6 @@ def rosettafold2_ubq_pred(torch_device):
 def rosettafold2_sumo_pred(torch_device):
     fname = os.path.join(__file__.rpartition("/")[0], "rosettafold2", "sumo.pt")
     return torch.load(fname, map_location=torch_device)
-
-
-@pytest.fixture()
-def biotite_1ubq():
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", "1ubq.pdb")
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
-
-
-@pytest.fixture()
-def biotite_1ubq_err():
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", "1ubq_err.pdb")
-    if not os.path.exists(fname):
-        pytest.skip(f"Test data file not found: {fname}")
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
-
-
-@pytest.fixture()
-def biotite_1ubq_cif():
-    fname = os.path.join(__file__.rpartition("/")[0], "cif", "1UBQ.cif")
-    if not os.path.exists(fname):
-        pytest.skip(f"Test data file not found: {fname}")
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
-
-
-@pytest.fixture()
-def biotite_1r21():
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", "1R21.pdb")
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
-
-
-@pytest.fixture()
-def biotite_1bl8():
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", "1BL8.pdb")
-    return biotite.structure.io.load_structure(
-        fname, extra_fields=["occupancy", "b_factor"]
-    )
 
 
 @pytest.fixture()

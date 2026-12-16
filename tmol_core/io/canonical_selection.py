@@ -5,6 +5,18 @@ from __future__ import annotations
 import numpy as np
 
 
+def validate_canonical_coordinate_shape(shape):
+    """Distinguish empty residue selections from malformed pose coordinates."""
+    if len(shape) != 4 or shape[-1] != 3 or not shape[0] or not shape[2]:
+        raise ValueError("coords must have nonempty shape [poses, residues, atoms, 3]")
+    if not shape[1]:
+        raise ValueError(
+            "pose_stack_from_canonical_form: no recognized residues found in input. "
+            "Check residue names against the CanonicalOrdering. "
+            "For HETATM records, read the structure with Biotite."
+        )
+
+
 def select_canonical_candidates(
     present: np.ndarray,
     real: np.ndarray,
