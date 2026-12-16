@@ -8,7 +8,6 @@ import torch
 
 from tmol_core.chemical import GEOMETRY_NAMES, _site_connections, _site_metal
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
-from tmol.io.details import _canonical_details as _cd
 from tmol.io.details._canonical_details import (
     _assign_block_types,
     _find_cyclic_closures,
@@ -149,20 +148,6 @@ def _pose_stack_from_canonical_form(  # noqa: C901
 
     device = res_types.device
 
-    def _find_metals(co, chem_db, _t, _c, **kw):
-        excl = kw.pop("excluded_donor_residues", None)
-        v_t, assigns = _cd._find_metal_geometries(
-            co,
-            chem_db,
-            res_types,
-            coords,
-            excluded_donor_residues=(
-                None if excl is None else torch.from_numpy(excl).to(device)
-            ),
-            **kw,
-        )
-        return v_t.cpu().numpy(), assigns
-
     def _apply_swaps(swaps):
         nonlocal coords, atom_is_present
         coords, atom_is_present = coords.clone(), atom_is_present.clone()
@@ -207,7 +192,6 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         extra_bonds=None if covalent_bonds is None else covalent_bonds.cpu().numpy(),
         grow_palette=lambda cur, patches, _mcls: _with_donor_patches(cur, patches),
         resolve_histidine=_resolve_his,
-        find_metal_geometries_fn=_find_metals,
         on_metal_swaps=_apply_swaps,
         skip_single_res_disulfide=True,
     )

@@ -51,7 +51,6 @@ register_lazy_aliases(
         "tmol.io.details._metal_geometry": "tmol_core.io.metal_geometry",
         "tmol.io.details._methyl_branch_construction": "tmol.io.details._canonical_details",
         "tmol.io.details._optimize_hydrogens": "tmol.io.details._missing_atoms",
-        "tmol.io.details._protonation_variants": "tmol.io.details._canonical_details",
         "tmol.io.details._select_from_canonical": "tmol.io.details._canonical_details",
         "tmol.kinematics._check_fold_forest": "tmol_core.kinematics.check_fold_forest",
         "tmol.kinematics._datatypes": "tmol.kinematics._kinematics",
