@@ -612,8 +612,9 @@ call, its replacement and what changed:</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>| <span class="sb">`pose_stack_from_file(path, device)`</span> | <span class="sb">`pose_stack_from_file(path, device=device)`</span> | <span class="sb">`device`</span> is keyword-only |
 </pre></div>
 </div>
-<p>The “Release notes” check on each pull request fails until the pull request adds
-a fragment. Internal changes, such as refactors, tests and CI, need none: label
+<p>Pre-commit rejects an empty fragment, a heading, and a <code class="docutils literal notranslate"><span class="pre">breaking</span></code> fragment that
+isn’t one table row with every cell filled in. The “Release notes” check on each
+pull request fails until the pull request adds a fragment. Internal changes, such as refactors, tests and CI, need none: label
 the pull request <code class="docutils literal notranslate"><span class="pre">skip-release-notes</span></code> and the check is skipped. Preview the
 notes for the pending fragments with:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>towncrier<span class="w"> </span>build<span class="w"> </span>--draft<span class="w"> </span>--version<span class="w"> </span>NEXT
