@@ -1,5 +1,6 @@
 """Tests for scripts/check_api_signatures.py, run against a synthetic package."""
 
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -103,6 +104,29 @@ def _snapshot(repo: Path) -> list[str]:
     return check_api_signatures.read_snapshot(repo)
 
 
+def _entries(repo: Path) -> dict[str, dict]:
+    keys = [
+        path.name[1 : -len(".breaking.md")]
+        for path in sorted((repo / "changes").glob("+*.breaking.md"))
+    ]
+    return {key: check_api_signatures._read_entry(repo, key) for key in keys}
+
+
+def _fill_entries(repo: Path) -> None:
+    for path in (repo / "changes").glob("+*.breaking.md"):
+        text = path.read_text()
+        text = text.replace(check_api_signatures.OLD_CALL, "`old(x)`")
+        path.write_text(text.replace(check_api_signatures.NEW_CALL, "`new(x)`"))
+
+
+def _accept_breaks(repo: Path) -> None:
+    """Accept the current breaks the way a developer would: fill in the
+    templates the check writes, then record the snapshot."""
+    main(["--root", str(repo)])
+    _fill_entries(repo)
+    assert main(["--root", str(repo), "--update"]) == 0
+
+
 def test_snapshot_records_public_signatures(repo):
     lines = _snapshot(repo)
     assert lines == check_api_signatures.collect_signatures(repo)
@@ -170,7 +194,13 @@ def test_breaking_change_fails_and_keeps_snapshot(repo, old, new, capsys):
     captured = capsys.readouterr()
     assert "changed:" in captured.out
     assert "  breaks: " in captured.out
-    assert "--update" in captured.out and "git add" in captured.out
+    assert "has no migration entry: changes/+" in captured.out
+    assert (repo / SNAPSHOT).read_text() == before
+    # One entry per broken public path; a name exported twice gets two.
+    entries = _entries(repo).values()
+    assert entries and all(e["old_call"].startswith("TODO") for e in entries)
+    # --update doesn't bypass the entry.
+    assert main(["--root", str(repo), "--update"]) == 1
     assert (repo / SNAPSHOT).read_text() == before
 
 
@@ -241,7 +271,7 @@ def test_keyword_names_cannot_take_arguments_from_kwargs(repo, new, compatible):
     _edit(
         repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
     )
-    assert main(["--root", str(repo), "--update"]) == 0
+    _accept_breaks(repo)
     _edit(repo, "self, coords, /, **kwargs", f"self, {new}")
     assert main(["--root", str(repo)]) == 1
     recorded = (repo / SNAPSHOT).read_text()
@@ -375,7 +405,7 @@ def test_kwargs_break_is_explained(repo, capsys):
     _edit(
         repo, "def __call__(self, coords):", "def __call__(self, coords, /, **kwargs):"
     )
-    assert main(["--root", str(repo), "--update"]) == 0
+    _accept_breaks(repo)
     _edit(repo, "self, coords, /, **kwargs", "self, coords, **kwargs")
     assert main(["--root", str(repo)]) == 1
     # The / also made self positional-only, so it is named too.
@@ -425,11 +455,128 @@ def test_new_signature_is_recorded_then_passes(repo, capsys):
     assert main(["--root", str(repo)]) == 0
 
 
-def test_update_accepts_a_change(repo):
+def test_break_is_accepted_once_its_entry_is_complete(repo, capsys):
     _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    before = _snapshot(repo)
     assert main(["--root", str(repo)]) == 1
-    assert main(["--root", str(repo), "--update"]) == 0
+    path = repo / "changes/+tmol.Thing.inherited.breaking.md"
+    lines = path.read_text().splitlines()
+    assert lines[0].startswith("<!-- tmol-api {") and lines[0].endswith("} -->")
+    assert lines[1] == (
+        "| TODO: an existing call | TODO: its replacement "
+        "| `tmol.Thing.inherited`: annotation of n changed from int to float "
+        "([COMPAT007](https://rosettacommons.github.io/tmol/latest/style_guide.html"
+        "#compat007)) |"
+    )
+    entry = _entries(repo)["tmol.Thing.inherited"]
+    assert entry["signature"] == "tmol.Thing.inherited"
+    assert entry["cases"] == ["COMPAT007"]
+    assert entry["before"] == ["tmol.Thing.inherited(self, n: int) -> int"]
+    assert entry["after"] == ["tmol.Thing.inherited(self, n: float) -> int"]
+
+    # Half-filled entries still block the break.
+    path.write_text(
+        path.read_text().replace(check_api_signatures.OLD_CALL, "`t.inherited(1)`")
+    )
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    assert "needs the updated call" in capsys.readouterr().out
+    assert _snapshot(repo) == before
+
+    path.write_text(
+        path.read_text().replace(check_api_signatures.NEW_CALL, "`t.inherited(1.0)`")
+    )
+    assert main(["--root", str(repo)]) == 1  # recorded once, like black
+    assert "accepted breaking" in capsys.readouterr().out
+    assert _snapshot(repo) == check_api_signatures.collect_signatures(repo)
     assert main(["--root", str(repo)]) == 0
+    assert path.is_file()  # the entry stays until a release publishes it
+
+
+def test_entry_for_a_signature_that_changes_again_needs_review(repo, capsys):
+    _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    _accept_breaks(repo)
+    _edit(repo, "def inherited(self, n: float)", "def inherited(self, n: str)")
+    capsys.readouterr()
+    assert main(["--root", str(repo)]) == 1
+    assert "changed again since its migration entry" in capsys.readouterr().out
+    entry = _entries(repo)["tmol.Thing.inherited"]
+    # The first recorded signature and the calls are kept for review.
+    assert entry["before"] == ["tmol.Thing.inherited(self, n: int) -> int"]
+    assert entry["after"] == ["tmol.Thing.inherited(self, n: str) -> int"]
+    assert entry["old_call"] == "`old(x)`"
+    assert "from float to str" in entry["change"]
+    assert main(["--root", str(repo)]) == 1  # the refreshed entry is accepted
+    assert main(["--root", str(repo)]) == 0
+
+
+def test_pipes_in_a_change_are_escaped_for_the_table(repo):
+    _edit(repo, "def inherited(self, n: int)", "def inherited(self, n: int | None)")
+    assert main(["--root", str(repo)]) == 1
+    entry = _entries(repo)["tmol.Thing.inherited"]
+    assert "from int to int \\| None" in entry["change"]
+    assert entry["old_call"] == check_api_signatures.OLD_CALL  # still one row
+
+
+def test_removed_signature_entry_has_no_after(repo):
+    _edit(repo, "    def __call__(self, coords):\n        pass\n", "")
+    assert main(["--root", str(repo)]) == 1
+    entry = _entries(repo)["tmol.Thing.__call__"]
+    assert entry["cases"] == ["COMPAT001"]
+    assert entry["after"] == []
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def git_repo(repo):
+    _git(repo, "init", "-q")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    return repo
+
+
+def test_base_mode_requires_entries_for_committed_breaks(git_repo, capsys):
+    base = _git(git_repo, "rev-parse", "HEAD")
+    _edit(git_repo, "def inherited(self, n: int)", "def inherited(self, n: float)")
+    # A snapshot regenerated by hand, bypassing the hook's entry check.
+    check_api_signatures.write_snapshot(
+        git_repo, check_api_signatures.collect_signatures(git_repo)
+    )
+    assert main(["--root", str(git_repo), "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "tmol.Thing.inherited has no migration entry" in out
+    assert not (git_repo / "changes").exists()  # base mode writes nothing
+
+    main(["--root", str(git_repo)])  # no break left in the working tree
+    _accept_entry = check_api_signatures._write_entry
+    _accept_entry(
+        git_repo,
+        "tmol.Thing.inherited",
+        {
+            "cases": ["COMPAT007"],
+            "before": ["tmol.Thing.inherited(self, n: int) -> int"],
+            "after": ["tmol.Thing.inherited(self, n: float) -> int"],
+            "old_call": "`t.inherited(1)`",
+            "new_call": "`t.inherited(1.0)`",
+            "change": "`tmol.Thing.inherited`: `n` takes a float",
+        },
+    )
+    assert main(["--root", str(git_repo), "--base", base]) == 0
+
+
+def test_base_mode_without_a_snapshot_at_base_passes(git_repo):
+    (git_repo / SNAPSHOT).unlink()
+    _git(
+        git_repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "drop"
+    )
+    base = _git(git_repo, "rev-parse", "HEAD")
+    assert main(["--root", str(git_repo), "--update"]) == 0
+    assert main(["--root", str(git_repo), "--base", base]) == 0
 
 
 def test_definition_in_a_public_module_is_also_recorded_there(repo):

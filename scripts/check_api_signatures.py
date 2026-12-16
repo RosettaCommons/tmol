@@ -16,17 +16,30 @@ module, since callers can import it from there. Formatting does not matter:
 the text is regenerated from the syntax tree.
 
 Usage:
-  python scripts/check_api_signatures.py           # pre-commit mode
-  python scripts/check_api_signatures.py --update  # accept every change
+  python scripts/check_api_signatures.py               # pre-commit mode
+  python scripts/check_api_signatures.py --update      # rewrite SNAPSHOT
+  python scripts/check_api_signatures.py --base REF    # CI: entries since REF
 
 In pre-commit mode the script fails if a recorded signature changed in a way
 that could break an existing caller (see ``breaking_reason``), or if its path
 disappeared. Each failure names a case, COMPAT001 to COMPAT012, explained under
-"Signature compatibility" in docs/style_guide.md. New signatures, and changes that keep every existing call valid,
-such as a new optional keyword-only argument, are written to SNAPSHOT, and the
-script fails once so the updated snapshot can be staged with the change. To
-break an existing signature on purpose, run with ``--update`` and commit the
-snapshot alongside the change.
+"Signature compatibility" in docs/style_guide.md. New signatures, and changes
+that keep every existing call valid, such as a new optional keyword-only
+argument, are written to SNAPSHOT, and the script fails once so the updated
+snapshot can be staged with the change.
+
+A break is accepted only with a migration entry, committed with the change: a
+towncrier release note fragment, ENTRIES/+<signature>.breaking.md, that is one
+row of the release's migration table, giving an existing call and its
+replacement. For a break without one, the script writes the row with TODO in
+place of the calls. Once every break has a complete entry, the break is
+recorded like a compatible change. ``towncrier build`` publishes the entries in
+the release notes and removes them.
+
+``--update`` rewrites SNAPSHOT without failing, but still only accepts breaks
+that have complete entries. ``--base REF`` checks committed history instead of
+the working tree: every break between REF's SNAPSHOT and the current one must
+have a complete entry, which catches a snapshot updated without the hook.
 """
 
 from __future__ import annotations
@@ -34,7 +47,9 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,6 +66,13 @@ from check_api_style import (  # noqa: E402
 )
 
 SNAPSHOT = Path("scripts") / "api_signatures.txt"
+# Each break needs a migration entry: a towncrier release note fragment of type
+# "breaking", one row of the release's migration table, after an HTML comment
+# with the signature data this script compares.
+ENTRIES = Path("changes")
+ENTRY_DATA = re.compile(r"<!-- tmol-api (.*?) -->")
+OLD_CALL = "TODO: an existing call"
+NEW_CALL = "TODO: its replacement"
 HEADER = (
     "# Public TMol signatures, checked by scripts/check_api_signatures.py.\n"
     "# Regenerate with: python scripts/check_api_signatures.py --update\n"
@@ -406,6 +428,160 @@ def _case_anchors() -> dict[str, str]:
     }
 
 
+def _entry_path(root: Path, key: str) -> Path:
+    # "+" marks a towncrier fragment that names no pull request.
+    return root / ENTRIES / f"+{key}.breaking.md"
+
+
+def _cells(row: str) -> list[str] | None:
+    """The cells of a one-row Markdown table, or None if it isn't one."""
+    row = row.strip()
+    if not (row.startswith("|") and row.endswith("|")):
+        return None
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", row[1:-1])]
+
+
+def _read_entry(root: Path, key: str) -> dict | None:
+    path = _entry_path(root, key)
+    if not path.is_file():
+        return None
+    text = path.read_text()
+    match = ENTRY_DATA.search(text)
+    data = json.loads(match.group(1)) if match else {}
+    cells = _cells(text[match.end() :] if match else text)
+    old_call, new_call, change = cells if cells and len(cells) == 3 else ("", "", "")
+    return {**data, "old_call": old_call, "new_call": new_call, "change": change}
+
+
+def _escape(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def _change(key: str, reasons: list[str]) -> str:
+    """The migration table's "Change" cell: each reason, linked to its case."""
+    parts = []
+    for reason in reasons:
+        case = CASE.search(reason)
+        if case is None:
+            parts.append(_escape(reason))
+            continue
+        code = case.group(1)
+        anchor = _case_anchors().get(code, code.lower())
+        text = _escape(reason[: case.start()].rstrip())
+        parts.append(f"{text} ([{code}]({GUIDE_URL}#{anchor}))")
+    return f"`{key}`: " + "; ".join(parts)
+
+
+def _write_entry(root: Path, key: str, entry: dict) -> None:
+    path = _entry_path(root, key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "signature": key,
+        "cases": entry["cases"],
+        "before": entry["before"],
+        "after": entry["after"],
+    }
+    path.write_text(
+        f"<!-- tmol-api {json.dumps(data)} -->\n"
+        f"| {entry['old_call'] or OLD_CALL} | {entry['new_call'] or NEW_CALL} "
+        f"| {entry['change']} |\n"
+    )
+
+
+def _cases(reasons: list[str]) -> list[str]:
+    return sorted({m.group(1) for r in reasons if (m := CASE.search(r))})
+
+
+def _filled(cell: str) -> bool:
+    return bool(cell) and not cell.startswith("TODO")
+
+
+def _entry_problem(entry: dict | None, after: list[str]) -> str | None:
+    """Why ``entry`` doesn't yet accept a break whose signature is now ``after``."""
+    if entry is None:
+        return "has no migration entry"
+    if entry.get("after") != after:
+        return "changed again since its migration entry was written"
+    if not _filled(entry["old_call"]):
+        return "needs an existing call in its migration entry"
+    if not _filled(entry["new_call"]):
+        return "needs the updated call in its migration entry"
+    return None
+
+
+def _breaks(recorded: list[str], current: list[str]):
+    """{key: (before, after, reasons)} for each break between two snapshots."""
+    breaking, _, removed, _ = compare(recorded, current)
+    old, new = _group(recorded), _group(current)
+    found = {key: (old[key], new[key], reasons) for key, reasons in breaking.items()}
+    for key in removed:
+        found[key] = (old[key], [], ["the public path no longer exists (COMPAT001)"])
+    return dict(sorted(found.items()))
+
+
+def _check_entries(root: Path, breaks, *, write_templates: bool) -> list[str]:
+    """Paths of entries still to fill in; writes or refreshes templates if asked."""
+    pending = []
+    for key, (before, after, reasons) in breaks.items():
+        entry = _read_entry(root, key)
+        problem = _entry_problem(entry, after)
+        if problem is None:
+            continue
+        path = _entry_path(root, key).relative_to(root)
+        if not pending:
+            print()
+        print(f"  {key} {problem}: {path}")
+        pending.append(str(path))
+        if write_templates and (entry is None or entry.get("after") != after):
+            # A signature that changed again keeps its first recorded form and
+            # its calls, which need a second look.
+            _write_entry(
+                root,
+                key,
+                {
+                    "cases": _cases(reasons),
+                    "before": entry.get("before", before) if entry else before,
+                    "after": after,
+                    "old_call": entry["old_call"] if entry else "",
+                    "new_call": entry["new_call"] if entry else "",
+                    "change": _change(key, reasons),
+                },
+            )
+    return pending
+
+
+def _check_base(root: Path, base: str) -> int:
+    """Every break between ``base``'s snapshot and the current one has an entry."""
+    shown = subprocess.run(
+        ["git", "show", f"{base}:{SNAPSHOT.as_posix()}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if shown.returncode != 0:
+        print(f"{SNAPSHOT} does not exist at {base}; nothing to compare.")
+        return 0
+    recorded = [
+        line
+        for line in shown.stdout.splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    breaks = _breaks(recorded, read_snapshot(root))
+    if not breaks:
+        return 0
+    print(f"Breaking changes to public signatures since {base}:", end="")
+    pending = _check_entries(root, breaks, write_templates=False)
+    if pending:
+        print(
+            f"\n{len(pending)} break(s) since {base} lack a complete migration "
+            f"entry in {ENTRIES}/. Run the pre-commit hook locally to write "
+            "templates, fill them in, and commit them."
+        )
+        return 1
+    print(f"Every break has a complete migration entry in {ENTRIES}/.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
@@ -413,50 +589,53 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update",
         action="store_true",
-        help=f"rewrite {SNAPSHOT} to accept every change",
+        help=f"rewrite {SNAPSHOT}; breaks still need migration entries",
+    )
+    parser.add_argument(
+        "--base",
+        metavar="REF",
+        help=f"check that breaks since REF's {SNAPSHOT} have migration entries",
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.base:
+        return _check_base(root, args.base)
 
     current = collect_signatures(root)
+    recorded = read_snapshot(root)
+    breaks = _breaks(recorded, current)
+    _, extended, _, added = compare(recorded, current)
+    old, new = _group(recorded), _group(current)
+
+    for key, (before, after, reasons) in breaks.items():
+        _show("changed" if after else "removed", key, before, after, reasons)
+    if breaks:
+        pending = _check_entries(root, breaks, write_templates=True)
+        if pending:
+            print(
+                f"\n{len(pending)} breaking change(s) need a migration entry. "
+                "In each file above, replace the TODO cells with an existing "
+                "call and its replacement, then stage the entries with your "
+                "change and commit again.\n"
+                "If a break isn't intended, restore the signature instead and "
+                "delete its entry.",
+            )
+            return 1
+
     if args.update:
         write_snapshot(root, current)
         print(f"Wrote {len(current)} signatures to {SNAPSHOT}")
         return 0
-
-    recorded = read_snapshot(root)
-    breaking, extended, removed, added = compare(recorded, current)
-    old, new = _group(recorded), _group(current)
-    if breaking or removed:
-        for key, reasons in breaking.items():
-            _show("changed", key, old[key], new[key], reasons)
-        for key in removed:
-            _show(
-                "removed",
-                key,
-                old[key],
-                [],
-                ["the public path no longer exists (COMPAT001)"],
-            )
-        print(
-            f"\n{len(breaking)} changed and {len(removed)} removed public "
-            "signature(s) would break existing callers.\n"
-            "If the break is intended, accept it by updating the snapshot:\n"
-            "  python scripts/check_api_signatures.py --update\n"
-            f"  git add {SNAPSHOT}\n"
-            "then commit again; the snapshot diff records the API change.",
-        )
-        return 1
-    if extended or added:
-        # Nothing breaks, so the snapshot becomes the current signatures.
+    if breaks or extended or added:
         write_snapshot(root, current)
         for key in extended:
             _show("extended", key, old[key], new[key])
         for key in added:
             _show("added", key, [], new[key])
         print(
-            f"\nRecorded {len(extended)} extended and {len(added)} new public "
-            f"signature(s) in {SNAPSHOT}; stage it with your change.",
+            f"\nRecorded {len(breaks)} accepted breaking, {len(extended)} "
+            f"extended and {len(added)} new public signature(s) in {SNAPSHOT}; "
+            "stage it with your change.",
         )
         return 1
     return 0
