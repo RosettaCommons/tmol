@@ -92,8 +92,6 @@ struct RetainedTopology {
   Pack<int64_t, 1, D> inverse_rotamers;
   Pack<int64_t, 1, D> old_to_new_rot;
   Pack<int64_t, 2, D> keep_block;
-  Pack<int64_t, 1, D> block_to_molten;
-  Pack<Int, 1, D> molten_block_offset_for_pose;
   int64_t max_molten_blocks = 0;
   int64_t n_kept_rotamers = 0;
 };
@@ -219,11 +217,96 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       std::move(inv_rot),
       std::move(old_to_new_rot),
       std::move(keep_block),
-      std::move(block_to_molten),
-      std::move(blk_pose_off),
       max_m,
       n_kept};
 }
+
+namespace detail {
+
+// Both complete and streamed graphs store sorted, directed neighbor rows.
+template <Device D, template <typename, size_t, Device> class Pack>
+struct IgNeighbors {
+  Pack<int64_t, 1, D> rows;
+  Pack<int32_t, 1, D> blocks;
+  Pack<int64_t, 1, D> chunk_offsets;
+  Pack<int64_t, 1, D> chunk_counts;
+  int64_t total_chunks;
+};
+
+template <
+    Device D,
+    typename Int,
+    template <typename, size_t, Device> class Pack>
+IgNeighbors<D, Pack> ig_neighbors(
+    ContextManager& mgr,
+    int cs,
+    TView<Int, 2, D> nrm,
+    TView<int32_t, 3, D> adj) {
+  using namespace pack::compiled;
+  int rows = score::common::checked_dispatch_product(
+      nrm.size(0), nrm.size(1), "interaction-graph block dispatch");
+  auto nb_cnt = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
+  launch_ig_count_neighbors<KernelOps, D>(mgr, adj, nb_cnt.view);
+  auto nb_row = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
+  int edges = score::common::checked_dispatch_size(
+      KernelOps<D>::template scan_and_return_total<
+          tmol::portable::scan_type::exclusive>(
+          mgr,
+          nb_cnt.view.data(),
+          nb_row.view.data(),
+          rows + 1,
+          tmol::portable::plus_t<int64_t>()),
+      "interaction-graph edge dispatch");
+  auto nb_blk = Pack<int32_t, 1, D>::zeros({edges});
+  auto n_ch = Pack<int64_t, 1, D>::zeros({edges});
+  launch_ig_fill_neighbors<KernelOps, D>(
+      mgr, cs, nrm, adj, nb_row.view, nb_blk.view, n_ch.view);
+  auto nb_ch_off = Pack<int64_t, 1, D>::zeros({edges});
+  int64_t chunks = KernelOps<D>::template scan_and_return_total<
+      tmol::portable::scan_type::exclusive>(
+      mgr,
+      n_ch.view.data(),
+      nb_ch_off.view.data(),
+      edges,
+      tmol::portable::plus_t<int64_t>());
+  return {
+      std::move(nb_row),
+      std::move(nb_blk),
+      std::move(nb_ch_off),
+      std::move(n_ch),
+      chunks};
+}
+
+template <Device D>
+struct IgEdges {
+  TView<int64_t, 1, D> neighbor_row_offsets;
+  TView<int32_t, 1, D> neighbor_blocks;
+  TView<int64_t, 1, D> chunk_offsets;
+  TView<int32_t, 3, D> adjacency;
+  int max_n_molten_blocks;
+
+  TMOL_HOST_DEVICE_FUNC int64_t
+  chunk_start(int pose, int block, int neighbor) const {
+    // Neighbors are emitted in bit order. Ranking a few words avoids
+    // a binary search per directed edge in both passes on the CPU.
+    if constexpr (D == Device::CPU) {
+      int const word = neighbor / 32;
+      if (word < 4) {
+        auto bits = adjacency[pose][block];
+        int64_t edge = neighbor_row_offsets[pose * max_n_molten_blocks + block];
+        for (int i = 0; i < word; ++i)
+          edge += pack::compiled::ig_popcount32(bits[i]);
+        uint32_t mask = (uint32_t(1) << (neighbor % 32)) - 1;
+        edge += pack::compiled::ig_popcount32(bits[word] & mask);
+        return chunk_offsets[edge];
+      }
+    }
+    return chunk_offsets[pack::compiled::ig_find_neighbor_edge(
+        *this, pose, block, neighbor)];
+  }
+};
+
+}  // namespace detail
 
 template <Device D, template <typename, size_t, Device> class Pack>
 struct IgChunkGraph {
@@ -232,6 +315,7 @@ struct IgChunkGraph {
   Pack<int64_t, 1, D> nb_ch_off;
   Pack<int64_t, 1, D> ch_off;
   int64_t n_2b = 0;
+  Pack<int32_t, 3, D> adjacency;
 };
 
 template <
@@ -241,19 +325,18 @@ template <
 IgChunkGraph<D, Pack> build_ig_chunk_graph(
     ContextManager& mgr,
     int chunk_size,
-    int64_t poses,
-    int64_t max_m,
     TView<int32_t, 2, D> sparse_inds,
     TView<int64_t, 1, D> keep_rot,
-    TView<int64_t, 1, D> old_to_new_rot,
-    TView<Int, 1, D> block_for_rot,
-    TView<Int, 2, D> block_rot_counts,
-    TView<Int, 2, D> block_rot_offsets) {
+    RetainedTopology<D, Int, Pack> const& ret) {
   using namespace pack::compiled;
+  auto const old_to_new_rot = ret.old_to_new_rot.view;
+  auto const block_for_rot = ret.block_for_rotamer.view;
+  auto const block_rot_counts = ret.block_rotamer_counts.view;
+  auto const block_rot_offsets = ret.block_rotamer_offsets.view;
+  int64_t const poses = block_rot_counts.size(0);
+  int64_t const max_m = ret.max_molten_blocks;
   int n_entries = score::common::checked_dispatch_size(
       sparse_inds.size(1), "build_ig sparse entries");
-  int64_t cells_m = score::common::checked_dispatch_product(
-      poses, max_m, "build_ig molten cells");
   auto adj = Pack<int32_t, 3, D>::zeros({poses, max_m, (max_m + 31) / 32});
   auto adj_v = adj.view;
   LAUNCH_BOX_128;
@@ -271,47 +354,15 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
             adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
       });
 
-  auto nb_cnt = Pack<int64_t, 1, D>::zeros({cells_m + 1});
-  launch_ig_count_neighbors<KernelOps, D>(mgr, adj.view, nb_cnt.view);
-  auto nb_row_off = Pack<int64_t, 1, D>::zeros({cells_m + 1});
-  int n_edges = score::common::checked_dispatch_size(
-      KernelOps<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          nb_cnt.view.data(),
-          nb_row_off.view.data(),
-          int(cells_m + 1),
-          tmol::portable::plus_t<int64_t>()),
-      "build_ig edges");
-
-  auto nb_blks = Pack<int32_t, 1, D>::zeros({n_edges});
-  auto n_ch_pair = Pack<int64_t, 1, D>::zeros({n_edges});
-  launch_ig_fill_neighbors<KernelOps, D>(
-      mgr,
-      chunk_size,
-      block_rot_counts,
-      adj.view,
-      nb_row_off.view,
-      nb_blks.view,
-      n_ch_pair.view);
-
-  auto nb_ch_off = Pack<int64_t, 1, D>::zeros({n_edges});
-  int n_ch_tot = score::common::checked_dispatch_size(
-      KernelOps<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          n_ch_pair.view.data(),
-          nb_ch_off.view.data(),
-          n_edges,
-          tmol::portable::plus_t<int64_t>()),
-      "build_ig chunk pairs");
-
+  auto [nb_row_off, nb_blks, nb_ch_off, counts, chunks] =
+      detail::ig_neighbors<D, Int, Pack>(
+          mgr, chunk_size, block_rot_counts, adj_v);
+  int const n_ch_tot =
+      score::common::checked_dispatch_size(chunks, "build_ig chunk pairs");
   auto ch_adj = Pack<int64_t, 1, D>::zeros({n_ch_tot});
   auto ch_adj_v = ch_adj.view;
-  auto nb_row_v = nb_row_off.view;
-  auto nb_blk_v = nb_blks.view;
-  auto nb_ch_v = nb_ch_off.view;
-  int mm = int(max_m);
+  detail::IgEdges<D> const edges{
+      nb_row_off.view, nb_blks.view, nb_ch_off.view, adj_v, int(max_m)};
   KernelOps<D>::template forall_independent<launch_t>(
       mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
         int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
@@ -320,33 +371,19 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
         int br1 = int(old_to_new_rot[r1]), br2 = int(old_to_new_rot[r2]);
         int mb1 = int(block_for_rot[br1]), mb2 = int(block_for_rot[br2]);
         if (mb1 == mb2) return;
-        int lr1 = br1 - int(block_rot_offsets[p][mb1]);
-        int lr2 = br2 - int(block_rot_offsets[p][mb2]);
-        int c1 = lr1 / chunk_size, c2 = lr2 / chunk_size;
-        int nr1 = int(block_rot_counts[p][mb1]);
-        int nr2 = int(block_rot_counts[p][mb2]);
-        int nc1 = (nr1 - 1) / chunk_size + 1;
-        int nc2 = (nr2 - 1) / chunk_size + 1;
-        int cs1 = nr1 - c1 * chunk_size > chunk_size ? chunk_size
-                                                     : nr1 - c1 * chunk_size;
-        int cs2 = nr2 - c2 * chunk_size > chunk_size ? chunk_size
-                                                     : nr2 - c2 * chunk_size;
-        auto find_nb = [&](int b, int nb) {
-          int64_t lo = nb_row_v[p * mm + b], hi = nb_row_v[p * mm + b + 1];
-          while (lo < hi) {
-            int64_t mid = lo + (hi - lo) / 2;
-            if (nb_blk_v[mid] < nb)
-              lo = mid + 1;
-            else
-              hi = mid;
-          }
-          return lo;
-        };
-        int64_t np = int64_t(cs1) * cs2;
+        auto const a = ig_chunk(
+            br1 - int(block_rot_offsets[p][mb1]),
+            int(block_rot_counts[p][mb1]),
+            chunk_size);
+        auto const b = ig_chunk(
+            br2 - int(block_rot_offsets[p][mb2]),
+            int(block_rot_counts[p][mb2]),
+            chunk_size);
+        int64_t const size = int64_t(a.size) * b.size;
         KernelOps<D>::store_idempotent(
-            ch_adj_v[nb_ch_v[find_nb(mb1, mb2)] + c1 * nc2 + c2], np);
+            ch_adj_v[edges.chunk_start(p, mb1, mb2) + a.pair(b)], size);
         KernelOps<D>::store_idempotent(
-            ch_adj_v[nb_ch_v[find_nb(mb2, mb1)] + c2 * nc1 + c1], np);
+            ch_adj_v[edges.chunk_start(p, mb2, mb1) + b.pair(a)], size);
       });
 
   auto ch_off = Pack<int64_t, 1, D>::zeros({n_ch_tot});
@@ -359,42 +396,50 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
       tmol::portable::plus_t<int64_t>());
   launch_ig_sentinel_empty_chunks<KernelOps, D>(mgr, ch_adj.view, ch_off.view);
 
+  if constexpr (D != Device::CPU) adj = {};
   return {
       std::move(nb_row_off),
       std::move(nb_blks),
       std::move(nb_ch_off),
       std::move(ch_off),
-      n_2b};
+      n_2b,
+      std::move(adj)};
 }
 
-template <Device D, typename Real, typename AccReal, typename Int>
+template <
+    Device D,
+    typename Real,
+    typename AccReal,
+    typename Int,
+    template <typename, size_t, Device> class Pack>
 void accumulate_build_ig_entries(
     ContextManager& mgr,
     int chunk_size,
-    int64_t blocks,
-    int64_t max_m,
     TView<int32_t, 2, D> sparse_inds,
     TView<Real, 1, D> sparse_e,
     TView<int32_t, 1, D> blk_for_rot,
     TView<int64_t, 1, D> keep_rot,
-    TView<int64_t, 1, D> o2n,
-    TView<int64_t, 2, D> keep_blk,
-    TView<int64_t, 1, D> b2m,
-    TView<Int, 1, D> mbo,
-    TView<int64_t, 2, D> fixed,
-    TView<Int, 2, D> brc,
-    TView<Int, 2, D> bro,
-    TView<int64_t, 1, D> nb_row,
-    TView<int32_t, 1, D> nb_blk,
-    TView<int64_t, 1, D> nb_ch,
-    TView<int64_t, 1, D> ch_off,
+    RetainedTopology<D, Int, Pack> const& ret,
+    IgChunkGraph<D, Pack> const& graph,
     TView<AccReal, 1, D> bg,
     TView<AccReal, 1, D> e1b,
     TView<AccReal, 1, D> e2b) {
   int n_entries = score::common::checked_dispatch_size(
       sparse_inds.size(1), "build_ig accumulate entries");
   if (n_entries == 0) return;
-  int mm = int(max_m), blks = int(blocks);
+  auto const keep_blk = ret.keep_block.view;
+  auto const fixed = ret.fixed.view;
+  auto const o2n = ret.old_to_new_rot.view;
+  auto const block = ret.block_for_rotamer.view;
+  auto const counts = ret.block_rotamer_counts.view;
+  auto const offsets = ret.block_rotamer_offsets.view;
+  auto const ch_off = graph.ch_off.view;
+  detail::IgEdges<D> const edges{
+      graph.nb_row_off.view,
+      graph.nb_blks.view,
+      graph.nb_ch_off.view,
+      graph.adjacency.view,
+      int(ret.max_molten_blocks)};
   LAUNCH_BOX_128;
   KernelOps<D>::template forall<launch_t>(
       mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
@@ -424,36 +469,15 @@ void accumulate_build_ig_entries(
           score::common::accumulate<D, AccReal>::add(e1b[br1], val);
           return;
         }
-        int mb1 = int(b2m[p * blks + b1] - mbo[p]);
-        int mb2 = int(b2m[p * blks + b2] - mbo[p]);
-        int lr1 = br1 - int(bro[p][mb1]), lr2 = br2 - int(bro[p][mb2]);
-        int c1 = lr1 / chunk_size, c2 = lr2 / chunk_size;
-        int nr1 = int(brc[p][mb1]), nr2 = int(brc[p][mb2]);
-        int nc1 = (nr1 - 1) / chunk_size + 1;
-        int nc2 = (nr2 - 1) / chunk_size + 1;
-        int cs1 = nr1 - c1 * chunk_size > chunk_size ? chunk_size
-                                                     : nr1 - c1 * chunk_size;
-        int cs2 = nr2 - c2 * chunk_size > chunk_size ? chunk_size
-                                                     : nr2 - c2 * chunk_size;
-        auto find_nb = [&](int b, int nb) {
-          int64_t lo = nb_row[p * mm + b], hi = nb_row[p * mm + b + 1];
-          while (lo < hi) {
-            int64_t mid = lo + (hi - lo) / 2;
-            if (nb_blk[mid] < nb)
-              lo = mid + 1;
-            else
-              hi = mid;
-          }
-          return lo;
-        };
-        int64_t o_ij = ch_off[nb_ch[find_nb(mb1, mb2)] + c1 * nc2 + c2];
-        int64_t o_ji = ch_off[nb_ch[find_nb(mb2, mb1)] + c2 * nc1 + c1];
-        score::common::accumulate<D, AccReal>::add(
-            e2b[o_ij + (lr1 - c1 * chunk_size) * cs2 + (lr2 - c2 * chunk_size)],
-            val);
-        score::common::accumulate<D, AccReal>::add(
-            e2b[o_ji + (lr2 - c2 * chunk_size) * cs1 + (lr1 - c1 * chunk_size)],
-            val);
+        int const mb1 = int(block[br1]), mb2 = int(block[br2]);
+        auto const a = pack::compiled::ig_chunk(
+            br1 - int(offsets[p][mb1]), int(counts[p][mb1]), chunk_size);
+        auto const b = pack::compiled::ig_chunk(
+            br2 - int(offsets[p][mb2]), int(counts[p][mb2]), chunk_size);
+        int64_t const ij = ch_off[edges.chunk_start(p, mb1, mb2) + a.pair(b)];
+        int64_t const ji = ch_off[edges.chunk_start(p, mb2, mb1) + b.pair(a)];
+        score::common::accumulate<D, AccReal>::add(e2b[ij + a.entry(b)], val);
+        score::common::accumulate<D, AccReal>::add(e2b[ji + b.entry(a)], val);
       });
 }
 
@@ -476,32 +500,9 @@ StreamNeighborsResult<D, Pack> stream_ig_finalize_neighbors(
     TView<Int, 2, D> nrm,
     TView<int32_t, 3, D> adj) {
   using namespace pack::compiled;
-  int rows = score::common::checked_dispatch_product(
-      nrm.size(0), nrm.size(1), "streaming interaction-graph block dispatch");
-  auto nb_cnt = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
-  launch_ig_count_neighbors<KernelOps, D>(mgr, adj, nb_cnt.view);
-  auto nb_row = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
-  int edges = score::common::checked_dispatch_size(
-      KernelOps<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          nb_cnt.view.data(),
-          nb_row.view.data(),
-          rows + 1,
-          tmol::portable::plus_t<int64_t>()),
-      "streaming interaction-graph edge dispatch");
-  auto nb_blk = Pack<int32_t, 1, D>::zeros({edges});
-  auto n_ch = Pack<int64_t, 1, D>::zeros({edges});
-  launch_ig_fill_neighbors<KernelOps, D>(
-      mgr, cs, nrm, adj, nb_row.view, nb_blk.view, n_ch.view);
-  auto nb_ch_off = Pack<int64_t, 1, D>::zeros({edges});
-  KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_ch.view.data(),
-      nb_ch_off.view.data(),
-      edges,
-      tmol::portable::plus_t<int64_t>());
+  auto [nb_row, nb_blk, nb_ch_off, n_ch, chunks] =
+      detail::ig_neighbors<D, Int, Pack>(mgr, cs, nrm, adj);
+  int const edges = int(nb_blk.view.size(0));
   auto n_cw = Pack<int64_t, 1, D>::zeros({edges});
   launch_ig_count_chunk_words<KernelOps, D>(mgr, n_ch.view, n_cw.view);
   auto nb_bs_off = Pack<int64_t, 1, D>::zeros({edges});

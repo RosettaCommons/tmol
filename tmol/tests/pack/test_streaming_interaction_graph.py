@@ -230,9 +230,13 @@ def staged_graph(metadata, term_entries, chunk_size):
             [[2, 4, 1, 0], [3, 2, 0, 1]],
             [(0, 0, 1), (0, 0, 2), (1, 0, 1), (1, 1, 3)],
         ),
+        (
+            [[3] * 130],
+            [(0, 0, j) for j in (1, 31, 32, 63, 64, 95, 96, 127, 128, 129)],
+        ),
         ([[2, 3, 1, 0]], []),
     ],
-    ids=["sparse", "dense", "jagged", "empty"],
+    ids=["sparse", "dense", "jagged", "word_boundaries", "empty"],
 )
 @pytest.mark.parametrize("duplicate", [False, True], ids=["unique", "duplicate"])
 def test_streaming_graph_matches_existing(torch_device, counts, edges, duplicate):

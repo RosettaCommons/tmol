@@ -127,50 +127,33 @@ void execute_dlpack_build_ig_typed(
       blk_for_rot,
       keep_rot.view);
   auto graph = build_ig_chunk_graph<D, I, OwnedPack>(
-      mgr,
-      int(chunk_size),
-      poses,
-      ret.max_molten_blocks,
-      sparse_inds,
-      keep_rot.view,
-      ret.old_to_new_rot.view,
-      ret.block_for_rotamer.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view);
+      mgr, int(chunk_size), sparse_inds, keep_rot.view, ret);
 
   int64_t n_kept = ret.n_kept_rotamers;
   int64_t n_2b = graph.n_2b;
   auto bg = OwnedPack<Real, 1, D>::zeros({poses});
   auto e1b = OwnedPack<Real, 1, D>::zeros({n_kept});
   auto e2b = OwnedPack<Real, 1, D>::zeros({n_2b});
+  auto accumulate = [&](auto& background, auto& one_body, auto& two_body) {
+    accumulate_build_ig_entries(
+        mgr,
+        int(chunk_size),
+        sparse_inds,
+        sparse_e,
+        blk_for_rot,
+        keep_rot.view,
+        ret,
+        graph,
+        background.view,
+        one_body.view,
+        two_body.view);
+  };
   constexpr bool use_wide = (D == Device::CUDA && std::is_same_v<Real, float>);
   if constexpr (use_wide) {
     auto w_bg = OwnedPack<double, 1, D>::zeros({poses});
     auto w_1b = OwnedPack<double, 1, D>::zeros({n_kept});
     auto w_2b = OwnedPack<double, 1, D>::zeros({n_2b});
-    accumulate_build_ig_entries<D, Real, double, I>(
-        mgr,
-        int(chunk_size),
-        blocks,
-        ret.max_molten_blocks,
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret.old_to_new_rot.view,
-        ret.keep_block.view,
-        ret.block_to_molten.view,
-        ret.molten_block_offset_for_pose.view,
-        ret.fixed.view,
-        ret.block_rotamer_counts.view,
-        ret.block_rotamer_offsets.view,
-        graph.nb_row_off.view,
-        graph.nb_blks.view,
-        graph.nb_ch_off.view,
-        graph.ch_off.view,
-        w_bg.view,
-        w_1b.view,
-        w_2b.view);
+    accumulate(w_bg, w_1b, w_2b);
     float *db = bg.view.data(), *d1 = e1b.view.data(), *d2 = e2b.view.data();
     const double *sb = w_bg.view.data(), *s1 = w_1b.view.data(),
                  *s2 = w_2b.view.data();
@@ -188,29 +171,7 @@ void execute_dlpack_build_ig_typed(
             d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
         });
   } else {
-    accumulate_build_ig_entries<D, Real, Real, I>(
-        mgr,
-        int(chunk_size),
-        blocks,
-        ret.max_molten_blocks,
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret.old_to_new_rot.view,
-        ret.keep_block.view,
-        ret.block_to_molten.view,
-        ret.molten_block_offset_for_pose.view,
-        ret.fixed.view,
-        ret.block_rotamer_counts.view,
-        ret.block_rotamer_offsets.view,
-        graph.nb_row_off.view,
-        graph.nb_blks.view,
-        graph.nb_ch_off.view,
-        graph.ch_off.view,
-        bg.view,
-        e1b.view,
-        e2b.view);
+    accumulate(bg, e1b, e2b);
   }
 
   detail::sync_dlpack_cuda();

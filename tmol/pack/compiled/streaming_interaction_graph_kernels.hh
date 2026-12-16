@@ -90,6 +90,30 @@ struct InteractionGraphEntryCtxT {
   }
 };
 
+// A block's last chunk may be shorter. Edges and their transposes
+// use the same chunk numbering and row-major cell layout.
+struct IgChunk {
+  int index, count, offset, size;
+
+  TMOL_HOST_DEVICE_FUNC int64_t pair(IgChunk other) const {
+    return int64_t(index) * other.count + other.index;
+  }
+  TMOL_HOST_DEVICE_FUNC int64_t entry(IgChunk other) const {
+    return int64_t(offset) * other.size + other.offset;
+  }
+};
+
+TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk(int local, int count, int width) {
+  int const index = local / width;
+  int const start = index * width;
+  int const remaining = count - start;
+  return {
+      index,
+      (count - 1) / width + 1,
+      local - start,
+      remaining < width ? remaining : width};
+}
+
 // The CSR position of the edge block -> neighbor; the edge must exist.
 template <typename Ctx>
 TMOL_HOST_DEVICE_FUNC int64_t ig_find_neighbor_edge(
@@ -153,21 +177,20 @@ TMOL_HOST_DEVICE_FUNC void ig_note_chunk_pair(
   if (molten1 < 0 || molten2 < 0 || molten1 == molten2) {
     return;
   }
-  int const chunk_size = ctx.chunk_size;
-  int const chunk1 =
-      int(rot1 - ctx.rot_offset_for_block[pose][block1]) / chunk_size;
-  int const chunk2 =
-      int(rot2 - ctx.rot_offset_for_block[pose][block2]) / chunk_size;
-  int const n_rots1 = int(ctx.n_bc_rots_for_molten_block[pose][molten1]);
-  int const n_rots2 = int(ctx.n_bc_rots_for_molten_block[pose][molten2]);
-  int const n_chunks1 = (n_rots1 - 1) / chunk_size + 1;
-  int const n_chunks2 = (n_rots2 - 1) / chunk_size + 1;
+  auto const a = ig_chunk(
+      int(rot1 - ctx.rot_offset_for_block[pose][block1]),
+      int(ctx.n_bc_rots_for_molten_block[pose][molten1]),
+      ctx.chunk_size);
+  auto const b = ig_chunk(
+      int(rot2 - ctx.rot_offset_for_block[pose][block2]),
+      int(ctx.n_bc_rots_for_molten_block[pose][molten2]),
+      ctx.chunk_size);
   int64_t const edge12 =
       ig_find_neighbor_edge(ctx, pose, int(molten1), int(molten2));
   int64_t const edge21 =
       ig_find_neighbor_edge(ctx, pose, int(molten2), int(molten1));
-  int64_t const bit12 = int64_t(chunk1) * n_chunks2 + chunk2;
-  int64_t const bit21 = int64_t(chunk2) * n_chunks1 + chunk1;
+  int64_t const bit12 = a.pair(b);
+  int64_t const bit21 = b.pair(a);
   int32_t const mask12 = int32_t(uint32_t(1) << int(bit12 % 32));
   int32_t const mask21 = int32_t(uint32_t(1) << int(bit21 % 32));
   DeviceDispatch<D>::bitwise_or(
@@ -233,35 +256,24 @@ TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
     return;
   }
 
-  int const chunk_size = ctx.chunk_size;
-  int const local_rot1 =
-      int(bc_rot1 - ctx.bc_rot_offset_for_molten_block[pose][molten1]);
-  int const local_rot2 =
-      int(bc_rot2 - ctx.bc_rot_offset_for_molten_block[pose][molten2]);
-  int const chunk1 = local_rot1 / chunk_size;
-  int const chunk2 = local_rot2 / chunk_size;
-  int const in_chunk1 = local_rot1 - chunk1 * chunk_size;
-  int const in_chunk2 = local_rot2 - chunk2 * chunk_size;
-  int const n_rots1 = int(ctx.n_bc_rots_for_molten_block[pose][molten1]);
-  int const n_rots2 = int(ctx.n_bc_rots_for_molten_block[pose][molten2]);
-  int const n_chunks1 = (n_rots1 - 1) / chunk_size + 1;
-  int const n_chunks2 = (n_rots2 - 1) / chunk_size + 1;
-  int const chunk1_size = min(chunk_size, n_rots1 - chunk1 * chunk_size);
-  int const chunk2_size = min(chunk_size, n_rots2 - chunk2 * chunk_size);
+  auto const a = ig_chunk(
+      int(rot1 - ctx.rot_offset_for_block[pose][block1]),
+      int(ctx.n_bc_rots_for_molten_block[pose][molten1]),
+      ctx.chunk_size);
+  auto const b = ig_chunk(
+      int(rot2 - ctx.rot_offset_for_block[pose][block2]),
+      int(ctx.n_bc_rots_for_molten_block[pose][molten2]),
+      ctx.chunk_size);
   int64_t const edge12 =
       ig_find_neighbor_edge(ctx, pose, int(molten1), int(molten2));
   int64_t const edge21 =
       ig_find_neighbor_edge(ctx, pose, int(molten2), int(molten1));
-  int64_t const offset12 = ctx.chunk_offsets
-                               [ctx.neighbor_chunk_offset_offsets[edge12]
-                                + chunk1 * n_chunks2 + chunk2];
-  int64_t const offset21 = ctx.chunk_offsets
-                               [ctx.neighbor_chunk_offset_offsets[edge21]
-                                + chunk2 * n_chunks1 + chunk1];
-  accumulate<D, Accum>::add(
-      ctx.energy2b[offset12 + in_chunk1 * chunk2_size + in_chunk2], energy);
-  accumulate<D, Accum>::add(
-      ctx.energy2b[offset21 + in_chunk2 * chunk1_size + in_chunk1], energy);
+  int64_t const offset12 =
+      ctx.chunk_offsets[ctx.neighbor_chunk_offset_offsets[edge12] + a.pair(b)];
+  int64_t const offset21 =
+      ctx.chunk_offsets[ctx.neighbor_chunk_offset_offsets[edge21] + b.pair(a)];
+  accumulate<D, Accum>::add(ctx.energy2b[offset12 + a.entry(b)], energy);
+  accumulate<D, Accum>::add(ctx.energy2b[offset21 + b.entry(a)], energy);
 }
 
 }  // namespace compiled

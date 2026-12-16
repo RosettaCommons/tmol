@@ -1811,40 +1811,20 @@ inline std::vector<Tensor> pack_build_ig_typed(
   auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
   auto graph = kernels::build_ig_chunk_graph<D, Int, TorchPack>(
-      mgr,
-      chunk_size,
-      n_poses,
-      ret.max_molten_blocks,
-      sparse_inds,
-      keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.block_for_rotamer.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view);
+      mgr, chunk_size, sparse_inds, keep_rot_tp.view, ret);
 
   auto bg_tp = TPack<Real, 1, D>::zeros({n_poses});
   auto e1_tp = TPack<Real, 1, D>::zeros({ret.n_kept_rotamers});
   auto e2_tp = TPack<Real, 1, D>::zeros({graph.n_2b});
-  kernels::accumulate_build_ig_entries<D, Real, Real, Int>(
+  kernels::accumulate_build_ig_entries<D, Real, Real, Int, TorchPack>(
       mgr,
       chunk_size,
-      max_n_blocks,
-      ret.max_molten_blocks,
       sparse_inds,
       sparse_energies,
       block_ind_for_rot,
       keep_rot_tp.view,
-      ret.old_to_new_rot.view,
-      ret.keep_block.view,
-      ret.block_to_molten.view,
-      ret.molten_block_offset_for_pose.view,
-      ret.fixed.view,
-      ret.block_rotamer_counts.view,
-      ret.block_rotamer_offsets.view,
-      graph.nb_row_off.view,
-      graph.nb_blks.view,
-      graph.nb_ch_off.view,
-      graph.ch_off.view,
+      ret,
+      graph,
       bg_tp.view,
       e1_tp.view,
       e2_tp.view);
