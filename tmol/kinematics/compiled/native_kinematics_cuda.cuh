@@ -6,41 +6,15 @@
 #include <tmol/utility/nvtx.hh>
 namespace tmol {
 namespace kinematics {
-#define HomogeneousTransform Eigen::Matrix<Real, 4, 4>
 #define f1f2Vectors Eigen::Matrix<Real, 6, 1>
 #define Coord Eigen::Matrix<Real, 3, 1>
-template <typename Real>
-struct HTRawBuffer {
-  Real data[16];
-};
-
 template <typename Real>
 struct f1f2VecsRawBuffer {
   Real data[6];
 };
 
-// This function gets the memory needed for the output and temporary buffers
-//   in the segmented scan.
-//
-// It first loops over all generations and finds the generation with longest
-//   scan_length = #elements + #segments
-//
-// Then using the kernel launch parameters 'nt' and 'vt':
-//      nt: # of threads per CTA
-//      vt: # of elements processed per thread
-// it computes three quantities:
-//   scanSize - "scan_length" above, used for the output buffer
-//   lbsSize - a temporary buffer used for the load-balancing scan parameters
-//     = ceil (scanSize / (vt*nt)) + 1
-//   carryoutSize - a temporary buffer used for managing "carryout" from
-//                  each of the subscans.
-//      = ceil( (count+num_segments) / (vt*nt) )
-//        + ceil( (count+num_segments) / (vt*nt*nt) )
-//        + ceil( (count+num_segments) / (vt*nt*nt*nt) )
-//        + ...
-//      [stopping the summation when the arg to ceil becomes < 1].
-//
-// These are used to preallocate the memory used in each generation of the scan.
+// Reverse scans reduce forces across branch points. Only the largest
+// generation needs storage because all generations use the same stream.
 template <typename Int>
 auto getScanBufferSize(
     TView<KinForestGenData<Int>, 1, tmol::Device::CPU> gens, Int nt, Int vt)
@@ -64,22 +38,6 @@ auto getScanBufferSize(
   auto sizes = portable::scan_workspace_sizes<Int>(scanSize, nt, vt);
   return {sizes[0], sizes[1], sizes[2]};
 }
-
-// the composite operation for the forward pass: apply a transform
-//   qt1/qt2 -> HT1/HT2 -> HT1*HT2 -> qt12' -> norm(qt12')
-template <tmol::Device D, typename Real, typename Int>
-struct htcompose_t : public std::binary_function<
-                         HTRawBuffer<Real>,
-                         HTRawBuffer<Real>,
-                         HTRawBuffer<Real>> {
-  MGPU_HOST_DEVICE HTRawBuffer<Real> operator()(
-      HTRawBuffer<Real> p, HTRawBuffer<Real> i) const {
-    HomogeneousTransform ab = Eigen::Map<HomogeneousTransform>(i.data)
-                              * Eigen::Map<HomogeneousTransform>(p.data);
-
-    return *((HTRawBuffer<Real>*)ab.data());
-  }
-};
 
 // the composite operation for the backward pass: sum f1s & f2s
 template <tmol::Device D, typename Real, typename Int>
@@ -105,23 +63,18 @@ void forward_kinematics_cuda_native(
     TView<KinForestGenData<Int>, 1, Device::CPU> gens,
     TView<KinForestParams<Int>, 1, Device::CUDA> kintree,
     TView<KinTransform<Real>, 1, Device::CUDA> HTs,
-    TView<KinCoord<Real>, 1, Device::CUDA> xs,
-    TView<KinTransform<Real>, 1, Device::CUDA> scanCarryout,
-    TView<int, 1, Device::CUDA> scanCodes,
-    TView<Int, 1, Device::CUDA> LBS,
-    TView<KinTransform<Real>, 1, Device::CUDA> HTscan) {
+    TView<KinCoord<Real>, 1, Device::CUDA> xs) {
   constexpr Device D = Device::CUDA;
-  using launch_t = mgpu::launch_params_t<128, 2>;
+  using Transform = KinTransform<Real>;
+  constexpr int warps = 4;
   int const num_atoms = dofs.size(0);
-  HTRawBuffer<Real> init = {
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // identity xform
 
   // dofs -> HTs
   nvtx_range_push("dispatch::dof2ht");
   auto k_dof2ht = ([=] EIGEN_DEVICE_FUNC(int i) {
     DOFtype doftype = (DOFtype)kintree[i].doftype;
     if (doftype == ROOT) {
-      HTs[i] = HomogeneousTransform::Identity();
+      HTs[i] = Transform::Identity();
     } else if (doftype == JUMP) {
       HTs[i] = common<D, Real, Int>::jumpTransform(dofs[i]);
     } else if (doftype == BOND) {
@@ -138,69 +91,41 @@ void forward_kinematics_cuda_native(
 
     int nnodes = gens[gen + 1].node_start - nodestart;
     int nscans = gens[gen + 1].scan_start - scanstart;
-    if (nnodes == 0 && nscans == 0) {
-      continue;
-    }
+    if (!nscans || !nnodes) continue;
 
-    // reindexing function
-    nvtx_range_push("dispatch::segscan");
-    auto k_reindex = [=] MGPU_DEVICE(int index, int seg, int rank) {
-      if (nodestart + index >= nodes.size(0) || nodestart + index < 0) {
-        return *((HTRawBuffer<Real>*)HTs[0].data());
-      }
-      if (nodes[nodestart + index] >= HTs.size(0)
-          || nodes[nodestart + index] < 0) {
-        return *((HTRawBuffer<Real>*)HTs[0].data());
-      }
-
-      assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
-      assert(
-          nodes[nodestart + index] < HTs.size(0)
-          && nodes[nodestart + index] >= 0);
-      return *((HTRawBuffer<Real>*)HTs[nodes[nodestart + index]].data());
-    };
-
-    auto k_direct_store = [=] MGPU_DEVICE(int index, HTRawBuffer<Real> val) {
-      if (nodestart + index >= nodes.size(0) || nodestart + index < 0) return;
-      int dst = nodes[nodestart + index];
-      if (dst >= HTs.size(0) || dst < 0) return;
-      HTs[dst] = Eigen::Map<HomogeneousTransform>(val.data);
-    };
-    bool fused = tmol::kinematics::kernel_segscan_fused<launch_t>(
-        k_reindex,
-        nnodes,
-        &scans.data()[scanstart],
-        nscans,
-        (HTRawBuffer<Real>*)(HTscan.data()->data()),
-        k_direct_store,
-        (HTRawBuffer<Real>*)(scanCarryout.data()->data()),
-        &scanCodes.data()[0],
-        &LBS.data()[0],
-        htcompose_t<D, Real, Int>(),
-        init,
-        context);
-    nvtx_range_pop();
-
-    if (!fused) {
-      nvtx_range_push("dispatch::unindex");
-      auto k_unindex = [=] MGPU_DEVICE(int index) {
-        if (nodestart + index >= nodes.size(0) || nodestart + index < 0) {
-          return;
+    // Keep the transform reduction tree local to each path. A global scan
+    // changes floating-point association when unrelated poses precede it.
+    auto k_scan = [=] MGPU_DEVICE(int tid, int cta) {
+      int path = warps * cta + tid / 32;
+      if (path >= nscans) return;
+      int lane = tid % 32;
+      int start = scans[scanstart + path];
+      int stop = path + 1 == nscans ? nnodes : scans[scanstart + path + 1];
+      if (start < 0 || stop > nnodes || stop <= start) return;
+      Transform carry = Transform::Identity();
+      for (int base = start;; base += 32) {
+        int count = min(stop - base, 32);
+        int node = lane < count ? nodes[nodestart + base + lane] : -1;
+        bool valid = node >= 0 && node < num_atoms;
+        Transform value = Transform::Identity();
+        if (valid) value = HTs[node];
+        if (lane == 0 && base != start) value = value * carry;
+        for (int offset = 1; offset < count; offset *= 2) {
+          Transform prefix;
+#pragma unroll
+          for (int i = 0; i < 16; ++i)
+            prefix(i) = __shfl_up_sync(0xffffffff, value(i), offset);
+          if (lane >= offset) value = value * prefix;
         }
-        assert(nodestart + index < nodes.size(0) && nodestart + index >= 0);
-        if (nodes[nodestart + index] >= HTs.size(0)
-            || nodes[nodestart + index] < 0) {
-          return;
-        }
-        assert(
-            nodes[nodestart + index] < HTs.size(0)
-            && nodes[nodestart + index] >= 0);
-        HTs[nodes[nodestart + index]] = HTscan[index];
-      };
-
-      mgpu::transform(k_unindex, nnodes, context);
-      nvtx_range_pop();
-    }
+        // Paths may share their initial atom, which is already in world space.
+        if (valid && (base != start || lane != 0)) HTs[node] = value;
+        if (stop - base <= 32) break;
+#pragma unroll
+        for (int i = 0; i < 16; ++i)
+          carry(i) = __shfl_sync(0xffffffff, value(i), 31);
+      }
+    };
+    mgpu::cta_launch<warps * 32>(k_scan, 1 + (nscans - 1) / warps, context);
   }
 
   // copy atom positions
@@ -331,7 +256,6 @@ void kin_derivatives_cuda_native(
   mgpu::transform(k_f1f2s2derivs, num_atoms, context);
   nvtx_range_pop();
 }
-#undef HomogeneousTransform
 #undef f1f2Vectors
 #undef Coord
 }  // namespace kinematics
