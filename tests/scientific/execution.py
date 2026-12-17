@@ -290,6 +290,42 @@ class Execution:
             )
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
+    def atomworks_metadata(self):
+        if self.framework == "torch":
+            from tmol.io import _pose_stack_from_biotite as io
+
+            return (
+                io._paramdb_for_atomworks(),
+                io._canonical_ordering_for_atomworks(),
+                io._packed_block_types_for_atomworks(self.device),
+            )
+        from tmol_jax.io.atom37 import _protein_context
+
+        ctx = _protein_context(self.device)
+        return ctx.parameter_database, ctx.canonical_ordering, ctx.packed_block_types
+
+    def atomworks_canonical(self, coords, types, chains):
+        if self.framework == "torch":
+            from tmol.io._pose_stack_from_biotite import _canonical_form_from_atomworks
+
+            form = _canonical_form_from_atomworks(coords, types, chains)
+            return form.res_types, form.coords
+        plan = self.api().io.prepare_canonical_aa_atom37_builder(
+            types, chains, device=self.device
+        )
+        return plan.template["res_types"], plan._canonical_coords(coords)
+
+    def atomworks_coordinates(self, coords, types, chains):
+        io = self.api().io
+        if self.framework == "torch":
+            return lambda x: io.pose_stack_from_canonical_aa_atom37(
+                x, types, chains, packer_seed=0
+            ).coords
+        builder = io.prepare_canonical_aa_atom37_builder(
+            types, chains, device=self.device
+        )
+        return builder.prepare(coords, seed=0).coordinates
+
     def atom37_covalent_bonds(self, builder, coords):
         if self.framework == "torch":
             return builder._canonical_form(
