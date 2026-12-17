@@ -358,122 +358,47 @@ def opth_sampling_counts(
     return counts, measure
 
 
-def opth_sampling_proton(
-    types,
-    offsets,
-    owners,
-    has_proton,
-    proton_atoms,
-    sample_counts,
-    samples,
-    width,
-):
-    """Expand proton-chi atom indices, radian values, and linear source indices."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    offsets = numpy.asarray(offsets, dtype=numpy.int64)
-    owners = numpy.asarray(owners, dtype=numpy.int32)
-    has_proton = numpy.asarray(has_proton, dtype=bool)
-    proton_atoms = numpy.asarray(proton_atoms, dtype=numpy.int32)
-    sample_counts = numpy.asarray(sample_counts, dtype=numpy.int32)
-    samples = numpy.asarray(samples, dtype=numpy.float32)
-
+def opth_sampling_proton(types, offsets, owners, cache, width):
+    """Expand a proton-chi product, with the first chi varying fastest."""
     total = owners.shape[0]
     atoms = numpy.full((total, width), -1, dtype=numpy.int32)
-    values = numpy.zeros((total, width), dtype=numpy.float32)
     sources = numpy.full((total, width), -1, dtype=numpy.int64)
-    if total == 0 or width == 0:
-        return atoms, values, sources
-
     row_types = types[owners]
     remaining = numpy.arange(total, dtype=numpy.int64) - offsets[owners]
-    hp = has_proton[row_types]
-    s1, s2 = samples.shape[1], samples.shape[2]
-    max_col = min(width, sample_counts.shape[1])
-    for col in range(max_col):
-        n = sample_counts[row_types, col]
-        active = hp & (n > 0)
-        if not numpy.any(active):
+    has_proton = cache.has_proton_chi[row_types]
+    _, n_chi, n_samples = cache.expanded_samples.shape
+    for col in range(min(width, cache.n_samples_per_chi.shape[1])):
+        n = cache.n_samples_per_chi[row_types, col]
+        idx = numpy.flatnonzero(has_proton & (n > 0))
+        if not len(idx):
             continue
-        idx = numpy.nonzero(active)[0]
         rt = row_types[idx]
-        n_act = n[idx].astype(numpy.int64)
-        slot = remaining[idx] % n_act
-        remaining[idx] //= n_act
-        atoms[idx, col] = proton_atoms[rt, col]
-        values[idx, col] = samples[rt, col, slot]
-        sources[idx, col] = (rt * s1 + col) * s2 + slot
-    return atoms, values, sources
+        remaining[idx], slot = numpy.divmod(remaining[idx], n[idx])
+        atoms[idx, col] = cache.chi_defining_atom[rt, col]
+        sources[idx, col] = (rt * n_chi + col) * n_samples + slot
+    return atoms, sources
 
 
-def opth_sampling_fill(
-    types,
-    poses,
-    blocks,
-    original_types,
-    nhq_col,
-    nhq_atom,
-    is_his,
-    has_proton,
-    proton_atoms,
-    sample_counts,
-    samples,
-    flip_values,
-    counts,
-):
-    """Expand OptH proton-chi and NHQ-flip samples with linear source indices."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    poses = numpy.asarray(poses, dtype=numpy.int64)
-    blocks = numpy.asarray(blocks, dtype=numpy.int64)
-    original_types = numpy.asarray(original_types, dtype=numpy.int64)
-    nhq_col = numpy.asarray(nhq_col, dtype=numpy.int32)
-    nhq_atom = numpy.asarray(nhq_atom, dtype=numpy.int32)
-    is_his = numpy.asarray(is_his, dtype=bool)
-    samples = numpy.asarray(samples, dtype=numpy.float32)
-    flip_values = numpy.asarray(flip_values, dtype=numpy.float32)
-    counts = numpy.asarray(counts, dtype=numpy.int64)
-
+def opth_sampling_fill(types, poses, blocks, original_types, cache, counts):
+    """Index the concatenated proton and measured flip tables. -1 means padding."""
+    samples = cache.expanded_samples
     width = samples.shape[1]
     offsets = numpy.cumsum(counts, dtype=numpy.int64) - counts
-    total = int(counts.sum())
-    if total == 0:
-        return (
-            numpy.empty(0, dtype=numpy.int32),
-            numpy.empty((0, width), dtype=numpy.int32),
-            numpy.empty((0, width), dtype=numpy.float32),
-            numpy.empty((0, width), dtype=numpy.int64),
-        )
-
     owners = numpy.repeat(numpy.arange(len(counts), dtype=numpy.int32), counts)
-    atoms, values, sources = opth_sampling_proton(
-        types,
-        offsets,
-        owners,
-        has_proton,
-        proton_atoms,
-        sample_counts,
-        samples,
-        width,
-    )
+    atoms, sources = opth_sampling_proton(types, offsets, owners, cache, width)
 
-    flip_counts = numpy.where(nhq_col[types] >= 0, counts, 0)
+    flip_counts = numpy.where(cache.nhq_chi_col[types] >= 0, counts, 0)
     flip_prefix = numpy.cumsum(flip_counts, dtype=numpy.int64) - flip_counts
-    local = numpy.arange(total, dtype=numpy.int64) - offsets[owners]
+    local = numpy.arange(len(owners), dtype=numpy.int64) - offsets[owners]
     row_types = types[owners]
-    row_p = poses[owners]
-    row_b = blocks[owners]
+    p, b = poses[owners], blocks[owners]
     flipped = ((flip_prefix[owners] + local) % 2) != 0
-    tautomer = is_his[row_types] & (row_types != original_types[row_p, row_b])
-    col = nhq_col[row_types]
-    apply_nhq = (col >= 0) & (col < width) & (flipped | tautomer)
-    if numpy.any(apply_nhq):
-        idx = numpy.nonzero(apply_nhq)[0]
-        c_idx = col[idx]
-        p_idx = row_p[idx]
-        b_idx = row_b[idx]
-        proton_size = int(samples.size)
-        val = flip_values[p_idx, b_idx].astype(numpy.float32, copy=True)
-        val = numpy.where(flipped[idx], val + numpy.float32(math.pi), val)
-        atoms[idx, c_idx] = nhq_atom[row_types[idx]]
-        values[idx, c_idx] = val
-        sources[idx, c_idx] = proton_size + p_idx * flip_values.shape[1] + b_idx
-    return owners, atoms, values, sources
+    tautomer = cache.is_his[row_types] & (row_types != original_types[p, b])
+    col = cache.nhq_chi_col[row_types]
+    idx = numpy.flatnonzero((col >= 0) & (col < width) & (flipped | tautomer))
+    atoms[idx, col[idx]] = cache.nhq_chi_atom[row_types[idx]]
+    sources[idx, col[idx]] = samples.size + p[idx] * original_types.shape[1] + b[idx]
+    # Keep one source per measured angle so gradients add in rotamer order.
+    shifts = numpy.zeros(atoms.shape, dtype=numpy.float32)
+    shifts[idx, col[idx]] = numpy.where(flipped[idx], numpy.float32(math.pi), 0)
+    return owners, atoms, sources, shifts

@@ -24,11 +24,7 @@ from tmol.score._annotation_cache import (
     _get_or_store_annotation,
 )
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.score.na_torsion._params import (
-    N_BASE_PER_POLYMER,
-    SYN_MEAN,
-    NaTorsionParams,
-)
+from tmol.score.na_torsion._params import NaTorsionParams
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
@@ -94,7 +90,6 @@ from tmol_core.pack.na_sampling import (  # noqa: F401
     annotate_na_sampler_residue,
     expanded_samples as _expanded_samples,
     na_chi_counts,
-    na_chi_fill,
     pack_na_sampler_params,
     proton_combinations as _proton_combinations,
 )
@@ -726,115 +721,9 @@ def _opth_fill_dofs(
         )
 
 
-def _opth_inputs(sampler, pose, task, flip_values=None):
-    cache = pose.packed_block_types.opth_sample_cache
-    if flip_values is None:
-        flip_values = torch.zeros(
-            pose.block_type_ind64.shape, dtype=torch.float32, device=pose.device
-        )
-    idx = task.conformer_sampler_index[id(sampler)]
-    return [
-        task.cons_bt_block_type,
-        task.cons_bt_pose,
-        task.cons_bt_block,
-        pose.block_type_ind64,
-        task.is_cons_bt_allowed,
-        task.per_block_conformer_sampler_allowed[:, :, idx],
-        cache.n_samples_for_bt_by_orig_bt,
-        cache.nhq_chi_col,
-        cache.nhq_chi_atom,
-        cache.is_his,
-        cache.has_proton_chi,
-        cache.chi_defining_atom,
-        cache.n_samples_per_chi,
-        cache.expanded_samples,
-        flip_values,
-    ]
-
-
-class _OptHSampleValues(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, *args):
-        dev = args[0].device
-        owners, atoms, values, sources = (
-            torch.from_numpy(a).to(dev)
-            for a in opth_sampling_fill(
-                *(
-                    _host_array(args[i])
-                    for i in (0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-                )
-            )
-        )
-        ctx.save_for_backward(sources)
-        ctx.shapes = (args[13].shape, args[14].shape)
-        ctx.sizes = (args[13].numel(), args[14].numel())
-        ctx.mark_non_differentiable(owners, atoms)
-        return owners, atoms, values
-
-    @staticmethod
-    def backward(ctx, _go, _ga, grad_values):
-        res = [None] * 17
-        if grad_values is not None:
-            (sources,) = ctx.saved_tensors
-            active = sources >= 0
-            grad = grad_values.new_zeros(sum(ctx.sizes)).index_add(
-                0, sources[active], grad_values[active]
-            )
-            res[13] = grad[: ctx.sizes[0]].reshape(ctx.shapes[0])
-            res[14] = grad[ctx.sizes[0] :].reshape(ctx.shapes[1])
-        return tuple(res)
-
-
-class _OptHProtonValues(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, *args):
-        dev = args[0].device
-        atoms, values, sources = (
-            torch.from_numpy(a).to(dev)
-            for a in opth_sampling_proton(*(_host_array(a) for a in args[:7]), args[7])
-        )
-        ctx.save_for_backward(sources)
-        ctx.shape, ctx.size = args[6].shape, args[6].numel()
-        ctx.mark_non_differentiable(atoms)
-        return atoms, values
-
-    @staticmethod
-    def backward(ctx, _ga, grad_values):
-        res = [None] * 8
-        if grad_values is not None:
-            (sources,) = ctx.saved_tensors
-            active = sources >= 0
-            res[6] = (
-                grad_values.new_zeros(ctx.size)
-                .index_add(0, sources[active], grad_values[active])
-                .reshape(ctx.shape)
-            )
-        return tuple(res)
-
-
 @attr.s(auto_attribs=True, frozen=True)
 class OptHSampler(OptHSamplerBase):
     """Build rotamers by sampling proton chi angles and optional NHQ flips."""
-
-    def _fill_opth_samples(
-        self,
-        be,
-        pose,
-        task,
-        sampler_idx,
-        host,
-        c_types,
-        c_poses,
-        c_blocks,
-        orig_types,
-        flips,
-        counts,
-    ):
-        inputs = _opth_inputs(self, pose, task, flip_values=flips)
-        owners, atoms, values = _OptHSampleValues.apply(
-            *inputs, torch.from_numpy(counts).to(pose.device), int(counts.sum())
-        )
-        return owners.to(pose.device), atoms.to(pose.device), values.to(pose.device)
 
     def _fill_proton_chi_for_all_blocks(
         self,
@@ -846,19 +735,23 @@ class OptHSampler(OptHSamplerBase):
         chi_for_rotamers,
     ):
         c = pose_stack.packed_block_types.opth_sample_cache
-        atoms, values = _OptHProtonValues.apply(
-            task.cons_bt_block_type,
-            rot_offset_for_gbt.to(torch.int64),
-            gbt_for_rotamer.to(torch.int32),
-            c.has_proton_chi,
-            c.chi_defining_atom,
-            c.n_samples_per_chi,
-            c.expanded_samples,
+        atoms, sources = opth_sampling_proton(
+            _host_array(task.cons_bt_block_type),
+            _host_array(rot_offset_for_gbt),
+            _host_array(gbt_for_rotamer),
+            SimpleNamespace(
+                has_proton_chi=_host_array(c.has_proton_chi),
+                chi_defining_atom=_host_array(c.chi_defining_atom),
+                n_samples_per_chi=_host_array(c.n_samples_per_chi),
+                expanded_samples=c.expanded_samples,
+            ),
             chi_for_rotamers.shape[1],
         )
+        atoms = torch.as_tensor(atoms, device=pose_stack.device)
+        sources = torch.as_tensor(sources, device=pose_stack.device)
         active = atoms >= 0
         chi_defining_atom_for_rotamer[active] = atoms[active]
-        chi_for_rotamers[active] = values[active]
+        chi_for_rotamers[active] = c.expanded_samples.flatten()[sources[active]]
 
     def fill_dofs_for_samples(
         self,
@@ -890,83 +783,6 @@ class OptHSampler(OptHSamplerBase):
                 conf_dofs,
                 self.flip_NHQ,
             )
-
-
-# ---------------------------------------------------------------------------
-# NaChiRotamerSampler + autograd wrapper
-# ---------------------------------------------------------------------------
-
-
-class _NaChiSampleValues(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, *args):
-        inputs, counts, _, policy = args[:11], args[11], args[12], args[13]
-        dev = inputs[0].device
-        owners, atoms, chi, offsets = (
-            torch.from_numpy(a).to(dev)
-            for a in na_chi_fill(
-                *(_host_array(inputs[i]) for i in (0, 1, 2, 3, 5, 6, 8, 9, 10)),
-                _host_array(counts),
-                bases_per_polymer=policy[1],
-                syn_mean=policy[3],
-            )
-        )
-        ctx.save_for_backward(*inputs, owners, offsets)
-        ctx.bases_per_polymer = policy[1]
-        ctx.mark_non_differentiable(owners, atoms)
-        return owners, atoms, chi
-
-    @staticmethod
-    def backward(ctx, _go, _ga, grad_chi):
-        (
-            types,
-            base,
-            pucker,
-            n_combos,
-            _,
-            _,
-            proton,
-            _,
-            means,
-            sdev,
-            steps,
-            owners,
-            offsets,
-        ) = ctx.saved_tensors
-        res = [None] * 14
-        if grad_chi is None:
-            return tuple(res)
-        tfr = types[owners]
-        local = (
-            torch.arange(len(owners), device=owners.device, dtype=torch.int64)
-            - offsets[owners]
-        )
-        combo = local % n_combos[tfr]
-        slot = torch.div(local, n_combos[tfr], rounding_mode="floor")
-        bfr = base[tfr]
-        ag = grad_chi[:, 0] * (torch.pi / 180.0)
-        if ctx.needs_input_grad[8]:
-            res[8] = (
-                torch.zeros_like(means)
-                .flatten()
-                .index_add(
-                    0, bfr * means.shape[1] + pucker[owners], ag * (slot < len(steps))
-                )
-                .reshape_as(means)
-            )
-        if ctx.needs_input_grad[9]:
-            poly = torch.div(bfr, ctx.bases_per_polymer, rounding_mode="floor")
-            res[9] = torch.zeros_like(sdev).index_add(
-                0, poly, ag * steps[slot % len(steps)]
-            )
-        if ctx.needs_input_grad[6]:
-            res[6] = (
-                torch.zeros_like(proton)
-                .reshape(proton.shape[0] * proton.shape[1], proton.shape[2])
-                .index_add(0, tfr * proton.shape[1] + combo, grad_chi[:, 1:])
-                .reshape_as(proton)
-            )
-        return tuple(res)
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -1005,30 +821,6 @@ class NaChiRotamerSampler(NaChiSamplerBase):
             chi_sample_level=chi_sample_level,
             sample_syn=sample_syn,
             device=device,
-        )
-
-    def _fill_na_samples(
-        self, be, pose, cache, host, c_types, pucker, active, steps, counts, n_rots
-    ):
-        dev = pose.device
-        inputs = [
-            torch.as_tensor(c_types, dtype=torch.int64, device=dev),
-            cache["base"],
-            torch.as_tensor(pucker, dtype=torch.int64, device=dev),
-            cache["n_combos"],
-            torch.as_tensor(active, dtype=torch.bool, device=dev),
-            cache["chi_atom"],
-            cache["proton"],
-            self.params.well_chi_syn,
-            self.params.chi_means,
-            self.params.sdev_chi,
-            torch.as_tensor(steps, dtype=torch.float32, device=dev),
-        ]
-        return _NaChiSampleValues.apply(
-            *inputs,
-            torch.as_tensor(counts, device=dev),
-            n_rots,
-            (self.sample_syn, N_BASE_PER_POLYMER, MAX_SYN_WELL, SYN_MEAN),
         )
 
 
