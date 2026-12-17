@@ -42,14 +42,14 @@ from tmol_core.io import structure_context as _structure_context
 from tmol_core.io import structure_io as _structure_io_shared
 from tmol_core.io.atom37 import (
     Atom37MappingError,
-    atom37_mapping as _atom37_mapping,
+    canonical_atom37_coords,
     atom37_slot_map_for_ordering as _core_atom37_slot_map,
     has_ambiguous_his_template as _has_ambiguous_his_template,
     prepare_atom37_biotite_topology as _prepare_atom37_biotite_topology,
     prepare_atom37_routing as _prepare_atom37_routing,
     raise_malformed_atom37_triplets,
     raise_missing_mainchain_coords,
-    required_mainchain_entries as _required_mainchain_entries,
+    validate_atom37_shape,
 )
 from tmol_core.io.atom_array import (  # noqa: F401
     covalent_bonds_from_biotite as _covalent_bonds_from_biotite,
@@ -65,10 +65,7 @@ from tmol_core.io.atomworks_encoding import (  # noqa: F401
     atomworks_restype_map,
 )
 from tmol_core.io.build_context import PoseBuildContext
-from tmol_core.io.canonical_atom_array import (
-    canonical_reference_coords,
-    prepare_canonical_atom_array,
-)
+from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
 from tmol_core.io.canonical_atom_mapping import (  # noqa: F401
     map_atoms_to_canonical as _map_atoms_to_canonical,
 )
@@ -987,96 +984,12 @@ def _assert_no_nan_coords(
 def _validate_atom37_coords(
     atom37_coords: torch.Tensor, torch_device: torch.device
 ) -> None:
-    if atom37_coords.ndim != 4 or atom37_coords.shape[-2:] != (37, 3):
-        raise ValueError(
-            "atom37_coords must have shape [n_poses, n_tokens, 37, 3]; "
-            f"got {tuple(atom37_coords.shape)}"
-        )
+    validate_atom37_shape(atom37_coords)
     if atom37_coords.dtype != torch.float32:
         raise TypeError(
             f"atom37_coords must have dtype torch.float32; got {atom37_coords.dtype}"
         )
     _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
-
-
-def _validate_mapped_atom37_triplets(
-    source_coords: torch.Tensor,
-    mapped_token_id: torch.Tensor,
-    mapped_slot: torch.Tensor,
-) -> None:
-    has_inf = torch.isinf(source_coords).any(dim=-1)
-    nan_count = torch.isnan(source_coords).sum(dim=-1)
-    malformed = has_inf | ((nan_count > 0) & (nan_count < 3))
-    if bool(torch.any(malformed)):
-        raise_malformed_atom37_triplets(
-            malformed, has_inf, (mapped_token_id, mapped_slot)
-        )
-
-
-def _validate_effective_mainchain_coords(
-    canonical_coords: torch.Tensor,
-    required_mainchain_entries: tuple[tuple[int, int, str], ...],
-) -> None:
-    if not required_mainchain_entries:
-        return
-    device = canonical_coords.device
-    residues = torch.tensor(
-        [e[0] for e in required_mainchain_entries], dtype=torch.int64, device=device
-    )
-    atoms = torch.tensor(
-        [e[1] for e in required_mainchain_entries], dtype=torch.int64, device=device
-    )
-    absent = ~torch.isfinite(canonical_coords[:, residues, atoms]).all(dim=-1)
-    if bool(absent.any()):
-        raise_missing_mainchain_coords(absent, required_mainchain_entries)
-
-
-def _populate_canonical_coords_from_atom37(
-    atom37_coords: torch.Tensor,
-    biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
-    torch_device: torch.device,
-    co: CanonicalOrdering,
-    biotite_residues,
-    valid_atom_mask: numpy.ndarray,
-    valid_res_inds: numpy.ndarray,
-    valid_atom_inds: numpy.ndarray,
-) -> tuple[torch.Tensor, int]:
-    _validate_atom37_coords(atom37_coords, torch_device)
-    token_id, slot, mapped_res, mapped_at = _atom37_mapping(
-        biotite_structure,
-        valid_atom_mask,
-        valid_res_inds,
-        valid_atom_inds,
-        atom37_coords.shape[1],
-    )
-    ref = torch.as_tensor(
-        canonical_reference_coords(
-            biotite_structure,
-            len(biotite_residues),
-            co.max_n_canonical_atoms,
-            valid_atom_mask,
-            valid_res_inds,
-            valid_atom_inds,
-        ),
-        device=torch_device,
-    )
-    ref_poses, n_poses = ref.shape[0], atom37_coords.shape[0]
-    if ref_poses not in (1, n_poses):
-        raise ValueError(
-            f"Biotite structure has {ref_poses} poses but atom37_coords has {n_poses}"
-        )
-    if ref_poses == 1 and n_poses != 1:
-        ref = ref.expand(n_poses, -1, -1, -1).clone()
-    tok_t = torch.as_tensor(token_id, device=torch_device)
-    slot_t = torch.as_tensor(slot, device=torch_device)
-    src = atom37_coords[:, tok_t, slot_t]
-    _validate_mapped_atom37_triplets(src, tok_t, slot_t)
-    ref[
-        :,
-        torch.as_tensor(mapped_res, device=torch_device),
-        torch.as_tensor(mapped_at, device=torch_device),
-    ] = src
-    return ref, n_poses
 
 
 def _with_input_hydrogens(biotite_structure, ph, co, chemdb, find_metal_coordination):
@@ -1118,19 +1031,7 @@ def canonical_form_from_biotite(
     )
     coordinates = None
     if atom37_coords is not None:
-        coordinates, _ = _populate_canonical_coords_from_atom37(
-            atom37_coords,
-            plan.structure,
-            device,
-            canonical_ordering,
-            plan.residue_names,
-            plan.valid_atom_mask,
-            plan.valid_res_inds,
-            plan.valid_atom_inds,
-        )
-        _validate_effective_mainchain_coords(
-            coordinates, _required_mainchain_entries(plan.structure, canonical_ordering)
-        )
+        coordinates = canonical_atom37_coords(plan, canonical_ordering, atom37_coords)
     return _canonical_form_from_host_plan(plan, device, coordinates)
 
 

@@ -80,6 +80,7 @@ class JaxBackend(Backend):
     any = staticmethod(
         lambda arr, axis=None: jnp.any(arr) if axis is None else jnp.any(arr, axis=axis)
     )
+    isnan = staticmethod(jnp.isnan)
     isfinite = staticmethod(jnp.isfinite)
     argsort = staticmethod(
         lambda arr, axis=-1, *, stable=True: jnp.argsort(arr, axis=axis, stable=stable)

@@ -139,43 +139,6 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
     )
 
 
-def test_missing_mainchain_coords_are_reported_entry_major():
-    """Every absent (pose, mainchain atom) is named, entry by entry."""
-    from tmol.io._pose_stack_from_biotite import (
-        Atom37MappingError,
-        _validate_effective_mainchain_coords,
-    )
-
-    coords = torch.zeros((3, 2, 4, 3), dtype=torch.float32)
-    entries = ((0, 1, "A:1:N"), (1, 2, "A:2:CA"))
-    _validate_effective_mainchain_coords(coords, entries)
-
-    coords[2, 0, 1] = torch.nan
-    coords[0, 1, 2] = torch.nan
-    coords[2, 1, 2] = torch.inf
-    with pytest.raises(Atom37MappingError) as err:
-        _validate_effective_mainchain_coords(coords, entries)
-    reported = str(err.value)
-    assert (
-        reported.index("pose=2 residue=A:1:N")
-        < reported.index("pose=0 residue=A:2:CA")
-        < reported.index("pose=2 residue=A:2:CA")
-    )
-
-
-def test_partly_absent_mainchain_triplets_are_still_missing():
-    """A mainchain atom needs all three coordinates, not just one."""
-    from tmol.io._pose_stack_from_biotite import (
-        Atom37MappingError,
-        _validate_effective_mainchain_coords,
-    )
-
-    coords = torch.zeros((1, 1, 2, 3), dtype=torch.float32)
-    coords[0, 0, 0, 1] = torch.nan
-    with pytest.raises(Atom37MappingError, match="pose=0 residue=A:1:N"):
-        _validate_effective_mainchain_coords(coords, ((0, 0, "A:1:N"),))
-
-
 @pytest.mark.parametrize(
     "path",
     [

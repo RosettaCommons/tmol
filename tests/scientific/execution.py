@@ -584,9 +584,9 @@ class Execution:
                 .as_dict()
             )
 
-        from tmol_jax.io.structure import canonical_form_from_biotite
-
-        fields = canonical_form_from_biotite(atoms, prepare_input=True, **options)
+        fields = self.api().io.canonical_form_from_biotite(
+            atoms, prepare_input=True, **options
+        )
         fields["res_not_connected"] = fields.pop("res_gap")
         return fields
 

@@ -12,6 +12,7 @@ from tmol_core.io.atom37 import (
     build_atom37_frozen_indices,
     build_atom37_replay_indices,
     canonical_atom_indices,
+    validate_atom37_shape,
     expand_host_canonical_template,
     prepare_atom37_biotite_topology,
     prepare_atom37_routing,
@@ -280,8 +281,7 @@ class PreparedAtom37PoseBuilder:
         return jnp.where(jnp.all(valid), base.at[target_indices].set(source), jnp.nan)
 
     def _validate_coords(self, coords):
-        if coords.ndim != 4 or coords.shape[-2:] != (37, 3):
-            raise ValueError("atom37_coords must have shape [n_poses, n_tokens, 37, 3]")
+        validate_atom37_shape(coords)
         device = self._validate_dtype_and_device(coords)
         if int(self.routing[0].max()) >= coords.shape[1]:
             raise Atom37MappingError("token_id exceeds atom37_coords token count")

@@ -9,7 +9,7 @@ from tests.data import data_path
 from tests.scientific.io.atom37 import atomized_atom37, first_residues
 from tests.scientific.pose import real_coords
 from tmol_core.io import atom_array_from_file
-from tmol_core.io.atom37 import Atom37MappingError
+from tmol_core.io.atom37 import Atom37MappingError, validate_mainchain_coords
 from tmol_core.runtime import to_numpy
 
 
@@ -34,6 +34,97 @@ def build(backend, residue, adapter):
         )
 
     return construct
+
+
+def _canonical_grad(backend, atoms, xyz):
+    def coordinates(x):
+        fields = backend.canonical_form(atoms, atom37_coords=x)
+        assert fields["atom_b_factor"].shape[0] == len(x)
+        return backend.xp.nan_to_num(fields["coords"])
+
+    return backend.scorer_value_and_grad(coordinates, backend.array(xyz))
+
+
+def test_canonical_form_routes_batched_atom37_and_gradients(
+    biotite_1ubq, backend, api, device
+):
+    atoms, xyz = atomized_atom37(first_residues(biotite_1ubq, 2), n_poses=2)
+    coords, grad = _canonical_grad(backend, atoms, xyz)
+    assert coords.shape[0] == 2
+    co = api.io.build_context_from_atom_array(atoms, device=device).canonical_ordering
+    nitrogen = co.restypes_atom_index_mapping[atoms.res_name[0]]["N"]
+    np.testing.assert_array_equal(coords[:, 0, nitrogen], xyz[:, 0, 1], strict=True)
+    np.testing.assert_array_equal(grad[:, 0, 1], 1)
+    assert not np.count_nonzero(grad[:, :, 0])
+
+
+def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(residue, backend):
+    atoms, xyz, context = residue
+    oxygen = int(np.flatnonzero(atoms.atom_name == "O")[0])
+    xyz[:, oxygen, 1] = np.nan
+    fields = backend.canonical_form(atoms, atom37_coords=backend.array(xyz))
+    co = context.canonical_ordering
+    index = co.restypes_atom_index_mapping[atoms.res_name[oxygen]]["O"]
+    assert np.isnan(to_numpy(fields["coords"])[0, 0, index]).all()
+    _, grad = _canonical_grad(backend, atoms, xyz)
+    assert not np.count_nonzero(grad[:, oxygen, 1])
+
+
+@pytest.mark.parametrize(
+    "field, value, message",
+    [
+        ("atom37_slot", None, "atom37_slot"),
+        ("atom37_slot", 37, "less than 37"),
+        ("token_id", "past_end", "exceeds atom37_coords token count"),
+        ("token_id", 0, "unique"),
+    ],
+)
+def test_atom37_coordinate_mapping_validation(residue, backend, field, value, message):
+    atoms, xyz, _ = residue
+    if value is None:
+        atoms.del_annotation(field)
+    else:
+        atoms.set_annotation(
+            field,
+            np.full(
+                len(atoms), xyz.shape[1] if value == "past_end" else value, np.int64
+            ),
+        )
+    with pytest.raises(Atom37MappingError, match=message):
+        backend.canonical_form(atoms, atom37_coords=backend.array(xyz))
+
+
+def test_atom37_coordinate_shape_and_pose_count_validation(residue, backend):
+    atoms, xyz, _ = residue
+    with pytest.raises(ValueError, match="must have shape"):
+        backend.canonical_form(atoms, atom37_coords=backend.array(xyz[:, :, :36]))
+    with pytest.raises(ValueError, match="has 3 poses.*has 1"):
+        backend.canonical_form(
+            struc.stack([atoms] * 3), atom37_coords=backend.array(xyz)
+        )
+
+
+def test_missing_mainchain_coords_are_reported_entry_major(backend):
+    coords = np.zeros((3, 2, 4, 3), np.float32)
+    entries = ((0, 1, "A:1:N"), (1, 2, "A:2:CA"))
+    validate_mainchain_coords(backend.array(coords), entries)
+    coords[2, 0, 1] = coords[0, 1, 2] = np.nan
+    coords[2, 1, 2] = np.inf
+    with pytest.raises(Atom37MappingError) as err:
+        validate_mainchain_coords(backend.array(coords), entries)
+    reported = str(err.value)
+    assert (
+        reported.index("pose=2 residue=A:1:N")
+        < reported.index("pose=0 residue=A:2:CA")
+        < reported.index("pose=2 residue=A:2:CA")
+    )
+
+
+def test_partly_absent_mainchain_triplets_are_still_missing(backend):
+    coords = np.zeros((1, 1, 2, 3), np.float32)
+    coords[0, 0, 0, 1] = np.nan
+    with pytest.raises(Atom37MappingError, match="pose=0 residue=A:1:N"):
+        validate_mainchain_coords(backend.array(coords), ((0, 0, "A:1:N"),))
 
 
 def _same_coords(a, b):

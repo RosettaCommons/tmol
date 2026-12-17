@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy
 import biotite.structure
 from tmol_core.io.canonical_ordering import CanonicalOrdering
-from tmol_core.runtime import to_numpy
+from tmol_core.runtime import backend_for_array, to_numpy
 
 
 class Atom37MappingError(ValueError):
@@ -88,6 +88,72 @@ def atom37_mapping(
         slot[mapped],
         numpy.asarray(valid_res_inds)[mapped],
         numpy.asarray(valid_atom_inds)[mapped],
+    )
+
+
+def validate_atom37_shape(coords):
+    """Check the common Atom37 coordinate layout before preparing topology."""
+    if coords.ndim != 4 or coords.shape[-2:] != (37, 3):
+        raise ValueError(
+            "atom37_coords must have shape [n_poses, n_tokens, 37, 3]"
+            f", got {tuple(coords.shape)}"
+        )
+
+
+def validate_mainchain_coords(coords, entries):
+    """Report absent atoms eagerly and mark invalid traced coordinates as missing."""
+    if not entries:
+        return coords
+    runtime = backend_for_array(coords)
+    device = runtime.device_of(coords)
+    residues, atoms, _ = zip(*entries)
+    indices = tuple(runtime.from_numpy(i, device=device) for i in (residues, atoms))
+    absent = ~runtime.isfinite(coords[:, indices[0], indices[1]]).all(-1)
+    if runtime.is_tracer(coords):
+        return runtime.where(absent.any(), numpy.nan, coords)
+    if bool(absent.any()):
+        raise_missing_mainchain_coords(absent, entries)
+    return coords
+
+
+def canonical_atom37_coords(plan, co, coords):
+    """Overlay mapped triplets on a Biotite reference in canonical atom order.
+
+    All-NaN mapped triplets stay missing. Only unmapped atoms use the reference.
+    """
+    from .canonical_atom_array import canonical_reference_coords
+
+    runtime = backend_for_array(coords)
+    device = runtime.device_of(coords)
+    mapping = (plan.valid_atom_mask, plan.valid_res_inds, plan.valid_atom_inds)
+    routing = atom37_mapping(plan.structure, *mapping, coords.shape[1])
+    ref = canonical_reference_coords(
+        plan.structure, len(plan.residue_names), co.max_n_canonical_atoms, *mapping
+    )
+    count = coords.shape[0]
+    if len(ref) not in (1, count):
+        raise ValueError(
+            f"Biotite structure has {len(ref)} poses but atom37_coords has {count}"
+        )
+    base = runtime.broadcast_to(
+        runtime.from_numpy(ref, device=device), (count, *ref.shape[1:])
+    )
+    tokens, slots, residues, atoms = (
+        runtime.from_numpy(index, device=device) for index in routing
+    )
+    source = coords[:, tokens, slots]
+    finite = runtime.isfinite(source)
+    missing = runtime.isnan(source)
+    malformed = ~(finite.all(-1) | missing.all(-1))
+    result = runtime.scatter_set(base, (slice(None), residues, atoms), source)
+    if runtime.is_tracer(coords):
+        result = runtime.where(malformed.any(), numpy.nan, result)
+    elif bool(malformed.any()):
+        raise_malformed_atom37_triplets(
+            malformed, (~(finite | missing)).any(-1), routing
+        )
+    return validate_mainchain_coords(
+        result, required_mainchain_entries(plan.structure, co)
     )
 
 
