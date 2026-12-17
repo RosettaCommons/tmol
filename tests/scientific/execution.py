@@ -364,7 +364,8 @@ class Execution:
                 options["packer_seed"] = prepared["seed"] = seed
         if tensor is not None:
             pack, topology = tensor
-            pose = io.pose_stack_from_atom37(pack(x), **topology, **options)
+            packed = pack(x)
+            pose = io.pose_stack_from_atom37(packed, **topology, **options)
         elif builder is not None:
             pose = builder(x, **(options if torch else prepared))
         else:
@@ -389,8 +390,10 @@ class Execution:
                     plan = builder or io.prepare_atom37_pose_builder(structure, context)
                     replay = plan.prepare(x, **prepared).coordinates
                 else:
-                    plan = io.prepare_atom37_tensor_builder(**topology)
-                    bound = plan.prepare(pack(x), **prepared)
+                    plan = io.prepare_atom37_tensor_builder(
+                        n_slots=packed.shape[-2], **topology
+                    )
+                    bound = plan.prepare(packed, **prepared)
 
                     def replay(y):
                         return bound.coordinates(pack(y))

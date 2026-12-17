@@ -333,3 +333,140 @@ def test_cached_terminal_chi_routes_use_current_atom_presence(backend, gln_missi
     weights = np.zeros(actual.coords.shape, np.float32)
     weights[0, oxygen] = 1
     assert np.count_nonzero(pullback(weights)[0, 1, 8]) > 0
+
+
+def _full_slot_map(api, context, device):
+    co = context.canonical_ordering
+    return api.io.atom37_slot_map_for_ordering(
+        co, co.restypes_ordered_atom_names, device=device
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        ("pdb", "1ubq.pdb"),
+        ("covalent_fixtures", "lys_biotin_1bdo.cif"),
+        ("covalent_fixtures", "nglycan_tree_1ax2.cif"),
+    ],
+    ids=["canonical_protein", "conjugated_lysine", "glycan_tree"],
+)
+def test_tensor_path_matches_the_atom_array_path(
+    source, api, backend, device, build_context, build_pose
+):
+    """Build from tensors alone, including noncanonical chemistry and connections."""
+    atoms = biotite.structure.io.load_structure(data_path(*source), model=1)
+    assert isinstance(atoms, struc.AtomArray)
+    context = build_context(atoms)
+    co = context.canonical_ordering
+    fields = backend.canonical_form(
+        atoms, canonical_ordering=co, missing_density_distance_threshold=0.0
+    )
+    reference = build_pose(
+        atoms, context=context, missing_density_distance_threshold=0.0
+    )
+    slot_map = _full_slot_map(api, context, device)
+    types = to_numpy(fields["res_types"])
+    indices = to_numpy(slot_map)[types.clip(min=0)]
+    p, r, slot = np.nonzero((indices >= 0) & (types[..., None] >= 0))
+    slots = np.full((*indices.shape, 3), np.nan, np.float32)
+    slots[p, r, slot] = to_numpy(fields["coords"])[p, r, indices[p, r, slot]]
+    topology = {
+        key: fields.get(key)
+        for key in (
+            "res_types",
+            "chain_id",
+            "disulfides",
+            "cyclic_bonds",
+            "covalent_bonds",
+            "res_not_connected",
+        )
+    }
+    topology.update(context=context, slot_map=slot_map)
+    pose, pullback = backend.atom37_pose(
+        backend.array(slots), None, context, tensor=(lambda x: x, topology)
+    )
+    assert pose.n_poses == reference.n_poses
+    for name in ("block_type_ind", "inter_residue_connections"):
+        np.testing.assert_array_equal(
+            to_numpy(getattr(pose, name)), to_numpy(getattr(reference, name))
+        )
+    pbt = pose.packed_block_types
+    assert [bt.name for bt in pbt.active_block_types] == [
+        bt.name for bt in reference.packed_block_types.active_block_types
+    ]
+    # Terminal atoms are rebuilt from ideal geometry. Bound their number
+    # as well as their errors so the exception cannot grow silently.
+    real = to_numpy(pose.real_atoms)
+    rebuilt = np.zeros_like(real)
+    offsets = to_numpy(pose.block_coord_offset)
+    for p, b in zip(*np.nonzero(to_numpy(pose.block_type_ind) >= 0)):
+        bt = pose.block_type(p, b)
+        excluded = co.termini_only_atoms_by_class.get(bt.io_equiv_class, ())
+        for name in excluded:
+            if name in bt.atom_to_idx:
+                rebuilt[p, offsets[p, b] + bt.atom_to_idx[name]] = True
+    shared = rebuilt & to_numpy(reference.real_atoms)
+    assert shared.sum() <= 8
+    for mask, atol in ((real & ~rebuilt, 1e-3), (shared, 0.1)):
+        np.testing.assert_allclose(
+            to_numpy(pose.coords)[mask],
+            to_numpy(reference.coords)[mask],
+            rtol=0,
+            atol=atol,
+            equal_nan=False,
+        )
+    assert np.count_nonzero(pullback()) > 0
+
+
+@pytest.fixture
+def protein_slots(biotite_1ubq, build_context, api, device):
+    context = build_context(biotite_1ubq)
+    return context, _full_slot_map(api, context, device)
+
+
+def test_slot_map_leaves_terminus_atoms_unmapped(protein_slots):
+    """Amino-acid terminal H1/H2/H3 are ordinary base atoms in other classes."""
+    context, slots = protein_slots
+    co = context.canonical_ordering
+    checked = 0
+    for i, name in enumerate(co.restype_io_equiv_classes):
+        terminal = co.termini_only_atoms_by_class.get(name, ())
+        for slot, atom in enumerate(co.restypes_ordered_atom_names[name]):
+            if atom in terminal:
+                assert int(slots[i, slot]) == -1
+                checked += 1
+    assert checked > 0
+
+
+def test_tensor_path_rejects_more_slots_than_the_map_covers(
+    protein_slots, biotite_1ubq, backend, api
+):
+    context, slots = protein_slots
+    fields = backend.canonical_form(
+        biotite_1ubq, canonical_ordering=context.canonical_ordering
+    )
+    types = fields["res_types"]
+    coords = backend.array(np.zeros((*types.shape, slots.shape[1] + 1, 3), np.float32))
+    with pytest.raises(ValueError, match="slot map covers"):
+        api.io.pose_stack_from_atom37(
+            coords, types, fields["chain_id"], context, slot_map=slots
+        )
+
+
+def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(
+    protein_slots, backend, api
+):
+    context, slots = protein_slots
+    ala = context.canonical_ordering.restype_io_equiv_classes.index("ALA")
+    blanked = to_numpy(slots).copy()
+    blanked[ala] = -1
+    coords = backend.array(np.zeros((1, 1, slots.shape[1], 3), np.float32))
+    with pytest.raises(ValueError, match="routes no atom of residue type"):
+        api.io.pose_stack_from_atom37(
+            coords,
+            backend.array([[ala]], np.int32),
+            backend.array([[0]], np.int32),
+            context,
+            slot_map=backend.array(blanked),
+        )
