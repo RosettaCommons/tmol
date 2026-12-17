@@ -114,7 +114,7 @@ def pose_stack_from_residue_blocks(
     rows, coordinates, availability = prepare_residue_block_coordinates(
         blocks,
         pbt.active_block_types,
-        leaves=flags.is_leaf_atom if flags is not None else None,
+        complete_missing=complete_missing,
         build_missing_context=build_missing_context,
     )
     pose = PoseStackBuilder.from_block_types_and_coords(

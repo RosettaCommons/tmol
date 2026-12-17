@@ -290,6 +290,17 @@ class Execution:
             )
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
+    def atom37_covalent_bonds(self, builder, coords):
+        if self.framework == "torch":
+            return builder._canonical_form(
+                builder._canonical_coords(coords)
+            ).covalent_bonds
+        from tmol_core.io.atom37 import expand_host_canonical_template
+
+        return expand_host_canonical_template(builder.template, len(coords))[
+            "covalent_bonds"
+        ]
+
     def atom37_pose(
         self,
         coords,
@@ -300,6 +311,7 @@ class Execution:
         tensor=None,
         optimize=False,
         backprop=True,
+        seed=None,
     ):
         """Construct an eager pose and a pullback for its packed coordinates."""
         io = self.api().io
@@ -309,6 +321,11 @@ class Execution:
             optimize_hydrogens=optimize, backprop_compatible_rebuild=backprop
         )
         prepared = dict(opt_h=optimize, backprop_compatible_rebuild=backprop)
+        if seed is not None:
+            if torch:
+                self.module.manual_seed(seed)
+            else:
+                options["packer_seed"] = prepared["seed"] = seed
         if tensor is not None:
             pack, topology = tensor
             pose = io.pose_stack_from_atom37(pack(x), **topology, **options)
