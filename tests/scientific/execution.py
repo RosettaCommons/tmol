@@ -363,6 +363,21 @@ class Execution:
             database, chi_sample_level=chi_sample_level, **options
         )
 
+    def merge_samples(self, samples):
+        """Torch also returns per-sampler masks. JAX consumes the host plan."""
+        if self.framework == "torch":
+            from tmol.pack.rotamer._build_rotamers import _merge_conformer_samples
+
+            return _merge_conformer_samples(samples)
+        from tmol_core.pack.conformer_merge import (
+            prepare_conformer_merge,
+            validate_conformer_samples,
+        )
+
+        validate_conformer_samples(samples, (self.xp.int32, self.xp.int64))
+        plan = prepare_conformer_merge(samples)
+        return plan.counts, plan.sampler, plan.considered, None, plan.destinations
+
     def forbid_conformer_merge(self, monkeypatch):
         """Fail if either builder starts merging before checking the task budget."""
 
