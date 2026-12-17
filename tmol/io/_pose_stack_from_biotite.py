@@ -21,7 +21,7 @@ from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
 )
-from tmol.io._methyl_branches import (
+from tmol_core.io.methyl_branches import (
     _ORIENTATION_ROUNDOFF_BOUND,
     _normalized_methyl_volume,
 )

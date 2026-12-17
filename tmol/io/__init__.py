@@ -1,7 +1,7 @@
 """Structure conversion between external formats and TMol poses."""
 
 from ._extern import fetch_cif  # noqa: F401
-from ._methyl_branches import (
+from tmol_core.io.methyl_branches import (
     METHYL_NAMING_PROTOCOL,
     MethylBranch,
     PreparedMethylBranchIndices,

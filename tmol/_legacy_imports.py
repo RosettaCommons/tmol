@@ -33,6 +33,7 @@ register_lazy_aliases(
         "tmol.io._cif": "tmol_core.io.cif",
         "tmol.io._input_termini": "tmol_core.io.input_termini",
         "tmol.io._metal_coordination": "tmol.io._pose_stack_construction",
+        "tmol.io._methyl_branches": "tmol_core.io.methyl_branches",
         "tmol.io._pdb_parsing": "tmol.io._canonical",
         "tmol.io._pose_stack_deconstruction": "tmol.io._canonical",
         "tmol.io._pose_stack_from_atom37": "tmol.io._pose_stack_from_biotite",
