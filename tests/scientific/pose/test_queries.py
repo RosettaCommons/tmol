@@ -1,4 +1,4 @@
-"""Unit tests for get_torsion_names and get_named_torsions in tmol_core/pose/query.py."""
+"""Pose selections, author residue labels and named torsions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import attr
 import numpy
 import pytest
 
-from tmol_core.runtime import get_runtime
+from tmol_core.runtime import get_runtime, to_numpy
 from tmol_core.io.extended import EXTENDED_BACKBONE_TORSIONS
 from tmol_core.pose.query import (
     atom_for_residue_label,
@@ -328,3 +328,68 @@ def test_constraint_atoms_for_labels_rejects_wrong_atom_count(api, n_atoms):
     labels = [(0, "A", "1", "CA")] * n_atoms
     with pytest.raises(ValueError, match="1 to 4 atoms"):
         constraint_atoms_for_labels(pose_stack, labels)
+
+
+@pytest.mark.parametrize(
+    "sequence, selection, selected",
+    [
+        pytest.param(
+            ["AAA:KKKKK", "AA"],
+            "[*,*,*]",
+            [range(8), range(2)],
+            id="wildcard_selects_every_real_block",
+        ),
+        pytest.param(
+            ["AAA:KKKKK", "AA"], "[*,A,*]", [range(3), range(2)], id="single_chain"
+        ),
+        pytest.param("AAA:KKKKK", "[*,~A,*]", [range(3, 8)], id="negated_chain"),
+        pytest.param(
+            "AAA:KKK:GGG",
+            "[*,AC,*]",
+            [[0, 1, 2, 6, 7, 8]],
+            id="multiple_chains_concatenated",
+        ),
+        pytest.param("AAA:KKKKK", "[*,A,2]", [[1]], id="single_residue"),
+        pytest.param("AAA:KKKKK", "[*,*,2-6]", [range(1, 6)], id="residue_range"),
+        pytest.param(
+            "AAA:KKKKK", "[*,*,~2-6]", [[0, 6, 7]], id="negated_residue_range"
+        ),
+        pytest.param(["AAA", "AAA"], "[0,A,*]", [range(3), []], id="single_pose_index"),
+        pytest.param(
+            ["AAA", "AAA"], "[~0,A,*]", [[], range(3)], id="negated_pose_index"
+        ),
+        pytest.param("AAA:KKK:GGG", "[*,A,1],[*,C,9]", [[0, 8]], id="union_of_clauses"),
+    ],
+)
+def test_select_blocks(api, device, sequence, selection, selected):
+    pose = api.extended_pose_stack_from_sequences(sequence, device=device)
+    mask = api.pose.select_blocks_from_pose_stack(pose, selection)
+    assert mask.device == pose.device
+    expected = numpy.zeros((pose.n_poses, pose.max_n_blocks), dtype=bool)
+    for row, indices in zip(expected, selected, strict=True):
+        row[indices] = True
+    numpy.testing.assert_array_equal(to_numpy(mask), expected, strict=True)
+
+
+def test_select_blocks_distinguishes_insertion_codes(api, device):
+    pose = api.extended_pose_stack_from_sequences("AAA:KKKKK", device=device)
+    pose = _with_inserted_residue(pose, 0, 1, 1, "A")
+    for selection, index in (("[*,A,1]", 0), ("[*,A,1A]", 1)):
+        mask = api.pose.select_blocks_from_pose_stack(pose, selection)
+        numpy.testing.assert_array_equal(numpy.flatnonzero(to_numpy(mask)), [index])
+
+
+@pytest.mark.parametrize(
+    "selection, message",
+    [
+        pytest.param(
+            "[*,A,2-3-4]", "invalid residues field", id="invalid_residue_field"
+        ),
+        pytest.param("[*,A]", "3 comma-separated fields", id="wrong_field_count"),
+        pytest.param("A", "invalid selection string", id="malformed_bracket_structure"),
+    ],
+)
+def test_select_blocks_raises(api, device, selection, message):
+    pose = api.extended_pose_stack_from_sequences("AAA", device=device)
+    with pytest.raises(ValueError, match=message):
+        api.pose.select_blocks_from_pose_stack(pose, selection)

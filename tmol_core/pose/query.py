@@ -15,6 +15,8 @@ from tmol_core.runtime import Array, backend_for_array, to_numpy
 
 _IndexSelection = int | np.integer | Iterable[int] | None
 _RESIDUE_ID = re.compile(r"^(?P<number>\d+)(?P<insertion_code>[A-Za-z]*)$")
+_SELECTION_STRING = re.compile(r"^\[[^\[\]]*\](?:\s*,\s*\[[^\[\]]*\])*$")
+_SELECTION_CLAUSE = re.compile(r"\[([^\[\]]*)\]")
 
 
 def _is_scalar(x: Any) -> bool:
@@ -180,6 +182,93 @@ def atom_label(pose_stack: PoseStack, pose: int, atom: int) -> str:
     bt = pose_stack.packed_block_types.active_block_types[int(row[block])]
     name = bt.atoms[atom - int(offsets[block])].name
     return f"{residue_label(pose_stack, pose, block)} {name}"
+
+
+def _selection_range(field, numbers, codes=None):
+    """Match an inclusive pose range or an author residue range with insertions."""
+    negate = field.startswith("~")
+    spec = field.removeprefix("~")
+    if spec == "*":
+        return np.full(numbers.shape, not negate, dtype=bool)
+    low, dash, high = spec.partition("-")
+    if not dash:
+        high = low
+    if codes is None:
+        if not low.isdecimal() or not high.isdecimal():
+            raise ValueError(f"invalid poses field: {field!r}")
+        selected = (numbers >= int(low)) & (numbers <= int(high))
+    else:
+        start, stop = _RESIDUE_ID.fullmatch(low), _RESIDUE_ID.fullmatch(high)
+        if not start or not stop:
+            raise ValueError(f"invalid residues field: {field!r}")
+        # Author IDs sort as 12, 12A, 12B, 13. A bare 12 excludes its insertions.
+        first, last = int(start["number"]), int(stop["number"])
+        after = (numbers > first) | (
+            (numbers == first) & (codes >= start["insertion_code"])
+        )
+        before = (numbers < last) | (
+            (numbers == last) & (codes <= stop["insertion_code"])
+        )
+        selected = after & before
+    return ~selected if negate else selected
+
+
+def _selection_chains(field, labels):
+    negate = field.startswith("~")
+    chains = field.removeprefix("~")
+    if chains == "*":
+        return np.full(labels.shape, not negate, dtype=bool)
+    if not chains.isascii() or not chains.isalnum():
+        raise ValueError(f"invalid chains field: {field!r}")
+    selected = labels == chains if len(chains) == 1 else np.isin(labels, list(chains))
+    return ~selected if negate else selected
+
+
+def select_blocks_from_pose_stack(
+    pose_stack: PoseStack, selection_string: str
+) -> Array:
+    """Select real blocks by pose index, PDB chain and author residue number.
+
+    Each clause is ``[poses,chains,residues]``. Join clauses with commas for
+    their union. In any field, ``*`` means all and ``~`` negates a selection.
+    Pose indices start at zero. Pose and residue ranges include both ends.
+
+    For example, ``[0,AB,5],[1,~C,10-20]`` selects residue 5 on chains A
+    and B of pose 0 and residues 10 through 20 outside chain C of pose 1.
+    A bare residue number excludes insertions. The range ``12-12B`` includes
+    12, 12A and 12B, while ``12-13`` includes all insertions between 12 and 13.
+
+    The Boolean result has shape ``[n_poses, max_n_blocks]`` on the pose device.
+    """
+    stripped = selection_string.strip()
+    if not _SELECTION_STRING.fullmatch(stripped):
+        raise ValueError(f"invalid selection string: {selection_string!r}")
+
+    pdb = pose_stack.pdb_info
+    mask = np.zeros((pose_stack.n_poses, pose_stack.max_n_blocks), dtype=bool)
+    for clause in _SELECTION_CLAUSE.findall(stripped):
+        fields = clause.split(",")
+        if len(fields) != 3:
+            raise ValueError(
+                f"selection clause must have 3 comma-separated fields "
+                f"(poses, chains, residues): {clause!r}"
+            )
+        poses, chains, residues = map(str.strip, fields)
+        rows = slice(None)
+        if poses != "*":
+            rows = _selection_range(poses, np.arange(pose_stack.n_poses))
+            if not rows.any():
+                continue
+        mask[rows] |= _selection_chains(
+            chains, pdb.chain_labels[rows]
+        ) & _selection_range(
+            residues, pdb.residue_labels[rows], pdb.residue_insertion_codes[rows]
+        )
+
+    # PDB labels live on the host. Exclude padding on device to avoid a readback.
+    types = pose_stack.block_type_ind
+    backend = backend_for_array(types)
+    return backend.from_numpy(mask, device=pose_stack.device) & (types >= 0)
 
 
 def block_for_residue_label(
