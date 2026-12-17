@@ -6,6 +6,8 @@ import pytest
 
 from tests.data import DATA
 from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION as CAP
+from tmol_core.io.canonical_records import left_justify_canonical_form
+from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.pose.builder import _assert_connections_are_well_formed
 from tmol_core.runtime import get_runtime, to_numpy
@@ -342,11 +344,79 @@ def test_build_pose_stack_from_canonical_form_1r21(backend, device, pdb_1r21):
     _check_device(backend.canonical_pdb_pose(pdb_1r21), device)
 
 
+_PERTUZUMAB_DISULFIDES = np.array(
+    [[0, 22, 87], [0, 213, 435], [0, 133, 193], [0, 235, 309], [0, 359, 415]]
+)
+
+
+def _check_residue_gap(backend, pdb, index, *, bonds=None, segments=None):
+    """Insert two empty residues, then check every field against trailing padding."""
+    fields, _ = backend.canonical_pdb_input(pdb)
+    if bonds is None and segments is None:
+        declared = fields.get("disulfides")
+        assert declared is None or declared.shape == (0, 3)
+        assert fields.get("res_not_connected") is None
+    coords = to_numpy(fields["coords"])
+
+    def padded(at):
+        def insert(array, fill):
+            gap = np.insert(to_numpy(array), [at, at], fill, axis=1)
+            return gap if isinstance(array, np.ndarray) else backend.array(gap)
+
+        shifted = None
+        if bonds is not None:
+            shifted = bonds.copy()
+            shifted[:, 1:] += 2 * (bonds[:, 1:] >= at)
+            shifted = backend.array(shifted)
+        return dict(
+            chain_id=insert(fields["chain_id"], 0 if at == index else -1),
+            res_types=insert(fields["res_types"], -1),
+            coords=insert(fields["coords"], np.nan),
+            atom_is_present=insert(
+                backend.array(~np.isnan(coords).any(axis=-1)), False
+            ),
+            disulfides=shifted,
+            cyclic_bonds=None,
+            covalent_bonds=None,
+            res_not_connected=(
+                None if segments is None else insert(backend.array(segments), False)
+            ),
+            res_labels=insert(fields.get("res_labels", fields.get("res_num")), 0),
+            res_ins_codes=insert(fields["res_ins_codes"], ""),
+            chain_labels=insert(fields["chain_labels"], ""),
+            atom_occupancy=insert(fields["atom_occupancy"], 1.0),
+            atom_b_factor=insert(fields["atom_b_factor"], DEFAULT_ATOM_B_FACTOR),
+        )
+
+    result = left_justify_canonical_form(**padded(index))
+    expected = padded(coords.shape[1])
+    for actual, (name, reference) in zip(result, expected.items(), strict=True):
+        if reference is None:
+            assert actual is None, name
+        else:
+            np.testing.assert_array_equal(
+                to_numpy(actual), to_numpy(reference), strict=True, err_msg=name
+            )
+
+
+def test_assign_block_types_with_gaps(backend, ubq_pdb):
+    _check_residue_gap(backend, ubq_pdb[: 81 * 167], 5)
+
+
+def test_left_justify_can_form_with_gaps_in_dslf(backend, pertuzumab_pdb):
+    _check_residue_gap(backend, pertuzumab_pdb, 50, bonds=_PERTUZUMAB_DISULFIDES)
+
+
+def test_assign_block_types_for_pert_and_antigen(
+    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
+):
+    pdb, segments = pertuzumab_and_nearby_erbb2_pdb_and_segments
+    _check_residue_gap(backend, pdb, 50, segments=segments)
+
+
 def _pertuzumab(backend, pdb, gaps=None, *, insert=False):
     fields, context = backend.canonical_pdb_input(pdb)
-    bonds = np.array(
-        [[0, 22, 87], [0, 213, 435], [0, 133, 193], [0, 235, 309], [0, 359, 415]]
-    )
+    bonds = _PERTUZUMAB_DISULFIDES.copy()
     if gaps is not None:
         fields["res_not_connected"] = backend.array(gaps)
     if insert:

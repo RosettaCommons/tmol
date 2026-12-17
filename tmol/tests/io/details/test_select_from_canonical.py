@@ -6,7 +6,6 @@ import torch
 import cattr
 import yaml
 from attrs import evolve
-from functools import partial
 from toolz.curried import groupby
 from tmol.database.chemical import ChemicalDatabase, VariantType, _normalize_bond_tuples
 from tmol.chemical import RefinedResidueType, ResidueTypeSet
@@ -29,7 +28,6 @@ from tmol.io.details._select_from_canonical import (
     _annotate_packed_block_types_w_canonical_res_order,
     CanonicalOrderingAnnotation,
 )
-from tmol.tests.io.details.test_left_justify_canonical_form import add_two_res_at_gap
 
 
 def not_any_nancoord(coords):
@@ -216,7 +214,13 @@ def test_assign_block_types_with_gaps(ubq_pdb, torch_device):
 
     # take ten residues
     cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=10)
-    add_gap = partial(add_two_res_at_gap, 5)
+
+    def add_gap(x, fill):
+        if isinstance(x, numpy.ndarray):
+            return numpy.insert(x, [5, 5], fill, axis=1)
+        gap = x.new_full((1, 2, *x.shape[2:]), fill)
+        return torch.cat((x[:, :5], gap, x[:, 5:]), dim=1)
+
     cf = evolve(
         cf,
         chain_id=add_gap(cf.chain_id, 0),
