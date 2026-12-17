@@ -1269,7 +1269,7 @@ on the machine, then run the affected GPU lanes before merging a device change.
 
 ```bash
 pre-commit run clang-format --all-files
-python -m pytest -q tmol/tests/utility/portable/test_portable.py
+python -m pytest -q tests/native tmol/tests/utility/test_cpp_extension.py
 python -m pytest -q tests/core tests/scientific --backend torch-cpu,jax-cpu
 ```
 

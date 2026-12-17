@@ -160,4 +160,9 @@ PyTorch internals in `tmol/tests/`, host-only tests in `tests/core/` and
 packaging checks in `tests/release/`. A JAX-only selection excludes the
 Torch suite from repository-wide discovery.
 
+In a source checkout, `pytest tests/native` checks the shared kernel headers
+without either frontend. Keep probes that need Torch headers in
+`tmol/tests/utility/test_cpp_extension.py`. Installed wheels omit the
+source-tree probes.
+
 Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.
