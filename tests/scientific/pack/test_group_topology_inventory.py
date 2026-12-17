@@ -5,7 +5,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tmol_core.pose.builder import _find_conjugated_groups
+from tmol_core.pack.conjugated import ConjugatedGroup, GroupSamplingTopology
+from tmol_core.pack.correlation import (
+    CorrelatedBlockGroup,
+    correlated_groups_from_sample_dicts,
+)
+from tmol_core.pack.rotamer_set import _correlation_indices
+from tmol_core.pack.samplers import ConjugatedChiSamplerBase
+from tmol_core.pose.builder import _find_conjugated_groups, _lockstep_group_for_block
+from tmol_core.runtime import to_numpy
 
 
 def _pose_graph(n_blocks, conjugations, other_bonds, polymers, backend):
@@ -91,3 +99,167 @@ def test_group_records_all_internal_and_external_bonds(
         assert {
             (group.blocks[a], ac, b, bc) for a, ac, b, bc in group.external_links
         } == external
+
+
+def test_anchor_library_keeps_identical_block_numbers_in_different_poses(
+    backend, monkeypatch
+):
+    monkeypatch.setattr(
+        ConjugatedChiSamplerBase,
+        "_group_topology",
+        lambda *args: SimpleNamespace(
+            block_types=[
+                SimpleNamespace(
+                    torsion_to_uaids={
+                        "chi1": [(0, -1, -1), (1, -1, -1), (2, -1, -1), (3, -1, -1)]
+                    }
+                )
+            ],
+            movable_axes={frozenset((1, 2)): 2},
+        ),
+    )
+
+    class Library:
+        def sample_chi_for_poses(self, pose, library_task):
+            # An observer must never see the caller's task temporarily changed.
+            np.testing.assert_array_equal(
+                to_numpy(allowed), original_allowed, strict=True
+            )
+            selected = library_task.per_block_conformer_sampler_allowed[:, :, 0]
+            np.testing.assert_array_equal(
+                to_numpy(selected), [[True, False], [True, False]]
+            )
+            return (
+                None,
+                backend.array([0, 1]),
+                backend.array([[2], [3]]),
+                backend.array([[0.25], [1.25]], np.float32),
+            )
+
+    library = Library()
+    sampler = ConjugatedChiSamplerBase(library_sampler=library)
+    allowed = backend.array([[[False], [True]], [[False], [True]]])
+    original_allowed = to_numpy(allowed).copy()
+    task = SimpleNamespace(
+        conformer_sampler_index={id(library): 0},
+        per_block_conformer_sampler_allowed=allowed,
+        cons_bt_pose=backend.array([0, 1]),
+        cons_bt_block=backend.array([0, 0]),
+        cons_bt_block_type=backend.array([0, 1]),
+    )
+    pose = SimpleNamespace(block_type_ind=backend.array([[0, 2], [1, 2]]))
+    groups = [ConjugatedGroup(p, (0, 1), ((0, 0, 1, 0),)) for p in range(2)]
+    result = sampler.anchor_library_chi(pose, task, groups)
+    assert set(result) == {(0, 0), (1, 0)}
+    np.testing.assert_array_equal(result[(0, 0)][1], [[0.25]])
+    np.testing.assert_array_equal(result[(1, 0)][1], [[1.25]])
+    np.testing.assert_array_equal(to_numpy(allowed), original_allowed, strict=True)
+
+
+def test_constrained_library_projection_preserves_first_distinct_states(
+    backend, monkeypatch
+):
+
+    anchor = SimpleNamespace(
+        chi_samples=(),
+        torsion_to_uaids={
+            "chi1": [(0, -1, -1), (1, -1, -1), (2, -1, -1), (3, -1, -1)],
+            "chi2": [(1, -1, -1), (2, -1, -1), (3, -1, -1), (4, -1, -1)],
+        },
+    )
+    child = SimpleNamespace(chi_samples=())
+    pose = SimpleNamespace(
+        packed_block_types=SimpleNamespace(active_block_types=[anchor, child]),
+        block_type_ind=backend.array([[0, 1]]),
+    )
+    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
+    topology = GroupSamplingTopology(
+        [anchor, child],
+        np.array([0, 5, 6]),
+        {},
+        SimpleNamespace(bfto_2_orig=np.arange(6), preds=np.arange(6) - 1),
+        {frozenset((1, 2)): 2},
+    )
+    monkeypatch.setattr(
+        ConjugatedChiSamplerBase, "_find_groups", lambda self, pose: [group]
+    )
+    monkeypatch.setattr(
+        ConjugatedChiSamplerBase, "_group_topology", lambda *args: topology
+    )
+    library = {
+        (0, 0): (
+            np.tile([2, 3], (4, 1)),
+            np.array([[2.0, 1.0], [1.0, 1.0], [2.0, 2.0], [1.0, 2.0]]),
+        )
+    }
+    sampler = ConjugatedChiSamplerBase(library_sampler=object(), include_current=False)
+    _, columns, conformers = sampler.group_conformers(pose, library, (4, 4))[0]
+    assert columns == [(0, "chi1", 1, 2)]
+    np.testing.assert_array_equal(conformers, [[2.0], [1.0]])
+    with pytest.raises(ValueError, match="required 2 library states"):
+        sampler.group_conformers(pose, library, (2, 2))
+
+
+def test_lockstep_rejects_mismatched_counts_before_native_scoring(backend):
+    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
+    rotamers = SimpleNamespace(
+        n_rots_for_block=backend.array([[3, 2]]),
+        correlated_groups=(group,),
+    )
+    with pytest.raises(ValueError, match="differing rotamer counts"):
+        _lockstep_group_for_block(None, rotamers)
+    rotamers.n_rots_for_block = backend.array([[3, 3]])
+    result = _lockstep_group_for_block(None, rotamers)
+    assert result.device == backend.device
+    np.testing.assert_array_equal(
+        to_numpy(result), np.zeros((1, 2), np.int32), strict=True
+    )
+
+
+@pytest.mark.parametrize("counts", [[[3, 3]], [[3, 2]]])
+def test_independent_samples_on_connected_blocks_are_not_correlated(backend, counts):
+    pose, _ = _pose_graph(2, [(0, 1)], [], {0}, backend)
+    assert _find_conjugated_groups(pose)
+    rots = SimpleNamespace(n_rots_for_block=backend.array(counts * 2))
+    actual = _lockstep_group_for_block(pose, rots)
+    assert actual.device == backend.device
+    np.testing.assert_array_equal(
+        to_numpy(actual), np.full((2, 2), -1, np.int32), strict=True
+    )
+
+
+@pytest.mark.parametrize(
+    "pose,blocks", [(-1, (0, 1)), (1, (0, 1)), (0, (-1, 0)), (0, (0, 2)), (0, (0, 0))]
+)
+def test_explicit_correlation_rejects_invalid_members(backend, pose, blocks):
+    counts = backend.array(np.ones((1, 2), np.int64))
+    with pytest.raises(ValueError, match="Invalid correlated block"):
+        _correlation_indices(counts, (CorrelatedBlockGroup(pose, blocks),))
+
+
+def test_single_state_groups_cannot_overlap(backend):
+    counts = backend.array(np.ones((1, 3), np.int64))
+    with pytest.raises(ValueError, match="multiple correlated groups"):
+        _correlation_indices(
+            counts, (CorrelatedBlockGroup(0, (0, 1)), CorrelatedBlockGroup(0, (1, 2)))
+        )
+
+
+@pytest.mark.parametrize("extra_counts", [[1, 1], [0, 1]])
+def test_late_independent_sampler_cannot_extend_correlated_members(
+    backend, extra_counts
+):
+    def tensor(x):
+        return backend.array(x, np.int32)
+
+    task = SimpleNamespace(cons_bt_pose=tensor([0, 0]), cons_bt_block=tensor([0, 1]))
+    correlated = (
+        tensor([3, 3]),
+        tensor([0, 0, 0, 1, 1, 1]),
+        {"correlated_gbts": ((0, 1),)},
+    )
+    extra = (tensor(extra_counts), tensor([]), {})
+    with pytest.raises(ValueError, match="Independent or overlapping samplers"):
+        correlated_groups_from_sample_dicts(task, [correlated, extra])
+    groups = correlated_groups_from_sample_dicts(task, [correlated])
+    assert [(g.pose, g.blocks) for g in groups] == [(0, (0, 1))]

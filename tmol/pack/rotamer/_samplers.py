@@ -49,23 +49,10 @@ from tmol_core.pack.chi import (  # noqa: F401
     n_conformers as _n_conformers,
     sidechain_roots_for_chis as _sc_roots_for_chis,
 )
-from tmol_core.pack.conjugated import (  # noqa: F401
-    GroupSamplingPlan,
-    GroupSamplingTopology,
+from tmol_core.pack.conjugated import (
     cached_group_sampling_topology,
-    collect_anchor_library_chi,
-    enumerate_group_conformers,
-    group_atom_context,
-    group_sample_layout,
-    group_sampling_plans,
-    group_sampling_topology,
-    group_task_rows,
     group_torsion_nodes,
-    has_conjugation_connection as _has_conjugation,
     register_conjugated_group_sampler,
-    registration_masks,
-    resolve_group_atom as _resolve_group_atom,
-    sampled_group_chi,
 )
 from tmol_core.pack.correlation import (
     _ROTAMER_LAYOUT_FIELDS,
@@ -1059,52 +1046,6 @@ class NaChiRotamerSampler(NaChiSamplerBase):
 _KINEMATICS_BATCH_ATOMS = 4096
 
 
-def _group_sampling_topology_impl(group, pose_stack, fixed_owners=()):
-    return group_sampling_topology(
-        group,
-        pose_stack.packed_block_types.active_block_types,
-        pose_stack.block_type_ind[group.pose, list(group.blocks)].tolist(),
-        fixed_owners,
-    )
-
-
-def _group_sampling_topology(group, pose_stack, fixed_owners=()):
-    return cached_group_sampling_topology(
-        pose_stack.packed_block_types,
-        group,
-        pose_stack.block_type_ind[group.pose, list(group.blocks)].tolist(),
-        fixed_owners,
-        build_topology=lambda: _group_sampling_topology_impl(
-            group, pose_stack, fixed_owners
-        ),
-    )
-
-
-def _group_sampled_chi(
-    group,
-    pose_stack,
-    expanded_limit,
-    limit,
-    library_size=1,
-    reserve_current=False,
-    topology=None,
-    exclude_axes=(),
-    include_anchor=False,
-    sampled_members=None,
-):
-    return sampled_group_chi(
-        group,
-        topology or _group_sampling_topology(group, pose_stack),
-        expanded_limit,
-        limit,
-        library_size,
-        reserve_current,
-        exclude_axes,
-        include_anchor,
-        sampled_members,
-    )
-
-
 def _add_conjugated_group_sampler(task, pose_stack, sampler=None, exclude=()):
     return register_conjugated_group_sampler(
         task,
@@ -1223,12 +1164,6 @@ def _measure_member_dofs(rot_kf, coords):
 class ConjugatedChiSampler(ConjugatedChiSamplerBase):
     """Jointly sample covalently conjugated side-chain groups."""
 
-    def _find_groups(self, pose: PoseStack):
-        return _find_conjugated_groups(pose)
-
-    def _group_topology(self, pose: PoseStack, group, block_types, fixed_owners):
-        return _group_sampling_topology(group, pose, fixed_owners)
-
     def _group_kinforest(self, pose_stack: PoseStack, group):
         pbt = pose_stack.packed_block_types
         key = (
@@ -1239,7 +1174,7 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
         if cache is None:
             cache = pbt.conjugated_kinforest_cache = OrderedDict()
         if key not in cache:
-            topo = _group_sampling_topology(group, pose_stack)
+            topo = cached_group_sampling_topology(pbt, group, key[0])
             cache[key] = _construct_block_group_kinforest(
                 topo.block_types,
                 group.links,

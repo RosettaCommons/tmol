@@ -558,9 +558,7 @@ def has_conjugation_connection(restype) -> bool:
     )
 
 
-def cached_group_sampling_topology(
-    pbt, group, type_indices, fixed_owners=(), *, build_topology=None
-):
+def cached_group_sampling_topology(pbt, group, type_indices, fixed_owners=()):
     """LRU-cached ``group_sampling_topology`` keyed on group types and links."""
     indices = tuple(int(i) for i in type_indices)
     key = (
@@ -574,12 +572,8 @@ def cached_group_sampling_topology(
         cache = OrderedDict()
         pbt.conjugated_sampling_topology_cache = cache
     if key not in cache:
-        cache[key] = (
-            build_topology()
-            if build_topology is not None
-            else group_sampling_topology(
-                group, pbt.active_block_types, indices, fixed_owners
-            )
+        cache[key] = group_sampling_topology(
+            group, pbt.active_block_types, indices, fixed_owners
         )
         if len(cache) > 32:
             cache.popitem(last=False)
