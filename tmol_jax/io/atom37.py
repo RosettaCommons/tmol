@@ -87,6 +87,13 @@ class _CoordinateReplay:
         variable = np.zeros_like(observed)
         variable[tuple(c_arr[:, leaf_arr])] = True
         missing = np.zeros((*types.shape, pbt.max_n_atoms), bool)
+        # Conditional leaves depend on the bound topology. Rebuild them
+        # during replay so their gradients flow back to the observed sibling.
+        p, b, atom, _ = p_arr
+        sibling = flags.terminal_chi_sibling[types[p, b], atom]
+        present = np.zeros_like(missing)
+        present[p, b, atom] = observed[tuple(c_arr)]
+        leaf_arr |= (sibling >= 0) & present[p, b, sibling]
         has_dihedral = np.zeros_like(missing)
         if dihedrals is not None:
             dihedrals_host = np.asarray(dihedrals, dtype=pose.coords.dtype)

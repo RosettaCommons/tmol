@@ -556,12 +556,13 @@ def complete_missing_atoms(
     for p, r, mask, sl in _iter_blocks(available, offsets):
         missing[p, r, : len(mask)] = flat_missing[p, sl] = ~mask
         kind = types[p, r]
+        block = pbt.active_block_types[kind]
         if packer_atoms is not None:
-            reserved[p, sl] = ~mask & packer_atoms(pbt.active_block_types[kind])
+            reserved[p, sl] = ~mask & packer_atoms(block)
         if build_context:
             # Ordinary leaves (including terminal O/OXT) use the same internal
             # coordinates as differentiable replay. Conformers can supply a frame.
-            eligible = ~flags.is_leaf_atom[kind, : len(mask)]
+            eligible = ~block.leaf_atom_ann.buildable(mask)
             if flags.has_conformer_frames:
                 eligible |= flags.conformer_atoms[kind, : len(mask)]
             targets[p, sl] = ~mask & eligible & ~reserved[p, sl]
@@ -581,9 +582,12 @@ def complete_missing_atoms(
             return (pose, plans) if return_plan else pose
     pending = reserved.copy()
     if reserved.any():
-        leaves = flags.is_leaf_atom
         for p, r, mask, sl in _iter_blocks(available, offsets):
-            loc_res, loc_leaf = reserved[p, sl], leaves[types[p, r], : len(mask)]
+            loc_res = reserved[p, sl]
+            if not loc_res.any():
+                continue
+            block = pbt.active_block_types[types[p, r]]
+            loc_leaf = block.leaf_atom_ann.buildable(mask)
             if np.any(loc_res & ~loc_leaf):
                 pending[p, sl] |= missing[p, r, : len(mask)] & loc_leaf
             missing[p, r, : len(mask)] &= ~loc_res | loc_leaf

@@ -1,11 +1,13 @@
 """Patched parameters change only the targeted residue variant."""
 
 from dataclasses import replace
+import logging
 
 import attr
 import numpy as np
 import pytest
 
+from tests.data import data_path
 from tests.scientific.ligand.fragments import (
     annotate_at_bridge,
     build_complex,
@@ -19,7 +21,8 @@ from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.ligand._parameter_replacements import _local_identity
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.atom_ids import packed_atom_ids
-from . import perturb_coords, repack_rotamers
+from tmol_core.scoring.cartbonded import CartBondedPreparation
+from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import assert_close, harmonic
 
 
@@ -49,6 +52,28 @@ def test_exact_variant_parameters_are_isolated(
     assert len(names) == 3
     target = next(n for n in names if "nterm" in n and "cterm" not in n)
     path = ("CA", "CB") if kind == "length" else ("N", "CA", "CB")
+    _check_alanine(
+        backend, default_database, pose, target, path, changed_first, block_pairs
+    )
+
+
+@pytest.mark.parametrize("block_pairs", [False, True])
+@pytest.mark.parametrize("changed_first", [False, True])
+def test_injected_parameters_have_independent_scoring_annotations(
+    ubq_pdb, default_database, backend, block_pairs, changed_first
+):
+    pose = pdb_pose(backend, ubq_pdb, (24, 30))
+    _check_alanine(
+        backend, default_database, pose, "ALA", ("CA", "CB"), changed_first, block_pairs
+    )
+
+
+def _check_alanine(
+    backend, default_database, pose, target, path, changed_first, block_pairs
+):
+    base = target == "ALA"
+    pbt = pose.packed_block_types
+    types = to_numpy(pose.block_type_ind)
     original = default_database.scoring.cartbonded.residue_params["ALA"]
     replacement, old, new = _modified(original, path)
     changed = _inject_residue_params(
@@ -60,6 +85,8 @@ def test_exact_variant_parameters_are_isolated(
         modules[i] = backend.term_renderer(
             "cartbonded", databases[i], pose, block_pairs=block_pairs
         )()
+    assert default_database.scoring.cartbonded.residue_params["ALA"] is original
+    assert changed.scoring.cartbonded.hash != default_database.scoring.cartbonded.hash
     # Torch exposes the shared IDs on the palette. Exact variants need private IDs.
     if backend.framework == "torch":
         shared = packed_atom_ids(pbt.active_block_types, pbt.max_n_atoms)
@@ -70,12 +97,18 @@ def test_exact_variant_parameters_are_isolated(
     selected = [
         (i, j, pose.block_type(i, j))
         for i, j in np.argwhere(types >= 0)
-        if pose.block_type(i, j).name == target
+        if target in (pose.block_type(i, j).name, pose.block_type(i, j).base_name)
     ]
+
+    assert selected
 
     def energy(coords):
         def total(module):
             values = module(coords)
+            if base:
+                values = values[0]
+                if block_pairs:
+                    values = values[0].diagonal()
             return (values * weights).sum() if block_pairs else values.sum()
 
         return total(modules[1]) - total(modules[0])
@@ -88,18 +121,24 @@ def test_exact_variant_parameters_are_isolated(
                 return coords[i, offsets[i, j] + bt.atom_to_idx[name]]
 
             diff = harmonic(backend.xp, xyz, new) - harmonic(backend.xp, xyz, old)
-            delta = delta + diff * (weights[i, j, j] if block_pairs else 1)
+            weight = weights[j] if base else weights[i, j, j]
+            delta = delta + diff * (weight if block_pairs else 1)
         return delta
 
     with backend.double_precision():
         coords = perturb_coords(backend, pose.coords, 0.1)
-        shape = (pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
+        shape = (
+            (pose.max_n_blocks,)
+            if base
+            else (pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
+        )
         weights = backend.array(0.3 + np.arange(np.prod(shape)).reshape(shape))
         delta, actual = backend.scorer_value_and_grad(energy, coords)
         value, expected = backend.scorer_value_and_grad(reference, coords)
     assert abs(value) > 1
-    np.testing.assert_allclose(delta, value, rtol=1e-7, atol=1e-6, strict=True)
-    np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=1e-6, strict=True)
+    atol = 1e-7 if base else 1e-6
+    np.testing.assert_allclose(delta, value, rtol=1e-7, atol=atol, strict=True)
+    np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=atol, strict=True)
 
 
 def test_variant_rotamer_energies_and_gradients(api, backend, device, default_database):
@@ -265,3 +304,116 @@ def test_fragment_cut_energy_and_gradient_preserve_source_parameters(
         grad[0, [indices[0][name] for name in names]],
         split_grad[0, [indices[1][name] for name in names]],
     )
+
+
+def _sweep_pose(api, device, sample):
+    structure = api.atom_array_from_file(data_path("sweep_regressions", sample))
+    pose, context = api.pose_stack_from_atom_array(
+        structure, device=device, return_context=True, optimize_hydrogens=False
+    )
+    return pose, context.parameter_database
+
+
+def test_real_pose_bonds_and_angles_are_parameterized(api, backend, device):
+    """9CF0 starts DNA and RNA chains with a 5'-phosphate."""
+    pose, database = _sweep_pose(api, device, "five_prime_phosphate_9cf0.cif.zst")
+    pbt = pose.packed_block_types
+    cls = backend.term_classes().CartBondedEnergyTerm
+    if backend.framework == "torch":
+        ann = cls(database, device=device).setup_packed_block_types(pbt)
+    else:
+        scoring = database.scoring
+        ann = CartBondedPreparation(
+            scoring.cartbonded, scoring.genbonded.rosetta_typed
+        ).prepare_packed(pbt.active_block_types)
+        expected = ann.native_arrays()
+        params = cls(database).setup_for_pose_stack(pose).parameters
+        for array, host in zip(params[-len(expected) :], expected, strict=True):
+            np.testing.assert_array_equal(to_numpy(array), host, strict=True)
+    subgraphs = to_numpy(ann.cartbonded_subgraphs)
+    offsets = to_numpy(ann.cartbonded_subgraph_offsets)
+    counts = to_numpy(ann.cartbonded_subgraph_type_counts)
+    type_offsets = to_numpy(ann.cartbonded_subgraph_type_offsets)
+    param_indices = to_numpy(ann.cartbonded_subgraph_param_indices)
+    used = {int(i) for i in to_numpy(pose.block_type_ind).flat if i >= 0}
+    names = {pbt.active_block_types[i].name for i in used}
+    assert {"DA:na5primephos", "RU:na5primephos"} <= names
+    missing = []
+    for i in sorted(used):
+        block_type = pbt.active_block_types[i]
+        virtual = set(block_type.properties.virtual)
+        start = offsets[i] + type_offsets[i][0]
+        for j in range(start, start + counts[i][0] + counts[i][1]):
+            atoms = [block_type.atoms[a].name for a in subgraphs[j] if a >= 0]
+            if param_indices[j] < 0 and not virtual & set(atoms):
+                missing.append(f"{block_type.name} {'-'.join(atoms)}")
+    assert not missing, f"unparameterized lengths/angles: {missing}"
+
+
+def _bond_lengths(pose_stack, block_type_name):
+    """Every bond length of the blocks of one type, keyed by block and atom names."""
+    coords = to_numpy(pose_stack.coords[0])
+    pbt = pose_stack.packed_block_types
+    lengths = {}
+    for block, type_ind in enumerate(pose_stack.block_type_ind[0].tolist()):
+        if type_ind < 0 or pbt.active_block_types[type_ind].name != block_type_name:
+            continue
+        block_type = pbt.active_block_types[type_ind]
+        offset = int(pose_stack.block_coord_offset[0, block])
+        for i, j in block_type.bond_indices.tolist():
+            if i < j:
+                key = (block, block_type.atoms[i].name, block_type.atoms[j].name)
+                lengths[key] = float(
+                    np.linalg.norm(coords[offset + i] - coords[offset + j])
+                )
+    return lengths
+
+
+@pytest.fixture
+def his_pos(api, device):
+    return _sweep_pose(api, device, "his_pos_nmr_2lny.cif.zst")
+
+
+def test_his_pos_keeps_its_bonds_in_minimization(api, device, his_pos):
+    """Without HIS_POS parameters minimization stretched the ring in 2LNY by 4 Å."""
+    pose, database = his_pos
+    before = _bond_lengths(pose, "HIS_POS")
+    assert len(before) == 18
+    sfxn = api.beta2016_score_function(device=device, param_db=database)
+    after = _bond_lengths(api.run_cart_min(pose, sfxn), "HIS_POS")
+    for bond, length in before.items():
+        assert abs(after[bond] - length) <= 0.1, bond
+
+
+def test_a_residue_type_without_parameters_is_reported(
+    backend, his_pos, caplog, monkeypatch
+):
+    pose, database = his_pos
+    cartbonded = database.scoring.cartbonded
+    without_his_pos = attr.evolve(
+        cartbonded,
+        residue_params={
+            name: params
+            for name, params in cartbonded.residue_params.items()
+            if name != "HIS_POS"
+        },
+    )
+
+    def reported(cartbonded):
+        # an evolved (distinct) database is set up afresh rather than from cache
+        param_db = attr.evolve(
+            database, scoring=attr.evolve(database.scoring, cartbonded=cartbonded)
+        )
+        monkeypatch.setattr(CartBondedPreparation, "_warned_unparameterized", set())
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=CartBondedPreparation.__module__):
+            backend.term_renderer("cartbonded", param_db, pose)()
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("cart_bonded has no parameters")
+        ]
+
+    assert reported(attr.evolve(cartbonded)) == []
+    (message,) = reported(without_his_pos)
+    assert message.startswith("cart_bonded has no parameters for HIS_POS ")

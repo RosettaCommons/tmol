@@ -290,6 +290,53 @@ class Execution:
             )
         return tuple(map(to_numpy, (mask, atoms, jumps, roots)))
 
+    def atomworks_metadata(self):
+        if self.framework == "torch":
+            from tmol.io import _pose_stack_from_biotite as io
+
+            return (
+                io._paramdb_for_atomworks(),
+                io._canonical_ordering_for_atomworks(),
+                io._packed_block_types_for_atomworks(self.device),
+            )
+        from tmol_jax.io.atom37 import _protein_context
+
+        ctx = _protein_context(self.device)
+        return ctx.parameter_database, ctx.canonical_ordering, ctx.packed_block_types
+
+    def atomworks_canonical(self, coords, types, chains):
+        if self.framework == "torch":
+            from tmol.io._pose_stack_from_biotite import _canonical_form_from_atomworks
+
+            form = _canonical_form_from_atomworks(coords, types, chains)
+            return form.res_types, form.coords
+        plan = self.api().io.prepare_canonical_aa_atom37_builder(
+            types, chains, device=self.device
+        )
+        return plan.template["res_types"], plan._canonical_coords(coords)
+
+    def atomworks_coordinates(self, coords, types, chains):
+        io = self.api().io
+        if self.framework == "torch":
+            return lambda x: io.pose_stack_from_canonical_aa_atom37(
+                x, types, chains, packer_seed=0
+            ).coords
+        builder = io.prepare_canonical_aa_atom37_builder(
+            types, chains, device=self.device
+        )
+        return builder.prepare(coords, seed=0).coordinates
+
+    def atom37_covalent_bonds(self, builder, coords):
+        if self.framework == "torch":
+            return builder._canonical_form(
+                builder._canonical_coords(coords)
+            ).covalent_bonds
+        from tmol_core.io.atom37 import expand_host_canonical_template
+
+        return expand_host_canonical_template(builder.template, len(coords))[
+            "covalent_bonds"
+        ]
+
     def atom37_pose(
         self,
         coords,
@@ -300,6 +347,7 @@ class Execution:
         tensor=None,
         optimize=False,
         backprop=True,
+        seed=None,
     ):
         """Construct an eager pose and a pullback for its packed coordinates."""
         io = self.api().io
@@ -309,9 +357,15 @@ class Execution:
             optimize_hydrogens=optimize, backprop_compatible_rebuild=backprop
         )
         prepared = dict(opt_h=optimize, backprop_compatible_rebuild=backprop)
+        if seed is not None:
+            if torch:
+                self.module.manual_seed(seed)
+            else:
+                options["packer_seed"] = prepared["seed"] = seed
         if tensor is not None:
             pack, topology = tensor
-            pose = io.pose_stack_from_atom37(pack(x), **topology, **options)
+            packed = pack(x)
+            pose = io.pose_stack_from_atom37(packed, **topology, **options)
         elif builder is not None:
             pose = builder(x, **(options if torch else prepared))
         else:
@@ -336,8 +390,10 @@ class Execution:
                     plan = builder or io.prepare_atom37_pose_builder(structure, context)
                     replay = plan.prepare(x, **prepared).coordinates
                 else:
-                    plan = io.prepare_atom37_tensor_builder(**topology)
-                    bound = plan.prepare(pack(x), **prepared)
+                    plan = io.prepare_atom37_tensor_builder(
+                        n_slots=packed.shape[-2], **topology
+                    )
+                    bound = plan.prepare(packed, **prepared)
 
                     def replay(y):
                         return bound.coordinates(pack(y))
@@ -617,11 +673,13 @@ class Execution:
         scalars = [float(state.attributes[key]) for key in NA_SCALAR_ATTRIBUTE_FIELDS]
         return na_block_parameters(pbt)["base"], (*state.parameters, *scalars)
 
-    def sparse_scores(self, scorer, coords):
+    def sparse_scores(self, scorer, coords, *, split=False):
         """Return weighted sparse entries, checking the Torch CUDA inference path."""
         if self.framework == "jax":
             values, indices = scorer(coords)
         else:
+            if split:
+                scorer = scorer.forward_split
             sparse = scorer(coords).coalesce()
             values, indices = sparse.values(), sparse.indices()
             if self.device.type == "cuda":

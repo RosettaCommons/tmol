@@ -25,6 +25,21 @@ from tmol.score import DunbrackEnergyTerm, HBondEnergyTerm
 from tmol.utility import resolve_device
 
 
+def test_slot_map_respects_explicit_device_under_different_default(
+    biotite_1ubq, torch_device
+):
+    from tmol.io import atom37_slot_map_for_ordering, build_context_from_atom_array
+
+    ordering = build_context_from_atom_array(
+        biotite_1ubq, device=torch_device
+    ).canonical_ordering
+    layout = ordering.restypes_ordered_atom_names
+    expected = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
+    with torch.device("meta"):
+        actual = atom37_slot_map_for_ordering(ordering, layout, device=torch_device)
+    torch.testing.assert_close(actual, expected)
+
+
 def test_score_function_without_device_uses_default_device():
     sfxn = beta2016_score_function()
     assert sfxn._device == resolve_device(None)

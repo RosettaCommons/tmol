@@ -2,6 +2,8 @@
 
 import itertools
 
+from tmol_core.scoring.cartbonded import CROSS_RES_PREFIX
+
 
 def test_hbond_defs(default_database):
     db = default_database.scoring.hbond
@@ -73,3 +75,102 @@ def test_rama(default_database):
     assert rules <= tables
     symmetric = default_database.with_symmetric_gly().scoring.rama
     assert tables <= rules | {row.table_id for row in symmetric.rama_lookup}
+
+
+_CART_GROUPS = [
+    ("length_parameters", 2),
+    ("angle_parameters", 3),
+    ("torsion_parameters", 4),
+    ("improper_parameters", 4),
+    ("hxltorsion_parameters", 4),
+]
+
+# rows naming atoms that no fullatom residue type has (centroid, proline virtual
+# nitrogen, the other His tautomer's proton, CYD's absent HG)
+INERT_ATOMS = {"CEN", "NV", "HG", "HD1", "HE2", "Vrt", "CN"}
+
+
+def _cart_rows(cartbonded):
+    for res, params in cartbonded.residue_params.items():
+        for group, natoms in _CART_GROUPS:
+            for row in getattr(params, group):
+                atoms = [
+                    getattr(row, f"atm{i}")
+                    for i in range(1, natoms + 1)
+                    if getattr(row, f"atm{i}", None) is not None
+                ]
+                yield res, group, atoms
+
+
+# groups the kernel resolves by joining one residue's path to the partner's
+PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
+
+
+def test_cross_marked_atoms_form_a_trailing_run(default_database):
+    """A path-join row's atoms across a connection are contiguous at one end.
+
+    Impropers are exempt: their four atoms are not a bonded path, so the atom
+    across the connection sits wherever the geometry puts it.
+    """
+    cartbonded = default_database.scoring.cartbonded
+    for res, group, atoms in _cart_rows(cartbonded):
+        if group not in PATH_JOIN_GROUPS:
+            continue
+        marked = [a.startswith(CROSS_RES_PREFIX) for a in atoms]
+        if not any(marked):
+            continue
+        first = marked.index(True)
+        assert all(marked[first:]), f"{res} {group} {atoms}: cross atoms not trailing"
+
+
+def test_cross_marked_impropers_name_their_centre_locally(default_database):
+    """A cross-marked improper is centred on one residue's connection atom.
+
+    The enumeration takes that atom and two local neighbours and reaches across
+    for the third, so the centre -- atm3, by the improper convention -- must be
+    the unmarked side and exactly one atom may carry the marker. Marking the
+    centre instead leaves the row unreachable, which scores zero in silence.
+    """
+    cartbonded = default_database.scoring.cartbonded
+    for res, params in cartbonded.residue_params.items():
+        for row in params.improper_parameters:
+            atoms = [row.atm1, row.atm2, row.atm3, row.atm4]
+            marked = [a.startswith(CROSS_RES_PREFIX) for a in atoms]
+            if not any(marked):
+                continue
+            assert sum(marked) == 1, f"{res} improper {atoms}: expected one cross atom"
+            assert not marked[2], f"{res} improper {atoms}: centre must be local"
+
+
+def _bond_paths(database):
+    # The same covalent path is reachable in both directions.
+    return {
+        residue.name: {
+            (u, v) for a, b, *_ in residue.bonds for u, v in ((a, b), (b, a))
+        }
+        for residue in database.chemical.residues
+    }
+
+
+def test_wildcard_intra_rows_are_realizable(default_database):
+    bonds = _bond_paths(default_database)
+    for res, group, atoms in _cart_rows(default_database.scoring.cartbonded):
+        if res != "wildcard" or group not in ("length_parameters", "angle_parameters"):
+            continue
+        if any(
+            a.startswith(CROSS_RES_PREFIX) for a in atoms
+        ) or INERT_ATOMS.intersection(atoms):
+            continue
+        path = set(itertools.pairwise(atoms))
+        assert any(path <= bs for bs in bonds.values()), (group, atoms)
+
+
+def test_cross_rows_are_not_realizable_intra(default_database):
+    bonds = _bond_paths(default_database)
+    for res, group, atoms in _cart_rows(default_database.scoring.cartbonded):
+        if any(a.startswith(CROSS_RES_PREFIX) for a in atoms):
+            path = set(itertools.pairwise(a.lstrip(CROSS_RES_PREFIX) for a in atoms))
+            for name, bs in bonds.items():
+                assert (
+                    not path <= bs
+                ), f"{res} {group} {atoms} also match an intra path in {name}"

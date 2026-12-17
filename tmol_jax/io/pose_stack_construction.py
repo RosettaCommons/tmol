@@ -101,21 +101,21 @@ def _canonical_rows(value, shape, default, name):
     return array
 
 
-def _require_rebuildable(residue, available, leaf):
-    missing = ~available & ~leaf[: residue.n_atoms]
+def _require_rebuildable(residue, available):
+    missing = ~available & ~residue.leaf_atom_ann.buildable(available)
     if missing.any():
         atoms = ", ".join(residue.atoms[i].name for i in np.flatnonzero(missing))
         raise ValueError(f"missing non-leaf atoms on {residue.name}: {atoms}")
 
 
-def _map_residue_atoms(residue, source, present, mapping, leaf, allow_nonleaf=False):
+def _map_residue_atoms(residue, source, present, mapping, allow_nonleaf=False):
     mapping = mapping[: residue.n_atoms]
     valid = (mapping >= 0) & (mapping < source.shape[0])
     safe = np.where(valid, mapping, 0)
     available = valid & present[safe]
     coords = np.where(available[:, None], source[safe], 0)
     if not allow_nonleaf:
-        _require_rebuildable(residue, available, leaf)
+        _require_rebuildable(residue, available)
     return coords, available
 
 
@@ -148,16 +148,17 @@ def _canonical_coordinates(cf, co):
     return coords, present
 
 
-def _input_missing_nonleaf(result, rows, masks, pbt, leaves, packer_atoms, requested):
+def _input_missing_nonleaf(result, rows, masks, pbt, packer_atoms, requested):
     if not requested:
         return None
     missing_nonleaf = np.zeros(result.block_type_ind.shape, bool)
     for p, row in enumerate(rows):
         for r, kind in enumerate(row):
             mask = masks[p][r]
-            missing = ~mask & ~leaves[kind, : len(mask)]
+            block = pbt.active_block_types[kind]
+            missing = ~mask & ~block.leaf_atom_ann.buildable(mask)
             if missing.any() and packer_atoms is not None:
-                missing &= packer_atoms(pbt.active_block_types[kind])
+                missing &= packer_atoms(block)
             missing_nonleaf[p, r] = np.any(missing)
     return missing_nonleaf
 
@@ -258,7 +259,6 @@ def pose_stack_from_canonical_form(
         co, pbt, cf, types, chain_indices, coords, present, gaps
     )
     prepared, flags = _canonical_metadata(pbt, co)
-    leaves = flags.is_leaf_atom
     methyl_equiv = cf.get("methyl_branch_is_equivalent")
     if methyl_equiv is not None:
         methyl_equiv = np.take_along_axis(np.asarray(methyl_equiv, bool), order, axis=1)
@@ -279,7 +279,6 @@ def pose_stack_from_canonical_form(
                 coords[p, r],
                 present[p, r],
                 prepared.bt_canonical_atom_ind_map[kind],
-                leaves[kind],
                 allow_nonleaf=build_missing_context or bool(assignments),
             )
             desired_sign = int(methyl_desired[kind])
@@ -323,11 +322,9 @@ def pose_stack_from_canonical_form(
     if assignments and not build_missing_context:
         for p, row in enumerate(rows):
             for r, kind in enumerate(row):
-                _require_rebuildable(
-                    pbt.active_block_types[kind], masks[p][r], leaves[kind]
-                )
+                _require_rebuildable(pbt.active_block_types[kind], masks[p][r])
     missing_nonleaf = _input_missing_nonleaf(
-        result, rows, masks, pbt, leaves, packer_atoms, return_block_has_missing_atoms
+        result, rows, masks, pbt, packer_atoms, return_block_has_missing_atoms
     )
     masks = apply_input_policy(result, masks, mode)
     result, context_replay = complete_missing_atoms(
