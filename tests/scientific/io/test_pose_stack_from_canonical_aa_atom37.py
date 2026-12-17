@@ -10,6 +10,7 @@ from tmol_core.io.methyl_branches import (
 )
 from tmol_core.runtime import to_numpy
 from .atom37 import protein_atom37_slots, ubiquitin_atomworks
+from .hydrogens import hydrogen_mask
 
 
 @pytest.fixture
@@ -32,14 +33,8 @@ def test_canonical_aa_atom37_optimizes_hydrogens_by_default(
     optimized = build(*ubq_atomworks, packer_seed=0)
     types = to_numpy(optimized.block_type_ind)
     np.testing.assert_array_equal(types, to_numpy(ideal.block_type_ind))
-    pbt = optimized.packed_block_types
     real = to_numpy(optimized.real_atoms)
-    hydrogen = np.concatenate(
-        [
-            to_numpy(pbt.atom_is_hydrogen[t, : int(pbt.n_atoms[t])])
-            for t in types[types >= 0]
-        ]
-    ).astype(bool)
+    hydrogen = hydrogen_mask(optimized)
     before, after = (to_numpy(ps.coords)[real] for ps in (ideal, optimized))
     np.testing.assert_array_equal(after[~hydrogen], before[~hydrogen])
     moved = hydrogen & (np.linalg.norm(after - before, axis=-1) > 0.1)

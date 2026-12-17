@@ -351,6 +351,22 @@ def build_new_for_old_atom_map(plan, old_coords_shape):
     return new_for_old
 
 
+def remap_atom_mapping(details, new_for_old):
+    """Retain mapped atoms that survive retyping and update their pose indices."""
+    from tmol_core.runtime import backend_for_array
+
+    if new_for_old is None or "ps_atom_mapping" not in details:
+        return
+    ps = details["ps_atom_mapping"]
+    runtime = backend_for_array(ps)
+    new = new_for_old[ps[:, 0], ps[:, 1]]
+    kept = new >= 0
+    details["can_atom_mapping"] = details["can_atom_mapping"][kept]
+    details["ps_atom_mapping"] = runtime.stack(
+        (ps[kept, 0], runtime.cast(new[kept], ps.dtype)), axis=1
+    )
+
+
 def run_optimize_hydrogens(
     pose_stack,
     *,

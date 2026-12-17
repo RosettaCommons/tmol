@@ -74,6 +74,7 @@ from tmol_core.io.optimize_hydrogens import (
     format_missing_heavy_atoms_for_pose,
     format_missing_ligand_atoms_error,
     format_nan_coords_error,
+    remap_atom_mapping,
 )
 from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 from tmol_core.io.structure_export import (
@@ -797,8 +798,7 @@ def _pose_stack_from_canonical_form_and_context(
             minimize=optH_minimize,
             flip_NHQ=flip_NHQ,
         )
-        if new_for_old is not None and "ps_atom_mapping" in opt_return_vals:
-            _remap_atom_mapping(opt_return_vals, new_for_old)
+        remap_atom_mapping(opt_return_vals, new_for_old)
     elif (
         not backprop_compatible_rebuild
         and block_has_missing is not None
@@ -832,11 +832,12 @@ def _pose_stack_from_canonical_form_and_context(
     if fragment_mapping is not None:
         pose_stack.split_block_mapping = fragment_mapping
     _assert_no_nan_coords(pose_stack)
-    if return_context:
-        return pose_stack, context
-    if len(opt_return_vals) > (0 if return_missing else 1):
-        return pose_stack, opt_return_vals
-    return pose_stack
+    return _structure_context.pose_build_result(
+        pose_stack,
+        opt_return_vals,
+        context=context if return_context else None,
+        return_missing=return_missing,
+    )
 
 
 def _pack_after_construction(
@@ -876,16 +877,6 @@ def _pack_after_construction(
     if optH_minimize and optimize_hydrogens:
         pose_stack = _minimize_proton_chis(pose_stack, context._opth_score_function)
     return pose_stack
-
-
-def _remap_atom_mapping(opt_return_vals: dict, new_for_old: torch.Tensor) -> None:
-    can, ps = opt_return_vals["can_atom_mapping"], opt_return_vals["ps_atom_mapping"]
-    new = new_for_old[ps[:, 0].long(), ps[:, 1].long()]
-    kept = new >= 0
-    opt_return_vals["can_atom_mapping"] = can[kept]
-    opt_return_vals["ps_atom_mapping"] = torch.stack(
-        (ps[kept, 0], new[kept].to(ps.dtype)), dim=1
-    )
 
 
 def _restore_canonical_input_coords(

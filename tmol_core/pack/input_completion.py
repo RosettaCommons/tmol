@@ -1,42 +1,47 @@
-"""Shared sampler routing for mature molecular input completion."""
+"""Shared sampler selection for molecular input completion."""
 
 
 def prepare_input_completion_task(
     pose,
     missing,
     *,
-    task,
-    dunbrack,
-    fixed,
     opth,
-    nucleic_acid,
     has_missing_atoms,
-    supported_blocks,
-    any_block,
+    dunbrack=None,
+    nucleic_acid=None,
 ):
     """Assign disjoint missing-heavy-atom and complete OptH packing positions.
 
-    Masks and tasks belong to the execution frontend. Chemistry support comes
-    from the existing samplers; no fallback conformation is introduced for an
-    incomplete sidechain.
+    Use the original residue types for sampler lookups. The real-block mask
+    excludes any padded indices clamped to zero for the lookup.
     """
+    from tmol_core.runtime import backend_for_pose
+    from .samplers import FixedAAChiSampler
+    from .task import PackerTask
+
+    task = PackerTask(pose)
     task.restrict_to_repacking()
+    real = task.is_real_block
     if has_missing_atoms:
         task.add_conformer_sampler_by_block_mask(dunbrack, missing)
-        task.add_conformer_sampler_by_block_mask(fixed, missing)
-    real = pose.block_type_ind >= 0
-    if nucleic_acid is not None and has_missing_atoms:
-        missing_na = missing & real & supported_blocks(nucleic_acid, pose)
-        if any_block(missing_na):
+        task.add_conformer_sampler_by_block_mask(FixedAAChiSampler(), missing)
+
+    indices = backend_for_pose(pose).clip_min(task.per_block_orig_block_type, 0)
+
+    def supported(sampler):
+        return real & sampler.defines_rotamers_for_block_types(task.pbt, indices)
+
+    if has_missing_atoms and nucleic_acid is not None:
+        missing_na = missing & supported(nucleic_acid)
+        if missing_na.any():
             task.add_conformer_sampler_by_block_mask(nucleic_acid, missing_na)
     complete = ~missing
     if opth is None:
         task.disable_packing_by_block_mask(complete)
     else:
-        complete = complete & real
-        opth_blocks = complete & supported_blocks(opth, pose)
+        opth_blocks = complete & supported(opth)
         task.add_conformer_sampler_by_block_mask(opth, opth_blocks)
-        task.disable_packing_by_block_mask(complete & ~opth_blocks)
+        task.disable_packing_by_block_mask(complete & real & ~opth_blocks)
     return task
 
 

@@ -7,7 +7,8 @@ import pytest
 
 from tests.data import data_path, load_structure
 from tests.scientific.io import assert_finite_score
-from tests.scientific.pose import block_type_names
+from tests.scientific.io.hydrogens import his68_as_his_d, hydrogen_mask
+from tests.scientific.pose import block_type_names, real_coords
 from tmol_core.io import atom_array_from_file
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 from tmol_core.ligand import nonstandard_residue_info_from_mol2
@@ -123,6 +124,157 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
         before_array.coord[before_array.atom_name == "HD1"],
         atol=5e-4,
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("metal_fixtures", "zn_tetrahedral_3ks3.cif.zst"),
+        ("cif", "155c__1__1.A__1.B.cif"),
+    ],
+    ids=["3ks3_zinc", "155c_heme"],
+)
+def test_an_excised_residue_leaves_the_others_their_residue_metadata(
+    path, backend, build_context
+):
+    """Residue annotations and metal origins move with the surviving residues."""
+    structure = atom_array_from_file(data_path(*path))
+    # The bonded ACE cap requires ligand preparation.
+    structure = structure[~np.isin(structure.res_name, ("HOH", "ACE"))]
+    context = build_context(structure)
+    fields = backend.canonical_form(
+        structure, canonical_ordering=context.canonical_ordering
+    )
+    fields["res_types"][0, 5] = -1
+    fields.pop("res_name", None)  # derive names from the edited residue types
+    bonds = to_numpy(fields["covalent_bonds"])
+    fields["covalent_bonds"] = backend.array(bonds[(bonds[:, [1, 3]] != 5).all(1)])
+    info = backend.canonical_pose(fields, context).pdb_info
+    for name, source in (
+        ("chain_labels", fields["chain_labels"]),
+        ("residue_labels", fields.get("res_labels", fields.get("res_num"))),
+        ("residue_annotations", fields.get("residue_annotations")),
+        ("metal_origins", fields.get("metal_origins")),
+    ):
+        if source is not None:
+            expected = np.delete(source[0], 5)
+            np.testing.assert_array_equal(
+                getattr(info, name)[0, : len(expected)], expected
+            )
+
+
+def test_return_block_has_missing_atoms_is_honoured(biotite_1ubq, build_pose):
+    pose, extra = build_pose(biotite_1ubq, return_block_has_missing_atoms=True)
+    assert list(extra) == ["block_has_missing_atoms"]
+    missing = extra["block_has_missing_atoms"]
+    assert missing.shape == pose.block_type_ind.shape
+    assert missing.device == pose.device
+    alone = build_pose(biotite_1ubq, return_block_has_missing_atoms=False)
+    assert isinstance(alone, type(pose))
+
+
+def test_build_flips_and_maps_atoms(biotite_1ubq, backend, build_pose, build_context):
+    structure = his68_as_his_d(biotite_1ubq)
+    context = build_context(structure)
+    fields = backend.canonical_form(
+        structure, canonical_ordering=context.canonical_ordering
+    )
+    for optimize in (False, True):
+        pose, details = build_pose(
+            structure,
+            context=context,
+            optimize_hydrogens=optimize,
+            backprop_compatible_rebuild=True,
+            return_atom_mapping=True,
+            packer_seed=0,
+        )
+        assert block_type_names(pose)[67] == ("HIS" if optimize else "HIS_D")
+        # Follow each input atom through the change of histidine tautomer.
+        can = tuple(to_numpy(details["can_atom_mapping"]).T)
+        ps = tuple(to_numpy(details["ps_atom_mapping"]).T)
+        source = to_numpy(fields["coords"])[can]
+        target = to_numpy(pose.coords)[ps]
+        types = to_numpy(pose.block_type_ind)[can[:2]]
+        atoms = ps[1] - to_numpy(pose.block_coord_offset)[can[:2]]
+        pbt = pose.packed_block_types
+        heavy = to_numpy(pbt.atom_is_hydrogen)[types, atoms] == 0
+        nhq = np.array(
+            [
+                bt.base_name.split("_")[0] in ("ASN", "GLN", "HIS")
+                for bt in pbt.active_block_types
+            ]
+        )[types]
+        kept = heavy & ~nhq & np.isfinite(source).all(-1)
+        assert kept.any()
+        np.testing.assert_array_equal(target[kept], source[kept], strict=True)
+        moved = np.linalg.norm(target - source, axis=-1) > 0.5
+        assert (heavy & moved).any() == optimize
+
+
+def _energy(score, pose):
+    assert np.isfinite(real_coords(pose)).all()
+    return to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords)).sum()
+
+
+def test_loader_minimizes_optimized_hydrogens_on_request(api, biotite_1ubq, device):
+    score = api.beta2016_score_function(device=device)
+    sampled = api.pose_stack_from_atom_array(biotite_1ubq, device=device, packer_seed=0)
+    minimized = api.pose_stack_from_atom_array(
+        biotite_1ubq, device=device, packer_seed=0, optH_minimize=True
+    )
+    assert _energy(score, minimized) < _energy(score, sampled)
+
+
+def test_loader_optimizes_input_hydrogens_as_master(
+    api, biotite_1ubq, build_pose, device
+):
+    from tmol_core.pack.input_completion import prepare_input_completion_task
+
+    # Compare the loader with an explicit optH pack scored with the full beta2016.
+    given = build_pose(biotite_1ubq)
+    score = api.beta2016_score_function(device=device)
+    task = prepare_input_completion_task(
+        given,
+        given.block_type_ind < 0,
+        opth=api.pack.OptHSampler(flip_NHQ=True),
+        has_missing_atoms=False,
+    )
+    packed = api.pack_rotamers(given, score, task, seed=0)
+    loaded = api.pose_stack_from_atom_array(biotite_1ubq, device=device, packer_seed=0)
+    np.testing.assert_array_equal(
+        to_numpy(loaded.block_type_ind), to_numpy(packed.block_type_ind), strict=True
+    )
+    np.testing.assert_allclose(
+        real_coords(loaded),
+        real_coords(packed),
+        atol=1e-3,
+        rtol=0,
+        equal_nan=False,
+        strict=True,
+    )
+    hydrogen = hydrogen_mask(given)
+    shift = np.linalg.norm(real_coords(loaded) - real_coords(given), axis=-1)
+    assert (shift[hydrogen] > 0.1).any()
+    assert (shift[~hydrogen] > 0.5).any()
+    assert _energy(score, loaded) < _energy(score, given)
+
+
+def test_file_load_raises_on_missing_heavy_atoms_only_for_backprop(
+    biotite_1ubq, api, device
+):
+    # Only the packer can rebuild the distal atoms of Gln2.
+    structure = biotite_1ubq[
+        ~(
+            (biotite_1ubq.res_id == 2)
+            & np.isin(biotite_1ubq.atom_name, ["CD", "OE1", "NE2"])
+        )
+    ]
+    pose = api.pose_stack_from_atom_array(structure, device=device, packer_seed=0)
+    assert np.isfinite(real_coords(pose)).all()
+    with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
+        api.pose_stack_from_atom_array(
+            structure, device=device, backprop_compatible_rebuild=True
+        )
 
 
 def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):

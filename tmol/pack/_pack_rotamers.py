@@ -13,7 +13,6 @@ from tmol.chemical import RefinedResidueType
 from tmol.pack.rotamer._build_rotamers import build_rotamers, copy_conformer_rows
 from tmol.pack.rotamer._samplers import (
     DunbrackChiSampler,
-    FixedAAChiSampler,
     NaChiRotamerSampler,
     OptHSampler,
     _bfs_sidechain_atoms,
@@ -50,7 +49,7 @@ from tmol_core.pack.streaming import (
     packing_pose_chunk_size,
     should_stream_interaction_graph,
 )
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pack.task import PackerTask, SetPackerTask
 
 if TYPE_CHECKING:
     from tmol.pack._prepared_opth import PreparedOptHTask
@@ -193,16 +192,10 @@ def _build_missing_sidechains(
     task = prepare_input_completion_task(
         pose_stack,
         block_has_missing_atoms,
-        task=PackerTask(pose_stack, PackerPalette()),
         dunbrack=dunbrack_sampler,
-        fixed=FixedAAChiSampler(),
         opth=None if not optimize_hydrogens else OptHSampler(flip_NHQ=flip_NHQ),
         nucleic_acid=na_sampler,
         has_missing_atoms=has_missing_atoms,
-        supported_blocks=lambda sampler, pose: sampler.defines_rotamers_for_block_types(
-            pose.packed_block_types, pose.block_type_ind64.clamp_min(0)
-        ),
-        any_block=torch.any,
     )
     if not torch.is_grad_enabled() or not pose_stack.coords.requires_grad:
         return pack_rotamers(pose_stack, sfxn, task, verbose=False, seed=seed)

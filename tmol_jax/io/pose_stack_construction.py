@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.cache import AnnotationKey
@@ -363,12 +362,6 @@ def pose_stack_from_canonical_form(
 # ---- Input completion, optH, and proton-chi minimization ----
 
 
-def _supported_blocks(sampler, pose):
-    return sampler.defines_rotamers_for_block_types(
-        pose.packed_block_types, jnp.maximum(pose.block_type_ind, 0)
-    )
-
-
 def complete_input(
     pose,
     missing,
@@ -380,7 +373,7 @@ def complete_input(
     optH_minimize=False,
     return_frozen=False,
 ):
-    from tmol_jax.pack import FixedAAChiSampler, OptHSampler, PackerTask, pack_rotamers
+    from tmol_jax.pack import OptHSampler, pack_rotamers
 
     has_missing = bool(np.asarray(missing).any())
     if not has_missing and not optimize_hydrogens:
@@ -388,14 +381,10 @@ def complete_input(
     task = prepare_input_completion_task(
         pose,
         missing,
-        task=PackerTask(pose),
         dunbrack=context._dunbrack_sampler if has_missing else None,
-        fixed=FixedAAChiSampler(),
         opth=OptHSampler(flip_NHQ=flip_NHQ) if optimize_hydrogens else None,
         nucleic_acid=context._na_sampler if has_missing else None,
         has_missing_atoms=has_missing,
-        supported_blocks=_supported_blocks,
-        any_block=lambda mask: bool(np.asarray(mask).any()),
     )
     score = (
         context._packing_score_function if has_missing else context._opth_score_function

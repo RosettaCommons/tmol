@@ -17,7 +17,10 @@ from tmol_core.io.canonical_records import (  # noqa: F401
     canonical_form_from_biotite as _core_cf_from_biotite,
 )
 from tmol_core.io.missing_atoms import prepare_leaf_atom_flags
-from tmol_core.io.optimize_hydrogens import format_missing_heavy_atoms_for_pose
+from tmol_core.io.optimize_hydrogens import (
+    format_missing_heavy_atoms_for_pose,
+    remap_atom_mapping,
+)
 from tmol_core.io.pdb_info import (  # noqa: F401
     DEFAULT_ATOM_B_FACTOR,
     DEFAULT_ATOM_OCCUPANCY,
@@ -462,6 +465,7 @@ def pose_stack_from_atom_array(
         for name in _CANONICAL_OPTIONS & kwargs.keys():
             cf[name] = kwargs.pop(name)
         _apply_polymer_breaks(cf, context.canonical_ordering)
+        return_missing = kwargs.pop("return_block_has_missing_atoms", False)
         pose, extra = pose_stack_from_canonical_form(
             cf,
             context.packed_block_types,
@@ -477,7 +481,7 @@ def pose_stack_from_atom_array(
             pose, extra["block_has_missing_atoms"], fragment_mapping, use_backprop
         )
         if use_backprop and optimize_hydrogens:
-            pose, _ = _optimize_hydrogens(
+            pose, new_for_old = _optimize_hydrogens(
                 pose,
                 context._opth_score_function,
                 seed=packer_seed,
@@ -485,6 +489,7 @@ def pose_stack_from_atom_array(
                 flip_NHQ=True,
                 context=context,
             )
+            remap_atom_mapping(extra, new_for_old)
         else:
             pose = complete_input(
                 pose,
@@ -494,7 +499,12 @@ def pose_stack_from_atom_array(
                 seed=packer_seed,
                 optH_minimize=optH_minimize,
             )
-        return (pose, context) if return_context else pose
+        return _structure_context.pose_build_result(
+            pose,
+            extra,
+            context=context if return_context else None,
+            return_missing=return_missing,
+        )
 
 
 def pose_stack_from_file(

@@ -4,17 +4,10 @@ import numpy
 import pytest
 import torch
 
-from tmol import (
-    atom_array_from_file,
-    atom_array_from_pose_stack,
-    pose_stack_from_atom_array,
-)
+from tmol import atom_array_from_pose_stack, pose_stack_from_atom_array
 from tmol.io import canonical_form_from_biotite
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io._pose_stack_from_biotite import (
-    _canonical_ordering_for_biotite,
-    _packed_block_types_for_biotite_with_metals,
-)
+from tmol.io._pose_stack_from_biotite import _canonical_ordering_for_biotite
 from tests.data import data_path
 
 
@@ -137,54 +130,3 @@ def test_ligand_proton_chi_samples_build_finite_coords(torch_device):
     torch.testing.assert_close(
         canonical.coords.grad[observed], torch.ones_like(canonical.coords[observed])
     )
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        ("metal_fixtures", "zn_tetrahedral_3ks3.cif.zst"),
-        ("cif", "155c__1__1.A__1.B.cif"),
-    ],
-    ids=["3ks3_zinc", "155c_heme"],
-)
-def test_an_excised_residue_leaves_the_others_their_residue_metadata(path):
-    """Residue annotations and metal origins shift left with their residues."""
-    structure = atom_array_from_file(data_path(*path))
-    # without ligand preparation the bonded ACE cap can be neither built nor dropped
-    structure = structure[~numpy.isin(structure.res_name, ("HOH", "ACE"))]
-    device = torch.device("cpu")
-    co = _canonical_ordering_for_biotite()
-    cf = canonical_form_from_biotite(structure, device=device, canonical_ordering=co)
-    labels = list(zip(cf.chain_labels[0], cf.res_labels[0]))
-    by_label = {
-        name: dict(zip(labels, getattr(cf, name)[0].tolist()))
-        for name in ("residue_annotations", "metal_origins")
-        if getattr(cf, name) is not None
-    }
-    cf.res_types[0, 5] = -1
-    cf.covalent_bonds = cf.covalent_bonds[(cf.covalent_bonds[:, [1, 3]] != 5).all(1)]
-    pbt = _packed_block_types_for_biotite_with_metals(device)
-    info = _pose_stack_from_canonical_form(co, pbt, *cf).pdb_info
-
-    n = len(labels) - 1
-    kept = list(zip(info.chain_labels[0, :n], info.residue_labels[0, :n]))
-    for name, expected in by_label.items():
-        assert getattr(info, name)[0, :n].tolist() == [expected[k] for k in kept]
-
-
-def test_return_block_has_missing_atoms_is_honoured(biotite_1ubq, torch_device):
-    pose_stack, extra = pose_stack_from_atom_array(
-        biotite_1ubq,
-        device=torch_device,
-        return_block_has_missing_atoms=True,
-        optimize_hydrogens=False,
-    )
-    assert list(extra) == ["block_has_missing_atoms"]
-    assert extra["block_has_missing_atoms"].shape == pose_stack.block_type_ind.shape
-    alone = pose_stack_from_atom_array(
-        biotite_1ubq,
-        device=torch_device,
-        return_block_has_missing_atoms=False,
-        optimize_hydrogens=False,
-    )
-    assert isinstance(alone, type(pose_stack))
