@@ -6,6 +6,7 @@ import pytest
 from tests.data import data_path
 from tests.scientific.pose import block_type_names
 from tmol_core.io import atom_array_from_file, file_from_atom_array
+from tmol_core.io.chain_deduction import chain_indices_for_pose
 from tmol_core.io.structure_context import RESIDUE_ANNOTATIONS
 from tmol_core.runtime import to_numpy
 
@@ -199,3 +200,28 @@ def test_atom_records_from_pose_stack_2(ubq_pdb, api, device, backend):
 def test_atom_records_for_multi_chain_pdb(pertuzumab_pdb, backend):
     pose = backend.canonical_pdb_pose(pertuzumab_pdb)
     assert _atoms(backend.pdb_text(pose)) > _atoms(pertuzumab_pdb)
+
+
+def test_deduce_chains_for_monomer(ubiquitin):
+    np.testing.assert_equal(
+        np.zeros((1, 5), np.int32), chain_indices_for_pose(ubiquitin(5))
+    )
+
+
+@pytest.mark.parametrize("copies", [1, 2], ids=["two", "four"])
+def test_deduce_chains_monomers(ubiquitin, api, device, copies):
+    poses = api.PoseStackBuilder.from_poses(
+        [ubiquitin(5), ubiquitin(7)] * copies, device=device
+    )
+    expected = np.array(
+        [[0, 0, 0, 0, 0, -1, -1], [0, 0, 0, 0, 0, 0, 0]] * copies, np.int32
+    )
+    np.testing.assert_equal(expected, chain_indices_for_pose(poses))
+
+
+def test_deduce_chains_dslf_dimer(pertuzumab_pdb, backend):
+    # The inter-chain disulfide must not join the two polymer chains.
+    pose = backend.canonical_pdb_pose(pertuzumab_pdb)
+    expected = np.zeros((1, pose.max_n_blocks), np.int32)
+    expected[0, 214:] = 1
+    np.testing.assert_equal(expected, chain_indices_for_pose(pose))

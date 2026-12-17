@@ -328,3 +328,73 @@ def test_annealer_fixed_seed_is_repeatedly_exact(backend, n_res):
     for _ in range(2):
         for result, reference in zip(run(), expected, strict=True):
             np.testing.assert_array_equal(result, reference)
+
+
+@pytest.mark.parametrize(
+    "interacting_blocks",
+    [
+        [(0, 1), (2, 3)],
+        [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)],
+    ],
+    ids=["sparse", "dense"],
+)
+def test_csr_interaction_graph_exact_reference(backend, device, interacting_blocks):
+    """Match a direct dense reference for sparse and complete topologies."""
+    n_blocks = 4
+    rots_per_block = 2
+    sparse_indices = []
+    sparse_values = []
+    expected = {}
+    for block1, block2 in interacting_blocks:
+        for local1 in range(rots_per_block):
+            for local2 in range(rots_per_block):
+                rot1 = block1 * rots_per_block + local1
+                rot2 = block2 * rots_per_block + local2
+                value = float(100 * block1 + 10 * block2 + 2 * local1 + local2)
+                sparse_indices.append((0, rot1, rot2))
+                sparse_values.append(value)
+                expected[(block1, block2, local1, local2)] = value
+
+    result = _complete(
+        backend,
+        graph_metadata([[rots_per_block] * n_blocks], device),
+        backend.array(sparse_indices, np.int32).T,
+        backend.array(sparse_values, np.float32),
+        2,
+    )
+    counts, offsets = map(_host, result[4:6])
+    rows, neighbors, pairs, chunks, values = map(_host, result[11:])
+    expected_neighbors = [
+        neighbor
+        for block in range(n_blocks)
+        for neighbor in range(n_blocks)
+        if (min(block, neighbor), max(block, neighbor)) in interacting_blocks
+        and block != neighbor
+    ]
+    assert neighbors.tolist() == expected_neighbors
+    dense = np.full((n_blocks, n_blocks), -1, np.int64)
+    for block in range(n_blocks):
+        row = slice(rows[block], rows[block + 1])
+        dense[block, neighbors[row]] = pairs[row]
+
+    for (a, b, i, j), energy in expected.items():
+        for first, second, x, y in ((a, b, i, j), (b, a, j, i)):
+            pair = dense[first, second]
+            assert pair >= 0
+            assert values[chunks[pair] + x * counts[0, second] + y] == energy
+            assert offsets[0, first] == first * rots_per_block
+
+
+def test_no_bump_graph_takes_more_blocks_than_a_block_pair_table_indexes(
+    backend, device
+):
+    # 6QL7 and 6TBA overflow the dense block-pair index. The streaming
+    # packer's no-bump numbering step needs no dense table.
+    n_blocks = 46_341
+    assert n_blocks * n_blocks > 2**31 - 1
+    layout = graph_metadata(np.ones((1, n_blocks), np.int64), device)
+    indices = backend.array(np.empty((3, 0), np.int32))
+    values = backend.array([], np.float32)
+    assert len(_complete(backend, layout, indices, values, 16)) == 16
+    with pytest.raises((OverflowError, RuntimeError), match="block-pair dispatch"):
+        _complete(backend, layout, indices, values, 16, bump=True)

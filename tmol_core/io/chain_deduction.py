@@ -43,3 +43,15 @@ def chain_indices(types, connections, masks):
     labels = labels - offsets[:, None]
     labels[~real] = -1
     return labels
+
+
+def chain_indices_for_pose(pose):
+    """Infer chains from connectivity even when input labels were supplied."""
+    from tmol_core.runtime import to_numpy
+
+    pbt = pose.packed_block_types
+    return chain_indices(
+        to_numpy(pose.block_type_ind),
+        to_numpy(pose.inter_residue_connections),
+        connection_masks(pbt.active_block_types, pbt.max_n_conn),
+    )

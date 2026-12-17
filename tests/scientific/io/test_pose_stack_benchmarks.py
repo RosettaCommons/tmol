@@ -118,3 +118,24 @@ def test_load_with_optH_benchmark(
     benchmark.extra_info["mean_energy"] = float(energy.mean())
     benchmark.extra_info["n_poses"] = n_poses
     assert np.isfinite(to_numpy(energy)).all()
+
+
+@pytest.mark.parametrize("n_poses", ["001", "003", "010", "030", "100"])
+@pytest.mark.benchmark(group="pose_stack_construction_from_seq")
+def test_pose_construction_from_sequence(
+    benchmark, backend, api, n_poses, ubiquitin, pbt
+):
+    from tmol_core.chemical.restypes import _three2one
+
+    pose = ubiquitin()
+    types = pose.packed_block_types.active_block_types
+    seq = [_three2one(types[i].name3) for i in pose.block_type_ind[0].tolist()]
+    sequences = [seq] * int(n_poses)
+    lengths = [[len(seq)]] * int(n_poses)
+
+    def construct():
+        result = api.PoseStackBuilder.from_block_type_names(pbt, sequences, lengths)
+        backend.synchronize(result.coords)
+        return result
+
+    assert benchmark(construct).block_type_ind.shape == (int(n_poses), len(seq))
