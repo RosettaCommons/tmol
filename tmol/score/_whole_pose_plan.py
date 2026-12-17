@@ -159,6 +159,7 @@ class WholePosePlan:
         self._head_f64: tuple[torch.Tensor, ...] | None = None
         self._tail_f64: tuple[torch.Tensor, ...] | None = None
         self._extra_terms, self._device = extra_terms, device
+        self.precise_gradient = False
         self._vg_graphs: OrderedDict = OrderedDict()
         self._pw_cache: tuple[torch.Tensor, int, torch.dtype, torch.Tensor] | None = (
             None
@@ -227,7 +228,7 @@ class WholePosePlan:
             and (frozen_offset is None or not frozen_offset.is_inference())
         ):
             has_off = frozen_offset is not None
-            key = (coords.shape, dtype, has_off)
+            key = (coords.shape, dtype, has_off, self.precise_gradient)
             entry = self._vg_graphs.get(key)
             if entry is not None:
                 self._vg_graphs.move_to_end(key)
@@ -250,7 +251,7 @@ class WholePosePlan:
                         flags,
                         self._shared_reach,
                         True,
-                        False,
+                        self.precise_gradient,
                     )
 
                 stream = torch.cuda.Stream(device=coords.device)
@@ -298,7 +299,7 @@ class WholePosePlan:
             flags,
             self._shared_reach,
             True,
-            False,
+            self.precise_gradient,
         )
 
     @classmethod
@@ -465,7 +466,7 @@ class WholePosePlan:
                 self._term_mask,
                 flags,
                 self._shared_reach,
-                False,
+                self.precise_gradient,
             )
         else:
             total = self._plan_op(
