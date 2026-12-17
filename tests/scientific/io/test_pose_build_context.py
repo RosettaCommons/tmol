@@ -155,23 +155,6 @@ def test_create_canonical_ordering_smoke(api, default_database):
     assert co.max_n_canonical_atoms >= 28
 
 
-@pytest.fixture
-def canonical_defaults(backend):
-    if backend.framework == "torch":
-        from tmol.io._canonical import (
-            _default_canonical_ordering,
-            _default_packed_block_types,
-        )
-
-        return _default_canonical_ordering, _default_packed_block_types
-    from tmol_jax.io.structure import (
-        default_canonical_ordering,
-        default_packed_block_types,
-    )
-
-    return default_canonical_ordering, default_packed_block_types
-
-
 def test_default_canonical_ordering(canonical_defaults):
     ordering, _ = canonical_defaults
     assert ordering() is ordering()
