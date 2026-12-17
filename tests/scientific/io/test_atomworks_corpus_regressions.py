@@ -12,29 +12,17 @@ import pytest
 from tests.core.io.atomworks import assert_metal_bonds_are_coordination
 from tests.data import data_path
 from tests.scientific.execution import score_and_minimize
+from tests.scientific.io import (
+    assert_same_connections,
+    assert_same_energy,
+    assert_same_pose,
+)
 from tests.scientific.ligand.preparation import residue_charges
 from tests.scientific.pose import assert_all_source_connections
 from tmol_core.io import atom_array_from_file
 from tmol_core.runtime import to_numpy
 
 DATA = data_path("atomworks_regressions")
-
-
-def _assert_same_pose(actual, expected):
-    for field in ("block_type_ind", "inter_residue_connections"):
-        np.testing.assert_array_equal(
-            to_numpy(getattr(actual, field)),
-            to_numpy(getattr(expected, field)),
-            strict=True,
-        )
-    np.testing.assert_allclose(
-        to_numpy(actual.coords),
-        to_numpy(expected.coords),
-        rtol=1.3e-6,
-        atol=1e-5,
-        equal_nan=False,
-        strict=True,
-    )
 
 
 @pytest.mark.parametrize("pdb,sugar,count", [("1en2", "NAG", 4), ("4ndz", "GLC", 10)])
@@ -268,7 +256,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
     if assembly_id == "copies":
         declared = atom_array_from_file(path, assembly_id=assembly_id)
         known = build_pose(declared, context=context)
-        _assert_same_pose(known, pose)
+        assert_same_pose(known, pose)
         first = array[array.chain_iid == "A_1"]
         second = array[array.chain_iid == "A_2"]
         np.testing.assert_array_equal(first.atom_name, second.atom_name)
@@ -282,7 +270,7 @@ def test_terminal_nucleoside_keeps_its_backbone_and_minimizes(
         assert np.unique(to_numpy(canonical["chain_id"])).size == 2
         direct = build_pose(array, context=context)
         np.testing.assert_array_equal(array.chain_id, original_chains)
-        _assert_same_pose(direct, pose)
+        assert_same_pose(direct, pose)
     # The asymmetric unit contains overlapping alternative duplexes. Its large
     # clashes need a fixed budget: relative-energy convergence can stop too early.
     # The budget is the smallest that still resolves every clash below; it is the
@@ -327,14 +315,7 @@ def test_macrocycle_preserves_every_bond_across_residue_order(
         pose = build_pose(array[indices], context=context)
         assert_all_source_connections(pose, array[indices])
         energies.append(score_and_minimize(pose, context)[0])
-    np.testing.assert_allclose(
-        to_numpy(energies[0]),
-        to_numpy(energies[1]),
-        strict=True,
-        equal_nan=False,
-        atol=0.002,
-        rtol=1e-5,
-    )
+    assert_same_energy(*energies)
 
 
 @pytest.mark.parametrize(
@@ -451,14 +432,7 @@ def test_repeated_glycans_share_transferable_attachment_targets(
     np.testing.assert_allclose(
         coordinates[0], coordinates[1], strict=True, equal_nan=False, atol=1e-4, rtol=0
     )
-    np.testing.assert_allclose(
-        to_numpy(energies[0]),
-        to_numpy(energies[1]),
-        strict=True,
-        equal_nan=False,
-        atol=0.002,
-        rtol=1e-5,
-    )
+    assert_same_energy(*energies)
 
 
 def test_unknown_heavy_atom_is_not_silently_deleted(backend):
@@ -682,11 +656,7 @@ def test_chromophore_imine_junction_retains_generated_restoring_forces(build_pos
     angles = [p for p in params.angle_parameters if "+C" in (p.atm1, p.atm2, p.atm3)]
     assert len(angles) == 3 and all(p.K == 80 for p in angles)
     _, relaxed = score_and_minimize(pose, context, max_iter=200, fixed_iterations=True)
-    np.testing.assert_array_equal(
-        to_numpy(relaxed.inter_residue_connections),
-        to_numpy(pose.inter_residue_connections),
-        strict=True,
-    )
+    assert_same_connections(relaxed, pose)
     pbt = relaxed.packed_block_types
     for block, index in enumerate(relaxed.block_type_ind[0].tolist()):
         bt = pbt.active_block_types[index]
@@ -737,3 +707,101 @@ def test_a_retinal_conformer_keeps_its_trans_double_bonds(monkeypatch, build_con
             torsions.append(np.degrees(np.arctan2(np.cross(axis, u).dot(v), u.dot(v))))
     assert len(torsions) == 4
     assert all(abs(t) > 160 for t in torsions)
+
+
+@pytest.mark.parametrize(
+    "fixture,blocks,missing",
+    [
+        ("missing_ribose_oxygen_6dp5", 5, "O2'"),
+        ("missing_sugar_carbon_7n5v", 2, "C2'"),
+        ("retinyl_lysine_4xxj", 3, None),
+        ("missing_proline_ring_7no8", 3, "CD"),
+        ("orphan_hydrogen_9ewf", 1, None),
+    ],
+)
+def test_random_cif_completion_and_relax(
+    fixture, blocks, missing, build_context, build_pose, backend, api
+):
+    array = atom_array_from_file(DATA / f"{fixture}.cif")
+    if fixture == "orphan_hydrogen_9ewf":
+        neighbors, _ = array.bonds.get_all_bonds()
+        assert ((array.element == "H") & (neighbors[:, 0] < 0)).any()
+    if missing:
+        assert np.isnan(array.coord[array.atom_name == missing]).any()
+    context = build_context(array, prepare_ligands=True, ligand_seed=20260909)
+    pose = build_pose(array, context=context)
+    assert int((pose.block_type_ind >= 0).sum()) == blocks
+    coords = to_numpy(pose.coords)[0]
+    if fixture == "missing_proline_ring_7no8":
+        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+        assert bt.name == "PRO:nterm"
+        for hydrogen in ("H2", "H3"):
+            distance = np.linalg.norm(
+                coords[bt.atom_to_idx[hydrogen]] - coords[bt.atom_to_idx["N"]]
+            )
+            assert 0.9 < float(distance) < 1.1
+    assert_all_source_connections(pose, array)
+    if missing:
+        for bi, residue in enumerate(struc.residue_iter(array)):
+            bt = pose.packed_block_types.active_block_types[
+                int(pose.block_type_ind[0, bi])
+            ]
+            offset = int(pose.block_coord_offset[0, bi])
+            observed = residue[np.isfinite(residue.coord).all(axis=-1)]
+            indices = [offset + bt.atom_to_idx[name] for name in observed.atom_name]
+            np.testing.assert_allclose(coords[indices], observed.coord, atol=1e-5)
+    elif fixture == "retinyl_lysine_4xxj":
+        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
+        assert bt.base_name == "LYR" and bt.properties.polymer.is_polymer
+        assert any(
+            {a, b} == {"NZ", "C1"} and order == "SINGLE" for a, b, order, _ in bt.bonds
+        )
+    else:
+        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+        heavy = array[array.element != "H"]
+        assert set(heavy.atom_name) <= set(bt.atom_to_idx)
+        heavy = heavy[np.isfinite(heavy.coord).all(axis=1)]
+        indices = [bt.atom_to_idx[name] for name in heavy.atom_name]
+        np.testing.assert_allclose(
+            coords[indices],
+            heavy.coord,
+            rtol=1.3e-6,
+            atol=1e-5,
+            equal_nan=False,
+            strict=True,
+        )
+        assert {atom.name for atom in bt.atoms} == {
+            name for a, b, *_ in bt.bonds for name in (a, b)
+        }
+    score_and_minimize(pose, context)
+    score = api.beta2016_score_function(
+        device=pose.device, param_db=context.parameter_database
+    )
+    relaxed = api.fast_relax(
+        pose,
+        score,
+        minimizer=lambda current, sfxn, **kw: api.run_cart_min(
+            current, sfxn, optimizer_kwargs={"max_iter": 100}
+        ),
+        num_repeats=1,
+        schedule=[1.0],
+    )
+    assert_same_connections(relaxed, pose)
+    energies, gradient = backend.score_and_grad(relaxed, score)
+    assert np.isfinite(energies.sum()) and np.isfinite(gradient).all()
+    coords = to_numpy(relaxed.coords)[0]
+    if missing:
+        for bi, ti in enumerate(relaxed.block_type_ind[0].tolist()):
+            bt = relaxed.packed_block_types.active_block_types[ti]
+            offset = int(relaxed.block_coord_offset[0, bi])
+            for a, b, *_ in bt.bonds:
+                if (
+                    missing in (a, b)
+                    and not a.startswith("H")
+                    and not b.startswith("H")
+                ):
+                    length = np.linalg.norm(
+                        coords[offset + bt.atom_to_idx[a]]
+                        - coords[offset + bt.atom_to_idx[b]]
+                    )
+                    assert 1.2 < float(length) < 1.8
