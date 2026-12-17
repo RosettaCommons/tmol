@@ -16,35 +16,7 @@ from tmol.pack import SetPackerTask, create_dunbrack_sampler_from_database
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 from tmol.utility.tensor._common_operations import _exclusive_cumsum1d
-
-
-def get_compiled():
-    from tmol._load_ext import _load_module
-
-    return _load_module(
-        __name__,
-        __file__,
-        ["compiled.pybind.cpp", "test_cpu.cpp", "test_cuda.cu"],
-        "tmol.tests.pack.rotamer.dunbrack._ext",
-    )
-
-
-def _table_indices(resolver, names, torch_device):
-    """Table-set index of each named rotamer library.
-
-    Looked up rather than written down. The set grows when libraries are added
-    to it -- the mirrored ones for the D amino acids, say -- and the
-    semirotameric block moves down when it does, so a literal index silently
-    starts naming a different residue.
-    """
-    return [
-        int(i)
-        for i in resolver._indices_from_names(
-            resolver.all_table_indices,
-            numpy.array([list(names)], dtype=object),
-            torch_device,
-        )[0]
-    ]
+from . import get_compiled, table_indices
 
 
 def test_annotate_residue_type(default_database):
@@ -155,7 +127,7 @@ def test_determine_n_possible_rots(default_database, torch_device):
     )
     dun_params = resolver.sampling_db
 
-    lys, ser, leu, trp, cys, tyr = _table_indices(
+    lys, ser, leu, trp, cys, tyr = table_indices(
         resolver, ("LYS", "SER", "LEU", "TRP", "CYS", "TYR"), torch_device
     )
     rottable_set_for_buildable_restype = torch.tensor(
@@ -210,7 +182,7 @@ def test_interpolate_probabilities_for_possible_rotamers(
     )
     dun_params = resolver.sampling_db
 
-    (phe,) = _table_indices(resolver, ("PHE",), torch_device)
+    (phe,) = table_indices(resolver, ("PHE",), torch_device)
     rottable_set_for_buildable_restype = torch.tensor(
         [[0, phe]], dtype=torch.int32, device=torch_device
     )
@@ -466,7 +438,7 @@ def test_count_expanded_rotamers(default_database, torch_device):
         return torch.tensor(the_list, dtype=torch.int32, device=torch_device)
 
     nchi_for_buildable_restype = _ti32([4, 2, 2, 2, 2, 3])
-    lys, ser, leu, trp, cys, tyr = _table_indices(
+    lys, ser, leu, trp, cys, tyr = table_indices(
         resolver, ("LYS", "SER", "LEU", "TRP", "CYS", "TYR"), torch_device
     )
     rottable_set_for_buildable_restype = _ti32(
@@ -570,7 +542,7 @@ def test_sample_chi_for_rotamers(default_database, torch_device):
     # The code says "you want phe with an extra chi, you got it" and
     # maybe that's becuse you're modeling a weird phe + phosphate group
     # or something.
-    (phe,) = _table_indices(resolver, ("PHE",), torch_device)
+    (phe,) = table_indices(resolver, ("PHE",), torch_device)
     rottable_set_for_buildable_restype = _ti32([[0, phe]])
     chi_expansion_for_buildable_restype = _ti32([[1, 1, 0, 0]])
     non_dunbrack_expansion_for_buildable_restype = torch.tensor(

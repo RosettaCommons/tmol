@@ -5,7 +5,7 @@ import pandas
 import pytest
 
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.score.dunbrack.test_empty_libraries import select_libraries
+from tests.scientific.score.dunbrack import select_libraries
 
 
 @pytest.mark.parametrize(

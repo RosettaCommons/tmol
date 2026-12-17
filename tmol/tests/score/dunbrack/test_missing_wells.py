@@ -9,7 +9,7 @@ from tmol import extended_pose_stack_from_sequences
 from tmol.kinematics import set_named_torsions
 from tmol.score import DunbrackEnergyTerm
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.score.dunbrack.test_parameter_identity import setup, render
+from . import render
 
 
 def test_missing_well_lookup_preserves_mirrors_and_defined_rows(
@@ -88,7 +88,6 @@ def test_missing_well_scores_and_gradients_mirror(
     scores, gradients = [], []
     for pose in (left, right):
         term = DunbrackEnergyTerm(default_database, device=torch_device)
-        setup(term, pose)
         coords = pose.coords.detach().double().requires_grad_(True)
         energy = render(term, pose, True)(coords)[:, 0, 1, 1]
         gradient = torch.autograd.grad(energy.sum(), coords)[0]

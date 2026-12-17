@@ -1,13 +1,11 @@
 """Reusing chemical annotations must preserve each rendered nonbonded scorer."""
 
-import copy
-
 import attr
 import numpy as np
 import pytest
 
 from tests.data import DATA
-from . import pdb_pose, repack_rotamers, switched_modules
+from . import fresh_pose, pdb_pose, repack_rotamers, switched_modules
 from tmol_core.pack.rotamer_set import ConformerContext
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
@@ -29,16 +27,7 @@ _ANNOTATIONS = (
 
 
 def _fresh_inputs(pose, rotamers):
-    old = pose.packed_block_types
-    blocks = [copy.copy(bt) for bt in old.active_block_types]
-    for bt in blocks:
-        for name in tuple(vars(bt)):
-            if name.startswith(_ANNOTATIONS):
-                delattr(bt, name)
-    pbt = type(old).from_restype_list(
-        old.chem_db, old.restype_set, blocks, device=pose.device
-    )
-    clean = pose.replace(packed_block_types=pbt)
+    clean = fresh_pose(pose, _ANNOTATIONS)
     if rotamers is not None:
         # Only the palette identity changed. Keep coordinates and all indices.
         rotamers = attr.evolve(rotamers, context=ConformerContext(clean))

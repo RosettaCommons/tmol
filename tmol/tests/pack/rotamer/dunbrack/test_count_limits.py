@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from .test_dunbrack_chi_sampler import get_compiled
+from . import get_compiled
 
 
 def expanded_counts(base, extra, device):

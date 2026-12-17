@@ -4,17 +4,14 @@ import pytest
 import torch
 
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.pack.rotamer.dunbrack.test_dunbrack_chi_sampler import (
-    _table_indices,
-    get_compiled,
-)
+from . import get_compiled, table_indices
 
 
 def evaluate_boundary(resolver, axis, angle, stage):
     dtype = torch.float32
     device = resolver.device
     data = resolver.sampling_db
-    (phe,) = _table_indices(resolver, ("PHE",), device)
+    (phe,) = table_indices(resolver, ("PHE",), device)
 
     def real(tensor):
         return tensor.to(dtype)

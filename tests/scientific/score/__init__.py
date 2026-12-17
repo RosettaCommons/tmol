@@ -1,5 +1,7 @@
 """Reusable score-term and PDB range inputs for both frontends."""
 
+import copy
+
 import biotite.structure as struc
 import numpy as np
 
@@ -54,6 +56,20 @@ def repack_rotamers(api, pose, default_database):
     return api.pack.build_rotamers(
         pose, SetPackerTask.from_packer_task(task), default_database.chemical
     )
+
+
+def fresh_pose(pose, prefixes):
+    """Copy the block types without the requested scoring or sampler annotations."""
+    old = pose.packed_block_types
+    blocks = [copy.copy(bt) for bt in old.active_block_types]
+    for bt in blocks:
+        for name in tuple(vars(bt)):
+            if name.startswith(prefixes):
+                delattr(bt, name)
+    packed = type(old).from_restype_list(
+        old.chem_db, old.restype_set, blocks, device=pose.device
+    )
+    return pose.replace(packed_block_types=packed)
 
 
 def switched_modules(setup, changed_first):
