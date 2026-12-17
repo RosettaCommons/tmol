@@ -1,28 +1,14 @@
 """Shared chemical types must use the calling sampler's library mapping."""
 
-import copy
-
 import attr
 import numpy
 import pytest
 import torch
 
-from tmol import pose_stack_from_file, PackerPalette, PackerTask, PackedBlockTypes
+from tmol import PackerPalette, PackerTask
 from tmol.pack import SetPackerTask, DunbrackChiSampler
 from tmol.score.dunbrack._params import DunbrackParamResolver
-
-
-def fresh_pose(pose):
-    old = pose.packed_block_types
-    types = [copy.copy(bt) for bt in old.active_block_types]
-    for bt in types:
-        for name in tuple(vars(bt)):
-            if name.startswith(("dun_sampler_", "_dun_sampler_")):
-                delattr(bt, name)
-    pbt = PackedBlockTypes.from_restype_list(
-        old.chem_db, old.restype_set, types, device=pose.device
-    )
-    return attr.evolve(pose, packed_block_types=pbt)
+from .poses import fresh_sampler_pose, sampler_ubiquitin
 
 
 def samplers(default_database, device):
@@ -52,20 +38,11 @@ def samples(sampler, pose):
 def test_shared_annotations_follow_resolver_identity(
     reverse, explicit_annotation, ubq_pdb, default_database, torch_device
 ):
-    pose = fresh_pose(
-        pose_stack_from_file(
-            ubq_pdb,
-            device=torch_device,
-            residue_start=0,
-            residue_end=12,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-    )
+    pose = sampler_ubiquitin(ubq_pdb, torch_device)
     pair = samplers(default_database, torch_device)[:: -1 if reverse else 1]
     expected = []
     for sampler in pair:
-        clean = fresh_pose(pose)
+        clean = fresh_sampler_pose(pose)
         cache = annotate(sampler, clean)
         expected.append((cache, samples(sampler, clean)))
     assert not torch.equal(

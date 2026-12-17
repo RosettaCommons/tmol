@@ -36,9 +36,10 @@ python -m pip install "tmol[cu12]"   # CUDA 12-enabled PyTorch
 python -m pip install "tmol[cu13]"   # CUDA 13-enabled PyTorch
 ```
 
-The base package contains the Python API, data, and CPU kernels. GPU extras add
-`tmol-ops-cu12` or `tmol-ops-cu13` at the same version. GPU use also needs a
+The base package includes the PyTorch API, data and compiled CPU kernels.
+GPU extras add `tmol-ops-cu12` or `tmol-ops-cu13` at the same version. GPU use also needs a
 compatible NVIDIA driver; pip does not detect GPUs or select a PyTorch CUDA build.
+For JAX alone or both frontends, follow the [JAX installation guide](docs/jax.md#install).
 The [installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
 covers requirements, verification, upgrades, and source builds. TMol wheels work
 across supported PyTorch minor versions; no per-Torch wheel selection is needed.
@@ -75,12 +76,9 @@ runnable notebooks, each also available in Colab.
 
 ## Development
 
-```bash
-git clone https://github.com/RosettaCommons/tmol.git
-cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e ".[dev]"
-```
+Use the [source build instructions](docs/installation.md#build-from-source) to install
+the matching core and PyTorch frontend from a checkout. For native test
+extensions, follow [local setup](docs/user_guide/development.md#local-setup).
 
 The [development guide](https://rosettacommons.github.io/tmol/latest/user_guide/development.html)
 covers builds, tests, benchmarks, and releases. See the

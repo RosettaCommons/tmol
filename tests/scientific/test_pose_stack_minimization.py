@@ -32,27 +32,40 @@ def _energies(pose, sfxn):
 def _compare(backend, poses, stack, sfxn, *, kinematic=False):
     api = backend.api()
 
-    def minimize(pose):
+    def minimize(pose, **options):
         if kinematic:
             forest = api.FoldForest.reasonable_fold_forest(pose)
             moves = api.MoveMap.from_pose_stack(pose)
             moves.move_all_jumps = moves.move_all_named_torsions = True
-            return api.run_kin_min(pose, sfxn, forest, moves)
+            return api.run_kin_min(pose, sfxn, forest, moves, **options)
         return api.run_cart_min(pose, sfxn)
 
-    start = _energies(stack, sfxn)
-    individual = np.concatenate([_energies(minimize(p), sfxn) for p in poses])
-    batched = _energies(minimize(stack), sfxn)
-    assert np.all(batched < start), (start, batched)
-    # FP32 reduction order changes nonlinear line-search trajectories.
-    delta = np.abs(batched - individual)
-    assert np.isfinite(delta).all()
-    assert np.all(delta[:-1] < 5.0), (individual, batched)
-    if kinematic and backend.name == "torch-cuda" and delta[-1] >= 5.0:
-        pytest.xfail(
-            f"CUDA line-search drift for the 150-residue pose: {delta[-1]:.3f} REU"
+    def run(inputs, batch, **options):
+        start = _energies(batch, sfxn)
+        individual = np.concatenate(
+            [_energies(minimize(p, **options), sfxn) for p in inputs]
         )
-    assert delta[-1] < 5.0, (individual, batched)
+        batched = _energies(minimize(batch, **options), sfxn)
+        for final in (individual, batched):
+            assert np.isfinite(final).all() and np.all(final < start), (start, final)
+        return individual, batched
+
+    individual, batched = run(poses, stack)
+    if kinematic and backend.name == "torch-cuda":
+        # FP32 CUDA reductions can send the longer proteins down different
+        # line searches. Check default descent above and compare all minima
+        # with both coordinates and internal degrees of freedom in FP64.
+        assert abs(batched[0] - individual[0]) < 5.0, (individual, batched)
+
+        def as_double(pose):
+            return pose.replace(coords=pose.coords.double())
+
+        individual, batched = run(
+            [as_double(p) for p in poses],
+            as_double(stack),
+            kin_dtype=backend.xp.float64,
+        )
+    assert np.all(np.abs(batched - individual) < 5.0), (individual, batched)
 
 
 def test_score_stack_of_distinct_poses_matches_individual(proteins, stack, sfxn):

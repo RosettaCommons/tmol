@@ -12,7 +12,8 @@ from tmol.pack import (
     DunbrackChiSampler,
 )
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.pack.rotamer.dunbrack.test_libraryless_polymers import (
+from tmol.tests.pack.rotamer.dunbrack.poses import (
+    sampler_ubiquitin,
     own_chi_pose,
     target_types,
 )
@@ -215,21 +216,7 @@ def test_fingerprint_chemical_identity_and_source_expiry(
 def test_sampler_without_any_buildable_types_needs_no_copy_plan(
     ubq_pdb, default_database, torch_device
 ):
-    from tmol import pose_stack_from_file
-    from tmol.tests.pack.rotamer.dunbrack.test_sampler_parameter_identity import (
-        fresh_pose,
-    )
-
-    pose = fresh_pose(
-        pose_stack_from_file(
-            ubq_pdb,
-            device=torch_device,
-            residue_start=0,
-            residue_end=12,
-            optimize_hydrogens=False,
-            missing_density_distance_threshold=0.0,
-        )
-    )
+    pose = sampler_ubiquitin(ubq_pdb, torch_device)
     resolver = DunbrackParamResolver.from_database(
         default_database.scoring.dun, torch_device
     )

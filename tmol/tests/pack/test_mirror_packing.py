@@ -9,7 +9,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
 from tmol import beta2016_score_function
-from tmol.tests.pack.rotamer.dunbrack.test_mirror_sampling import build_mirror_rotamers
+from tmol.tests.mirror import MIRROR_PAIR, build_mirror_rotamers, mirror_pose
 
 
 def full_conformer_groups(pose, rotamers):
@@ -152,13 +152,12 @@ def test_single_position_mirror_packing_reaches_the_enumerated_minimum(
     from tmol.pack import SetPackerTask
     from tmol.pack import IncludeCurrentSampler, build_rotamers
     from tmol.pack import create_dunbrack_sampler_from_database
-    from tmol.tests.score.test_mirror_image_scoring import _pose, MIRROR_PAIR
 
     database = default_database.with_symmetric_gly()
     sfxn = beta2016_score_function(device=torch_device, param_db=database)
     packed_pairs, minima = [], []
     for side in ("l", "d"):
-        pose = _pose(f"{MIRROR_PAIR}_{side}", database, torch_device)
+        pose = mirror_pose(f"{MIRROR_PAIR}_{side}", database, torch_device)
         task = PackerTask(pose, PackerPalette())
         # Fix chemical identities and every other coordinate, leaving one
         # semirotameric PHE sidechain whose complete choice set is affordable.

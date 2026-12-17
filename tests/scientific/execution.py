@@ -124,7 +124,10 @@ def setup_torch_term(name, database, pose):
     """Set up a raw Torch term, including all pose and palette annotations."""
     from tmol import score
 
-    term = getattr(score, name)(database, device=pose.device)
+    return prepare_torch_term(getattr(score, name)(database, device=pose.device), pose)
+
+
+def prepare_torch_term(term, pose):
     for block in pose.packed_block_types.active_block_types:
         term.setup_block_type(block)
     term.setup_packed_block_types(pose.packed_block_types)
@@ -541,9 +544,15 @@ class Execution:
             if block_pairs
             else owner.render_whole_pose_scoring_module
         )
-        if torch:
-            return partial(render, pose)
-        return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
+
+        def render_pose(*, refresh=False):
+            if torch:
+                if refresh:
+                    prepare_torch_term(owner, pose)
+                return render(pose)
+            return partial(render(pose), sum_terms=False, apply_weights=False)
+
+        return render_pose
 
     def ligand_interface(self, pose, database, score, name, *, sum_terms=True):
         """Score both orientations of ligand-to-receptor pairs in one complex."""

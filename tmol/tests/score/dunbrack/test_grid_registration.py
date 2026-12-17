@@ -4,24 +4,12 @@ import attr
 import pytest
 import torch
 
+import tmol
+from tests.scientific.score.dunbrack import ubiquitin
 from tmol.database.scoring._mirrored_dunbrack import _mirror_semi_rotameric_library
-from tmol import pose_stack_from_file
 from tmol.score import DunbrackEnergyTerm
-from tmol.tests.score.dunbrack.test_parameter_identity import setup, render
-from tmol.tests.score.test_mirror_image_scoring import _pose, MIRROR_PAIR
-
-
-def evaluate(module, pose):
-    coords = pose.coords.detach().double().requires_grad_(True)
-    scores = module(coords)
-    # Keep the derivative tolerance independent of the number of block pairs.
-    # Nonuniform weights still exercise each component and output position.
-    weights = torch.linspace(
-        0.5, 1.5, scores.numel(), device=pose.device, dtype=scores.dtype
-    ).reshape(scores.shape)
-    gradient = torch.autograd.grad((scores * weights).sum(), coords)[0]
-    assert torch.isfinite(scores).all() and torch.isfinite(gradient).all()
-    return scores.detach(), gradient
+from tmol.tests.mirror import MIRROR_PAIR, mirror_pose
+from . import evaluate, render
 
 
 def phe_library(database):
@@ -79,18 +67,10 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
     source = phe_library(default_database.scoring.dun)
     shifted = shifted_origin(source)
     private = replace_libraries(default_database, {source.table_name: shifted})
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=12,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    pose = ubiquitin(tmol, ubq_pdb, torch_device)
     results = []
     for database in (default_database, private):
         term = DunbrackEnergyTerm(database, device=torch_device)
-        setup(term, pose)
         results.append(evaluate(render(term, pose, block_pairs), pose))
     for before, after in zip(*results):
         torch.testing.assert_close(before, after, atol=2e-4, rtol=2e-5)
@@ -151,7 +131,8 @@ def test_non_aligned_grid_mirrors_score_and_coordinate_gradients(
         {source.table_name: source, mirrored.table_name: mirrored},
     )
     poses = [
-        _pose(f"{MIRROR_PAIR}_{side}", database, torch_device) for side in ("l", "d")
+        mirror_pose(f"{MIRROR_PAIR}_{side}", database, torch_device)
+        for side in ("l", "d")
     ]
     for block in range(poses[0].max_n_blocks):
         names = [
@@ -168,7 +149,6 @@ def test_non_aligned_grid_mirrors_score_and_coordinate_gradients(
     term = DunbrackEnergyTerm(database, device=torch_device)
     results = []
     for pose in poses:
-        setup(term, pose)
         results.append(evaluate(render(term, pose, block_pairs), pose))
     torch.testing.assert_close(results[0][0], results[1][0], atol=2e-4, rtol=2e-5)
     torch.testing.assert_close(results[0][1], -results[1][1], atol=2e-4, rtol=2e-5)

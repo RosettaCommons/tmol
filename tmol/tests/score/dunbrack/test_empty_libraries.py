@@ -4,64 +4,8 @@ import attr
 import pytest
 import torch
 
-from tmol import pose_stack_from_file
-from tmol.score import DunbrackEnergyTerm
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from tmol.tests.score.dunbrack.test_parameter_identity import setup, render, evaluate
-
-
-def select_libraries(database, kind):
-    selected_residue = {"rotameric": "LEU", "semirotameric": "PHE", "empty": None}[kind]
-    names = {
-        row.dun_table_name
-        for row in database.dun_lookup
-        if row.residue_name == selected_residue
-    }
-    return attr.evolve(
-        database,
-        dun_lookup=tuple(
-            row for row in database.dun_lookup if row.dun_table_name in names
-        ),
-        rotameric_libraries=tuple(
-            lib for lib in database.rotameric_libraries if lib.table_name in names
-        ),
-        semi_rotameric_libraries=tuple(
-            lib for lib in database.semi_rotameric_libraries if lib.table_name in names
-        ),
-    )
-
-
-@pytest.mark.parametrize("kind", ["rotameric", "semirotameric", "empty"])
-@pytest.mark.parametrize("block_pairs", [False, True])
-def test_empty_families_preserve_scores_and_gradients(
-    default_database, ubq_pdb, torch_device, kind, block_pairs
-):
-    full = default_database.scoring.dun
-    selected = select_libraries(full, kind)
-    reference = attr.evolve(full, dun_lookup=selected.dun_lookup)
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=12,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    results = []
-    for library in (reference, selected):
-        database = attr.evolve(
-            default_database,
-            scoring=attr.evolve(default_database.scoring, dun=library),
-        )
-        term = DunbrackEnergyTerm(database, device=torch_device)
-        setup(term, pose)
-        results.append(evaluate(render(term, pose, block_pairs), pose))
-    for before, after in zip(*results):
-        torch.testing.assert_close(before, after, atol=1e-10, rtol=0)
-    if kind == "empty":
-        assert all(torch.count_nonzero(value) == 0 for value in results[-1])
-    else:
-        assert torch.count_nonzero(results[-1][0]) > 0
+from tests.scientific.score.dunbrack import select_libraries
 
 
 @pytest.mark.parametrize("kind", ["rotameric", "semirotameric", "empty"])

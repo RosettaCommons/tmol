@@ -1,3 +1,5 @@
+"""Validate lookup names and coverage in the frontend scoring databases."""
+
 import itertools
 
 
@@ -56,3 +58,18 @@ def test_hbond_defs(default_database):
     assert len(pair_params) == len(db.pair_parameters)
     for d, a in itertools.product(donor_types, acceptor_types):
         assert (d, a) in pair_params
+
+
+def test_ljlk_defs(default_database):
+    names = [row.name for row in default_database.scoring.ljlk.atom_type_parameters]
+    assert len(set(names)) == len(names), "Duplicate LJ/LK atom type"
+    assert set(names) <= {atom.name for atom in default_database.chemical.atom_types}
+
+
+def test_rama(default_database):
+    rama = default_database.scoring.rama
+    tables = {row.table_id for row in rama.rama_tables}
+    rules = {row.table_id for row in rama.rama_lookup}
+    assert rules <= tables
+    symmetric = default_database.with_symmetric_gly().scoring.rama
+    assert tables <= rules | {row.table_id for row in symmetric.rama_lookup}

@@ -25,7 +25,7 @@ uv pip install 'cmake>=3.18,<4' 'scikit-build-core>=0.10' ninja \
 
 core_dist=$(mktemp -d)
 trap 'rm -rf "${core_dist}"' EXIT
-python scripts/build_core.py --no-isolation --outdir "${core_dist}"
+python scripts/build_packages.py core --no-isolation --outdir "${core_dist}"
 
 export CMAKE_PREFIX_PATH
 CMAKE_PREFIX_PATH=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')

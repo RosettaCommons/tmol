@@ -18,27 +18,8 @@ import numpy
 import pytest
 import torch
 
-
 from tmol import ParameterDatabase, atom_array_from_file, beta2016_score_function
-from tmol.tests.data import data_path
-
-FIXTURE_DIR = data_path("ncaa_fixtures")
-MIRROR_PAIR = "6dmz_mod"
-
-
-def _pose(stem, param_db, torch_device, hydrogen_policy="preserve"):
-    from tmol import pose_stack_from_atom_array
-
-    array = atom_array_from_file(FIXTURE_DIR / f"{stem}.cif")
-    if hydrogen_policy == "rebuild":
-        array = array[~numpy.isin(array.element, ["H", "D"])]
-    return pose_stack_from_atom_array(
-        array,
-        device=torch_device,
-        param_db=param_db,
-        optimize_hydrogens=False,
-        ligand_hydrogens="input" if hydrogen_policy == "preserve" else "names",
-    )
+from tmol.tests.mirror import FIXTURE_DIR, MIRROR_PAIR, mirror_pose
 
 
 @pytest.fixture(scope="module")
@@ -68,8 +49,12 @@ def test_mirror_image_coordinates_are_exact_negations() -> None:
 def test_mirror_image_scores_identically(
     symmetric_gly_db, torch_device, hydrogen_policy
 ) -> None:
-    left = _pose(f"{MIRROR_PAIR}_l", symmetric_gly_db, torch_device, hydrogen_policy)
-    right = _pose(f"{MIRROR_PAIR}_d", symmetric_gly_db, torch_device, hydrogen_policy)
+    left = mirror_pose(
+        f"{MIRROR_PAIR}_l", symmetric_gly_db, torch_device, hydrogen_policy
+    )
+    right = mirror_pose(
+        f"{MIRROR_PAIR}_d", symmetric_gly_db, torch_device, hydrogen_policy
+    )
     sfxn = beta2016_score_function(device=torch_device, param_db=symmetric_gly_db)
 
     left_scores = _scores_by_term(left, sfxn)
@@ -122,7 +107,9 @@ def test_mirror_image_hydrogens_take_mirrored_names(
     """
     left, right = (
         _paired_hydrogens(
-            _pose(f"{MIRROR_PAIR}_{side}", symmetric_gly_db, torch_device, "rebuild")
+            mirror_pose(
+                f"{MIRROR_PAIR}_{side}", symmetric_gly_db, torch_device, "rebuild"
+            )
         )
         for side in ("l", "d")
     )
@@ -148,7 +135,7 @@ def test_repacking_a_d_structure_keeps_it_d(symmetric_gly_db, torch_device) -> N
     from tmol.pack import FixedAAChiSampler, IncludeCurrentSampler, build_rotamers
     from tmol.pack import create_dunbrack_sampler_from_database
 
-    pose_stack = _pose(f"{MIRROR_PAIR}_d", symmetric_gly_db, torch_device)
+    pose_stack = mirror_pose(f"{MIRROR_PAIR}_d", symmetric_gly_db, torch_device)
     before = _chirality(pose_stack)
     assert "d" in before, "fixture is not D"
     volumes_before = _alpha_volumes(pose_stack)
@@ -231,7 +218,7 @@ def _alpha_volumes(pose):
 def test_mirror_image_per_term_gradients(symmetric_gly_db, torch_device, block_pairs):
     """Reflection reverses each coordinate gradient, including weighted pairs."""
     poses = [
-        _pose(f"{MIRROR_PAIR}_{side}", symmetric_gly_db, torch_device)
+        mirror_pose(f"{MIRROR_PAIR}_{side}", symmetric_gly_db, torch_device)
         for side in ("l", "d")
     ]
     # Fixture atom order alone is insufficient: preparation can reorder atoms.

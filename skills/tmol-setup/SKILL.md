@@ -38,13 +38,15 @@ constructing a versioned wheel URL.
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install -e ".[dev]"
+python -m pip install build
+python scripts/build_packages.py core --outdir dist/core
+TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install dist/core/tmol_core-*.whl -e ".[dev]"
 ```
 
-CPU-only:
+For a CPU build with the same core wheel, use this final command.
 
 ```bash
-TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install -e . \
+TMOL_DISABLE_WHEEL_FETCH=1 python -m pip install dist/core/tmol_core-*.whl -e . \
   -Ccmake.define.TMOL_ENABLE_CUDA=OFF
 ```
 

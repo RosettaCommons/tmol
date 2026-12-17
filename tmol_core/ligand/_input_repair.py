@@ -9,7 +9,7 @@ import numpy as np
 from atomworks.constants import HYDROGEN_LIKE_SYMBOLS
 from rdkit import Chem
 
-from tmol_core.ligand._icoor_tree import _vertex_angle
+from tmol_core.chemical.icoor_tree import _vertex_angle
 
 logger = logging.getLogger(__name__)
 

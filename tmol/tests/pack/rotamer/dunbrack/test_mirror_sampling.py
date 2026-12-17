@@ -5,31 +5,9 @@ import pytest
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
-from tmol import PackerPalette, PackerTask
-from tmol.pack import (
-    SetPackerTask,
-    IncludeCurrentSampler,
-    FixedAAChiSampler,
-    build_rotamers,
-    create_dunbrack_sampler_from_database,
-)
-from tmol.tests.score.test_mirror_image_scoring import _pose, MIRROR_PAIR
-
-
-def build_mirror_rotamers(database, device, side, expanded=False):
-    pose = _pose(f"{MIRROR_PAIR}_{side}", database, device)
-    task = PackerTask(pose, PackerPalette())
-    task.restrict_to_repacking()
-    for sampler in (
-        IncludeCurrentSampler(),
-        FixedAAChiSampler(),
-        create_dunbrack_sampler_from_database(database, device=device),
-    ):
-        task.add_conformer_sampler(sampler)
-    if expanded:
-        task.or_expand_chi(0)
-        task.or_expand_chi(1)
-    return build_rotamers(pose, SetPackerTask.from_packer_task(task), database.chemical)
+from tmol.pack import create_dunbrack_sampler_from_database
+from tmol.tests.mirror import build_mirror_rotamers
+from . import table_indices
 
 
 def conformer_groups(pose, rotamers):
@@ -95,14 +73,11 @@ def test_shared_missing_backbone_resolves_each_library_orientation(
     default_database, torch_device, expanded
 ):
     import torch
-    from tmol.tests.pack.rotamer.dunbrack.test_dunbrack_chi_sampler import (
-        _table_indices,
-    )
 
     sampler = create_dunbrack_sampler_from_database(
         default_database, device=torch_device
     )
-    left_table, right_table = _table_indices(
+    left_table, right_table = table_indices(
         sampler.dun_param_resolver, ("ARG", "DARG"), torch_device
     )
 

@@ -20,7 +20,7 @@ from tmol_core.chemical import (
     Torsion,
     UnresolvedAtom,
 )
-from tmol_core.ligand._icoor_tree import _icoor_geometry_from_coords
+from tmol_core.chemical.icoor_tree import _icoor_geometry_from_coords
 from tmol_core.ligand._polymer_profile import PolymerProfile
 
 # non-canonicals with no acceptible sidechain mapping fall back to this AA

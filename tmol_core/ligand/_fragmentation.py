@@ -18,7 +18,7 @@ import numpy as np
 from tmol_core.chemical.ideal_coords import full_ideal_coords as _full_ideal_coords
 from tmol_core.chemical import Connection, Icoor, RawResidueType
 from tmol_core.chemical.restypes import _bond_type
-from tmol_core.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
+from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol_core.ligand._registry import LigandPreparation
 
 FRAGMENT_ID_ANNOTATION = "tmol_fragment_id"
