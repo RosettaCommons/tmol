@@ -474,6 +474,28 @@ class Execution:
             [float(self.score_function.get_weight(st)) for st in channels]
         )
 
+    def score_from_file(self, name, database):
+        """Load a weight file from the selected frontend's installed data."""
+        if self.framework == "jax":
+            from tmol_jax.database import default_directory
+
+            root = default_directory()
+        else:
+            from pathlib import Path
+            import tmol.database
+
+            root = Path(tmol.database.__file__).parent
+        return self.api().ScoreFunction.from_sfxn_file(
+            root / "score_functions" / f"{name}.sfxn", database, device=self.device
+        )
+
+    def term_classes(self):
+        if self.framework == "jax":
+            from tmol_jax.score import terms
+
+            return terms
+        return self.api().score
+
     def term_renderer(self, term, database, pose, *, block_pairs=False, rotamers=None):
         """Set up once so the test can render the same term again after a database switch."""
         from tmol_core.scoring.channels import TERM_CLASSES

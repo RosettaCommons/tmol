@@ -93,3 +93,168 @@ def test_replacing_options_restores_default_scores(
     np.testing.assert_allclose(
         score(), original, rtol=1.3e-6, atol=1e-5, equal_nan=False, strict=True
     )
+
+
+# Unweighted whole-pose values, independent of the channel registry.
+_UBQ = {
+    "cart_lengths": 38.056973,
+    "cart_angles": 183.9738,
+    "cart_torsions": 27.477377,
+    "cart_impropers": 15.025976,
+    "cart_hxltorsions": 47.41971,
+    "disulfide": 0.0,
+    "metal_coordination": 0.0,
+    "fa_ljatr": -417.02362,
+    "fa_ljrep": 240.7147,
+    "fa_lk": 301.93347,
+    "fa_elec": -134.03497,
+    "hbond": -55.675613,
+    "lk_ball_iso": 422.03955,
+    "lk_ball": 172.19647,
+    "lk_bridge": 1.5817453,
+    "lk_bridge_uncpl": 11.031567,
+    "rama": -4.582839,
+    "omega": 4.100171,
+    "ref": -41.275,
+    "dunbrack_rot": 70.64968,
+    "dunbrack_rotdev": 240.31009,
+    "dunbrack_semirot": 99.660904,
+    "gen_torsions": 0.0,
+    "na_torsion": 0.0,
+    "na_torsion_well": 0.0,
+}
+
+_PROTEIN_DNA = {
+    "cart_lengths": 157.134415,
+    "cart_angles": 963.831909,
+    "cart_torsions": 24.962364,
+    "cart_impropers": 17.351271,
+    "cart_hxltorsions": 26.123291,
+    "disulfide": 0.0,
+    "metal_coordination": 0.0,
+    "fa_ljatr": -1210.854248,
+    "fa_ljrep": 805.99408,
+    "fa_lk": 809.681763,
+    "fa_elec": -337.304199,
+    "hbond": -173.997391,
+    "lk_ball_iso": 1093.317017,
+    "lk_ball": 401.814789,
+    "lk_bridge": 2.490202,
+    "lk_bridge_uncpl": 23.22233,
+    "rama": 97.412605,
+    "omega": 133.222443,
+    "ref": -55.255344,
+    "dunbrack_rot": 198.613831,
+    "dunbrack_rotdev": 553.206238,
+    "dunbrack_semirot": 175.140625,
+    "gen_torsions": 0.0,
+    "na_torsion": 367.353271,
+    "na_torsion_well": 57.982567,
+}
+
+
+def _pose(api, device, pdb):
+    return api.pose_stack_from_file(
+        pdb,
+        device=device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+
+
+def _assert_channels(score, values, expected, tolerance):
+    channels = [st.name for st in score.all_score_types()]
+    assert set(channels) == expected.keys()
+    values = to_numpy(values)
+    assert values.shape == (len(expected), 1)
+    for name, row in zip(channels, values):
+        np.testing.assert_allclose(
+            row,
+            [expected[name]],
+            rtol=tolerance,
+            atol=tolerance,
+            equal_nan=False,
+            err_msg=name,
+        )
+
+
+@pytest.mark.parametrize("weights", ["beta2016", "beta_soft"])
+def test_hydroxyl_torsion_weight(
+    ubq_pdb, default_database, api, backend, device, weights
+):
+    pose = _pose(api, device, ubq_pdb)
+    score = backend.score_from_file(weights, default_database)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    lane = score.all_score_types().index(api.ScoreType.cart_hxltorsions)
+
+    def evaluate(weighted):
+        def torsion(coords):
+            return scorer(coords, sum_terms=False, apply_weights=weighted)[lane]
+
+        return backend.scorer_value_and_grad(torsion, pose.coords)
+
+    raw, grad = evaluate(False)
+    weighted, weighted_grad = evaluate(True)
+    assert np.isfinite(raw).all() and (raw > 0).all()
+    assert np.isfinite(grad).all() and np.abs(grad).max() > 0
+    for actual, expected in ((weighted, raw), (weighted_grad, grad)):
+        np.testing.assert_allclose(
+            actual,
+            expected,
+            rtol=1.3e-6,
+            atol=1e-5,
+            equal_nan=False,
+            strict=True,
+        )
+
+
+def test_soft_score_function_all_score_types(
+    ubq_pdb, default_database, api, backend, device
+):
+    pose = _pose(api, device, ubq_pdb)
+    score = backend.score_from_file("beta_soft", default_database)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    values = scorer(pose.coords, sum_terms=False, apply_weights=False)
+    # Only the repulsive shoulder and reference energies differ for this input.
+    expected = dict(_UBQ, fa_ljrep=39.92654, ref=18.7695)
+    _assert_channels(score, values, expected, 1e-3)
+
+
+def _assert_beta2016(api, device, pdb, expected, tolerance):
+    pose = _pose(api, device, pdb)
+    score = api.beta2016_score_function(device=device)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    _assert_channels(score, scorer.unweighted_scores(pose.coords), expected, tolerance)
+
+
+def test_score_function_all_score_types(api, device, ubq_pdb):
+    _assert_beta2016(api, device, ubq_pdb, _UBQ, 1e-3)
+
+
+def test_score_function_all_score_types_protein_dna(api, device, protein_dna_pdb):
+    _assert_beta2016(api, device, protein_dna_pdb, _PROTEIN_DNA, 1e-4)
+
+
+def test_beta2016_terms_by_body_count(api, backend, device, default_database):
+    score = backend.term_classes()
+    sfxn = api.beta2016_score_function(device=device, param_db=default_database)
+    expected = {
+        score.LJLKEnergyTerm: 2,
+        score.ElecEnergyTerm: 2,
+        score.HBondEnergyTerm: 2,
+        score.CartBondedEnergyTerm: 2,
+        score.DisulfideEnergyTerm: 2,
+        score.BackboneTorsionEnergyTerm: 2,
+        score.DunbrackEnergyTerm: 1,
+        score.LKBallEnergyTerm: 2,
+        score.RefEnergyTerm: 1,
+        score.GenBondedEnergyTerm: 2,
+        score.NaTorsionEnergyTerm: 2,
+        score.MetalCoordinationEnergyTerm: 2,
+    }
+    assert [type(term) for term in sfxn.all_terms()] == list(expected)
+    for count, terms in ((1, sfxn.one_body_terms()), (2, sfxn.two_body_terms())):
+        assert [type(term) for term in terms] == [
+            cls for cls, n in expected.items() if n == count
+        ]
+    assert sfxn.multi_body_terms() == []
