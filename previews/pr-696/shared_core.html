@@ -635,12 +635,10 @@ host metadata under weak source identity without owning device synchronization.<
 </section>
 <section id="building-and-testing">
 <h2>Building and testing<a class="headerlink" href="#building-and-testing" title="Link to this heading">#</a></h2>
-<p>Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>build
-python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-</pre></div>
-</div>
+<p>The <a class="reference internal" href="installation.html#build-from-source"><span class="std std-ref">PyTorch installation guide</span></a> covers the core
+and root package. The <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX guide</span></a> covers both JAX-only and
+combined environments. Both builds use <code class="docutils literal notranslate"><span class="pre">scripts/build_packages.py</span></code> to stage
+the same core package.</p>
 </section>
 <section id="writing-a-shared-test">
 <h2>Writing a shared test<a class="headerlink" href="#writing-a-shared-test" title="Link to this heading">#</a></h2>

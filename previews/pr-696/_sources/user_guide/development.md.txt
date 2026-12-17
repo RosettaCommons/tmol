@@ -8,8 +8,10 @@ For build requirements and platform support, see {doc}`installation
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e ".[dev]"
+python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+  -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 
 Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI

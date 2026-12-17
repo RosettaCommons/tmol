@@ -105,13 +105,10 @@ changes with `tests/scientific/test_kinematics_and_optimization.py` and
 
 ## Building and testing
 
-Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.
-
-```bash
-python -m pip install build
-python scripts/build_jax.py --outdir dist/jax
-python scripts/build_jax_native.py --outdir dist/jax
-```
+The [PyTorch installation guide](installation.md#build-from-source) covers the core
+and root package. The [JAX guide](jax.md#install) covers both JAX-only and
+combined environments. Both builds use `scripts/build_packages.py` to stage
+the same core package.
 
 ## Writing a shared test
 
