@@ -503,11 +503,7 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">PackedBlockTypes</span><span class="p">(</span><span class="n">_CorePackedBlockTypes</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Ordered palette of refined residue types defaulting to PyTorch."""</span>
 
-    <span class="n">_default_backend</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"torch"</span>
-
-    <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_max_n_conn_limit</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">MAX_N_CONN</span></div>
+    <span class="n">_default_backend</span><span class="p">:</span> <span class="n">ClassVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"torch"</span></div>
 
 
 
