@@ -6,6 +6,7 @@ import attr
 import numpy
 from tmol_core.chemical.restypes import uaid_t
 from tmol_core.database.mirrored_dunbrack import _reflect
+from tmol_core.runtime import to_numpy
 
 
 def _mirror_grid(table, bbstart, bbstep):
@@ -46,7 +47,7 @@ class BackboneTableData:
 def prepare_backbone_tables(rama_tables, omega_tables, fit_coefficients):
     """Fit the common periodic cubic model through a native CPU binding.
 
-    Inputs contain NumPy tables. fit_coefficients accepts a float32 array and
+    fit_coefficients accepts a float32 array and
     returns same-shaped coefficients using the shared native spline prefilter.
     Original and mirrored tables occupy [0,n) and [n,2*n), respectively.
     """
@@ -54,11 +55,11 @@ def prepare_backbone_tables(rama_tables, omega_tables, fit_coefficients):
     def family_shape(rows, fields, name):
         if not rows:
             raise ValueError(f"{name} requires at least one parameter table")
-        shape = numpy.asarray(getattr(rows[0], fields[0])).shape
+        shape = numpy.shape(getattr(rows[0], fields[0]))
         if len(shape) != 2 or min(shape) == 0:
             raise ValueError(f"{name} tables must be nonempty two-dimensional grids")
         if any(
-            numpy.asarray(getattr(row, field)).shape != shape
+            numpy.shape(getattr(row, field)) != shape
             for row in rows
             for field in fields
         ):
@@ -69,14 +70,14 @@ def prepare_backbone_tables(rama_tables, omega_tables, fit_coefficients):
     omega_shape = family_shape(omega_tables, ("mu", "sigma"), "omega")
     rama = numpy.empty((2 * len(rama_tables), *shape), dtype=numpy.float32)
     for i, row in enumerate(rama_tables):
-        raw = numpy.asarray(row.table, dtype=numpy.float32)
+        raw = to_numpy(row.table, numpy.float32)
         rama[i] = fit_coefficients(raw)
         rama[i + len(rama_tables)] = fit_coefficients(
             _mirror_grid(raw, row.bbstart, row.bbstep)
         )
     omega = numpy.empty((2 * len(omega_tables), 2, *omega_shape), dtype=numpy.float32)
     for i, row in enumerate(omega_tables):
-        mu, sigma = (numpy.asarray(v, dtype=numpy.float32) for v in (row.mu, row.sigma))
+        mu, sigma = (to_numpy(v, numpy.float32) for v in (row.mu, row.sigma))
         omega[i, 0] = fit_coefficients(mu)
         omega[i, 1] = fit_coefficients(sigma)
         omega[i + len(omega_tables), 0] = fit_coefficients(

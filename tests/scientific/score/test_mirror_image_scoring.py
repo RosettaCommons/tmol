@@ -8,6 +8,7 @@ import pytest
 
 from tmol_core.pack.task import SetPackerTask
 from tmol_core.runtime import to_numpy
+from tmol_core.scoring.backbone_torsion import BackboneTorsionPreparation, _mirror_grid
 from .mirror import mirror_atoms, mirror_pair, mirror_pose, mirror_task
 
 
@@ -215,3 +216,149 @@ def test_mirror_image_per_term_gradients(
         np.testing.assert_allclose(
             left_g[i], -right_g[i], rtol=2e-5, atol=2e-4, err_msg=str(term)
         )
+
+
+@pytest.fixture
+def backbone(default_database):
+    scoring = default_database.scoring
+    return BackboneTorsionPreparation.from_database(scoring.rama, scoring.omega_bbdep)
+
+
+@pytest.fixture
+def block_params(
+    backbone, backend, default_database, device, fresh_default_restype_set
+):
+    residues = {bt.name: bt for bt in fresh_default_restype_set.residue_types}
+    prepare = backbone.prepare_block
+    if backend.framework == "torch":
+        term = backend.term_classes().BackboneTorsionEnergyTerm(
+            default_database, device=device
+        )
+        prepare = term.setup_block_type
+    return lambda name: prepare(residues[name])
+
+
+def test_mirror_is_an_involution(default_database):
+    for table in default_database.scoring.rama.rama_tables:
+        raw = to_numpy(table.table, np.float32)
+        once = _mirror_grid(raw, table.bbstart, table.bbstep)
+        twice = _mirror_grid(once, table.bbstart, table.bbstep)
+        np.testing.assert_array_equal(twice, raw, strict=True, err_msg=table.table_id)
+
+
+def test_mirror_follows_the_grid_registration(default_database):
+    """Rama starts at -180 degrees and omega starts half a bin later."""
+    rama = default_database.scoring.rama.rama_tables[0]
+    omega = default_database.scoring.omega_bbdep.bbdep_omega_tables[0]
+    assert rama.bbstart[0] != omega.bbstart[0]
+    ramp = np.tile(np.arange(36, dtype=np.float32), (36, 1))
+    assert _mirror_grid(ramp, rama.bbstart, rama.bbstep)[0, 0] == 0
+    assert _mirror_grid(ramp, omega.bbstart, omega.bbstep)[0, 0] == 35
+
+
+def test_symmetric_table_is_its_own_mirror(default_database):
+    tables = {t.table_id: t for t in default_database.scoring.rama.rama_tables}
+    for table_id in ("GLY_symm", "GLY_prepro_symm"):
+        table = tables[table_id]
+        raw = to_numpy(table.table, np.float32)
+        np.testing.assert_allclose(
+            _mirror_grid(raw, table.bbstart, table.bbstep),
+            raw,
+            atol=1e-5,
+            rtol=1e-5,
+            equal_nan=False,
+            strict=True,
+        )
+
+
+def test_resolver_stacks_a_mirror_for_every_table(
+    backend, device, default_database, ubiquitin, backbone
+):
+    n_rama = len(default_database.scoring.rama.rama_tables)
+    n_omega = len(default_database.scoring.omega_bbdep.bbdep_omega_tables)
+    cls = backend.term_classes().BackboneTorsionEnergyTerm
+    if backend.framework == "torch":
+        term = cls(default_database, device=device)
+        resolver = term.param_resolver
+        rama, grid, omega = term.rama_tables, term.rama_table_params, term.omega_tables
+    else:
+        resolver = backbone
+        state = cls(default_database).setup_for_pose_stack(ubiquitin(4))
+        rama, grid, omega, _ = state.parameters[-4:]
+    assert resolver.n_rama_tables == n_rama
+    assert resolver.n_omega_tables == n_omega
+    assert rama.shape[0] == 2 * n_rama
+    assert omega.shape[0] == 2 * n_omega
+    # The mirrored half must have identical grid starts and steps.
+    grid = to_numpy(grid)
+    np.testing.assert_array_equal(grid[:n_rama], grid[n_rama:], strict=True)
+
+
+def test_d_block_types_select_the_mirrored_tables(
+    backbone, block_params, default_database
+):
+    names = {r.name for r in default_database.chemical.residues}
+    pairs = [(n[1:], n) for n in names if n.startswith("D") and n[1:] in names]
+    assert len(pairs) > 80, "expected the D residues and their termini variants"
+    for l_name, d_name in sorted(pairs):
+        left = block_params(l_name)
+        right = block_params(d_name)
+        for l_ind, d_ind, offset in (
+            (left.rama_table_inds, right.rama_table_inds, backbone.n_rama_tables),
+            (left.omega_table_inds, right.omega_table_inds, backbone.n_omega_tables),
+        ):
+            expected = [i + offset if i >= 0 else -1 for i in l_ind]
+            assert list(d_ind) == expected, f"{l_name} vs {d_name}"
+        assert left.is_pro[0] == right.is_pro[0], d_name
+
+
+def test_a_terminus_keeps_its_base_type_tables(block_params):
+    for base in ("ALA", "DALA"):
+        expected = block_params(base)
+        for variant in (f"{base}:nterm", f"{base}:cterm"):
+            params = block_params(variant)
+            for field in ("omega_table_inds", "rama_table_inds"):
+                np.testing.assert_array_equal(
+                    getattr(params, field), getattr(expected, field), err_msg=variant
+                )
+            assert params.omega_table_inds[0] >= 0, variant
+
+
+def test_half_inverted_lookup_row_is_rejected(backbone, default_restype_set):
+    residue = next(bt for bt in default_restype_set.residue_types if bt.name == "DALA")
+    key = (residue.rama_reference, "_")
+    index, _, _ = backbone.rama_lookup[key]
+    backbone.rama_lookup[key] = (index, True, False)
+    with pytest.raises(ValueError, match="only one of"):
+        backbone.prepare_block(residue)
+
+
+def test_every_amino_acid_block_type_has_backbone_tables(
+    block_params, default_database
+):
+    # A missing index silently disables the term in the kernel.
+    for bt in default_database.chemical.residues:
+        if bt.properties.polymer.polymer_type == "amino_acid":
+            params = block_params(bt.name)
+            assert (
+                params.omega_table_inds[0] >= 0 and params.rama_table_inds[0] >= 0
+            ), bt.name
+
+
+@pytest.mark.parametrize(
+    "borrower,parent",
+    [
+        ("CYD", "CYS"),
+        ("HIS_POS", "HIS"),
+        ("HIS_D", "HIS"),
+        ("CYS_DEP", "CYS"),
+        ("TYR_DEP", "TYR"),
+        ("DCYS_DEP", "DCYS"),
+        ("DTYR_DEP", "DTYR"),
+    ],
+)
+def test_tautomers_share_their_class_tables(block_params, borrower, parent) -> None:
+    borrowed = block_params(borrower)
+    expected = block_params(parent)
+    assert list(borrowed.rama_table_inds) == list(expected.rama_table_inds)
+    assert list(borrowed.omega_table_inds) == list(expected.omega_table_inds)

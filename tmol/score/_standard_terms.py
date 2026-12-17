@@ -53,7 +53,6 @@ from tmol_core.scoring import constraints as _cphys
 from tmol_core.scoring.backbone_torsion import (  # noqa: F401
     BackboneTorsionBlockTypeParams,
     BackboneTorsionPackedBlockTypesParams,
-    invert_flags,
 )
 from tmol_core.scoring.cartbonded import (  # noqa: F401
     CROSS_RES_PREFIX,
@@ -1117,12 +1116,6 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
 # ---------------------------------------------------------------------------
 # BackboneTorsion, Disulfide, Dunbrack, MetalCoordination, Ref
 # ---------------------------------------------------------------------------
-
-
-def _invert_flag(found, block_type_name):
-    return invert_flags(
-        found["invert_phi"].values, found["invert_psi"].values, block_type_name
-    )
 
 
 class BackboneTorsionEnergyTerm(EnergyTerm):
