@@ -10,7 +10,7 @@ import networkx
 import numpy
 from tmol_core.chemical.atom_resolution import is_inter_block_atom
 from tmol_core.kinematics.chemical import _block_group_kinforest_data
-from tmol_core.pack.chi import budgeted_chi_samples, chi_depths
+from tmol_core.pack.chi import budgeted_chi_samples, chi_depths, expanded_chi_samples
 
 
 def conjugation_connections(block_types, kinematic_connections):
@@ -369,12 +369,7 @@ def group_conformer_grid(
             raise ValueError(f"Cannot resolve group torsion {cs.chi_dihedral}")
         # Central atoms use group-wide numbering, including connections.
         columns.append((owner, cs.chi_dihedral, *axis))
-        values = []
-        for value in cs.samples:
-            values.append(value)
-            for expansion in cs.expansions:
-                values.extend((value - expansion, value + expansion))
-        per_chi.append([math.radians(v) for v in values])
+        per_chi.append(expanded_chi_samples(cs))
     # The empty product is one state, not an absent group: the anchor
     # can still move while all child chi are frozen.
     tree = numpy.array(list(itertools.product(*per_chi)), dtype=numpy.float32)
