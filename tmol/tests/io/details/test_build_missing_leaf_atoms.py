@@ -54,27 +54,6 @@ def test_build_missing_leaf_atoms_backwards(torch_device, ubq_pdb):
     optimizer.step(closure)
 
 
-def test_terminal_chi_atom_not_built_when_sibling_missing(torch_device, ubq_pdb):
-    fields, context = _torch_pdb_input(ubq_pdb, torch_device)
-    pbt, types, real, block, missing, connections = torch_leaf_inputs(context, fields)
-    sibling = pbt.terminal_chi_sibling[types.clamp_min(0)]
-    has_sib = (sibling >= 0) & real & (types >= 0).unsqueeze(-1)
-    p, b, a = torch.nonzero(has_sib)[0].tolist()
-    missing[p, b, a] = True
-    missing[p, b, int(sibling[p, b, a])] = True
-    # Without the sibling the atom must be reported for later reconstruction.
-    *_, unresolved = _build_missing_leaf_atoms(
-        pbt,
-        types,
-        real,
-        block,
-        missing,
-        connections,
-        fail_on_missing_nonleaf_atoms=False,
-    )
-    assert unresolved[p, b]
-
-
 @pytest.mark.parametrize("smiles", ["[H]N=O", "O"])
 def test_unanchored_small_component_stays_unresolved(torch_device, smiles):
     pose = small_component(smiles, torch_device)

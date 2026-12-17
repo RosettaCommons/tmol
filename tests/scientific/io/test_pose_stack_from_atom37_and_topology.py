@@ -713,3 +713,103 @@ def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(
             context,
             slot_map=backend.array(blanked),
         )
+
+
+def test_atom37_opth_keeps_input_hydrogens(
+    biotite_1ubq, backend, api, device, build_context, complete_sidechains
+):
+    # Drop every other SER/THR hydroxyl hydrogen. A TYR without HH is deprotonated.
+    atoms = biotite_1ubq
+    drop = np.flatnonzero(
+        np.isin(atoms.atom_name, ["HG", "HG1"])
+        & np.isin(atoms.res_name, ["SER", "THR"])
+    )[::2]
+    dropped = {(int(atoms.res_id[i]) - 1, str(atoms.atom_name[i])) for i in drop}
+    atoms, xyz = atomized_atom37(atoms[~np.isin(np.arange(len(atoms)), drop)], device)
+    context = build_context(atoms)
+    build = api.io.pose_stack_from_atom37_and_topology
+    given = build(xyz, atoms, context, optimize_hydrogens=False)
+    unrestricted = complete_sidechains(
+        given,
+        api.beta2016_score_function(device=device),
+        None,
+        backend.array(np.zeros(given.block_type_ind.shape, bool)),
+    )
+    pose = build(xyz, atoms, context, packer_seed=0)
+    backend.assert_close(pose.block_type_ind, given.block_type_ind)
+
+    # Locate the missing hydrogens independently in the packed atom order.
+    missing = np.zeros(pose.coords.shape[:2], bool)
+    for block, name in dropped:
+        offset = int(pose.block_coord_offset[0, block])
+        missing[0, offset + pose.block_type(0, block).atom_to_idx[name]] = True
+    assert (missing & to_numpy(pose.real_atoms)).sum() == len(dropped)
+    missing = backend.array(missing)
+    backend.assert_close(pose.coords[missing], unrestricted.coords[missing], atol=1e-3)
+    shift = to_numpy(pose.coords[missing] - given.coords[missing])
+    assert (np.linalg.norm(shift, axis=-1) > 1e-2).any()
+    observed = pose.real_atoms & ~missing
+    backend.assert_close(pose.coords[observed], given.coords[observed])
+
+
+def test_prepared_atom37_builder_replays_variable_leaf_presence(
+    biotite_1ubq, backend, api, build_context
+):
+    structure = first_residues(biotite_1ubq, 2)
+    oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
+    structure.coord[oxygen] = np.nan
+    structure, xyz = atomized_atom37(structure, n_poses=2)
+    x = backend.array(xyz)
+    context = build_context(structure)
+    builder = api.io.prepare_atom37_pose_builder(structure, context)
+    if backend.framework == "torch":
+        from functools import partial
+
+        replay = partial(builder, optimize_hydrogens=False)
+        x.requires_grad_()
+        first = replay(x)
+
+        def gradient(loss, *, retain=False):
+            return backend.module.autograd.grad(
+                loss(first.coords), x, retain_graph=retain
+            )[0]
+
+    else:
+        replay = builder.prepare(x, opt_h=False)
+        first = replay(x)
+
+        def gradient(loss, *, retain=False):
+            return backend.module.grad(lambda coords: loss(replay.coordinates(coords)))(
+                x
+            )
+
+    assert np.isfinite(real_coords(first)).all()
+    guidance = gradient(lambda c: (c[first.real_atoms] ** 2).sum(), retain=True)
+    assert np.isfinite(to_numpy(guidance)).all()
+    assert np.count_nonzero(to_numpy(guidance[:, oxygen, 1])) == 0
+
+    ca_source = int(np.flatnonzero(structure.atom_name == "CA")[0])
+    ca = int(first.block_coord_offset[0, 0]) + first.block_type(0, 0).atom_to_idx["CA"]
+    expected = np.zeros_like(xyz)
+    expected[:, ca_source, 1] = 1
+    backend.assert_close(
+        gradient(lambda c: c[:, ca].sum()),
+        backend.array(expected),
+        rtol=1.3e-6,
+        atol=1e-5,
+    )
+
+    observed = xyz.copy()
+    observed[:, oxygen, 1] = [1, 2, 3]
+    second = backend.array(observed)
+    direct = api.io.pose_stack_from_atom37_and_topology(
+        second, structure, context, optimize_hydrogens=False
+    )
+    actual = replay(second)
+    assert np.isfinite(real_coords(first)).all()
+    if backend.framework == "torch":
+        assert builder._topology_cache_safe
+        assert set(builder._pose_topologies) == {x.shape[0]}
+    else:
+        assert actual.packed_block_types is first.packed_block_types
+    backend.assert_close(actual.coords, direct.coords, rtol=1.3e-6, atol=1e-5)

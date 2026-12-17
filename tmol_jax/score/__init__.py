@@ -1,5 +1,7 @@
 """JAX scoring with the complete declared beta2016 preset composition."""
 
+from tmol_core._compat import lazy_exports as _lazy_exports
+
 from .energy_term import EnergyTerm
 from .fragment_interactions import (
     calculate_fragment_interactions,
@@ -7,6 +9,13 @@ from .fragment_interactions import (
 )
 from .score_function import ScoreFunction
 from .score_types import ScoreType
+
+__getattr__, __dir__ = _lazy_exports(
+    globals(),
+    dict.fromkeys(
+        ("constrain_all_ca", "constrain_closest_interchain_ca_pair"), ".constraint"
+    ),
+)
 
 
 def beta2016_score_function(param_db=None, *, device=None):
@@ -19,6 +28,8 @@ def beta2016_score_function(param_db=None, *, device=None):
 
 
 __all__ = [
+    "constrain_all_ca",
+    "constrain_closest_interchain_ca_pair",
     "calculate_fragment_interactions",
     "render_fragment_interactions",
     "ScoreFunction",

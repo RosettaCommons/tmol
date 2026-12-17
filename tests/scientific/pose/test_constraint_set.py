@@ -298,3 +298,78 @@ def test_create_mainchain_coordinate_constraints(ubq_pdb, api, backend, device):
     backend.assert_close(
         constraints.constraint_params[:3, start : start + 3], batch.coords[0, :3]
     )
+
+
+def test_constrain_all_ca(ubq_pdb, api, backend):
+    pose = pdb_pose(backend, ubq_pdb)
+    constraints = api.score.constrain_all_ca(pose).constraint_set
+    assert constraints is not None
+    assert constraints.constraint_params.shape[1] == 5
+    assert bool((constraints.constraint_params[:, 4] == 0.5).all())
+
+
+@pytest.fixture
+def antibody(backend, pertuzumab_pdb):
+    return pdb_pose(backend, pertuzumab_pdb)
+
+
+def _brute_force_closest_ca_pair(backend, pose, chain_a, chain_b):
+    """Scan all cross-chain CA distances independently of production selection."""
+    labels = pose.pdb_info.chain_labels[0]
+    real = to_numpy(pose.block_type_ind[0]) >= 0
+    coords = pose.coords[0]
+
+    def ca_coords(chain):
+        atoms = []
+        for b in np.flatnonzero(real & (labels == chain)):
+            bt = pose.block_type(0, b)
+            if "CA" in bt.atom_to_idx:
+                atoms.append(int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["CA"])
+        return coords[backend.array(atoms, np.int32)]
+
+    a, b = ca_coords(chain_a), ca_coords(chain_b)
+    if backend.framework == "torch":
+        return float(
+            backend.module.cdist(
+                a, b, compute_mode="donot_use_mm_for_euclid_dist"
+            ).min()
+        )
+    return float(backend.xp.linalg.norm(a[:, None] - b[None, :], axis=2).min())
+
+
+def test_constrain_closest_interchain_ca_pair_finds_true_minimum(
+    api, backend, antibody
+):
+    expected = _brute_force_closest_ca_pair(backend, antibody, "C", "D")
+    pose = api.score.constrain_closest_interchain_ca_pair(antibody, "C", "D")
+    cs = pose.constraint_set
+    assert cs is not None
+    assert cs.constraint_atoms.shape[0] == 1
+    assert float(cs.constraint_params[0, 0]) == pytest.approx(expected, abs=1e-4)
+    for (p, b, atom), chain in zip(
+        cs.constraint_atoms[0, :2].tolist(), ("C", "D"), strict=True
+    ):
+        assert atom == antibody.block_type(p, b).atom_to_idx["CA"]
+        assert antibody.pdb_info.chain_labels[p, b] == chain
+
+
+def test_constrain_closest_interchain_ca_pair_custom_std_dev(api, antibody):
+    pose = api.score.constrain_closest_interchain_ca_pair(
+        antibody, "C", "D", std_dev=0.25
+    )
+    assert float(pose.constraint_set.constraint_params[0, 1]) == pytest.approx(0.25)
+
+
+def test_constrain_closest_interchain_ca_pair_merges_with_existing_constraints(
+    api, antibody
+):
+    constrain = api.score.constrain_closest_interchain_ca_pair
+    once = constrain(antibody, "C", "D")
+    twice = constrain(once, "C", "D")
+    assert once.constraint_set.constraint_atoms.shape[0] == 1
+    assert twice.constraint_set.constraint_atoms.shape[0] == 2
+
+
+def test_constrain_closest_interchain_ca_pair_raises_when_chain_missing(api, antibody):
+    with pytest.raises(ValueError, match="no residue with a CA atom"):
+        api.score.constrain_closest_interchain_ca_pair(antibody, "C", "Z")

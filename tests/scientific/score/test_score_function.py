@@ -1,9 +1,12 @@
 """Score-function configuration and upstream gradients for both frontends."""
 
+from contextlib import nullcontext
+
 import numpy as np
 import pytest
 
-from tmol_core.runtime import to_numpy
+from tests.scientific.pose import distinct_proteins
+from tmol_core.runtime import get_runtime, to_numpy
 from tmol_core.scoring.channels import TERM_CLASSES
 from . import INFERENCE_TERMS, inference_pose
 
@@ -562,3 +565,160 @@ def test_score_term_device(backend, default_database, short_pose, device, name):
         values = term(short_pose, state).values()
     assert len(values) == len(term.score_types()) > 0
     assert all(value.device == device for value in values)
+
+
+def test_weight_tensor_refresh_preserves_score_type_order(api, backend, score_function):
+    st = api.ScoreType
+    score_function.set_weight(st.fa_ljatr, 1.0)
+    score_function.set_weight(st.fa_ljrep, 2.0)
+    score_function.set_weight(st.fa_lk, 3.0)
+
+    def check(rep):
+        backend.assert_close(
+            score_function.weights_tensor(),
+            backend.array([1.0, rep, 3.0], np.float32),
+            rtol=1.3e-6,
+            atol=1e-5,
+        )
+
+    check(2.0)
+    channels = score_function.all_score_types()
+    if backend.framework == "torch":
+        indices = score_function._weight_indices_tensor
+    score_function.set_weight(st.fa_ljrep, 4.0)
+    check(4.0)
+    assert score_function.all_score_types() is channels
+    if backend.framework == "torch":
+        assert score_function._weight_indices_tensor is indices
+
+
+def _fused_scorer(backend, score, pose):
+    assert len(score._fused_nonbonded_terms()) == 2
+    scorer = score.render_whole_pose_scoring_module(pose)
+    if backend.framework == "torch":
+        module = scorer.gpu if backend.requested_device == "mps" else scorer
+        assert module._execution_modules[0].classname == "LJLK+Elec"
+    return scorer
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("batched", [False, True])
+def test_fused_pose_accumulation_stability(
+    api, backend, device, systems_bysize, score_function, weighted, batched
+):
+    proteins = distinct_proteins(api, systems_bysize, device)
+    pose = (
+        api.PoseStackBuilder.from_poses(proteins, device=device)
+        if batched
+        else proteins[-1]
+    )
+    st = api.ScoreType
+    for term, weight in (
+        (st.fa_ljatr, 1.0),
+        (st.fa_ljrep, 0.55),
+        (st.fa_lk, 1.0),
+        (st.fa_elec, 1.0),
+    ):
+        score_function.set_weight(term, weight)
+    scorer = _fused_scorer(backend, score_function, pose)
+    torch = backend.framework == "torch"
+    if torch and backend.requested_device == "cuda":
+        scorer._force_weighted_fusion_for_cuda_graph = weighted
+    with (
+        backend.double_precision(),
+        backend.module.no_grad() if torch else nullcontext(),
+    ):
+        be = get_runtime()
+        reference = scorer(be.cast(pose.coords, backend.xp.float64), sum_terms=weighted)
+        repeated = be.stack(
+            [scorer(pose.coords, sum_terms=weighted) for _ in range(32)]
+        )
+        assert repeated.dtype == backend.xp.float32
+        assert reference.dtype == backend.xp.float64
+        backend.assert_close(
+            be.cast(repeated, reference.dtype),
+            be.broadcast_to(reference, repeated.shape),
+            rtol=1e-4,
+            atol=1e-3,
+        )
+        # Workgroup order must not move any result by more than FP32 rounding.
+        backend.assert_close(
+            repeated,
+            be.broadcast_to(repeated[0], repeated.shape),
+            rtol=np.finfo(np.float32).eps,
+            atol=0,
+        )
+
+
+def test_fused_ljlk_elec_weighted_gradient_finite_difference(
+    backend, api, score_function, ubiquitin
+):
+    pose = ubiquitin(2)
+    st = api.ScoreType
+    for term, weight in (
+        (st.fa_ljatr, 0.7),
+        (st.fa_ljrep, -0.3),
+        (st.fa_lk, 1.1),
+        (st.fa_elec, 0.4),
+    ):
+        score_function.set_weight(term, weight)
+    scorer = _fused_scorer(backend, score_function, pose)
+
+    def total(coords):
+        return scorer(coords).sum()
+
+    options = dict(eps=1e-6, atol=2e-5, rtol=2e-3)
+    if backend.framework == "torch":
+        coords = pose.coords.double().requires_grad_(True)
+        backend.module.autograd.gradcheck(total, (coords,), fast_mode=True, **options)
+    else:
+        backend.gradcheck(total, pose.coords, **options)
+
+
+def test_fused_ljlk_elec_backward_respects_lane_and_pose_weights(
+    api, backend, device, default_database, short_pose, monkeypatch
+):
+    pose = api.PoseStackBuilder.from_poses([short_pose, short_pose], device=device)
+    torch = backend.framework == "torch"
+    if torch and device.type == "cpu":
+        monkeypatch.setattr(backend.module, "get_num_threads", lambda: 1)
+    score = api.beta2016_score_function(device=device, param_db=default_database)
+    scorer = _fused_scorer(backend, score, pose)
+    if torch:
+
+        def raw(module, coords):
+            return backend.module.cat([term(coords) for term in module.term_modules])
+
+        def separate(coords):
+            if backend.requested_device == "mps":
+                return scorer.plan.unsplit_lanes(*scorer._run(coords, raw, raw))
+            return raw(scorer, coords)
+
+    else:
+        terms = score._setup(pose)
+
+        def separate(coords):
+            values = {}
+            for term, state in terms:
+                values.update(term.evaluate(state, coords))
+            return backend.xp.stack(
+                [values[channel] for channel in score.all_score_types()]
+            )
+
+    def fused(coords):
+        return scorer(coords, sum_terms=False, apply_weights=False)
+
+    shape = (len(score.all_score_types()), pose.n_poses)
+    weights = backend.xp.linspace(
+        -1.25, 1.75, int(np.prod(shape)), device=device, dtype=pose.coords.dtype
+    ).reshape(shape)
+    expected, expected_grad = backend.scorer_value_and_grad(
+        separate, pose.coords, weights=weights
+    )
+    actual, grad = backend.scorer_value_and_grad(fused, pose.coords, weights=weights)
+    np.testing.assert_allclose(
+        actual, expected, atol=2e-4, rtol=3e-5, strict=True, equal_nan=False
+    )
+    np.testing.assert_allclose(
+        grad, expected_grad, atol=5e-5, rtol=5e-5, strict=True, equal_nan=False
+    )

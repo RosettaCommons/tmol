@@ -1621,6 +1621,7 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         super().__init__(param_db=param_db, device=device)
         self.device = device
 
+    _constraint_set_type = ConstraintSet
     _constraint_ops = _CONSTRAINT_OPS
     get_torsion_angle_test = staticmethod(_constraint_torsion)
 

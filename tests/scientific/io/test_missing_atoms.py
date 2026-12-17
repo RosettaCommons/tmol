@@ -103,9 +103,15 @@ def _ubq_leaves(backend, pdb, *, first=False):
         )
         flags = pbt
 
-        def build(coords, targets):
+        def build(coords, targets, *, allow_unresolved=False):
             return _build_missing_leaf_atoms(
-                pbt, types, real, coords, missing | backend.array(targets), connections
+                pbt,
+                types,
+                real,
+                coords,
+                missing | backend.array(targets),
+                connections,
+                fail_on_missing_nonleaf_atoms=not allow_unresolved,
             )
 
     else:
@@ -125,10 +131,12 @@ def _ubq_leaves(backend, pdb, *, first=False):
         rows = np.asarray(types)
         mask = np.asarray(real)
 
-        def build(coords, targets):
+        def build(coords, targets, *, allow_unresolved=False):
             # One unpadded pose. Keep host planning outside the coordinate graph.
             available = [[~m[r] for m, r in zip(targets[0], mask[0], strict=True)]]
             unresolved = _input_missing_nonleaf(pose, rows, available, pbt, None, True)
+            if allow_unresolved:
+                targets = targets & ~unresolved[..., None]
             metadata = leaf_execution_metadata(pose, targets, targets[mask][None])
             rebuilt = generate_leaf_atoms(
                 coords[mask][None], backend.module.device_put(metadata, pose.device)
@@ -341,3 +349,14 @@ def test_restore_canonical_input_coords_unchanged_without_repacked_blocks(
     for missing in (None, backend.array(np.zeros(pose.block_type_ind.shape, bool))):
         restored = restore(pose.coords + 0.5, missing)
         backend.assert_close(restored[0, atoms], pose.coords[0, atoms])
+
+
+def test_terminal_chi_atom_not_built_when_sibling_missing(backend, ubq_pdb):
+    case = _ubq_leaves(backend, ubq_pdb)
+    p, b, a = np.argwhere(
+        (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
+    )[0]
+    missing = np.zeros_like(case.real)
+    missing[p, b, [a, case.sibling[p, b, a]]] = True
+    *_, unresolved = case.build(case.block, missing, allow_unresolved=True)
+    assert unresolved[p, b]
