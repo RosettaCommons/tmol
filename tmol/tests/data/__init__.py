@@ -49,19 +49,6 @@ def water_box_pdb():
 
 
 @pytest.fixture()
-def pertuzumab_pdb():
-    # Pertuzumab is an antibody that binds to a protein
-    # called "ERBB2." The co-crystal struction is 1s78.
-    # This (truncated) PDB consists of chains A, C, and
-    # D where chains C and D are the antibody (pertuzumab)
-    # and chain A is the antigen (Erbb2). To retrieve
-    # only the pertuzumab sequence, return the subset
-    # of the PDB file starting at line 4278 (with 81
-    # characters per line)
-    return pdb.data["1s78.pdb"][4278 * 81 :]
-
-
-@pytest.fixture()
 def erbb2_and_pertuzumab_pdb():
     return pdb.data["1s78.pdb"]
 

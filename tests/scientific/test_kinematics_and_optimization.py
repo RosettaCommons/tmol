@@ -133,6 +133,37 @@ def test_kinematic_minimization_and_fast_relax(backend, relpath):
         )
 
 
+def _check_armijo_settings(backend, **settings):
+    x = backend.array([1], dtype=np.float32)
+    if backend.framework == "torch":
+        from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+        LBFGS_Armijo([x.requires_grad_()], **settings)
+    else:
+        from tmol_jax.optimization import armijo_minimize
+
+        armijo_minimize(lambda x: (x * x).sum(), x, **settings)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true"])
+def test_value_only_line_search_requires_bool(backend, value):
+    with pytest.raises(TypeError, match="value_only_line_search must be bool"):
+        _check_armijo_settings(backend, value_only_line_search=value)
+
+
+@pytest.mark.parametrize("patience", [0, -1, 0.5, 2.0, True, None])
+def test_lbfgs_rejects_invalid_patience(backend, patience):
+    with pytest.raises(ValueError, match="patience must be a positive integer"):
+        _check_armijo_settings(backend, patience=patience)
+
+
+@pytest.mark.parametrize("name", ["rtol", "atol", "gradtol"])
+@pytest.mark.parametrize("value", [-1, float("nan"), float("inf")])
+def test_lbfgs_rejects_invalid_tolerances(backend, name, value):
+    with pytest.raises(ValueError, match=f"{name} must be None or a finite"):
+        _check_armijo_settings(backend, **{name: value})
+
+
 @pytest.mark.parametrize("split", (0, 2))
 @pytest.mark.jax_only
 def test_short_armijo_checkpoint_resumes(backend, split):

@@ -4,8 +4,13 @@ import numpy as np
 import pytest
 
 from tmol_core.pack.task import SetPackerTask
+from tmol_core.runtime import to_numpy
+from . import pack_and_check_score, packing_driver
 from .groups import (
     FIXTURES,
+    assert_geometry,
+    linked_pose,
+    masked_task,
     find_groups,
     group_counts,
     group_pose,
@@ -107,3 +112,99 @@ def test_the_bond_survives_packing(fixture, api, device):
             f"the bond between blocks {key} went from {length:.3f} to "
             f"{after[key]:.3f} A during packing"
         )
+
+
+def _pack_group(backend, pose, context, task=None):
+    database = context.parameter_database
+    score = backend.api().beta2016_score_function(device=pose.device, param_db=database)
+    grouped = task is None
+    if grouped:
+        task, _ = group_task(pose, database)
+    return pack_and_check_score(backend, pose, score, task, grouped=grouped)
+
+
+@pytest.mark.parametrize("fixture", sorted(FIXTURES))
+def test_the_packers_energy_matches_what_the_pose_scores(fixture, backend):
+    """Folding a group onto one representative must count each pair once."""
+    pose, context = group_pose(FIXTURES[fixture], backend.device)
+    _pack_group(backend, pose, context)
+
+
+@pytest.mark.parametrize("chemistry", ["biotin", "dna", "peptide_inhibitor_7zv5"])
+def test_default_relax_samples_general_chemistry(
+    monkeypatch, api, backend, device, chemistry, dna_pdb, default_database
+):
+    """Default FastRelax samples attached groups and nucleic acids coherently."""
+    packing = packing_driver(backend)
+
+    if chemistry != "dna":
+        pose, context = group_pose(FIXTURES.get(chemistry, chemistry), device)
+        database = context.parameter_database
+    else:
+        pose = api.pose_stack_from_file(
+            dna_pdb,
+            device=device,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+        database = default_database
+    score = api.beta2016_score_function(device=device, param_db=database)
+    groups = find_groups(pose)
+    initial = linkage_lengths(pose, groups)
+    build = packing.build_rotamers
+    sampled = []
+
+    def capture(*args, **kwargs):
+        current, rotamers = build(*args, **kwargs)
+        if groups:
+            assert rotamers.correlated_groups
+        else:
+            assert np.all(
+                to_numpy(rotamers.n_rots_for_block)[to_numpy(pose.block_type_ind) >= 0]
+                > 1
+            )
+        for group in groups:
+            counts = to_numpy(rotamers.n_rots_for_block)[group.pose, list(group.blocks)]
+            assert np.all(counts == counts[0])
+            assert int(counts[0]) >= (1 if chemistry == "peptide_inhibitor_7zv5" else 2)
+        sampled.append(True)
+        return current, rotamers
+
+    monkeypatch.setattr(packing, "build_rotamers", capture)
+
+    def minimize(current, sfxn, **kwargs):
+        for link, length in linkage_lengths(current, groups).items():
+            assert abs(length - initial[link]) < 1e-4
+        return api.run_cart_min(current, sfxn, optimizer_kwargs={"max_iter": 25})
+
+    relaxed = api.fast_relax(
+        pose,
+        score,
+        minimizer=minimize,
+        num_repeats=1,
+        schedule=[1.0],
+    )
+    assert len(sampled) == 1
+    np.testing.assert_array_equal(
+        to_numpy(relaxed.inter_residue_connections),
+        to_numpy(pose.inter_residue_connections),
+    )
+    energy, gradient = backend.score_and_grad(relaxed, score)
+    assert np.isfinite(energy).all() and np.isfinite(gradient).all()
+    for length in linkage_lengths(relaxed, groups).values():
+        assert 1.1 < length < 1.8
+
+
+@pytest.mark.parametrize("topology", ["free", "cycle", "external"])
+@pytest.mark.parametrize("fixed_owners", [None, (2,), (0, 2), (0, 1, 2)])
+def test_constrained_group_packing_preserves_geometry_and_energy(
+    topology, fixed_owners, backend
+):
+    pose, context = linked_pose(topology, backend.device)
+    task = None
+    if fixed_owners is not None:
+        task, _, _ = masked_task(pose, context, "packing", fixed_owners)
+    packed = _pack_group(backend, pose, context, task)
+    # Ordinary samplers may idealize bonds elsewhere. Include every boundary
+    # bond and angle in the comparison to the input.
+    assert_geometry(pose, packed.coords, find_groups(pose)[0].blocks)

@@ -38,7 +38,7 @@ case "$device" in
 esac
 
 "$py" -m pip install --upgrade pip
-"$py" -m pip install pytest 'ipython>=8.0' "$jax_spec"
+"$py" -m pip install pytest 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
 "$builder" -m pip install build 'setuptools>=77' wheel
 "$builder" scripts/build_packages.py jax-native --outdir "$native" "$@"
 "$builder" scripts/check_native_abi.py "$native"/tmol_jax_native-*.whl
@@ -61,7 +61,7 @@ export JAX_ENABLE_X64=true
 version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
 (
   cd "$destination"
-  "$py" -I -m pytest --backend "jax-$device" -ra tests
+  "$py" -I -m pytest --benchmark-disable --backend "jax-$device" -ra tests
   "$py" -I "$root/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
     --device "$device" --expect-no-torch --manifest "$work/release.json"

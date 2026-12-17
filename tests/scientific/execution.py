@@ -644,6 +644,32 @@ class Execution:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
 
+    def score_pass(self, scorer, coords, mode):
+        """Bind one synchronized benchmark pass. Backward reuses a saved forward."""
+        if self.framework == "jax":
+            jax = self.module
+            if mode == "backward":
+                scores, pullback = jax.vjp(scorer.jitted(), coords)
+                weights = jax.numpy.ones_like(scores)
+                return lambda: jax.block_until_ready(pullback(weights))
+            if mode == "full":
+                evaluate = scorer.value_and_grad()
+                return lambda: jax.block_until_ready(evaluate(coords))
+            return lambda: (scorer(coords).sum().block_until_ready(),)
+
+        x = coords.detach().requires_grad_(mode != "forward")
+        cached = scorer(x).sum() if mode == "backward" else None
+
+        def run():
+            scores = scorer(x).sum() if cached is None else cached
+            if not x.requires_grad:
+                return (scores.cpu(),)
+            x.grad = None
+            scores.backward(retain_graph=cached is not None)
+            return scores.cpu(), x.grad
+
+        return run
+
     def score_and_grad(self, pose, sfxn, **options):
         scorer = sfxn.render_whole_pose_scoring_module(pose, **options)
         return self.scorer_value_and_grad(scorer, pose.coords)

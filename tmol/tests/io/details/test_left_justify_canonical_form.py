@@ -4,12 +4,10 @@ import numpy
 from functools import partial
 from tmol.io._canonical import (
     _canonical_form_from_pdb,
-    _default_packed_block_types,
     _default_canonical_ordering,
 )
 from tmol.io.details._canonical_details import _left_justify_canonical_form
 
-from tmol import PoseStackBuilder
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR
 
 
@@ -77,8 +75,6 @@ def not_any_nancoord(coords):
 
 def test_assign_block_types_with_gaps(ubq_pdb, torch_device):
     co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     # take ten residues
     (
@@ -163,8 +159,6 @@ def test_assign_block_types_with_gaps(ubq_pdb, torch_device):
 
 def test_left_justify_can_form_with_gaps_in_dslf(pertuzumab_pdb, torch_device):
     co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     (
         orig_ch_id,
@@ -244,8 +238,6 @@ def test_assign_block_types_for_pert_and_antigen(
         pert_and_erbb2_lines,
         res_not_connected,
     ) = pertuzumab_and_nearby_erbb2_pdb_and_segments
-    pbt = _default_packed_block_types(torch_device)
-    PoseStackBuilder._annotate_pbt_w_canonical_aa1lc_lookup(pbt)
 
     (
         orig_ch_id,

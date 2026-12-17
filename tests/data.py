@@ -49,6 +49,16 @@ def ubq_pdb():
 
 
 @pytest.fixture(scope="session")
+def pertuzumab_pdb():
+    """Chains C and D of the HER2–pertuzumab complex."""
+    return "".join(
+        line
+        for line in read_text(data_path("pdb", "1s78.pdb")).splitlines(keepends=True)
+        if line[21:22] in ("C", "D")
+    )
+
+
+@pytest.fixture(scope="session")
 def dna_pdb():
     # 1BNA, the Dickerson dodecamer: two DNA chains, no protein.
     # Waters stripped and hydrogens added by Rosetta.
