@@ -248,6 +248,66 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
     assert not bool(task.per_block_is_block_type_allowed[0, 2].any())
 
 
+@pytest.mark.parametrize(
+    "registration", ["split", "repeat", "all", "defaults", "distinct"]
+)
+def test_registration_samples_each_enabled_residue_once(
+    ubiquitin, api, backend, device, monkeypatch, registration
+):
+    poses = api.PoseStackBuilder.from_poses([ubiquitin(3), ubiquitin(5)], device=device)
+    sampler = api.pack.IncludeCurrentSampler()
+    defaults = [sampler, sampler] if registration == "defaults" else []
+    monkeypatch.setattr(
+        PackerPalette, "default_conformer_samplers", lambda self: defaults
+    )
+    task = PackerTask(poses, PackerPalette())
+    task.restrict_to_repacking()
+    first = _mask(task, 0, slice(2))
+    second = _mask(task, 1, slice(1, 4))
+    if registration != "defaults":
+        task.add_conformer_sampler_by_block_mask(sampler, first)
+        if registration == "all":
+            task.add_conformer_sampler(sampler)
+        elif registration == "distinct":
+            other = api.pack.IncludeCurrentSampler()
+            assert other == sampler and other is not sampler
+            task.add_conformer_sampler_by_block_mask(other, second)
+        else:
+            task.add_conformer_sampler_by_block_mask(sampler, second)
+            if registration == "repeat":
+                task.add_conformer_sampler_by_block_mask(sampler, second)
+
+    finalized = SetPackerTask.from_packer_task(task)
+    counts = np.zeros(first.shape, np.int64)
+    for current in finalized.conformer_samplers:
+        _, rows, _ = current.create_samples_for_poses(poses, finalized)
+        positions = (
+            to_numpy(finalized.cons_bt_pose)[to_numpy(rows)],
+            to_numpy(finalized.cons_bt_block)[to_numpy(rows)],
+        )
+        np.add.at(counts, positions, 1)
+    expected = (
+        task.is_real_block if registration in ("defaults", "all") else first | second
+    )
+    np.testing.assert_array_equal(counts, to_numpy(expected))
+    assert len(task.conformer_samplers) == (2 if registration == "distinct" else 1)
+    # A task must not mutate the palette's default sampler list.
+    assert defaults == ([sampler, sampler] if registration == "defaults" else [])
+
+    if registration != "distinct":
+        allowed = task.per_block_conformer_sampler_allowed
+        task.disable_sampler_by_block_mask(sampler, first)
+        task.add_conformer_sampler_by_block_mask(sampler, first)
+        task.add_conformer_sampler(sampler)
+        if backend.framework == "torch":
+            assert (
+                task.per_block_conformer_sampler_allowed.data_ptr()
+                == allowed.data_ptr()
+            )
+        assert len(task.conformer_samplers) == 1
+        assert to_numpy(task.per_block_conformer_sampler_allowed).all()
+
+
 @pytest.mark.parametrize("kind", ["opth", "na", "dunbrack"])
 @pytest.mark.parametrize("before_adding_sampler", [False, True])
 def test_task_limits_apply_when_a_sampler_is_reused(
