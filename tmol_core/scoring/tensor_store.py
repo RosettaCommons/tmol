@@ -38,12 +38,14 @@ from tmol_core.scoring.na_torsion_params import (
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
 
+TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
 TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
 TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v1"
 TENSOR_STORE_SCHEMA = "tmol.energy_tensor_store.v2"
 DEFAULT_SQLITE_THRESHOLD = 4096
 ALIGNMENT = 64
 HEADER_LIMIT = 16 * 2**20
+_TABLE_CHUNK = 256 * 1024
 STRUCTURE_SUFFIXES = frozenset({".pdb", ".cif", ".mmcif", ".bcif"})
 NP_DTYPES: dict[str, np.dtype[Any]] = {
     "bool": np.dtype(np.bool_),
@@ -64,22 +66,35 @@ def aligned_offset(size: int) -> int:
     return (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
 
 
-def dtype_name_of(arr: np.ndarray) -> str:
-    name = _DTYPE_TO_NAME.get(arr.dtype.newbyteorder("="))
-    if name is None:
-        raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
-    return name
-
-
-def array_sha256_key(arr: np.ndarray) -> str:
+def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
+    """Normalize once for both the content key and the on-disk payload."""
     c = np.ascontiguousarray(arr)
     if c.dtype.byteorder not in ("=", "<", "|"):
         c = c.astype(c.dtype.newbyteorder("<"), copy=False)
-    kind = dtype_name_of(c)
-    h = hashlib.sha256(f"torch.{kind}:{tuple(int(d) for d in c.shape)}:".encode())
+    kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))
+    if kind is None:
+        raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
+    h = hashlib.sha256(f"torch.{kind}:{c.shape}:".encode())
     if c.nbytes:
         h.update(memoryview(c).cast("B"))
-    return h.hexdigest()
+    return c, kind, h.hexdigest()
+
+
+def array_sha256_key(arr: np.ndarray) -> str:
+    return _record_array(arr)[2]
+
+
+def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
+    """Compare exact bytes, including NaN payloads and signed zeros."""
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    # Bound the comparison buffer for multi-megabyte rotamer tables.
+    left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
+    chunk = _TABLE_CHUNK
+    return all(
+        np.array_equal(left[i : i + chunk], right[i : i + chunk])
+        for i in range(0, left.size, chunk)
+    )
 
 
 @cache
@@ -145,27 +160,23 @@ def encode_tensor_record(
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
 ) -> bytes:
     indices: dict[str, int] = {}
-    arrays: list[tuple[int, np.ndarray, str]] = []
+    index = []
+    payload = []
     size = 0
-
-    def as_np(val: Any) -> np.ndarray | None:
-        if isinstance(val, np.ndarray):
-            return val
-        return None if to_numpy is None else to_numpy(val)
 
     def encode(val: Any) -> Any:
         nonlocal size
-        arr = as_np(val)
+        arr = val if isinstance(val, np.ndarray) else None
+        if arr is None and to_numpy is not None:
+            arr = to_numpy(val)
         if arr is not None:
-            c = np.ascontiguousarray(arr)
-            if c.dtype.byteorder not in ("=", "<", "|"):
-                c = c.astype(c.dtype.newbyteorder("<"), copy=False)
-            kind = dtype_name_of(c)
-            key = array_sha256_key(c)
+            data, kind, key = _record_array(arr)
             if key not in indices:
-                indices[key] = len(arrays)
-                arrays.append((size, c, kind))
-                size += aligned_offset(int(c.nbytes))
+                indices[key] = len(index)
+                index.append((size, data.shape, kind))
+                padded = aligned_offset(data.nbytes)
+                payload.extend((data, bytes(padded - data.nbytes)))
+                size += padded
             return {"tensor": indices[key]}
         if type(val) is dict and all(type(k) is str for k in val):
             return {"dict": {k: encode(v) for k, v in val.items()}}
@@ -178,18 +189,13 @@ def encode_tensor_record(
         raise ValueError(f"Unsupported tensor record value: {type(val).__name__}")
 
     tree = encode(state)
-    index = [(off, [int(d) for d in a.shape], kind) for off, a, kind in arrays]
     hdr = json.dumps([tree, index], separators=(",", ":"), allow_nan=False).encode()
     if len(hdr) > HEADER_LIMIT:
         raise ValueError("Tensor record header exceeds its byte budget")
-    start = aligned_offset(len(hdr) + 8)
-    buf = bytearray(start + size)
-    buf[:8] = len(hdr).to_bytes(8, "little")
-    buf[8 : 8 + len(hdr)] = hdr
-    for off, a, _ in arrays:
-        if a.nbytes:
-            buf[start + off : start + off + a.nbytes] = memoryview(a).cast("B")
-    return bytes(buf)
+    # Join contiguous array buffers directly into the final immutable record.
+    prefix = len(hdr).to_bytes(8, "little")
+    padding = bytes(aligned_offset(8 + len(hdr)) - 8 - len(hdr))
+    return b"".join((prefix, hdr, padding, *payload))
 
 
 def decode_tree(tree: Any, tensors: Sequence[Any]) -> Any:
@@ -362,17 +368,22 @@ def _check_na_arguments(count):
         )
 
 
+# Only these two legacy layouts put block types before the connections.
+CONNECTION_INDEX = {term_name(key): 0 for key in NATIVE_SCORES}
+CONNECTION_INDEX.update(BackboneTorsion=1, Disulfide=1, LKBall=0, HBond=0)
+
 _SHARED_SPECS = {
+    **{
+        term_name(key): ((), slice(CONNECTION_INDEX[term_name(key)] + 1, None))
+        for key, spec in NATIVE_SCORES.items()
+        if spec.family in ("bonded", "connection")
+    },
     "BackboneTorsion": ((9, 10, 11, 12), range(2, 9)),
-    "CartBonded": ((), slice(1, None)),
-    "Disulfide": ((), (2, 3, 4)),
     "Dunbrack": (tuple(range(2, 20)), (1, slice(20, None))),
     "Elec": ((9,), range(2, 9)),
-    "GenBonded": ((), slice(1, None)),
     "HBond": ((18, 19, 20), tuple(range(3, 18))),
     "LJLK": ((10, 11), range(2, 10)),
     "LKBall": ((16, 17, 18, 19, 27), (*range(1, 16), 22, 23, 24, 25, 26)),
-    "MetalCoordination": ((), slice(1, None)),
     "NaTorsion": (NA_PARAMETER_SLOTS, ()),
     "Ref": ((), (2,)),
 }
@@ -382,7 +393,8 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
     """Indices into the on-disk argument list, shared by both exporters."""
     if name == "NaTorsion":
         _check_na_arguments(count)
-    global_args, block_args = _SHARED_SPECS[name]
+    # New terms are local unless a family or a term declares reusable tables.
+    global_args, block_args = _SHARED_SPECS.get(name, ((), ()))
     indices = set(global_args)
     if share_blocks:
         for item in (block_args,) if isinstance(block_args, slice) else block_args:
@@ -391,18 +403,6 @@ def shared_score_arguments(name: str, count: int, share_blocks: bool) -> frozens
             else:
                 indices.add(item)
     return frozenset(indices)
-
-
-CONNECTION_INDEX = {
-    "CartBonded": 0,
-    "GenBonded": 0,
-    "Dunbrack": 0,
-    "BackboneTorsion": 1,
-    "LKBall": 0,
-    "HBond": 0,
-    "MetalCoordination": 0,
-    "Disulfide": 1,
-}
 
 
 def native_term_classes(module):
@@ -449,11 +449,11 @@ class ScoreRecord:
             if term["name"] == "NaTorsion" and not term["zero"]:
                 _check_na_arguments(len(term["arguments"]))
 
-    def encode(self, value, shared=False):
+    def encode(self, value, shared=False, *, slot=None):
         if type(value) in (int, float, bool, type(None)):
             return ("scalar", value)
         if shared:
-            return ("shared", self.parameters._add(value))
+            return ("shared", self.parameters._add(value, slot))
         key = str(len(self.local))
         self.local[key] = self.parameters._local(value)
         return ("local", key)
@@ -466,7 +466,9 @@ class ScoreRecord:
             "zero": False,
             "n_score_types": channels,
             "common": tuple(self.encode(p) for p in common),
-            "arguments": tuple(self.encode(p, i in shared) for i, p in enumerate(args)),
+            "arguments": tuple(
+                self.encode(p, i in shared, slot=(name, i)) for i, p in enumerate(args)
+            ),
             "cutoff": cutoff,
         }
 
@@ -492,17 +494,26 @@ class BaseScoringTensorParameters:
             raise ValueError("An explicit qualified runtime identity is required")
         self.device = self._resolve_device("cpu")
         self._tables = {}
+        self._last_key_by_slot = {}
         self._sealed = False
 
-    def _add(self, value):
+    def _add(self, value, slot=None):
         if self._sealed:
             raise ValueError("A loaded parameter bundle cannot be extended")
         arr = self._to_numpy(value)
         if arr is None:
             raise ValueError("Unsupported shared scoring tensor")
+        # Treat the previous table for this term and argument as a hint only.
+        # A new pose can use different chemistry or an in-place parameter edit.
+        large = slot is not None and arr.nbytes >= _TABLE_CHUNK
+        if large and (key := self._last_key_by_slot.get(slot)) is not None:
+            if _same_table(arr, self._to_numpy(self._tables[key])):
+                return key
         key = array_sha256_key(arr)
         if key not in self._tables:
             self._tables[key] = self._table(arr.copy(), self.device)
+        if large:
+            self._last_key_by_slot[slot] = key
         return key
 
     def save(self, path: str | Path) -> dict[str, Any] | None:
@@ -557,12 +568,145 @@ class BaseScoringTensorParameters:
         return cls._from_tables(rid, st["tables"], target, verify_keys=_verify_keys)
 
 
-class BaseEnergyTensorPlan:
-    """Shared single-plan persistence and binding of inline or external tables."""
-
+class _TensorRecord:
     @staticmethod
     def _host_state(state):
         return state
+
+    def save(self, path: str | Path) -> dict[str, Any]:
+        """Write the binary record and return its size and checksum metadata."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return write_tensor_record(
+            target, self._state, to_numpy=self._param_cls._to_numpy
+        )
+
+
+class BaseTensorModule(_TensorRecord):
+    """A portable, callable stage of a fixed-topology energy calculation."""
+
+    @classmethod
+    def _prepare_packing(
+        cls, pose, orientation_score, parameters, share_blocks, scorer=None
+    ):
+        from tmol_core.runtime import backend_for_pose
+
+        if orientation_score is None:
+            backend = backend_for_pose(pose)
+            db = getattr(scorer, "param_db", None)
+            orientation_score = backend.opth_score_function(
+                db if db is not None else backend.default_param_db(),
+                device=pose.coords.device,
+            )
+        return cls._export_opth(
+            pose, orientation_score, parameters, share_block_types=share_blocks
+        )
+
+    @classmethod
+    def render_leaf_atom_module(
+        cls, pose_stack: PoseStack, source_heavy_to_packed: Array | None = None
+    ) -> Self:
+        """Build full float32 coordinates from one pose's heavy atoms in source order."""
+        leaf, _ = cls._prepare_leaf(pose_stack, source_heavy_to_packed)
+        return cls._render(pose_stack, "leaf", cls._param_cls(), leaf=leaf)
+
+    @classmethod
+    def render_opt_h_module(
+        cls,
+        pose_stack: PoseStack,
+        orientation_score: Any = None,
+        *,
+        flip_NHQ: bool = False,
+    ) -> Self:
+        """Orient hydrogens in complete float32 coordinates, preserving heavy atoms."""
+        if flip_NHQ:
+            raise ValueError("Fixed-topology OptH requires flip_NHQ=False")
+        parameters = cls._param_cls()
+        leaf, hydrogen = cls._prepare_leaf(pose_stack, None)
+        packing = cls._prepare_packing(pose_stack, orientation_score, parameters, False)
+        return cls._render(
+            pose_stack,
+            "opth",
+            parameters,
+            leaf=leaf,
+            hydrogen=hydrogen,
+            packing=packing,
+        )
+
+    @classmethod
+    def render_scoring_module(cls, pose_stack: PoseStack, scorer: Any) -> Self:
+        """Render a portable whole-pose scorer for complete float32 coordinates."""
+        parameters = cls._param_cls()
+        scoring = cls._prepare_scorer(scorer, pose_stack, parameters)
+        return cls._render(pose_stack, "scoring", parameters, scoring=scoring)
+
+    @classmethod
+    def _render(cls, pose, kind, parameters, **state):
+        state.update(
+            schema=TENSOR_MODULE_SCHEMA,
+            kind=kind,
+            runtime_id=parameters.runtime_id,
+            tables=parameters._tables,
+        )
+        return cls(cls._host_state(state), device=pose.coords.device)
+
+    def __init__(self, state, *, device):
+        self._state = state
+        parameters = self._param_cls._from_tables(
+            state["runtime_id"], state["tables"], device
+        )
+        self.device = parameters.device
+        kind = state["kind"]
+        if kind == "scoring":
+            self._call, shape, _ = self._bind_scorer(state["scoring"], parameters)
+            self._score_shape = tuple(shape)
+        else:
+            coords = self._coordinates_cls(state, parameters)
+            if kind == "leaf":
+                self.source_heavy_to_packed = coords.source_heavy_to_packed
+                self._call = coords.complete
+            else:
+                self._call = coords.optimize_hydrogens
+
+    def __call__(self, coords: Array, **kwargs: Any) -> Array:
+        """Evaluate this stage with new coordinates."""
+        if self._state["kind"] == "scoring" and (
+            coords.shape != self._score_shape
+            or coords.dtype != self._coordinates_cls._float_dtypes[0]
+            or (
+                not isinstance(coords, self._coordinates_cls._tracers)
+                and coords.device != self.device
+            )
+        ):
+            raise ValueError(
+                "Scoring requires the prepared float32 coordinate layout and device"
+            )
+        return self._call(coords, **kwargs)
+
+    def to(self, device: Device) -> Self:
+        """Return this module bound to the requested device."""
+        return type(self)(self._state, device=device)
+
+    @classmethod
+    def load(
+        cls, path: str | Path, *, device: Device = None, max_bytes: int = 256 * 2**20
+    ) -> Self:
+        """Restore one module on either backend."""
+        if not is_zstd_tensor_record(Path(path)):
+            raise ValueError("Expected a binary tensor module")
+        state = cls._param_cls._read(Path(path), max_bytes)
+        if (
+            type(state) is not dict
+            or state.get("schema") != TENSOR_MODULE_SCHEMA
+            or state.get("runtime_id") != tensor_runtime_id()
+            or state.get("kind") not in ("leaf", "opth", "scoring")
+        ):
+            raise ValueError("Tensor module schema or runtime differs")
+        return cls(state, device=device)
+
+
+class BaseEnergyTensorPlan(_TensorRecord):
+    """Shared single-plan persistence and binding of inline or external tables."""
 
     def __init__(
         self,
@@ -624,10 +768,6 @@ class BaseEnergyTensorPlan:
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
         from tmol_core.runtime import backend_for_pose
-        from tmol_core.scoring.tensor_leaf import (
-            default_physical_heavy_indices_numpy,
-            pose_atom_masks_numpy,
-        )
 
         backend = backend_for_pose(pose_stack)
         device = pose_stack.coords.device
@@ -637,46 +777,30 @@ class BaseEnergyTensorPlan:
             and pose_stack.packed_block_types.chem_db
             is backend.default_param_db().chemical
         )
-        if source_heavy_to_packed is None:
-            source_heavy_to_packed = cls._param_cls._table(
-                default_physical_heavy_indices_numpy(pose_stack), device
-            )
         if scorer is None:
             scorer = backend.beta2016_score_function(
                 param_db=getattr(orientation_score, "param_db", None), device=device
             )
-        if optimize_hydrogens and orientation_score is None:
-            db = getattr(scorer, "param_db", None)
-            orientation_score = backend.opth_score_function(
-                db if db is not None else backend.default_param_db(), device=device
+        modules = cls._module_cls
+        leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
+        packing = None
+        if optimize_hydrogens:
+            packing = modules._prepare_packing(
+                pose_stack, orientation_score, active, share_blocks, scorer
             )
-        leaf, packing, scoring = cls._export(
-            pose_stack,
-            active,
-            source_heavy_to_packed,
-            scorer,
-            orientation_score if optimize_hydrogens else None,
-            share_blocks,
+        scoring = modules._prepare_scorer(
+            scorer, pose_stack, active, share_block_types=share_blocks
         )
-        real, hydrogen = pose_atom_masks_numpy(pose_stack)
         state = {
             "schema": TENSOR_PLAN_SCHEMA,
             "runtime_id": active.runtime_id,
             "scoring": scoring,
             "packing": packing,
             "leaf": leaf,
-            "hydrogen": np.flatnonzero(hydrogen[real]).astype(np.int64),
+            "hydrogen": hydrogen,
             "inline_tables": dict(active._tables) if parameters is None else None,
         }
-        return cls(cls._host_state(state), _default_device=device)
-
-    def save(self, path: str | Path) -> dict[str, Any]:
-        """Write the binary plan and return its size and checksum metadata."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return write_tensor_record(
-            target, self._state, to_numpy=self._param_cls._to_numpy
-        )
+        return cls(modules._host_state(state), _default_device=device)
 
     @staticmethod
     def _verify_header(state, runtime_id):
@@ -697,7 +821,7 @@ class BaseEnergyTensorPlan:
         max_bytes: int = 256 * 2**20,
         dtype: DType = None,
         device: Device = None,
-    ) -> BaseBoundEnergyTensors:
+    ) -> BaseBoundCoordinates:
         """Read and bind a saved plan, returning a callable scorer.
 
         Supply the matching parameter table if it was stored separately.
@@ -710,6 +834,19 @@ class BaseEnergyTensorPlan:
         rid = parameters.runtime_id if parameters is not None else tensor_runtime_id()
         plan = cls._load_plan(path, None, rid, max_bytes=max_bytes, device=target)
         return plan.bind(parameters, dtype=dtype, device=target)
+
+    def _bind(self, bound_cls, parameters, dtype, gpu_bytes):
+        scorer, shape, local_bytes = self._module_cls._bind_scorer(
+            self._state["scoring"], parameters, dtype
+        )
+        if gpu_bytes is not None:
+            gpu_bytes += local_bytes
+        bound = bound_cls(self._state, parameters, gpu_bytes)
+        if bound.coordinate_shape != tuple(shape):
+            raise ValueError("Scorer and leaf layouts differ")
+        bound.scorer = scorer
+        bound._score_dtype = dtype
+        return bound
 
     def _parameters(self, parameters, device):
         if parameters is None:
@@ -727,34 +864,24 @@ class BaseEnergyTensorPlan:
         return parameters
 
 
-class BaseBoundEnergyTensors:
-    """Coordinate layout shared by the Torch and JAX adapters."""
+class BaseBoundCoordinates:
+    """Fixed topology shared by standalone coordinate modules and energy plans."""
 
     _methyl = None
 
-    def __init__(
-        self,
-        leaf,
-        opth,
-        scorer,
-        hydrogen: Array,
-        *,
-        coordinate_shape: tuple[int, int, int],
-        score_dtype: DType,
-        _gpu_bytes: int | None = None,
-    ) -> None:
-        self._leaf = leaf
+    def __init__(self, state, parameters, gpu_bytes=None):
+        self._leaf = self._bind_leaf(state["leaf"], parameters.device)
+        self.source_heavy_to_packed = self._leaf.source
+        self.coordinate_shape = (*self._leaf.leaf_args[1].shape, 3)
+        packing = state.get("packing")
+        opth = self._bind_opth(packing, parameters) if packing is not None else None
         self._opth = opth
-        self.scorer = scorer
-        self.coordinate_shape = coordinate_shape
-        self.source_heavy_to_packed = leaf.source
-        self._score_dtype = score_dtype
         self._hydrogen_mask = None
         # A CPU binding has no device allocation, even for the hydrogen mask.
-        self._gpu_bytes = _gpu_bytes or 0
+        self._gpu_bytes = gpu_bytes or 0
         if opth is not None and opth._has_molten_blocks:
-            self._hydrogen_mask = self._make_hydrogen_mask(hydrogen)
-            if _gpu_bytes is not None:
+            self._hydrogen_mask = self._make_hydrogen_mask(state["hydrogen"])
+            if gpu_bytes is not None:
                 self._gpu_bytes += (
                     self._hydrogen_mask.nbytes + opth._owned_static_gpu_bytes
                 )
@@ -1986,7 +2113,7 @@ class BaseEnergyTensorStore:
     def from_bound(
         cls,
         rows: Mapping[str, dict[str, Any]],
-        bounds: Mapping[str, BaseBoundEnergyTensors],
+        bounds: Mapping[str, BaseBoundCoordinates],
         *,
         runtime_id: str | None = None,
         manifest_extra: Mapping[str, Any] | None = None,

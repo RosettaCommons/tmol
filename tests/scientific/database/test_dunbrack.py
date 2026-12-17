@@ -3,6 +3,7 @@
 import attr
 import pytest
 
+from tmol_core.database.content_hash import is_deeply_immutable
 from tmol_core.database.library_records import DunMappingParams
 from tests.scientific.score.dunbrack import (
     mirror_operations,
@@ -104,6 +105,7 @@ def test_incremental_generation_preserves_existing_libraries(
     assert set(after) - set(before) == {lookup(second)["DPHE"]}
     assert all(after[name] is lib for name, lib in before.items())
     assert "DPHE" not in lookup(first)
+    assert is_deeply_immutable(second) == is_deeply_immutable(original_libraries)
 
 
 def test_explicit_target_mapping_is_authoritative(mirror, original_libraries):

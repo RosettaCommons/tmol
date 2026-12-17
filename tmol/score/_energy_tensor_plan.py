@@ -31,17 +31,22 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, term_name
+from tmol_core.scoring.channels import (
+    FUSED_PAIR_TERMS,
+    MOVABLE_BLOCK_TERMS,
+    TERM_CLASSES,
+    term_name,
+)
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
-    BaseBoundEnergyTensors,
+    BaseBoundCoordinates,
+    BaseTensorModule,
     BaseScoringTensorParameters,
     ScoreRecord,
     native_term_classes,
     score_topology,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
-    encode_tensor_record,
     is_zstd_tensor_record,
     parse_record_header,
     write_tensor_record,
@@ -62,10 +67,6 @@ def _torch_to_numpy(val: Any) -> np.ndarray | None:
             raise ValueError("Unsupported or live-gradient tensor in record")
         return val.detach().cpu().contiguous().numpy()
     return None
-
-
-def _encode_tensor_record(state: Any) -> bytes:
-    return encode_tensor_record(state, to_numpy=_torch_to_numpy)
 
 
 def _read_record_host(
@@ -175,34 +176,21 @@ def _tensor_lk_ball_rotamers(*args: Any):
 
 @cache
 def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
-    from tmol.score import _standard_terms
-    from tmol.score.elec.potentials._compiled import (
-        _elec_pose_scores,
-        _elec_rotamer_scores_shared,
-    )
-    from tmol.score.ljlk.potentials._compiled import (
-        _ljlk_pose_scores,
-        _ljlk_rotamer_scores,
-    )
-    from tmol.score.na_torsion import _na_torsion_energy_term as na
-    from tmol.score._standard_terms import (
-        _eval_ref_energy_for_pose,
-        _eval_ref_energy_for_rotamers,
-    )
+    import tmol.score as score
 
     specs = {
         "HBond": (_tensor_hbond, _tensor_hbond_rotamers, _iter_tensor_hbond_rotamers),
         "LKBall": (_tensor_lk_ball, _tensor_lk_ball_rotamers, None),
-        "Elec": (_elec_pose_scores, _elec_rotamer_scores_shared, None),
-        "LJLK": (_ljlk_pose_scores, _ljlk_rotamer_scores, None),
-        "NaTorsion": (
-            na._eval_na_torsion_for_pose,
-            na._eval_na_torsion_for_rotamers,
-            None,
-        ),
-        "Ref": (_eval_ref_energy_for_pose, _eval_ref_energy_for_rotamers, None),
     }
-    for name, cls in native_term_classes(_standard_terms).items():
+    # Reuse the stock term's callables both to validate exports and bind records.
+    for key in (*FUSED_PAIR_TERMS, "na_torsion", "ref"):
+        cls = getattr(score, TERM_CLASSES[key])
+        specs[term_name(key)] = (
+            cls.get_pose_score_term_function(),
+            cls.get_rotamer_score_term_function(),
+            None,
+        )
+    for name, cls in native_term_classes(score).items():
         ops = cls._exact_ops
         specs[name] = (ops.pose, ops.rotamer, ops.packing if ops.lockstep else None)
     return specs
@@ -564,10 +552,53 @@ def _resolve_torch_score_dtype(dtype: torch.dtype | None) -> torch.dtype:
     return dtype
 
 
-class EnergyTensorPlan(BaseEnergyTensorPlan):
-    """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
+class _BoundCoordinates(BaseBoundCoordinates):
+    _float_dtypes = (torch.float32, torch.float64)
+
+    @staticmethod
+    def _bind_leaf(state, device):
+        return _TensorLeafPlan(**_move_tensor_state(state, device))
+
+    @staticmethod
+    def _bind_opth(state, parameters):
+        from tmol.pack._tensor_opth import _BoundTensorOptH
+
+        return _BoundTensorOptH(state, parameters)
+
+    def _make_hydrogen_mask(self, hydrogen):
+        mask = torch.zeros_like(self._leaf.leaf_args[1])
+        mask[0, hydrogen.to(mask.device)] = True
+        return mask
+
+    def complete(self, heavy_coords: torch.Tensor) -> torch.Tensor:
+        return self._leaf(self.heavy_coords(heavy_coords).to(torch.float32))
+
+    def optimize_hydrogens(self, coords: torch.Tensor, seed: int = 0) -> torch.Tensor:
+        self._check_opth_layout(coords)
+        if self._hydrogen_mask is None:
+            if not bool(torch.isfinite(coords).all()):
+                raise ValueError("OptH coordinates differ from the prepared layout")
+            return coords.clone()
+        res = self._apply_opth(coords, seed)
+        if not bool(torch.isfinite(coords).all() & torch.isfinite(res).all()):
+            raise ValueError("Nonfinite coordinates in tensor OptH")
+        return res
+
+    def _rebuild_selected(self, coords, packed, pullbacks=None):
+        from tmol._construction_ops import _gen_pose_leaf_atoms
+
+        args = self._leaf.leaf_args
+        return _gen_pose_leaf_atoms(
+            coords, args[0], self._hydrogen_mask, *args[2:], packed
+        )
+
+
+class TensorModule(BaseTensorModule):
+    """Reusable leaf, OptH or scoring module with portable parameter tables."""
 
     _param_cls = ScoringTensorParameters
+    _coordinates_cls = _BoundCoordinates
+    _prepare_leaf = staticmethod(_TensorLeafPlan.prepare)
 
     @staticmethod
     def _host_state(state):
@@ -575,37 +606,51 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
 
     @staticmethod
     @torch.no_grad()
-    def _export(
-        pose_stack,
-        active,
-        source,
-        scorer,
-        orientation_score,
-        share_blocks,
-    ):
+    def _export_opth(pose, orientation_score, parameters, *, share_block_types):
         from tmol.pack._tensor_opth import _export_opth
 
+        prepared = PreparedOptHTask(pose, flip_NHQ=False)
+        if prepared.enabled:
+            return _export_opth(
+                pose,
+                orientation_score,
+                parameters,
+                prepared=prepared,
+                share_block_types=share_block_types,
+            )
+
+    @staticmethod
+    @torch.no_grad()
+    def _prepare_scorer(scorer, pose, parameters, *, share_block_types=False):
         if isinstance(scorer, ScoreFunction):
-            # Keep all terms in one module, including on Apple Silicon.
             scorer = scorer.render_whole_pose_scoring_module(
-                pose_stack, _allow_mps_offload=False
+                pose, _allow_mps_offload=False
             )
-        leaf = _TensorLeafPlan.from_pose(pose_stack, source)
-        packing = None
-        if (
-            orientation_score is not None
-            and (prepared := PreparedOptHTask(pose_stack, flip_NHQ=False)).enabled
-        ):
-            packing = _export_opth(
-                pose_stack, orientation_score, active, prepared=prepared
-            )
-        scoring = _export_scorer(
+        return _export_scorer(
             scorer,
-            tuple(pose_stack.coords.shape),
-            active,
-            share_block_types=share_blocks,
+            tuple(pose.coords.shape),
+            parameters,
+            share_block_types=share_block_types,
         )
-        return vars(leaf), packing, scoring
+
+    @staticmethod
+    def _bind_scorer(state, parameters, dtype=torch.float32):
+        scorer, shape, f64_bytes = _bind_scorer(state, parameters, dtype)
+        if not isinstance(scorer, WholePoseScoringModule):
+            raise ValueError("Whole-pose tensor scorer expected")
+        return scorer, shape, f64_bytes
+
+
+render_leaf_atom_module = TensorModule.render_leaf_atom_module
+render_opt_h_module = TensorModule.render_opt_h_module
+render_scoring_module = TensorModule.render_scoring_module
+
+
+class EnergyTensorPlan(BaseEnergyTensorPlan):
+    """Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""
+
+    _module_cls = TensorModule
+    _param_cls = ScoringTensorParameters
 
     def to(self, device: torch.device | str) -> EnergyTensorPlan:
         target = self._param_cls._resolve_device(device)
@@ -671,32 +716,14 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         device: torch.device | str | None = None,
     ) -> BoundEnergyTensors:
         """Return a reusable scorer on the requested device. Scoring defaults to float64."""
-        from tmol.pack._tensor_opth import _BoundTensorOptH
-
         score_dtype = _resolve_torch_score_dtype(dtype)
-        st, buf_b = self._state, self._decoded_bytes
-        bound_params = self._parameters(parameters, device)
-        if parameters is not bound_params:
-            buf_b = None
-        parameters = bound_params
-        target = parameters.device
-        if st["hydrogen"].device != target:
-            buf_b = None
-        leaf = _TensorLeafPlan(**_move_tensor_state(st["leaf"], target))
-        scorer, cshape, f64_b = _bind_scorer(st["scoring"], parameters, score_dtype)
-        if not isinstance(scorer, WholePoseScoringModule):
-            raise ValueError("Whole-pose tensor scorer expected")
-        pk = st["packing"]
-        opth = _BoundTensorOptH(pk, parameters) if pk is not None else None
-        return BoundEnergyTensors(
-            leaf,
-            opth,
-            scorer,
-            st["hydrogen"].to(target),
-            coordinate_shape=(int(cshape[0]), int(cshape[1]), int(cshape[2])),
-            score_dtype=score_dtype,
-            _gpu_bytes=(buf_b or 0) + f64_b if target.type == "cuda" else None,
-        )
+        params = self._parameters(parameters, device)
+        gpu_bytes = None
+        if params.device.type == "cuda":
+            gpu_bytes = 0
+            if parameters is params and self._state["hydrogen"].device == params.device:
+                gpu_bytes = self._decoded_bytes or 0
+        return self._bind(BoundEnergyTensors, params, score_dtype, gpu_bytes)
 
 
 class _AttachHeavyGrad(torch.autograd.Function):
@@ -720,15 +747,8 @@ class _AttachHeavyGrad(torch.autograd.Function):
         )
 
 
-class BoundEnergyTensors(BaseBoundEnergyTensors):
-    """Callable fixed-topology completion, ``OptH``, and differentiable scorer."""
-
-    _float_dtypes = (torch.float32, torch.float64)
-
-    def _make_hydrogen_mask(self, hydrogen):
-        mask = torch.zeros_like(self._leaf.leaf_args[1])
-        mask[0, hydrogen] = True
-        return mask
+class BoundEnergyTensors(_BoundCoordinates):
+    """Callable fixed-topology completion, OptH and differentiable scorer."""
 
     def fork(self) -> BoundEnergyTensors:
         res = copy.copy(self)
@@ -736,28 +756,6 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             self.scorer.weights.flatten(), self.scorer.term_modules
         )
         return res
-
-    def complete(self, heavy_coords: torch.Tensor) -> torch.Tensor:
-        return self._leaf(self.heavy_coords(heavy_coords).to(torch.float32))
-
-    def optimize_hydrogens(self, coords: torch.Tensor, seed: int = 0) -> torch.Tensor:
-        self._check_opth_layout(coords)
-        if self._hydrogen_mask is None:
-            if not bool(torch.isfinite(coords).all()):
-                raise ValueError("OptH coordinates differ from the prepared layout")
-            return coords.clone()
-        res = self._apply_opth(coords, seed)
-        if not bool(torch.isfinite(coords).all() & torch.isfinite(res).all()):
-            raise ValueError("Nonfinite coordinates in tensor OptH")
-        return res
-
-    def _rebuild_selected(self, coords, packed, pullbacks=None):
-        from tmol._construction_ops import _gen_pose_leaf_atoms
-
-        args = self._leaf.leaf_args
-        return _gen_pose_leaf_atoms(
-            coords, args[0], self._hydrogen_mask, *args[2:], packed
-        )
 
     @staticmethod
     def _score_input(heavy, sum_terms):

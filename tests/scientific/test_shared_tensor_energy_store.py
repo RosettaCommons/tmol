@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -11,18 +11,17 @@ import textwrap
 
 import numpy as np
 import pytest
+import zstandard
 
-from .execution import both_backends
+from tmol_core.scoring.tensor_store import encode_tensor_record
+
+from .execution import assert_fd, both_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "tmol/tests/data/pdb"
 UBQ = DATA / "1ubq.pdb"
 DSLF = DATA / "bysize_015_res_1lu6.pdb"
 DNA = DATA / "1bna.pdb"
-
-
-def _jax_x64_ctx(backend):
-    return backend.module.enable_x64() if backend.framework == "jax" else nullcontext()
 
 
 @pytest.mark.jax_only
@@ -156,7 +155,7 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
     api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend):
+    with backend.double_precision():
         poses = _poses(api, dev, split=True)
         store_cls = api.score.EnergyTensorStore
         store_cls.from_poses(tmp_path, poses, seal=False)
@@ -234,10 +233,8 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
             )
             _compare(named, (energies[:2] + energies[:1], grads[:2] + [grads[0][swap]]))
 
-            if backend.framework == "torch":
-                xs = [mod.tensor(h, device=dev) for h in inputs[:2]]
-            else:
-                xs = mod.device_put(tuple(inputs[:2]), dev)
+            xs = [backend.array(h) for h in inputs[:2]]
+            if backend.framework == "jax":
                 b0 = store[keys[0]]
                 comp = b0.optimize_hydrogens(
                     b0.complete(xs[0].astype(mod.numpy.float32)), seed=seeds[0]
@@ -266,36 +263,126 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
 
 
 @pytest.mark.parametrize("optimize", [False, True])
-def test_heavy_gradient_includes_hydrogen_motion(backend, optimize):
+def test_heavy_gradient_includes_hydrogen_motion(backend, api, device, optimize):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")
-    api, mod, dev = backend.api(), backend.module, backend.device
-    with _jax_x64_ctx(backend):
+    with backend.double_precision():
         pose = api.pose_stack_from_file(
-            UBQ, residue_end=10, device=dev, optimize_hydrogens=False
+            UBQ, residue_end=10, device=device, optimize_hydrogens=False
         )
         score = api.score.EnergyTensorPlan.from_pose(
             pose, optimize_hydrogens=optimize
-        ).bind(device=dev)
-        h = backend.numpy(score.heavy_coords(pose)).astype(np.float64)
-        _, (grad,) = _value_and_grad(mod, dev, lambda xs: score(xs[0]), [h])
+        ).bind(device=device)
+        heavy = backend.array(backend.numpy(score.heavy_coords(pose)), np.float64)
+        _, grad = backend.scorer_value_and_grad(score, heavy)
         np.testing.assert_allclose(grad.sum(axis=0), 0, atol=1e-4)
         # Probe a smooth branch of the seeded orientation choice.
-        direction = np.random.default_rng(19).standard_normal(h.shape)
-        direction /= np.linalg.norm(direction)
-        step = 0.005
+        assert_fd(
+            lambda x: score(x).sum(),
+            heavy,
+            grad,
+            seed=19,
+            step=0.005,
+            device=device,
+            rtol=0.005,
+            atol=0.03,
+        )
 
-        def energy(t):
-            x = h + t * direction
-            coords = (
-                mod.tensor(x, device=dev)
-                if backend.framework == "torch"
-                else mod.device_put(x, dev)
-            )
-            return backend.numpy(score(coords)).item()
 
-        fd = (energy(step) - energy(-step)) / (2 * step)
-        np.testing.assert_allclose(np.sum(grad * direction), fd, rtol=0.005, atol=0.03)
+def test_composed_coordinate_gradients(backend, api, device, tmp_path):
+    if backend.requested_device == "mps":
+        pytest.skip("Tensor energy plans support CPU and CUDA")
+    pose = api.pose_stack_from_file(
+        UBQ, residue_end=10, device=device, optimize_hydrogens=False
+    )
+    sfxn = api.beta2016_score_function(device=device)
+    score = sfxn.render_whole_pose_scoring_module(pose)
+    bound = api.score.EnergyTensorPlan.from_pose(pose, scorer=sfxn).bind(
+        dtype=pose.coords.dtype
+    )
+    builder = api.score.render_leaf_atom_module(pose)
+    heavy = pose.coords[0, builder.source_heavy_to_packed]
+    opth = api.score.render_opt_h_module(pose, flip_NHQ=False)
+
+    def composed(x):
+        return score(opth(builder(x), seed=42))
+
+    expected = backend.scorer_value_and_grad(lambda x: bound(x, seed=42), heavy)
+
+    def check():
+        actual = backend.scorer_value_and_grad(composed, heavy)
+        for result, reference in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(result, reference, rtol=2e-5, atol=2e-5)
+
+    check()
+
+    def reload(module, name):
+        path = tmp_path / name
+        module.save(path)
+        return api.score.TensorModule.load(path, device="cpu").to(device)
+
+    builder = reload(builder, "leaf.bin")
+    opth = reload(opth, "opth.bin")
+    score = reload(api.score.render_scoring_module(pose, sfxn), "scorer.bin")
+    check()
+    with pytest.raises(ValueError, match="layout"):
+        score(heavy)
+    with pytest.raises(ValueError, match="layout"):
+        opth(heavy)
+    with pytest.raises(ValueError, match="flip_NHQ"):
+        api.score.render_opt_h_module(pose, flip_NHQ=True)
+
+
+def test_reference_only_plan_has_zero_gradient(backend, api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("AGA", device=device)
+    score = api.ScoreFunction(default_database, device=device)
+    score.set_weight(api.ScoreType.ref, 1.0)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    opth = api.score.render_opt_h_module(pose)
+    result, grad = backend.scorer_value_and_grad(opth, pose.coords)
+    np.testing.assert_array_equal(result, backend.numpy(pose.coords))
+    np.testing.assert_array_equal(grad, np.ones_like(result))
+    # Torch also accepts the rendered module. JAX exports from the score function.
+    plan = api.score.EnergyTensorPlan.from_pose(
+        pose,
+        scorer=scorer if backend.framework == "torch" else score,
+        optimize_hydrogens=False,
+    )
+    bound = plan.bind(dtype=pose.coords.dtype, device=device)
+    energy, grad = backend.scorer_value_and_grad(bound, bound.heavy_coords(pose))
+    np.testing.assert_allclose(
+        energy,
+        backend.numpy(scorer(pose.coords)),
+        rtol=1.3e-6,
+        atol=1e-5,
+        strict=True,
+        equal_nan=False,
+    )
+    assert np.count_nonzero(grad) == 0
+
+
+def test_invalid_tensor_records_fail_before_device_transfer(api, device, tmp_path):
+    plan = api.score.EnergyTensorPlan
+    path = tmp_path / "malformed.bin"
+    raw = encode_tensor_record({"x": np.arange(4, dtype=np.int64)})
+    compress = zstandard.ZstdCompressor().compress
+
+    # Keep a valid layout but point outside its table of tensors.
+    path.write_bytes(compress(raw.replace(b'"tensor":0', b'"tensor":9', 1)))
+    with pytest.raises(ValueError, match="Invalid tensor record tag"):
+        plan.load(path, device=device)
+
+    # A matching checksum must not hide a truncated compression frame.
+    truncated = compress(raw)[:-1]
+    path.write_bytes(truncated)
+    spec = {
+        "file": path.name,
+        "bytes": len(truncated),
+        "decoded_bytes": len(raw),
+        "sha256": hashlib.sha256(truncated).hexdigest(),
+    }
+    with pytest.raises(ValueError, match="Invalid compressed|Truncated"):
+        plan._load_plan(tmp_path, spec, device=device)
 
 
 def test_unknown_schema_fails_before_loading_tables(backend, tmp_path):
@@ -378,6 +465,11 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestco
                 orientation_score=api.beta2016_score_function(device=device),
             ).save(root / "ubq.bin")
             api.score.EnergyTensorStore.from_poses(root, poses)
+            api.score.render_leaf_atom_module(poses["ubq"]).save(root / "leaf.bin")
+            api.score.render_opt_h_module(poses["ubq"]).save(root / "opth.bin")
+            api.score.render_scoring_module(poses["ubq"], scorer).save(
+                root / "score.bin"
+            )
             return poses
 
         torch_root, jax_root = tmp_path / "torch", tmp_path / "jax"
@@ -392,6 +484,16 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestco
             one = _value_and_grad(
                 module, device, lambda xs: bound(xs[0], seed=9), single
             )
+            builder, opth, score = (
+                api.score.TensorModule.load(root / name, device=device)
+                for name in ("leaf.bin", "opth.bin", "score.bin")
+            )
+            staged = _value_and_grad(
+                module,
+                device,
+                lambda xs: score(opth(builder(xs[0]), seed=9)),
+                [single[0].astype(np.float32)],
+            )
             with api.score.EnergyTensorStore(root, device=device) as store:
 
                 def score(xs):
@@ -403,23 +505,26 @@ def test_bidirectional_shared_archive_between_pytorch_and_jax(tmp_path, pytestco
                 _close(backend.to_numpy(score(xs)), many[0])
                 terms = store.score_batch(keys, xs, seed=7, sum_terms=False)
                 _close(backend.to_numpy(terms).sum(axis=1), many[0])
-            return one, many
+            return one, many, staged
 
-        one, many = read(t_api, torch, t_dev, torch_root)
+        one, many, staged = read(t_api, torch, t_dev, torch_root)
         with tmol.use_backend("jax") as ns:
             assert (
                 tmol.get_backend(tmol.active_backend()).score.EnergyTensorStore
                 is j_api.score.EnergyTensorStore
             )
             assert ns.score.EnergyTensorStore is j_api.score.EnergyTensorStore
-            j_one, j_many = read(ns, jax, j_dev, torch_root)
+            j_one, j_many, j_staged = read(ns, jax, j_dev, torch_root)
             _compare(j_one, one)
             _compare(j_many, many)
 
         write(j_api, j_dev, jax_root)
-        t_one, t_many = read(t_api, torch, t_dev, jax_root)
+        t_one, t_many, t_staged = read(t_api, torch, t_dev, jax_root)
         _compare(t_one, one)
         _compare(t_many, many)
+        for actual in (j_staged, t_staged):
+            np.testing.assert_allclose(actual[0], staged[0], rtol=2e-5, atol=1e-4)
+            np.testing.assert_allclose(actual[1], staged[1], rtol=2e-5, atol=1e-4)
 
 
 @pytest.mark.cross_backend

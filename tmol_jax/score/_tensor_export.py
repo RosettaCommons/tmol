@@ -15,28 +15,25 @@ from tmol_core.io.tensor_plan import (
 )
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.scoring.atom_types import atom_type_parameters
 from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CHANNELS, term_name
-from tmol_core.scoring.dunbrack_topology import (
-    pack_dunbrack_blocks,
-    prepare_dunbrack_block,
-)
+from tmol_core.scoring.ljlk import pack_ljlk_tiles
 from tmol_core.scoring.lk_ball import (
     native_lk_ball_global_parameters,
     native_water_gen_global_parameters,
 )
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.ref import reference_energies
-from tmol_core.scoring.tiling import tile_subset_indices
 from tmol_core.scoring.tensor_leaf import prepare_tensor_leaf_plan_numpy
 from tmol_core.scoring.tensor_store import CONNECTION_INDEX, ScoreRecord
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax.score._native import atom_downstream_of_conn, hbond_neighbor_reach
+from tmol_jax.score.energy_term import prepared_palette
 from tmol_jax.score.terms import (
     _electrostatic_parameters,
     _ljlk_parameters,
     _ljlk_distances,
     na_block_parameters,
+    prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
     prepare_hbond,
     prepare_lk_ball,
@@ -45,22 +42,6 @@ from tmol_jax.score.terms import (
 
 def _as_host_i32(x):
     return np.ascontiguousarray(x, dtype=np.int32)
-
-
-def _ljlk_tiles_numpy(pbt: Any) -> tuple[np.ndarray, np.ndarray]:
-    tile_size = 32
-    max_tiles = (pbt.max_n_atoms - 1) // tile_size + 1
-    heavy = np.full((pbt.n_types, max_tiles * tile_size), -1, dtype=np.int32)
-    n_heavy = np.zeros((pbt.n_types, max_tiles), dtype=np.int32)
-    names, flags = atom_type_parameters(pbt.chem_db.atom_types)
-    is_h_by_name = dict(zip(names, np.asarray(flags["is_hydrogen"], dtype=bool)))
-    for i, bt in enumerate(pbt.active_block_types):
-        is_h = np.asarray([is_h_by_name[a.atom_type] for a in bt.atoms], dtype=bool)
-        heavy_inds = np.nonzero(~is_h)[0]
-        h, c = tile_subset_indices(heavy_inds, tile_size, False, None)
-        heavy[i, : c.shape[0] * tile_size] = h
-        n_heavy[i, : c.shape[0]] = c
-    return n_heavy, heavy
 
 
 def _export_term_numpy(  # noqa: C901
@@ -99,7 +80,9 @@ def _export_term_numpy(  # noqa: C901
         type_p, glob_p = _ljlk_parameters(
             pose_stack, db, soft_repulsive=term.soft_repulsive
         )
-        n_hvy, hvy = _ljlk_tiles_numpy(pbt)
+        n_hvy, hvy = prepared_palette(
+            pbt, pbt.chem_db, "ljlk_tiles", lambda: pack_ljlk_tiles(pbt)
+        )
         dists, all_lig = _ljlk_distances(pose_stack, db)
         max_dis = float(db.scoring.ljlk.global_parameters.max_dis)
         cutoff, acc_shared, disp_key = max_dis, True, "nonbonded"
@@ -194,20 +177,8 @@ def _export_term_numpy(  # noqa: C901
         params = state.parameters if pack_iter else state
         args = (*head, *map(np.ascontiguousarray, params[4:]))
     elif cname == "Dunbrack":
-        tables = prepare_dunbrack_parameters(
-            db, table_indices=None, include_sampling=False
-        )
-        lookup = (
-            tables.all_table_indices,
-            tables.rotameric_table_indices,
-            tables.semirotameric_table_indices,
-        )
-        blocks = pack_dunbrack_blocks(
-            [
-                prepare_dunbrack_block(bt, lookup, tables.scoring_db_aux)
-                for bt in pbt.active_block_types
-            ]
-        )
+        tables = prepare_dunbrack_parameters(db, include_sampling=False)
+        blocks = prepare_dunbrack_blocks(pbt, tables)
         if not is_rot and not np.any(blocks["rotamer_table_set"][bti[bti >= 0]] >= 0):
             return zero
         no_grad = True
@@ -287,6 +258,10 @@ def _export_sfxn_numpy(
     rotamers: RotamerSet | None = None,
     share_block_types: bool = False,
 ) -> dict[str, Any]:
+    from tmol_jax.score import ScoreFunction
+
+    if not isinstance(sfxn, ScoreFunction):
+        raise TypeError("Expected a JAX ScoreFunction for tensor export")
     record = ScoreRecord(
         parameters, rotamers=rotamers is not None, share_blocks=share_block_types
     )
@@ -369,23 +344,8 @@ def _export_opth_packing_numpy(
     }
 
 
-def export_jax_pose_plan(
-    pose_stack,
-    active,
-    source,
-    scorer,
-    orientation_score,
-    share_blocks,
-):
-    from tmol_jax.score import ScoreFunction
-
-    src_np = np.asarray(source)
-    if src_np.dtype.kind not in "iu":
-        raise ValueError("Invalid heavy-atom mapping")
-    src_np = src_np.astype(np.int64, copy=False)
+def prepare_leaf(pose_stack, source):
     dev = pose_stack.coords.device
-    if not isinstance(scorer, ScoreFunction):
-        raise TypeError("Expected a JAX ScoreFunction for tensor export")
 
     def run_probe(coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]) -> np.ndarray:
         c_d = jax.device_put(np.ascontiguousarray(coords_np, np.float32), dev)
@@ -402,13 +362,4 @@ def export_jax_pose_plan(
         )
         return np.asarray(out)
 
-    leaf = prepare_tensor_leaf_plan_numpy(pose_stack, src_np, run_leaf_probe=run_probe)
-    packing = None
-    if orientation_score is not None:
-        packing = _export_opth_packing_numpy(
-            pose_stack, orientation_score, active, share_block_types=share_blocks
-        )
-    scoring = _export_sfxn_numpy(
-        scorer, pose_stack, active, share_block_types=share_blocks
-    )
-    return leaf, packing, scoring
+    return prepare_tensor_leaf_plan_numpy(pose_stack, source, run_leaf_probe=run_probe)
