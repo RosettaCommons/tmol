@@ -218,6 +218,22 @@ class Execution:
     def xp(self):
         return self.module.numpy if self.framework == "jax" else self.module
 
+    def erfc(self, x):
+        if self.framework == "torch":
+            return self.module.erfc(x)
+        return self.module.scipy.special.erfc(x)
+
+    def dunbrack_tables(self, database):
+        if self.framework == "torch":
+            from tmol.score.dunbrack._params import DunbrackParamResolver
+
+            return DunbrackParamResolver.from_database(
+                database.scoring.dun, self.device
+            )
+        from tmol_jax.score.terms import prepare_dunbrack_parameters
+
+        return prepare_dunbrack_parameters(database)
+
     def double_precision(self):
         return self.module.enable_x64() if self.framework == "jax" else nullcontext()
 
