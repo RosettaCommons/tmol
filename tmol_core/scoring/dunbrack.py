@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import attr
 import numpy
 
-from tmol_core.array import check_int32
+from tmol_core.array import check_int32, exclusive_cumsum
 
 DUNBRACK_SAMPLING_TABLE_ARGUMENTS = (
     "rotameric_prob_tables",
@@ -73,10 +73,6 @@ class DunbrackTableData:
                     if isinstance(value, numpy.ndarray):
                         value.setflags(write=False)
         return self
-
-
-def _exclusive_cumsum1d(values):
-    return numpy.cumsum(values, dtype=values.dtype) - values
 
 
 def _concatenate_padded(arrays):
@@ -247,7 +243,7 @@ class _DunbrackBuilder:
         nchi_for_table_set = _library_nchi(all_rotlibs)
 
         prob_table_nrots = _library_rotamer_counts(all_rotlibs)
-        prob_table_offsets = _exclusive_cumsum1d(prob_table_nrots)
+        prob_table_offsets = exclusive_cumsum(prob_table_nrots)
         nlp_coeffs, pc_sizes, pc_strides = self._pack_coefficients(
             [
                 table
@@ -385,9 +381,7 @@ class _DunbrackBuilder:
             * rotlib.rotameric_data.rotamer_means.shape[3]
             for rotlib in all_rotlibs
         ]
-        return _exclusive_cumsum1d(
-            numpy.asarray(mean_table_n_entries, dtype=numpy.int32)
-        )
+        return exclusive_cumsum(numpy.asarray(mean_table_n_entries, dtype=numpy.int32))
 
     def _calculate_rot_mean_coeffs(self, all_rotlibs):
         rotameric_mean_tables = []
@@ -616,7 +610,7 @@ class _DunbrackBuilder:
         ]
 
         # same for both rotameric and semi-rotameric rotind2tableind tables
-        return _exclusive_cumsum1d(
+        return exclusive_cumsum(
             numpy.asarray(
                 [3 ** rotamers.shape[1] for rotamers in rotamer_sets],
                 dtype=numpy.int32,
@@ -635,7 +629,7 @@ class _DunbrackBuilder:
             for rotlib in dun_database.semi_rotameric_libraries
         ]
 
-        return _exclusive_cumsum1d(
+        return exclusive_cumsum(
             numpy.asarray(rotamer_counts_sets, dtype=numpy.int32),
         )
 
@@ -698,7 +692,7 @@ class _DunbrackBuilder:
             rotlib.nonrotameric_chi_probabilities.shape[0]
             for rotlib in dun_database.semi_rotameric_libraries
         ]
-        return _exclusive_cumsum1d(numpy.asarray(nsemirot_rotamers, dtype=numpy.int32))
+        return exclusive_cumsum(numpy.asarray(nsemirot_rotamers, dtype=numpy.int32))
 
     def create_sorted_rot_2_rot(self, all_rotlibs):
         if not all_rotlibs:

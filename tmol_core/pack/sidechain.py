@@ -2,15 +2,15 @@
 
 import numpy
 
+from tmol_core.array import host_offsets
+
 
 def sidechain_atoms_from_parents(parents, sc_roots):
     n_atoms = parents.shape[0]
     n_children = numpy.zeros(n_atoms, dtype=numpy.int32)
     for i in range(n_atoms):
         n_children[parents[i]] += 1
-    children_start = numpy.concatenate(
-        (numpy.zeros(1, dtype=numpy.int32), numpy.cumsum(n_children)[:-1])
-    )
+    children_start = host_offsets(n_children)
 
     child_count = numpy.zeros(n_atoms, dtype=numpy.int32)
     children = numpy.full(n_atoms, -1, dtype=numpy.int32)

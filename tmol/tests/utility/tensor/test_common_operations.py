@@ -4,93 +4,12 @@ import pytest
 
 from tmol.tests import requires_cuda
 from tmol.utility.tensor._common_operations import (
-    _stretch,
-    _stretch2,
-    _exclusive_cumsum1d,
-    _exclusive_cumsum2d,
-    _exclusive_cumsum2d_and_totals,
     _nplus1d_tensor_from_list,
     _cat_differently_sized_tensors,
     _join_tensors_and_report_real_entries,
     _invert_mapping,
     _print_row_numbered_tensor,
 )
-
-
-def test_stretch_i32(torch_device):
-    t = torch.tensor([0, 1, 2, 3], dtype=torch.int32, device=torch_device)
-    t2 = _stretch(t, 3)
-    t2_gold = torch.tensor(
-        [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], dtype=torch.int32, device=torch_device
-    )
-    torch.testing.assert_close(t2_gold, t2)
-    assert t2.device == torch_device
-
-
-def test_stretch2_i32(torch_device):
-    t = torch.tensor(
-        [[0, 1, 2, 3], [4, 5, 6, 7]], dtype=torch.int32, device=torch_device
-    )
-    t2 = _stretch2(t, 3)
-    t2_gold = torch.tensor(
-        [[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], [4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7]],
-        dtype=torch.int32,
-        device=torch_device,
-    )
-    torch.testing.assert_close(t2_gold, t2)
-    assert t2.device == torch_device
-
-
-def test_stretch_accepts_scalar_tensor_count(torch_device):
-    count = torch.tensor(2, dtype=torch.int32, device=torch_device)
-    one_dim = torch.tensor([1, 2], dtype=torch.int32, device=torch_device)
-    two_dim = one_dim.reshape(1, 2)
-
-    torch.testing.assert_close(
-        _stretch(one_dim, count),
-        torch.tensor([1, 1, 2, 2], dtype=torch.int32, device=torch_device),
-    )
-    torch.testing.assert_close(
-        _stretch2(two_dim, count),
-        torch.tensor([[1, 1, 2, 2]], dtype=torch.int32, device=torch_device),
-    )
-
-
-def test_exclusive_cumsum():
-    t = torch.ones((50,), dtype=torch.long)
-    excumsum = _exclusive_cumsum1d(t)
-    gold = numpy.arange(50, dtype=numpy.int64)
-    numpy.testing.assert_equal(excumsum, gold)
-
-
-@pytest.mark.parametrize("dtype", (torch.int32, torch.int64))
-def test_exclusive_cumsums_preserve_empty_shapes(torch_device, dtype):
-    one_dim = torch.empty(0, dtype=dtype, device=torch_device)
-    two_dim = torch.empty((3, 0), dtype=dtype, device=torch_device)
-
-    one_dim_result = _exclusive_cumsum1d(one_dim)
-    two_dim_result = _exclusive_cumsum2d(two_dim)
-    two_dim_with_totals, totals = _exclusive_cumsum2d_and_totals(two_dim)
-
-    assert one_dim_result.shape == one_dim.shape
-    assert two_dim_result.shape == two_dim.shape
-    assert two_dim_with_totals.shape == two_dim.shape
-    torch.testing.assert_close(totals, torch.zeros(3, dtype=dtype, device=torch_device))
-
-
-@pytest.mark.parametrize("dtype", (torch.int32, torch.int64))
-def test_exclusive_cumsums_preserve_values_and_dtype(torch_device, dtype):
-    values = torch.tensor([[3, -1, 4], [0, 2, 5]], dtype=dtype, device=torch_device)
-    expected = torch.tensor([[0, 3, 2], [0, 0, 2]], dtype=dtype, device=torch_device)
-    expected_totals = torch.tensor([6, 7], dtype=dtype, device=torch_device)
-
-    torch.testing.assert_close(_exclusive_cumsum1d(values[0]), expected[0])
-    torch.testing.assert_close(_exclusive_cumsum2d(values), expected)
-    actual, totals = _exclusive_cumsum2d_and_totals(values)
-    torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(totals, expected_totals)
-    assert actual.dtype == dtype
-    assert totals.dtype == dtype
 
 
 @pytest.mark.parametrize(

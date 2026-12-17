@@ -1,5 +1,7 @@
 """Validate user-defined ligand fragments through each public frontend."""
 
+from types import SimpleNamespace
+
 import biotite.structure as struc
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from tests.scientific.ligand.fragments import (
 )
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
 from tests.scientific.pose import block_type_names
+from tmol_core.io.split_block_mapping import SplitBlockMapping
 from tmol_core.ligand import FRAGMENT_ID_ANNOTATION, LigandPreparationError
 from tmol_core.ligand.fragment_imposition import unsplit_pose_stack
 from tmol_core.runtime import to_numpy
@@ -243,3 +246,195 @@ def test_unsplit_pose_stack_two_pose_stack(fragment_stack):
     assert result.split_block_mapping is None
     for p in range(2):
         assert LIGAND_RES_NAME in block_type_names(result, p)
+
+
+def _legacy_mapping(*records):
+    return SimpleNamespace(
+        blocks=tuple(
+            SimpleNamespace(pose_index=p, block_index=b, pose_residue_label=r)
+            for p, b, r in records
+        )
+    )
+
+
+@pytest.fixture
+def fragment_pose(backend):
+    return SimpleNamespace(
+        n_poses=2,
+        max_n_blocks=4,
+        block_type_ind=backend.array(np.zeros((2, 4), np.int32)),
+        device=backend.device,
+    )
+
+
+def test_fragment_mapping_normalizes_legacy_records(
+    backend, fragment_pose, ubiquitin, api, device
+):
+    mapping = _legacy_mapping((0, 3, 8), (0, 1, 7), (1, 3, 8), (1, 1, 7))
+    expected = [3, 1, 7, 5]
+    if backend.framework == "torch":
+        from tmol.score._fragment_interactions import _fragment_mapping_data
+
+        data = _fragment_mapping_data(fragment_pose, mapping)
+        assert _fragment_mapping_data(fragment_pose, mapping) is data
+        backend.assert_close(
+            data.record_linear_indices, backend.array(expected, np.int64)
+        )
+        records = data.fragment_records
+    else:
+        from tmol_core.scoring.fragment_interactions import fragment_mapping_plan
+
+        assert fragment_mapping_plan(mapping, 2, 4).record_linear_indices == tuple(
+            expected
+        )
+        pose = api.PoseStackBuilder.from_poses([ubiquitin(4)] * 2, device=device)
+        scorer = api.render_fragment_interactions(
+            pose,
+            backend.array([[True, False, True, False]] * 2),
+            api.beta2016_score_function(device=device),
+            mapping=mapping,
+        )
+        backend.assert_close(scorer.indices, backend.array([1, 3], np.int32))
+        records = scorer.mapping
+    assert [record.block_index for record in records] == [1, 3]
+
+
+@pytest.mark.parametrize(
+    ("mapping", "message"),
+    [
+        (SplitBlockMapping(entries=()), "no entries for pose 0"),
+        (
+            _legacy_mapping((0, 1, 7), (1, 2, 7)),
+            "identical block topology",
+        ),
+        (
+            _legacy_mapping((0, 4, 7), (1, 4, 7)),
+            "outside the pose stack",
+        ),
+        (
+            _legacy_mapping((0, 1, 7), (0, 1, 7), (1, 1, 7)),
+            "duplicate columns",
+        ),
+    ],
+)
+def test_fragment_mapping_rejects_invalid_topology(
+    api, backend, fragment_pose, mapping, message
+):
+    with pytest.raises(ValueError, match=message):
+        api.calculate_fragment_interactions(
+            fragment_pose,
+            backend.array(np.zeros((2, 4), bool)),
+            sfxn=object(),
+            mapping=mapping,
+        )
+
+
+def _fragment_reducer(backend, partner_mask, count, **options):
+    if backend.framework == "torch":
+        from tmol.score._fragment_interactions import _sum_fragment_partner_scores
+
+        fragments = backend.module.arange(count, device=backend.device)
+        return lambda scores: _sum_fragment_partner_scores(
+            scores, partner_mask, fragments, **options
+        )
+
+    from tmol_jax.score.fragment_interactions import _fragment_values
+
+    # JAX consumes a list of block pairs. Enumerate the dense fixture once,
+    # including both directions and the diagonal, outside the timed reduction.
+    poses, blocks = partner_mask.shape
+    pairs = backend.array(np.indices((poses, blocks, blocks), np.int32).reshape(3, -1))
+    cols = np.arange(blocks, dtype=np.int32)
+    cols[count:] = -1
+    columns = backend.array(cols)
+    return lambda scores: _fragment_values(
+        scores.reshape(scores.shape[0], -1),
+        pairs,
+        columns,
+        partner_mask,
+        n_fragments=count,
+        sum_terms=False,
+    )
+
+
+def _fragment_inputs(backend, shape, cutoff):
+    if backend.framework == "torch":
+        torch = backend.module
+        options = dict(
+            device=backend.device,
+            generator=torch.Generator(device=backend.device).manual_seed(17),
+        )
+        return torch.randn(shape, **options), torch.rand(shape[1:3], **options) > cutoff
+    rng = np.random.default_rng(17)
+    return backend.array(rng.standard_normal(shape, dtype=np.float32)), backend.array(
+        rng.random(shape[1:3]) > cutoff
+    )
+
+
+@pytest.mark.parametrize("n_fragments", [1, 5])
+def test_fragment_partner_reduction_matches_loop(backend, n_fragments):
+    scores, mask = _fragment_inputs(backend, (3, 2, 9, 9), 0.3)
+    # Force Torch to process at most two fragments at a time.
+    bytes_per_fragment = 2 * 3 * 2 * 9 * scores.itemsize
+    reduce = _fragment_reducer(
+        backend, mask, n_fragments, max_workspace_bytes=2 * bytes_per_fragment
+    )
+
+    def reference(values):
+        return backend.xp.stack(
+            [
+                (values[:, :, i, :] * mask[None]).sum(2)
+                + (values[:, :, :, i] * mask[None]).sum(2)
+                for i in range(n_fragments)
+            ],
+            axis=2,
+        )
+
+    if backend.framework == "torch":
+        torch = backend.module
+        scores.requires_grad_()
+        expected = reference(scores)
+        actual = reduce(scores)
+        torch.testing.assert_close(actual, expected)
+        expected_grad = torch.autograd.grad(expected.sum(), scores, retain_graph=True)[
+            0
+        ]
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), scores)[0], expected_grad
+        )
+    else:
+        expected, expected_grad = backend.scorer_value_and_grad(reference, scores)
+        actual, gradient = backend.scorer_value_and_grad(reduce, scores)
+        np.testing.assert_allclose(
+            actual, expected, rtol=1.3e-6, atol=1e-5, strict=True, equal_nan=False
+        )
+        np.testing.assert_array_equal(gradient, expected_grad, strict=True)
+
+
+def test_fragment_partner_reduction_accepts_no_fragments(backend):
+    scores = backend.array(np.zeros((3, 2, 9, 9), np.float32))
+    reduce = _fragment_reducer(backend, backend.array(np.zeros((2, 9), bool)), 0)
+    if backend.framework == "torch":
+        scores.requires_grad_()
+    result = reduce(scores)
+    assert result.shape == (3, 2, 0)
+    assert result.dtype == scores.dtype
+    assert result.device == scores.device
+    if backend.framework == "torch":
+        assert result.requires_grad
+    _, gradient = backend.scorer_value_and_grad(reduce, scores)
+    assert not np.count_nonzero(gradient)
+
+
+@pytest.mark.benchmark(group="fragment_partner_reduction")
+def test_fragment_partner_reduction_benchmark(benchmark, backend):
+    scores, mask = _fragment_inputs(backend, (22, 8, 100, 100), 0.2)
+    reduce = _fragment_reducer(backend, mask, 7)
+
+    def run():
+        result = reduce(scores)
+        backend.synchronize(result)
+        return result
+
+    run()
+    assert benchmark(run).shape == (22, 8, 7)

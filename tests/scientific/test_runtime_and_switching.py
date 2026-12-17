@@ -509,3 +509,87 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
     ):
         with pytest.raises(ValueError, match="workspace layout"):
             ws(target, bad, 32)
+
+
+def _stretch(backend, values, count):
+    if backend.framework == "torch":
+        from tmol.utility.tensor import _common_operations as ops
+
+        repeat = ops._stretch if values.ndim == 1 else ops._stretch2
+        return repeat(values, count)
+    from tmol_core.runtime import get_runtime
+
+    return get_runtime().repeat_interleave(values, count, axis=-1)
+
+
+def test_stretch_i32(backend):
+    values = backend.array([0, 1, 2, 3], np.int32)
+    expected = backend.array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], np.int32)
+    backend.assert_close(_stretch(backend, values, 3), expected)
+
+
+def test_stretch2_i32(backend):
+    values = np.arange(8, dtype=np.int32).reshape(2, 4)
+    expected = np.array(
+        [[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], [4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7]],
+        np.int32,
+    )
+    backend.assert_close(
+        _stretch(backend, backend.array(values), 3), backend.array(expected)
+    )
+
+
+def test_stretch_accepts_scalar_tensor_count(backend):
+    count = backend.array(2, np.int32)
+    values = backend.array([1, 2], np.int32)
+    expected = backend.array([1, 1, 2, 2], np.int32)
+    backend.assert_close(_stretch(backend, values, count), expected)
+    backend.assert_close(_stretch(backend, values[None], count), expected[None])
+
+
+def _prefix(backend, values, *, totals=False):
+    if backend.framework == "torch":
+        from tmol.utility.tensor import _common_operations as ops
+
+        if totals:
+            return ops._exclusive_cumsum2d_and_totals(values)
+        prefix = (
+            ops._exclusive_cumsum1d if values.ndim == 1 else ops._exclusive_cumsum2d
+        )
+        return prefix(values)
+    from tmol_core.array import exclusive_cumsum
+
+    return exclusive_cumsum(values, return_totals=totals)
+
+
+def test_exclusive_cumsum(backend):
+    with backend.double_precision():
+        values = backend.array(np.ones(50, np.int64))
+        backend.assert_close(
+            _prefix(backend, values), backend.array(np.arange(50, dtype=np.int64))
+        )
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_exclusive_cumsums_preserve_empty_shapes(backend, dtype):
+    with backend.double_precision():
+        vector = backend.array(np.empty(0, dtype))
+        rows = backend.array(np.empty((3, 0), dtype))
+        assert _prefix(backend, vector).shape == vector.shape
+        assert _prefix(backend, rows).shape == rows.shape
+        offsets, totals = _prefix(backend, rows, totals=True)
+        assert offsets.shape == rows.shape
+        backend.assert_close(totals, backend.array(np.zeros(3, dtype)))
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_exclusive_cumsums_preserve_values_and_dtype(backend, dtype):
+    with backend.double_precision():
+        values = backend.array([[3, -1, 4], [0, 2, 5]], dtype)
+        expected = backend.array([[0, 3, 2], [0, 0, 2]], dtype)
+        backend.assert_close(_prefix(backend, values[0]), expected[0])
+        backend.assert_close(_prefix(backend, values), expected)
+        offsets, totals = _prefix(backend, values, totals=True)
+        backend.assert_close(offsets, expected)
+        backend.assert_close(totals, backend.array([6, 7], dtype))
+        assert offsets.dtype == totals.dtype == values.dtype
