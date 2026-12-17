@@ -515,10 +515,16 @@
     <span class="n">ZeroTermPoseScoringModule</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.utility</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_device</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">,</span> <span class="n">term_name</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.channels</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span>
+    <span class="n">MOVABLE_BLOCK_TERMS</span><span class="p">,</span>
+    <span class="n">TERM_CLASSES</span><span class="p">,</span>
+    <span class="n">term_name</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.tensor_store</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">BaseEnergyTensorPlan</span><span class="p">,</span>
-    <span class="n">BaseBoundEnergyTensors</span><span class="p">,</span>
+    <span class="n">BaseBoundCoordinates</span><span class="p">,</span>
+    <span class="n">BaseTensorModule</span><span class="p">,</span>
     <span class="n">BaseScoringTensorParameters</span><span class="p">,</span>
     <span class="n">ScoreRecord</span><span class="p">,</span>
     <span class="n">native_term_classes</span><span class="p">,</span>
@@ -654,34 +660,21 @@
 
 <span class="nd">@cache</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_term_specs</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">_standard_terms</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.elec.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">_elec_pose_scores</span><span class="p">,</span>
-        <span class="n">_elec_rotamer_scores_shared</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.ljlk.potentials._compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">_ljlk_pose_scores</span><span class="p">,</span>
-        <span class="n">_ljlk_rotamer_scores</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.na_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="n">_na_torsion_energy_term</span> <span class="k">as</span> <span class="n">na</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._standard_terms</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">_eval_ref_energy_for_pose</span><span class="p">,</span>
-        <span class="n">_eval_ref_energy_for_rotamers</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="kn">import</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">score</span>
 
     <span class="n">specs</span> <span class="o">=</span> <span class="p">{</span>
         <span class="s2">"HBond"</span><span class="p">:</span> <span class="p">(</span><span class="n">_tensor_hbond</span><span class="p">,</span> <span class="n">_tensor_hbond_rotamers</span><span class="p">,</span> <span class="n">_iter_tensor_hbond_rotamers</span><span class="p">),</span>
         <span class="s2">"LKBall"</span><span class="p">:</span> <span class="p">(</span><span class="n">_tensor_lk_ball</span><span class="p">,</span> <span class="n">_tensor_lk_ball_rotamers</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
-        <span class="s2">"Elec"</span><span class="p">:</span> <span class="p">(</span><span class="n">_elec_pose_scores</span><span class="p">,</span> <span class="n">_elec_rotamer_scores_shared</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
-        <span class="s2">"LJLK"</span><span class="p">:</span> <span class="p">(</span><span class="n">_ljlk_pose_scores</span><span class="p">,</span> <span class="n">_ljlk_rotamer_scores</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
-        <span class="s2">"NaTorsion"</span><span class="p">:</span> <span class="p">(</span>
-            <span class="n">na</span><span class="o">.</span><span class="n">_eval_na_torsion_for_pose</span><span class="p">,</span>
-            <span class="n">na</span><span class="o">.</span><span class="n">_eval_na_torsion_for_rotamers</span><span class="p">,</span>
-            <span class="kc">None</span><span class="p">,</span>
-        <span class="p">),</span>
-        <span class="s2">"Ref"</span><span class="p">:</span> <span class="p">(</span><span class="n">_eval_ref_energy_for_pose</span><span class="p">,</span> <span class="n">_eval_ref_energy_for_rotamers</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
     <span class="p">}</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="bp">cls</span> <span class="ow">in</span> <span class="n">native_term_classes</span><span class="p">(</span><span class="n">_standard_terms</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="c1"># Reuse the stock term's callables both to validate exports and bind records.</span>
+    <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">FUSED_PAIR_TERMS</span><span class="p">,</span> <span class="s2">"na_torsion"</span><span class="p">,</span> <span class="s2">"ref"</span><span class="p">):</span>
+        <span class="bp">cls</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">score</span><span class="p">,</span> <span class="n">TERM_CLASSES</span><span class="p">[</span><span class="n">key</span><span class="p">])</span>
+        <span class="n">specs</span><span class="p">[</span><span class="n">term_name</span><span class="p">(</span><span class="n">key</span><span class="p">)]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">cls</span><span class="o">.</span><span class="n">get_pose_score_term_function</span><span class="p">(),</span>
+            <span class="bp">cls</span><span class="o">.</span><span class="n">get_rotamer_score_term_function</span><span class="p">(),</span>
+            <span class="kc">None</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="bp">cls</span> <span class="ow">in</span> <span class="n">native_term_classes</span><span class="p">(</span><span class="n">score</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
         <span class="n">ops</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_exact_ops</span>
         <span class="n">specs</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">ops</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="n">ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">,</span> <span class="n">ops</span><span class="o">.</span><span class="n">packing</span> <span class="k">if</span> <span class="n">ops</span><span class="o">.</span><span class="n">lockstep</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">specs</span>
@@ -1006,12 +999,55 @@
     <span class="k">return</span> <span class="n">dtype</span>
 
 
-<div class="viewcode-block" id="EnergyTensorPlan">
-<a class="viewcode-back" href="../../../api/score.html#tmol.score.EnergyTensorPlan">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">EnergyTensorPlan</span><span class="p">(</span><span class="n">BaseEnergyTensorPlan</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_BoundCoordinates</span><span class="p">(</span><span class="n">BaseBoundCoordinates</span><span class="p">):</span>
+    <span class="n">_float_dtypes</span> <span class="o">=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_leaf</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_TensorLeafPlan</span><span class="p">(</span><span class="o">**</span><span class="n">_move_tensor_state</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">device</span><span class="p">))</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_opth</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">parameters</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_BoundTensorOptH</span>
+
+        <span class="k">return</span> <span class="n">_BoundTensorOptH</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">parameters</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_make_hydrogen_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">):</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+        <span class="n">mask</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">hydrogen</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">device</span><span class="p">)]</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="n">mask</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">complete</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">heavy_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">optimize_hydrogens</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_opth_layout</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"OptH coordinates differ from the prepared layout"</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="o">&amp;</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">res</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Nonfinite coordinates in tensor OptH"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">res</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_rebuild_selected</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">packed</span><span class="p">,</span> <span class="n">pullbacks</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._construction_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_pose_leaf_atoms</span>
+
+        <span class="n">args</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span>
+        <span class="k">return</span> <span class="n">_gen_pose_leaf_atoms</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">2</span><span class="p">:],</span> <span class="n">packed</span>
+        <span class="p">)</span>
+
+
+<div class="viewcode-block" id="TensorModule">
+<a class="viewcode-back" href="../../../api/score.html#tmol.score.TensorModule">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">TensorModule</span><span class="p">(</span><span class="n">BaseTensorModule</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Reusable leaf, OptH or scoring module with portable parameter tables."""</span>
 
     <span class="n">_param_cls</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span>
+    <span class="n">_coordinates_cls</span> <span class="o">=</span> <span class="n">_BoundCoordinates</span>
+    <span class="n">_prepare_leaf</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">_TensorLeafPlan</span><span class="o">.</span><span class="n">prepare</span><span class="p">)</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_host_state</span><span class="p">(</span><span class="n">state</span><span class="p">):</span>
@@ -1019,37 +1055,54 @@
 
     <span class="nd">@staticmethod</span>
     <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_export</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="p">,</span>
-        <span class="n">active</span><span class="p">,</span>
-        <span class="n">source</span><span class="p">,</span>
-        <span class="n">scorer</span><span class="p">,</span>
-        <span class="n">orientation_score</span><span class="p">,</span>
-        <span class="n">share_blocks</span><span class="p">,</span>
-    <span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_export_opth</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">orientation_score</span><span class="p">,</span> <span class="n">parameters</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">share_block_types</span><span class="p">):</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_export_opth</span>
 
+        <span class="n">prepared</span> <span class="o">=</span> <span class="n">PreparedOptHTask</span><span class="p">(</span><span class="n">pose</span><span class="p">,</span> <span class="n">flip_NHQ</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">prepared</span><span class="o">.</span><span class="n">enabled</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_export_opth</span><span class="p">(</span>
+                <span class="n">pose</span><span class="p">,</span>
+                <span class="n">orientation_score</span><span class="p">,</span>
+                <span class="n">parameters</span><span class="p">,</span>
+                <span class="n">prepared</span><span class="o">=</span><span class="n">prepared</span><span class="p">,</span>
+                <span class="n">share_block_types</span><span class="o">=</span><span class="n">share_block_types</span><span class="p">,</span>
+            <span class="p">)</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_scorer</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">parameters</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">share_block_types</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">ScoreFunction</span><span class="p">):</span>
-            <span class="c1"># Keep all terms in one module, including on Apple Silicon.</span>
             <span class="n">scorer</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">_allow_mps_offload</span><span class="o">=</span><span class="kc">False</span>
+                <span class="n">pose</span><span class="p">,</span> <span class="n">_allow_mps_offload</span><span class="o">=</span><span class="kc">False</span>
             <span class="p">)</span>
-        <span class="n">leaf</span><span class="p">,</span> <span class="n">hydrogen</span> <span class="o">=</span> <span class="n">_TensorLeafPlan</span><span class="o">.</span><span class="n">prepare</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
-        <span class="n">packing</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="n">orientation_score</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="p">(</span><span class="n">prepared</span> <span class="o">:=</span> <span class="n">PreparedOptHTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">flip_NHQ</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span><span class="o">.</span><span class="n">enabled</span>
-        <span class="p">):</span>
-            <span class="n">packing</span> <span class="o">=</span> <span class="n">_export_opth</span><span class="p">(</span>
-                <span class="n">pose_stack</span><span class="p">,</span> <span class="n">orientation_score</span><span class="p">,</span> <span class="n">active</span><span class="p">,</span> <span class="n">prepared</span><span class="o">=</span><span class="n">prepared</span>
-            <span class="p">)</span>
-        <span class="n">scoring</span> <span class="o">=</span> <span class="n">_export_scorer</span><span class="p">(</span>
+        <span class="k">return</span> <span class="n">_export_scorer</span><span class="p">(</span>
             <span class="n">scorer</span><span class="p">,</span>
-            <span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
-            <span class="n">active</span><span class="p">,</span>
-            <span class="n">share_block_types</span><span class="o">=</span><span class="n">share_blocks</span><span class="p">,</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
+            <span class="n">parameters</span><span class="p">,</span>
+            <span class="n">share_block_types</span><span class="o">=</span><span class="n">share_block_types</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">leaf</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">,</span> <span class="n">packing</span><span class="p">,</span> <span class="n">scoring</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_scorer</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">):</span>
+        <span class="n">scorer</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">f64_bytes</span> <span class="o">=</span> <span class="n">_bind_scorer</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">dtype</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">WholePoseScoringModule</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Whole-pose tensor scorer expected"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">scorer</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">f64_bytes</span></div>
+
+
+
+<span class="n">render_leaf_atom_module</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">render_leaf_atom_module</span>
+<span class="n">render_opt_h_module</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">render_opt_h_module</span>
+<span class="n">render_scoring_module</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">render_scoring_module</span>
+
+
+<div class="viewcode-block" id="EnergyTensorPlan">
+<a class="viewcode-back" href="../../../api/score.html#tmol.score.EnergyTensorPlan">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">EnergyTensorPlan</span><span class="p">(</span><span class="n">BaseEnergyTensorPlan</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Precompiled fixed-topology completion, ``OptH``, and whole-pose scoring plan."""</span>
+
+    <span class="n">_module_cls</span> <span class="o">=</span> <span class="n">TensorModule</span>
+    <span class="n">_param_cls</span> <span class="o">=</span> <span class="n">ScoringTensorParameters</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EnergyTensorPlan</span><span class="p">:</span>
         <span class="n">target</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_cls</span><span class="o">.</span><span class="n">_resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
@@ -1117,32 +1170,14 @@
         <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BoundEnergyTensors</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return a reusable scorer on the requested device. Scoring defaults to float64."""</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._tensor_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">_BoundTensorOptH</span>
-
         <span class="n">score_dtype</span> <span class="o">=</span> <span class="n">_resolve_torch_score_dtype</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="n">st</span><span class="p">,</span> <span class="n">buf_b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_state</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_decoded_bytes</span>
-        <span class="n">bound_params</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parameters</span><span class="p">(</span><span class="n">parameters</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">parameters</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">bound_params</span><span class="p">:</span>
-            <span class="n">buf_b</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="n">parameters</span> <span class="o">=</span> <span class="n">bound_params</span>
-        <span class="n">target</span> <span class="o">=</span> <span class="n">parameters</span><span class="o">.</span><span class="n">device</span>
-        <span class="k">if</span> <span class="n">st</span><span class="p">[</span><span class="s2">"hydrogen"</span><span class="p">]</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="n">target</span><span class="p">:</span>
-            <span class="n">buf_b</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="n">leaf</span> <span class="o">=</span> <span class="n">_TensorLeafPlan</span><span class="p">(</span><span class="o">**</span><span class="n">_move_tensor_state</span><span class="p">(</span><span class="n">st</span><span class="p">[</span><span class="s2">"leaf"</span><span class="p">],</span> <span class="n">target</span><span class="p">))</span>
-        <span class="n">scorer</span><span class="p">,</span> <span class="n">cshape</span><span class="p">,</span> <span class="n">f64_b</span> <span class="o">=</span> <span class="n">_bind_scorer</span><span class="p">(</span><span class="n">st</span><span class="p">[</span><span class="s2">"scoring"</span><span class="p">],</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">score_dtype</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">scorer</span><span class="p">,</span> <span class="n">WholePoseScoringModule</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Whole-pose tensor scorer expected"</span><span class="p">)</span>
-        <span class="n">pk</span> <span class="o">=</span> <span class="n">st</span><span class="p">[</span><span class="s2">"packing"</span><span class="p">]</span>
-        <span class="n">opth</span> <span class="o">=</span> <span class="n">_BoundTensorOptH</span><span class="p">(</span><span class="n">pk</span><span class="p">,</span> <span class="n">parameters</span><span class="p">)</span> <span class="k">if</span> <span class="n">pk</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
-        <span class="k">return</span> <span class="n">BoundEnergyTensors</span><span class="p">(</span>
-            <span class="n">leaf</span><span class="p">,</span>
-            <span class="n">opth</span><span class="p">,</span>
-            <span class="n">scorer</span><span class="p">,</span>
-            <span class="n">st</span><span class="p">[</span><span class="s2">"hydrogen"</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">target</span><span class="p">),</span>
-            <span class="n">coordinate_shape</span><span class="o">=</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cshape</span><span class="p">[</span><span class="mi">2</span><span class="p">])),</span>
-            <span class="n">score_dtype</span><span class="o">=</span><span class="n">score_dtype</span><span class="p">,</span>
-            <span class="n">_gpu_bytes</span><span class="o">=</span><span class="p">(</span><span class="n">buf_b</span> <span class="ow">or</span> <span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="n">f64_b</span> <span class="k">if</span> <span class="n">target</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="p">)</span></div>
+        <span class="n">params</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parameters</span><span class="p">(</span><span class="n">parameters</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+        <span class="n">gpu_bytes</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">params</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">:</span>
+            <span class="n">gpu_bytes</span> <span class="o">=</span> <span class="mi">0</span>
+            <span class="k">if</span> <span class="n">parameters</span> <span class="ow">is</span> <span class="n">params</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_state</span><span class="p">[</span><span class="s2">"hydrogen"</span><span class="p">]</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">params</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+                <span class="n">gpu_bytes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_decoded_bytes</span> <span class="ow">or</span> <span class="mi">0</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bind</span><span class="p">(</span><span class="n">BoundEnergyTensors</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">score_dtype</span><span class="p">,</span> <span class="n">gpu_bytes</span><span class="p">)</span></div>
 </div>
 
 
@@ -1170,15 +1205,8 @@
 
 <div class="viewcode-block" id="BoundEnergyTensors">
 <a class="viewcode-back" href="../../../api/score.html#tmol.score.BoundEnergyTensors">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">BoundEnergyTensors</span><span class="p">(</span><span class="n">BaseBoundEnergyTensors</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Callable fixed-topology completion, ``OptH``, and differentiable scorer."""</span>
-
-    <span class="n">_float_dtypes</span> <span class="o">=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_make_hydrogen_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">):</span>
-        <span class="n">mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-        <span class="n">mask</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="k">return</span> <span class="n">mask</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">BoundEnergyTensors</span><span class="p">(</span><span class="n">_BoundCoordinates</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Callable fixed-topology completion, OptH and differentiable scorer."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">fork</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BoundEnergyTensors</span><span class="p">:</span>
         <span class="n">res</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
@@ -1186,28 +1214,6 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="o">.</span><span class="n">weights</span><span class="o">.</span><span class="n">flatten</span><span class="p">(),</span> <span class="bp">self</span><span class="o">.</span><span class="n">scorer</span><span class="o">.</span><span class="n">term_modules</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">res</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">complete</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">heavy_coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">heavy_coords</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">optimize_hydrogens</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_check_opth_layout</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"OptH coordinates differ from the prepared layout"</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-        <span class="n">res</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_opth</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span> <span class="o">&amp;</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">res</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Nonfinite coordinates in tensor OptH"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">res</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_rebuild_selected</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">packed</span><span class="p">,</span> <span class="n">pullbacks</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol._construction_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_gen_pose_leaf_atoms</span>
-
-        <span class="n">args</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_leaf</span><span class="o">.</span><span class="n">leaf_args</span>
-        <span class="k">return</span> <span class="n">_gen_pose_leaf_atoms</span><span class="p">(</span>
-            <span class="n">coords</span><span class="p">,</span> <span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hydrogen_mask</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">2</span><span class="p">:],</span> <span class="n">packed</span>
-        <span class="p">)</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_input</span><span class="p">(</span><span class="n">heavy</span><span class="p">,</span> <span class="n">sum_terms</span><span class="p">):</span>

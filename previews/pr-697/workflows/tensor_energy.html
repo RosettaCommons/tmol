@@ -569,6 +569,35 @@ to <code class="docutils literal notranslate"><span class="pre">from_pose</span>
 <code class="docutils literal notranslate"><span class="pre">scorer</span> <span class="pre">=</span> <span class="pre">EnergyTensorPlan.load(&quot;pose.bin&quot;,</span> <span class="pre">device=device)</span></code>. Loading binds the
 scorer for you. Use <code class="docutils literal notranslate"><span class="pre">EnergyTensorPlan.from_file(path,</span> <span class="pre">device=device)</span></code> to start from a file.</p>
 </section>
+<section id="use-the-stages-independently">
+<h2>Use the stages independently<a class="headerlink" href="#use-the-stages-independently" title="Link to this heading">#</a></h2>
+<p>For a custom loss, render only the stages you need. Both frontends accept
+the same calls. The builder takes heavy coordinates in angstroms. OptH and
+the scorer take complete coordinates shaped <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">n_atoms,</span> <span class="pre">3]</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">beta2016_score_function</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">TensorModule</span><span class="p">,</span> <span class="n">render_leaf_atom_module</span><span class="p">,</span> <span class="n">render_opt_h_module</span>
+
+<span class="n">builder</span> <span class="o">=</span> <span class="n">render_leaf_atom_module</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+<span class="n">opth</span> <span class="o">=</span> <span class="n">render_opt_h_module</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+<span class="n">sfxn</span> <span class="o">=</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+<span class="n">score</span> <span class="o">=</span> <span class="n">sfxn</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">builder</span><span class="o">.</span><span class="n">source_heavy_to_packed</span><span class="p">]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">()</span>
+<span class="n">energy</span> <span class="o">=</span> <span class="n">score</span><span class="p">(</span><span class="n">opth</span><span class="p">(</span><span class="n">builder</span><span class="p">(</span><span class="n">x</span><span class="p">),</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span><span class="p">))</span>
+<span class="n">energy</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+<span class="k">assert</span> <span class="n">torch</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">grad</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+
+<span class="n">opth</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="s2">"opth.bin"</span><span class="p">)</span>
+<span class="n">opth</span> <span class="o">=</span> <span class="n">TensorModule</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"opth.bin"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The standalone stages use float32 coordinates. Use <code class="docutils literal notranslate"><span class="pre">render_scoring_module(pose,</span> <span class="pre">sfxn)</span></code>
+from the same score package for a portable scorer. Each module supports
+<code class="docutils literal notranslate"><span class="pre">.save(path)</span></code> and <code class="docutils literal notranslate"><span class="pre">.to(device)</span></code>. Load its file in either frontend. OptH keeps
+heavy atoms fixed (<code class="docutils literal notranslate"><span class="pre">flip_NHQ=False</span></code>). In JAX use eager <code class="docutils literal notranslate"><span class="pre">jax.value_and_grad</span></code>.</p>
+<p>For repeated training calls use the plan or store. The plan prepares the
+shared leaf geometry once and preserves float64 heavy coordinates for scoring.
+The store can anneal several poses together on CUDA.</p>
+</section>
 <section id="score-a-batch">
 <h2>Score a batch<a class="headerlink" href="#score-a-batch" title="Link to this heading">#</a></h2>
 <p>Prepare the store once offline. Here two coordinate samples share one plan.</p>
@@ -731,6 +760,7 @@ read legacy <code class="docutils literal notranslate"><span class="pre">paramet
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-one-structure">Score one structure</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#use-the-stages-independently">Use the stages independently</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#score-a-batch">Score a batch</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepare-a-dataset">Prepare a dataset</a></li>
 </ul>
