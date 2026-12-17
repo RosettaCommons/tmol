@@ -735,6 +735,26 @@ class Execution:
             (grad,) = pullback(weights.astype(values.dtype))
         return tuple(map(to_numpy, (values, indices, grad, weights)))
 
+    def synchronize(self, result):
+        """Wait for timed work without copying the output to the host."""
+        if self.framework == "jax":
+            self.module.block_until_ready(result)
+        elif self.device.type == "cuda":
+            self.module.cuda.synchronize(self.device)
+
+    def record_benchmark_resources(self, benchmark, run):
+        """PyTorch exposes thread count and resettable peak allocation counters."""
+        if self.framework == "torch":
+            benchmark.extra_info["threads"] = self.module.get_num_threads()
+            if self.device.type == "cuda":
+                cuda = self.module.cuda
+                run()
+                cuda.reset_peak_memory_stats(self.device)
+                run()
+                benchmark.extra_info["peak_memory_mib"] = (
+                    cuda.max_memory_allocated(self.device) / 2**20
+                )
+
     def score_pass(self, scorer, coords, mode):
         """Bind one synchronized benchmark pass. Backward reuses a saved forward."""
         if self.framework == "jax":
