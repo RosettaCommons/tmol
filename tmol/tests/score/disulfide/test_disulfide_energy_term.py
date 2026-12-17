@@ -6,15 +6,6 @@ from tmol.score import DisulfideEnergyTerm
 from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
 
-def test_smoke(default_database, torch_device: torch.device):
-    disulfide_energy = DisulfideEnergyTerm(
-        param_db=default_database, device=torch_device
-    )
-
-    assert disulfide_energy.device == torch_device
-    assert disulfide_energy.global_params.a_mu.device == torch_device
-
-
 def test_annotate_disulfide_conns(
     fresh_default_packed_block_types, default_database, torch_device: torch.device
 ):

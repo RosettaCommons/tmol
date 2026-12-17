@@ -260,3 +260,37 @@ def test_water_box_nonbonded_score(backend, api, default_database, pbt, term_key
     np.testing.assert_allclose(
         to_numpy(scorer(pose.coords)), gold, rtol=2e-5, atol=2e-5
     )
+
+
+@pytest.mark.parametrize(
+    "name,expected,atol,rtol",
+    [
+        ("backbone_torsion", [-4.582839, 4.100153], 1e-3, 0),
+        ("elec", [-0.419618], 1e-5, 1e-5),
+        ("hbond", [-55.6756], 1e-5, 1e-5),
+        ("lk_ball", [422.0388, 172.1965, 1.581745, 11.031567], 1e-3, 1e-3),
+    ],
+    ids=["backbone_torsion", "elec", "hbond", "lk_ball"],
+)
+def test_whole_pose_scoring_module_smoke(
+    api,
+    backend,
+    default_database,
+    ubq_pdb,
+    ubiquitin,
+    device,
+    name,
+    expected,
+    atol,
+    rtol,
+):
+    pose = pdb_pose(backend, ubq_pdb, (0, 3)) if name == "elec" else ubiquitin()
+    if name == "lk_ball" and backend.requested_device == "cuda":
+        pose = api.PoseStackBuilder.from_poses([pose] * 30, device=device)
+    module = backend.term_renderer(name, default_database, pose)()
+    values, grad = backend.scorer_value_and_grad(module, pose.coords)
+    assert np.isfinite(grad).all()
+    gold = np.repeat(
+        np.array(expected, dtype=np.float32)[:, None], pose.n_poses, axis=1
+    )
+    np.testing.assert_allclose(gold, values, atol=atol, rtol=rtol, strict=True)

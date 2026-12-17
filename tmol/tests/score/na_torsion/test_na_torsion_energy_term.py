@@ -22,11 +22,6 @@ def _term_and_pose(pdb, torch_device):
     )
 
 
-def test_smoke(default_database, torch_device):
-    term = NaTorsionEnergyTerm(param_db=default_database, device=torch_device)
-    assert term.device == torch_device
-
-
 def test_interaction_only_omits_diagonal_na_torsions(dna_pdb, torch_device):
     term, pose_stack = _term_and_pose(dna_pdb, torch_device)
 

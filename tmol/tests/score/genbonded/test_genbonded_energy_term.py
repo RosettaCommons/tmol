@@ -11,14 +11,6 @@ from tmol import extended_pose_stack_from_sequences
 from tmol.score import GenBondedEnergyTerm
 
 
-def test_smoke(default_database, torch_device: torch.device):
-    genbonded_energy = GenBondedEnergyTerm(
-        param_db=default_database, device=torch_device
-    )
-
-    assert genbonded_energy.device == torch_device
-
-
 def test_annotate_restypes(
     fresh_default_packed_block_types, default_database, torch_device
 ):

@@ -2,13 +2,6 @@ from tmol.score import LJLKEnergyTerm
 from tmol import PackedBlockTypes
 
 
-def test_smoke(default_database, torch_device):
-    ljlk_energy = LJLKEnergyTerm(param_db=default_database, device=torch_device)
-
-    assert ljlk_energy.type_params.lj_radius.device == torch_device
-    assert ljlk_energy.global_params.max_dis.device == torch_device
-
-
 def test_annotate_heavy_ats_in_tile(
     fresh_default_restype_set, default_database, torch_device
 ):

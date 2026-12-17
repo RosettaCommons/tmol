@@ -457,3 +457,108 @@ def test_virtual_residue_scoring(api, backend, device, ubq_pdb):
 
     for original, with_virtual in zip(evaluate(False), evaluate(True), strict=True):
         backend.assert_close(original, with_virtual, rtol=1.3e-6, atol=1e-5)
+
+
+# Rosetta beta_nov16 weighted energy at table grid nodes:
+# 0.5 * RamaPrePro::eval_rpp_rama_score + 0.61 * P_AA::P_AA_pp_energy
+# (residue, next residue, phi, psi) -> energy
+ROSETTA_RAMA = {
+    ("ALA", "PRO", -60, -40): 3.0667,
+    ("ALA", "PRO", -60, 140): 1.9601,
+    ("ALA", "PRO", -140, 130): 3.7606,
+    ("ALA", "PRO", 60, 40): 4.5246,
+    ("ALA", "ALA", -60, -40): -0.4532,
+    ("ALA", "ALA", -60, 140): -0.7805,
+    ("ALA", "ALA", -140, 130): 0.7868,
+    ("ALA", "ALA", 60, 40): 1.0350,
+    ("GLY", "PRO", -60, -40): 5.0688,
+    ("GLY", "PRO", -60, 140): 4.7291,
+    ("GLY", "PRO", -140, 130): 7.2943,
+    ("GLY", "PRO", 60, 40): 4.2070,
+    ("GLY", "ALA", -60, -40): 1.3911,
+    ("GLY", "ALA", -60, 140): 1.3025,
+    ("GLY", "ALA", -140, 130): 4.0461,
+    ("GLY", "ALA", 60, 40): -0.2152,
+    ("TYR", "PRO", -60, -40): 3.7810,
+    ("TYR", "PRO", -60, 140): 2.3449,
+    ("TYR", "PRO", -140, 130): 2.7143,
+    ("TYR", "PRO", 60, 40): 4.2182,
+    ("TYR", "ALA", -60, -40): 0.2349,
+    ("TYR", "ALA", -60, 140): -0.2129,
+    ("TYR", "ALA", -140, 130): 0.2471,
+    ("TYR", "ALA", 60, 40): 0.9181,
+}
+
+
+@pytest.mark.parametrize("sfxn_file", ["beta2016.sfxn", "beta_soft.sfxn"])
+def test_weighted_rama_matches_rosetta(default_database, sfxn_file, backend, api):
+    """Weighted rama at grid nodes equals Rosetta's, before proline and elsewhere.
+
+    Guards two bugs: support/scoring/_rewrite_rama_binary.py renormalized each
+    prepro table, but Rosetta's prepro probabilities are normalized jointly over
+    all amino acids, which shifted every *_prepro table by a constant; and
+    beta2016.sfxn / beta_soft.sfxn weighted rama by 0.5 although the tables
+    already carry the 0.5 rama_prepro and 0.61 p_aa_pp weights.
+    """
+    sfxn = backend.score_from_file(sfxn_file.removesuffix(".sfxn"), default_database)
+    weight = float(sfxn.get_weight(api.ScoreType.rama))
+    tables = {t.table_id: t.table for t in default_database.scoring.rama.rama_tables}
+
+    for (res, next_res, phi, psi), expected in ROSETTA_RAMA.items():
+        table = tables[res + ("_prepro" if next_res == "PRO" else "")]
+        value = weight * float(table[(phi + 180) // 10, (psi + 180) // 10])
+        assert value == pytest.approx(expected, abs=1e-3), (res, next_res, phi, psi)
+
+
+@pytest.mark.parametrize("channel", ["fa_ljrep", "omega"])
+def test_score_term_factory_smoke(api, score_function, channel):
+    score_type = api.ScoreType[channel]
+    term = score_function._create_term_for_score_type(score_type)
+    assert term
+    assert score_type in term.score_types()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "backbone_torsion",
+        "cartbonded",
+        "disulfide",
+        "dunbrack",
+        "elec",
+        "genbonded",
+        "hbond",
+        "ljlk",
+        "lk_ball",
+        "na_torsion",
+        "ref",
+    ],
+)
+def test_score_term_device(backend, default_database, short_pose, device, name):
+    """Torch places tables at construction. JAX uses the input pose's device."""
+    cls = getattr(backend.term_classes(), TERM_CLASSES[name])
+    if backend.framework == "torch":
+        from tests.scientific.execution import prepare_torch_term
+
+        term = cls(param_db=default_database, device=device)
+        if name == "ljlk":
+            assert term.type_params.lj_radius.device == device
+            assert term.global_params.max_dis.device == device
+        else:
+            assert term.device == device
+        if name == "disulfide":
+            assert term.global_params.a_mu.device == device
+        elif name == "elec":
+            assert term.param_resolver.device == device
+        elif name == "hbond":
+            assert term.hb_param_db.global_param_table.device == device
+            assert term.hb_param_db.pair_param_table.device == device
+            assert term.hb_param_db.pair_poly_table.device == device
+        prepare_torch_term(term, short_pose)
+        values = term.render_whole_pose_scoring_module(short_pose)(short_pose.coords)
+    else:
+        term = cls(param_db=default_database)
+        state = term.setup_for_pose_stack(short_pose)
+        values = term(short_pose, state).values()
+    assert len(values) == len(term.score_types()) > 0
+    assert all(value.device == device for value in values)

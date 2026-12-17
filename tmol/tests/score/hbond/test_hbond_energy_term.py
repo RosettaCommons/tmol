@@ -1,4 +1,3 @@
-import numpy
 import pytest
 import torch
 
@@ -10,15 +9,6 @@ from tmol import (
 )
 from tmol.pack import SetPackerTask, IncludeCurrentSampler, build_rotamers
 from tmol.score import HBondEnergyTerm
-
-
-def test_smoke(default_database, torch_device):
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-
-    assert hbond_energy.device == torch_device
-    assert hbond_energy.hb_param_db.global_param_table.device == torch_device
-    assert hbond_energy.hb_param_db.pair_param_table.device == torch_device
-    assert hbond_energy.hb_param_db.pair_poly_table.device == torch_device
 
 
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
@@ -123,32 +113,6 @@ def test_annotate_restypes(
     assert pbt.hbpbt_params.tile_acceptor_type.device == torch_device
     assert pbt.hbpbt_params.tile_acceptor_hybridization.device == torch_device
     assert pbt.hbpbt_params.is_hydrogen.device == torch_device
-
-
-def test_whole_pose_scoring_module_smoke(ubq_pdb, default_database, torch_device):
-    gold_vals = numpy.array([[-55.6756]], dtype=numpy.float32)
-    hbond_energy = HBondEnergyTerm(param_db=default_database, device=torch_device)
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    for bt in p1.packed_block_types.active_block_types:
-        hbond_energy.setup_block_type(bt)
-    hbond_energy.setup_packed_block_types(p1.packed_block_types)
-    hbond_energy.setup_poses(p1)
-
-    hbond_pose_scorer = hbond_energy.render_whole_pose_scoring_module(p1)
-
-    coords = torch.nn.Parameter(p1.coords.clone())
-    scores = hbond_pose_scorer(coords)
-
-    # make sure we're still good
-    torch.arange(100, device=torch_device)
-    numpy.testing.assert_allclose(
-        gold_vals, scores.cpu().detach().numpy(), atol=1e-5, rtol=1e-5
-    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
