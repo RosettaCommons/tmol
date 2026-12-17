@@ -497,7 +497,6 @@
     <span class="n">DunbrackChiSampler</span><span class="p">,</span>
     <span class="n">NaChiRotamerSampler</span><span class="p">,</span>
     <span class="n">OptHSampler</span><span class="p">,</span>
-    <span class="n">_bfs_sidechain_atoms</span><span class="p">,</span>
     <span class="n">_collapse_group_energies</span><span class="p">,</span>
     <span class="n">_collapse_group_rotamers</span><span class="p">,</span>
     <span class="n">_construct_single_residue_kinforest</span><span class="p">,</span>
@@ -514,7 +513,10 @@
     <span class="n">validate_anneal_trajectories</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="n">interaction_graph_inputs</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.input_completion</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_input_completion_task</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.input_completion</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">packer_atom_mask</span><span class="p">,</span>
+    <span class="n">prepare_input_completion_task</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.pose_imposition</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">build_imposition_pose</span><span class="p">,</span>
     <span class="n">plan_pose_imposition</span><span class="p">,</span>
@@ -646,15 +648,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_atoms_placed_by_samplers</span><span class="p">(</span><span class="n">rt</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="n">samplers</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
-    <span class="n">placed</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">rt</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">sampler</span> <span class="ow">in</span> <span class="n">samplers</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">sampler</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">):</span>
-            <span class="n">_construct_single_residue_kinforest</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-            <span class="n">roots</span> <span class="o">=</span> <span class="p">[</span>
-                <span class="n">rt</span><span class="o">.</span><span class="n">atom_to_idx</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">sampler</span><span class="o">.</span><span class="n">first_sc_atoms_for_residue_type</span><span class="p">(</span><span class="n">rt</span><span class="p">)</span>
-            <span class="p">]</span>
-            <span class="n">placed</span> <span class="o">|=</span> <span class="n">_bfs_sidechain_atoms</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">roots</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">placed</span>
+    <span class="k">return</span> <span class="n">packer_atom_mask</span><span class="p">(</span><span class="n">rt</span><span class="p">,</span> <span class="n">samplers</span><span class="p">,</span> <span class="n">_construct_single_residue_kinforest</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_missing_sidechains</span><span class="p">(</span>
