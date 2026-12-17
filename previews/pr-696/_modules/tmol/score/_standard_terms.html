@@ -538,7 +538,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.backbone_torsion</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">BackboneTorsionBlockTypeParams</span><span class="p">,</span>
     <span class="n">BackboneTorsionPackedBlockTypesParams</span><span class="p">,</span>
-    <span class="n">invert_flags</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.scoring.cartbonded</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
     <span class="n">CROSS_RES_PREFIX</span><span class="p">,</span>
@@ -1620,12 +1619,6 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 <span class="c1"># BackboneTorsion, Disulfide, Dunbrack, MetalCoordination, Ref</span>
 <span class="c1"># ---------------------------------------------------------------------------</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_invert_flag</span><span class="p">(</span><span class="n">found</span><span class="p">,</span> <span class="n">block_type_name</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">invert_flags</span><span class="p">(</span>
-        <span class="n">found</span><span class="p">[</span><span class="s2">"invert_phi"</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">found</span><span class="p">[</span><span class="s2">"invert_psi"</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">block_type_name</span>
-    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="BackboneTorsionEnergyTerm">
