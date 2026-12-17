@@ -45,36 +45,3 @@ def test_lazy_sampler_matches_eager_tables(default_database, torch_device, kind)
         torch.testing.assert_close(
             sampling[name].cpu(), torch.from_numpy(expected), rtol=0, atol=0, msg=name
         )
-
-
-def test_no_libraries_still_supports_explicit_chi_sampling(
-    default_database, torch_device
-):
-    from tmol.pack import DunbrackChiSampler
-
-    database = select_libraries(default_database.scoring.dun, "empty")
-    resolver = DunbrackParamResolver.from_database(database, torch_device)
-    # Empty families have no phantom offset rows or table-sized payload.
-    for view in (resolver.scoring_db, resolver.scoring_db_aux, resolver.sampling_db):
-        for field in attr.fields(type(view)):
-            tensor = getattr(view, field.name)
-            assert tensor.numel() == 0, field.name
-
-    def integer(values):
-        return torch.tensor(values, dtype=torch.int32, device=torch_device)
-
-    values = torch.tensor([[[-0.7, 0.3, 1.8]]], device=torch_device)
-    counts, _, _, chi = DunbrackChiSampler(resolver).launch_rotamer_building(
-        torch.zeros((1, 3), device=torch_device),
-        integer([0]),
-        integer([0]),
-        torch.empty((0, 4), dtype=torch.int32, device=torch_device),
-        integer([[0, -1]]),
-        integer([[0]]),
-        values,
-        integer([[3]]),
-        torch.ones(1, device=torch_device),
-        integer([1]),
-    )
-    assert counts.tolist() == [3]
-    torch.testing.assert_close(chi[:, 0], values.flatten(), atol=0, rtol=0)

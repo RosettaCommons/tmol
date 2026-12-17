@@ -1,4 +1,3 @@
-import numpy
 import pytest
 
 
@@ -18,15 +17,3 @@ def get_compiled():
         ["compiled.pybind.cpp", "test_cpu.cpp", "test_cuda.cu"],
         "tmol.tests.pack.rotamer.dunbrack._ext",
     )
-
-
-def table_indices(resolver, names, torch_device):
-    """Look up indices by name since adding mirrored libraries shifts later tables."""
-    return [
-        int(i)
-        for i in resolver._indices_from_names(
-            resolver.all_table_indices,
-            numpy.array([list(names)], dtype=object),
-            torch_device,
-        )[0]
-    ]

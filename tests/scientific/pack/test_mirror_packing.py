@@ -7,6 +7,7 @@ import pytest
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
+from tests.scientific.score.dunbrack import sample_missing_backbone
 from tests.scientific.score.mirror import build_mirror_rotamers, mirror_pose
 from tmol_core.pack.samplers import IncludeCurrentSampler
 from tmol_core.pack.task import PackerTask, SetPackerTask
@@ -258,3 +259,26 @@ def test_single_position_mirror_packing_reaches_the_enumerated_minimum(
 
     np.testing.assert_allclose(*minima, atol=2e-3, rtol=1e-5, equal_nan=False)
     mirror_rotamer_permutation(*packed_pairs)
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_shared_missing_backbone_resolves_each_library_orientation(
+    default_database, backend, expanded
+):
+    # ARG and DARG must each resolve the same missing backbone in their own frame.
+    resolver = backend.dunbrack_tables(default_database)
+    counts, _, brt, chi = sample_missing_backbone(
+        backend, resolver, ("ARG", "DARG"), [4, 4], expanded=expanded
+    )
+    assert int(counts[0]) == int(counts[1]) > 1
+
+    def circular(angles):
+        return np.concatenate((np.cos(angles), np.sin(angles)), axis=1)
+
+    left = circular(to_numpy(chi[brt == 0]))
+    right = circular(-to_numpy(chi[brt == 1]))
+    assert len(left) == len(right) == int(counts[0])
+    rows, columns = linear_sum_assignment(cdist(left, right))
+    np.testing.assert_allclose(
+        left[rows], right[columns], atol=2e-5, rtol=0, strict=True, equal_nan=False
+    )

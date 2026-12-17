@@ -10,6 +10,7 @@ from .mirror import mirror_pair
 from .dunbrack import (
     changed_database,
     fresh_scoring_pose,
+    mirror_operations,
     select_libraries,
     ubiquitin,
     with_library,
@@ -220,8 +221,7 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
 ):
     # Circular reindexing with a matching origin shift defines the same potential.
     data = phe_grid.rotameric_data
-    # The JAX frontend stores its source tables as host NumPy arrays.
-    xp = np if backend.framework == "jax" else backend.xp
+    xp, _ = mirror_operations(backend)
     start = data.backbone_dihedral_start
     shift = xp.asarray([1, -2], dtype=start.dtype, device=start.device)
     shifted = attr.evolve(
@@ -252,17 +252,7 @@ def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
 @pytest.fixture
 def reflected_grids(phe_grid, backend):
     """Use a shifted origin and unequal strides on the three angular axes."""
-    if backend.framework == "torch":
-        from tmol.database.scoring._mirrored_dunbrack import (
-            _mirror_semi_rotameric_library,
-        )
-
-        xp = backend.xp
-    else:
-        from tmol_core.database.mirrored_dunbrack import _mirror_semi_rotameric_library
-
-        xp = np
-
+    xp, ops = mirror_operations(backend)
     data = phe_grid.rotameric_data
     start, step = data.backbone_dihedral_start, data.backbone_dihedral_step
     source = attr.evolve(
@@ -284,7 +274,7 @@ def reflected_grids(phe_grid, backend):
             :, ::2, ::3, ::2
         ],
     )
-    return source, _mirror_semi_rotameric_library(source)
+    return source, ops._mirror_semi_rotameric_library(source)
 
 
 def test_reflected_grid_points_have_exact_reflected_coordinates(reflected_grids):
@@ -378,3 +368,34 @@ def test_missing_well_scores_and_gradients_mirror(
     np.testing.assert_allclose(
         grad[:, order], -mirrored_grad, rtol=1e-5, atol=1e-4, strict=True
     )
+
+
+def test_no_libraries_still_supports_explicit_chi_sampling(default_database, backend):
+    empty = select_libraries(default_database.scoring.dun, "empty")
+    resolver = backend.dunbrack_tables(with_library(default_database, empty))
+    for view in (resolver.scoring_db, resolver.scoring_db_aux, resolver.sampling_db):
+        fields = view if isinstance(view, dict) else attr.asdict(view, recurse=False)
+        assert fields
+        for name, array in fields.items():
+            assert np.prod(array.shape) == 0, name
+
+    def integer(values):
+        return backend.array(values, np.int32)
+
+    xp = backend.xp
+    values = backend.array([[[-0.7, 0.3, 1.8]]], np.float32)
+    counts, _, _, chi = backend.sample_dunbrack(
+        resolver,
+        xp.zeros((1, 3), dtype=xp.float32),
+        integer([0]),
+        integer([0]),
+        xp.empty((0, 4), dtype=xp.int32),
+        integer([[0, -1]]),
+        integer([[0]]),
+        values,
+        integer([[3]]),
+        xp.ones(1, dtype=xp.float32),
+        integer([1]),
+    )
+    assert counts.tolist() == [3]
+    backend.assert_close(chi[:, 0], values.flatten())

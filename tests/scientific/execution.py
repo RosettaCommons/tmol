@@ -232,6 +232,15 @@ class Execution:
 
         return prepare_dunbrack_parameters(database)
 
+    def sample_dunbrack(self, resolver, coords, *request):
+        """Run the same prepared chi request through the selected native sampler."""
+        if self.framework == "torch":
+            sampler = self.api().pack.DunbrackChiSampler(resolver)
+            return sampler.launch_rotamer_building(coords, *request)
+        from tmol_jax.pack._native import sample_chi
+
+        return sample_chi(resolver, coords, *request)
+
     def double_precision(self):
         return self.module.enable_x64() if self.framework == "jax" else nullcontext()
 
