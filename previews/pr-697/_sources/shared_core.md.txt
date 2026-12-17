@@ -131,7 +131,10 @@ Tests without fixture arguments also run on each backend. Resolve
 `tmol_core.backend.get_backend()` inside helpers so they follow the active
 frontend. Put shared setup in fixtures or helper modules instead of importing
 one test file from another. For direct calls into core conformer generation,
-request the `conformer_execution` fixture.
+request the `conformer_execution` fixture. Under `tests/scientific/io/`,
+`build_context(atoms, **options)` prepares a reusable context on the selected
+device. Use `build_pose(atoms, context=context)` to build a pose on that
+device with hydrogen optimization off by default.
 
 For array or gradient checks, request `backend`. Use `backend.array(values)`
 to place inputs on the selected device, `backend.numpy(value)` to compare
