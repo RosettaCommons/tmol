@@ -30,7 +30,7 @@ def with_library(database, library):
 
 
 def changed_database(database, change):
-    dun = getattr(database.scoring, database._dunbrack_attribute)
+    dun = database.scoring.dun
     leu = next(
         row.dun_table_name for row in dun.dun_lookup if row.residue_name == "LEU"
     )

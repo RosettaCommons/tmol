@@ -1,15 +1,10 @@
 """Missing wells must use the same representative in either handedness."""
 
 import attr
-import pytest
 import torch
 
 from tmol.database.scoring._mirrored_dunbrack import _mirror_rotameric_library
-from tmol import extended_pose_stack_from_sequences
-from tmol.kinematics import set_named_torsions
-from tmol.score import DunbrackEnergyTerm
 from tmol.score.dunbrack._params import DunbrackParamResolver
-from . import render
 
 
 def test_missing_well_lookup_preserves_mirrors_and_defined_rows(
@@ -45,59 +40,3 @@ def test_missing_well_lookup_preserves_mirrors_and_defined_rows(
             source = ((source - 1) * strides).sum(1).long().to(torch_device)
             target = ((target - 1) * strides).sum(1).long().to(torch_device)
             torch.testing.assert_close(rot[source], rot[target])
-
-
-@pytest.mark.parametrize(
-    "name,chis",
-    [
-        ("LYS", [60.0, 60.0, -60.0, 60.0]),
-        ("ARG", [180.0, -60.0, 60.0, -60.0]),
-    ],
-)
-def test_missing_well_scores_and_gradients_mirror(
-    default_database, torch_device, name, chis
-):
-    left = extended_pose_stack_from_sequences(f"AX[{name}]A", device=torch_device)
-    left = set_named_torsions(
-        left,
-        [0] * 6,
-        [1] * 6,
-        ["phi", "psi", "chi1", "chi2", "chi3", "chi4"],
-        [-60.0, -40.0, *chis],
-    )
-    right = extended_pose_stack_from_sequences(
-        f"X[DALA]X[D{name}]X[DALA]", device=torch_device
-    )
-    mapping = []
-    for block in range(3):
-        lt = left.packed_block_types.active_block_types[
-            int(left.block_type_ind[0, block])
-        ]
-        rt = right.packed_block_types.active_block_types[
-            int(right.block_type_ind[0, block])
-        ]
-        left_names = {a.name: i for i, a in enumerate(lt.atoms)}
-        lo, ro = int(left.block_coord_offset[0, block]), int(
-            right.block_coord_offset[0, block]
-        )
-        for j, atom in enumerate(rt.atoms):
-            i = lo + left_names[atom.name]
-            right.coords[0, ro + j] = -left.coords[0, i]
-            mapping.append((i, ro + j))
-
-    scores, gradients = [], []
-    for pose in (left, right):
-        term = DunbrackEnergyTerm(default_database, device=torch_device)
-        coords = pose.coords.detach().double().requires_grad_(True)
-        energy = render(term, pose, True)(coords)[:, 0, 1, 1]
-        gradient = torch.autograd.grad(energy.sum(), coords)[0]
-        assert bool(torch.isfinite(energy).all()) and bool(
-            torch.isfinite(gradient).all()
-        )
-        scores.append(energy)
-        gradients.append(gradient)
-    torch.testing.assert_close(scores[0], scores[1], rtol=1e-5, atol=1e-5)
-    li, ri = zip(*mapping)
-    torch.testing.assert_close(
-        gradients[0][0, list(li)], -gradients[1][0, list(ri)], rtol=1e-5, atol=1e-4
-    )

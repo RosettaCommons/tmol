@@ -445,7 +445,7 @@ def test_own_chi_builds_requested_coordinates(
 ):
     db = default_database
     if empty_libraries:
-        dun = getattr(db.scoring, db._dunbrack_attribute)
+        dun = db.scoring.dun
         db = with_library(db, select_libraries(dun, "empty"))
     pose, samples = own_chi_pose(ubq_pdb, backend.device, gapped=gapped)
     task = _task(pose, db, include_current=False, nucleic=False)
@@ -459,8 +459,8 @@ def test_own_chi_builds_requested_coordinates(
     expected = _explicit_angles(samples)[:, 0]
     assert count == len(expected)
     first = int(rotamers.rot_offset_for_block[p, block])
-    starts = backend.numpy(rotamers.coord_offset_for_rot)[first : first + count]
-    coords = rotamers.coords[backend.array(starts[:, None] + numpy.arange(bt.n_atoms))]
+    starts = rotamers.coord_offset_for_rot[first : first + count]
+    coords = rotamers.coords[starts[:, None] + backend.xp.arange(bt.n_atoms)]
     assert bool(backend.xp.isfinite(coords).all())
     measured = backend.numpy(_measure_chi(coords, bt, samples[0].chi_dihedral))
     numpy.testing.assert_allclose(numpy.sin(measured - expected), 0.0, atol=2e-5)

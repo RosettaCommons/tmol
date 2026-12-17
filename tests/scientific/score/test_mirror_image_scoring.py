@@ -190,7 +190,7 @@ def test_mirror_image_per_term_gradients(
     api, backend, symmetric_gly_db, device, block_pairs
 ):
     """Reflection reverses each coordinate gradient, including weighted pairs."""
-    poses = mirror_pair(symmetric_gly_db, device)
+    poses = mirror_pair(symmetric_gly_db, backend)
     score = api.beta2016_score_function(device=device, param_db=symmetric_gly_db)
     render = (
         score.render_block_pair_scoring_module
@@ -207,14 +207,16 @@ def test_mirror_image_per_term_gradients(
         )
         for pose in poses
     ]
+    terms = tuple(score.all_score_types())
     for result in (left, right, left_g, right_g):
+        assert len(result) == len(terms)
         assert np.isfinite(result).all()
-    for i, term in enumerate(score.all_score_types()):
+    for i, term in enumerate(terms):
         np.testing.assert_allclose(
-            left[i], right[i], rtol=5e-5, atol=1e-4, err_msg=str(term)
+            left[i], right[i], rtol=5e-5, atol=1e-4, strict=True, err_msg=str(term)
         )
         np.testing.assert_allclose(
-            left_g[i], -right_g[i], rtol=2e-5, atol=2e-4, err_msg=str(term)
+            left_g[i], -right_g[i], rtol=2e-5, atol=2e-4, strict=True, err_msg=str(term)
         )
 
 

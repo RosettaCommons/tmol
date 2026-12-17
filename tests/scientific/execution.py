@@ -718,12 +718,12 @@ class Execution:
             else owner.render_whole_pose_scoring_module
         )
 
-        def render_pose(*, refresh=False):
+        def render_pose(*, refresh=False, target=pose):
             if torch:
-                if refresh:
-                    prepare_torch_term(owner, pose)
-                return render(pose)
-            return partial(render(pose), sum_terms=False, apply_weights=False)
+                if refresh or target is not pose:
+                    prepare_torch_term(owner, target)
+                return render(target)
+            return partial(render(target), sum_terms=False, apply_weights=False)
 
         return render_pose
 

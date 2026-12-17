@@ -1,4 +1,4 @@
-"""Dunbrack term isolation across lookup changes and missing library families."""
+"""Dunbrack scoring with custom libraries, reflected grids and missing wells."""
 
 import attr
 import numpy as np
@@ -6,6 +6,7 @@ import pandas
 import pytest
 
 from tmol_core.runtime import to_numpy
+from .mirror import mirror_pair
 from .dunbrack import (
     changed_database,
     fresh_scoring_pose,
@@ -15,24 +16,32 @@ from .dunbrack import (
 )
 
 
-def _evaluate(backend, module, pose, block_pairs):
+def _evaluate(backend, module, pose, block_pairs, *, normalize=False):
     shape = (3, pose.n_poses)
     if block_pairs:
         shape += (pose.max_n_blocks, pose.max_n_blocks)
-    weights = np.arange(1, np.prod(shape) + 1, dtype=np.float64).reshape(shape)
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
-        scores, gradient = backend.scorer_value_and_grad(
-            module, coords, weights=backend.array(weights)
+        size = int(np.prod(shape))
+        xp = backend.xp
+        weights = (
+            xp.linspace(0.5, 1.5, size, dtype=xp.float64)
+            if normalize
+            else xp.arange(1, size + 1, dtype=xp.float64)
         )
+        scores, gradient = backend.scorer_value_and_grad(
+            module, coords, weights=weights.reshape(shape)
+        )
+    assert scores.shape == shape
+    assert scores.dtype == gradient.dtype == np.float64
     assert np.isfinite(scores).all() and np.isfinite(gradient).all()
     return scores, gradient
 
 
-def _assert_same(actual, expected):
+def _assert_same(actual, expected, *, atol=1e-10, rtol=0):
     for got, want in zip(actual, expected, strict=True):
         np.testing.assert_allclose(
-            got, want, rtol=0, atol=1e-10, strict=True, equal_nan=False
+            got, want, rtol=rtol, atol=atol, strict=True, equal_nan=False
         )
 
 
@@ -41,7 +50,7 @@ def _assert_same(actual, expected):
 def test_empty_families_preserve_scores_and_gradients(
     default_database, ubq_pdb, api, backend, device, kind, block_pairs
 ):
-    full = getattr(default_database.scoring, default_database._dunbrack_attribute)
+    full = default_database.scoring.dun
     selected = select_libraries(full, kind)
     reference = attr.evolve(full, dun_lookup=selected.dun_lookup)
     pose = ubiquitin(api, ubq_pdb, device)
@@ -113,7 +122,7 @@ def test_shared_types_preserve_each_rendered_scorer(
 def test_bad_lookup_is_rejected_before_tensor_preparation(
     default_database, backend, monkeypatch, defect, message
 ):
-    full = getattr(default_database.scoring, default_database._dunbrack_attribute)
+    full = default_database.scoring.dun
     database = select_libraries(full, "rotameric")
     row = database.dun_lookup[0]
     if defect.startswith("missing"):
@@ -155,7 +164,7 @@ def test_bad_lookup_is_rejected_before_tensor_preparation(
 
 
 def test_reordered_aliases_keep_family_local_indices(default_database, backend):
-    full = getattr(default_database.scoring, default_database._dunbrack_attribute)
+    full = default_database.scoring.dun
     leu = select_libraries(full, "rotameric")
     phe = select_libraries(full, "semirotameric")
     rows = (
@@ -183,3 +192,189 @@ def test_reordered_aliases_keep_family_local_indices(default_database, backend):
             index=pandas.Index([r.residue_name for r in rows], name="residue_name"),
         )
         pandas.testing.assert_frame_equal(actual, expected)
+
+
+def _replace_grids(database, *grids):
+    library = database.scoring.dun
+    replacements = {grid.table_name: grid for grid in grids}
+    assert replacements.keys() <= {
+        g.table_name for g in library.semi_rotameric_libraries
+    }
+    tables = tuple(
+        replacements.get(grid.table_name, grid)
+        for grid in library.semi_rotameric_libraries
+    )
+    return with_library(database, attr.evolve(library, semi_rotameric_libraries=tables))
+
+
+@pytest.fixture
+def phe_grid(default_database):
+    library = select_libraries(default_database.scoring.dun, "semirotameric")
+    (phe,) = library.semi_rotameric_libraries
+    return phe
+
+
+@pytest.mark.parametrize("block_pairs", [False, True])
+def test_semirotameric_grid_reindexing_preserves_energies_and_gradients(
+    default_database, ubq_pdb, api, backend, device, block_pairs, phe_grid
+):
+    # Circular reindexing with a matching origin shift defines the same potential.
+    data = phe_grid.rotameric_data
+    # The JAX frontend stores its source tables as host NumPy arrays.
+    xp = np if backend.framework == "jax" else backend.xp
+    start = data.backbone_dihedral_start
+    shift = xp.asarray([1, -2], dtype=start.dtype, device=start.device)
+    shifted = attr.evolve(
+        data,
+        backbone_dihedral_start=start + shift * data.backbone_dihedral_step,
+        rotamer_probabilities=xp.roll(data.rotamer_probabilities, (-1, 2), (1, 2)),
+        rotamer_means=xp.roll(data.rotamer_means, (-1, 2), (1, 2)),
+        rotamer_stdvs=xp.roll(data.rotamer_stdvs, (-1, 2), (1, 2)),
+        prob_sorted_rot_inds=xp.roll(data.prob_sorted_rot_inds, (-1, 2), (0, 1)),
+    )
+    grid = attr.evolve(
+        phe_grid,
+        rotameric_data=shifted,
+        nonrotameric_chi_probabilities=xp.roll(
+            phe_grid.nonrotameric_chi_probabilities, (-1, 2), (1, 2)
+        ),
+    )
+    pose = ubiquitin(api, ubq_pdb, device)
+    results = []
+    for database in (default_database, _replace_grids(default_database, grid)):
+        render = backend.term_renderer(
+            "dunbrack", database, pose, block_pairs=block_pairs
+        )
+        results.append(_evaluate(backend, render(), pose, block_pairs, normalize=True))
+    _assert_same(*results, atol=2e-4, rtol=2e-5)
+
+
+@pytest.fixture
+def reflected_grids(phe_grid, backend):
+    """Use a shifted origin and unequal strides on the three angular axes."""
+    if backend.framework == "torch":
+        from tmol.database.scoring._mirrored_dunbrack import (
+            _mirror_semi_rotameric_library,
+        )
+
+        xp = backend.xp
+    else:
+        from tmol_core.database.mirrored_dunbrack import _mirror_semi_rotameric_library
+
+        xp = np
+
+    data = phe_grid.rotameric_data
+    start, step = data.backbone_dihedral_start, data.backbone_dihedral_step
+    source = attr.evolve(
+        phe_grid,
+        rotameric_data=attr.evolve(
+            data,
+            backbone_dihedral_start=start
+            + xp.asarray([1.25, -2.0], dtype=start.dtype, device=start.device),
+            backbone_dihedral_step=step
+            * xp.asarray([2, 3], dtype=step.dtype, device=step.device),
+            rotamer_probabilities=data.rotamer_probabilities[:, ::2, ::3],
+            rotamer_means=data.rotamer_means[:, ::2, ::3],
+            rotamer_stdvs=data.rotamer_stdvs[:, ::2, ::3],
+            prob_sorted_rot_inds=data.prob_sorted_rot_inds[::2, ::3],
+        ),
+        non_rot_chi_start=phe_grid.non_rot_chi_start + 1.25,
+        non_rot_chi_step=phe_grid.non_rot_chi_step * 2,
+        nonrotameric_chi_probabilities=phe_grid.nonrotameric_chi_probabilities[
+            :, ::2, ::3, ::2
+        ],
+    )
+    return source, _mirror_semi_rotameric_library(source)
+
+
+def test_reflected_grid_points_have_exact_reflected_coordinates(reflected_grids):
+    source, mirrored = reflected_grids
+    starts = [*source.rotameric_data.backbone_dihedral_start, source.non_rot_chi_start]
+    targets = [
+        *mirrored.rotameric_data.backbone_dihedral_start,
+        mirrored.non_rot_chi_start,
+    ]
+    steps = [*source.rotameric_data.backbone_dihedral_step, source.non_rot_chi_step]
+    table = source.nonrotameric_chi_probabilities
+    reflected = mirrored.nonrotameric_chi_probabilities
+    assert table.device == reflected.device
+    expected = to_numpy(table)
+    for dim, (start, target, step) in enumerate(
+        zip(starts, targets, steps, strict=True), 1
+    ):
+        origin = -(float(start) + float(target)) / float(step)
+        indices = (
+            origin - np.arange(table.shape[dim], dtype=np.float32)
+        ) % table.shape[dim]
+        np.testing.assert_allclose(
+            indices, indices.round(), rtol=0, atol=1e-6, equal_nan=False
+        )
+        expected = np.take(expected, indices.round().astype(np.int64), axis=dim)
+    np.testing.assert_allclose(
+        expected, to_numpy(reflected), rtol=0, atol=0, strict=True, equal_nan=False
+    )
+
+
+@pytest.mark.parametrize("block_pairs", [False, True])
+def test_non_aligned_grid_mirrors_score_and_coordinate_gradients(
+    default_database, backend, block_pairs, reflected_grids
+):
+    database = _replace_grids(default_database.with_symmetric_gly(), *reflected_grids)
+    left, right = mirror_pair(database, backend)
+    render = backend.term_renderer("dunbrack", database, left, block_pairs=block_pairs)
+    original = _evaluate(backend, render(), left, block_pairs, normalize=True)
+    scores, grad = _evaluate(
+        backend, render(target=right), right, block_pairs, normalize=True
+    )
+    _assert_same(original, (scores, -grad), atol=2e-4, rtol=2e-5)
+
+
+@pytest.mark.parametrize(
+    "name,chis",
+    [
+        ("LYS", [60.0, 60.0, -60.0, 60.0]),
+        ("ARG", [180.0, -60.0, 60.0, -60.0]),
+    ],
+)
+def test_missing_well_scores_and_gradients_mirror(
+    api, backend, default_database, device, name, chis
+):
+    left = api.extended_pose_stack_from_sequences(f"AX[{name}]A", device=device)
+    left = api.kinematics.set_named_torsions(
+        left,
+        [0] * 6,
+        [1] * 6,
+        ["phi", "psi", "chi1", "chi2", "chi3", "chi4"],
+        [-60.0, -40.0, *chis],
+    )
+    right = api.extended_pose_stack_from_sequences(
+        f"X[DALA]X[D{name}]X[DALA]", device=device
+    )
+    # The L and D residue types can store the same atoms in different orders.
+    order = []
+    for block in range(3):
+        names = {a.name: i for i, a in enumerate(left.block_type(0, block).atoms)}
+        start = int(left.block_coord_offset[0, block])
+        assert len(order) == int(right.block_coord_offset[0, block])
+        order.extend(start + names[a.name] for a in right.block_type(0, block).atoms)
+    right = right.replace(coords=-left.coords[:, backend.xp.asarray(order)])
+
+    def evaluate(pose):
+        module = backend.term_renderer(
+            "dunbrack", default_database, pose, block_pairs=True
+        )()
+        with backend.double_precision():
+            coords = backend.array(to_numpy(pose.coords), np.float64)
+            energy, gradient = backend.scorer_value_and_grad(
+                lambda x: module(x)[:, 0, 1, 1], coords
+            )
+        assert energy.dtype == gradient.dtype == np.float64
+        assert np.isfinite(energy).all() and np.isfinite(gradient).all()
+        return energy, gradient
+
+    scores, grad = evaluate(left)
+    reflected, mirrored_grad = evaluate(right)
+    np.testing.assert_allclose(scores, reflected, rtol=1e-5, atol=1e-5, strict=True)
+    np.testing.assert_allclose(
+        grad[:, order], -mirrored_grad, rtol=1e-5, atol=1e-4, strict=True
+    )
