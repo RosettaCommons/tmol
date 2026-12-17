@@ -630,22 +630,29 @@ same thread behavior as the CMake-built extension. <code class="docutils literal
 </section>
 <section id="tests">
 <h2>Tests<a class="headerlink" href="#tests" title="Link to this heading">#</a></h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># All tests</span>
-pytest<span class="w"> </span>tmol/tests/<span class="w"> </span>-v
+<p>Write a <a class="reference internal" href="../shared_core.html#writing-a-shared-test"><span class="std std-ref">shared scientific test</span></a>
+in <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code> to exercise each selected frontend and device.
+Keep framework-independent checks in <code class="docutils literal notranslate"><span class="pre">tests/core/</span></code>, PyTorch internals in
+<code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code> and packaging checks in <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Run shared tests on both CPUs or select one frontend across devices</span>
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
 
-<span class="c1"># Specific file</span>
-pytest<span class="w"> </span>tmol/tests/score/test_score_function.py<span class="w"> </span>-v
+<span class="c1"># Inspect the cases generated for one module</span>
+pytest<span class="w"> </span>tests/scientific/test_scoring_and_ad.py<span class="w"> </span>--collect-only<span class="w"> </span>-q
 
-<span class="c1"># Skip CUDA-parametrized cases</span>
-pytest<span class="w"> </span>tmol/tests/<span class="w"> </span>-v<span class="w"> </span>-k<span class="w"> </span><span class="s2">"not cuda"</span>
-
-<span class="c1"># Coverage</span>
-pytest<span class="w"> </span>tmol/tests/<span class="w"> </span>--cov<span class="o">=</span>./tmol<span class="w"> </span>--junitxml<span class="o">=</span>results.xml
+<span class="c1"># Include PyTorch internals and collect coverage from all three packages</span>
+pytest<span class="w"> </span>tests<span class="w"> </span>tmol/tests<span class="w"> </span>--cov<span class="o">=</span>tmol<span class="w"> </span>--cov<span class="o">=</span>tmol_core<span class="w"> </span>--cov<span class="o">=</span>tmol_jax<span class="w"> </span>--junitxml<span class="o">=</span>results.xml
 
 <span class="c1"># Benchmarks</span>
 pytest<span class="w"> </span>--benchmark-enable<span class="w"> </span>--benchmark-only<span class="w"> </span>--benchmark-max-time<span class="o">=</span>.1
 </pre></div>
 </div>
+<p>The <code class="docutils literal notranslate"><span class="pre">--backend</span></code> option selects scientific tests. PyTorch internals use
+their own device fixtures. A JAX-only run excludes <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code> from
+repository discovery. Use <code class="docutils literal notranslate"><span class="pre">-rs</span></code> for skip reasons and <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">slow</span></code> to select
+the slow checks omitted by default.</p>
 <p>Ligand charge generation is intentionally strict. Partial charges come from the
 SMILES to mol2 step (MMFF94, or EEM where MMFF94 cannot type the molecule)
 and are applied by atom index. There is no charge-mode switch.</p>

@@ -658,7 +658,10 @@ unchanged on PyTorch and JAX.</p>
 <code class="docutils literal notranslate"><span class="pre">tmol_core.backend.get_backend()</span></code> inside helpers so they follow the active
 frontend. Put shared setup in fixtures or helper modules instead of importing
 one test file from another. For direct calls into core conformer generation,
-request the <code class="docutils literal notranslate"><span class="pre">conformer_execution</span></code> fixture.</p>
+request the <code class="docutils literal notranslate"><span class="pre">conformer_execution</span></code> fixture. Under <code class="docutils literal notranslate"><span class="pre">tests/scientific/io/</span></code>,
+<code class="docutils literal notranslate"><span class="pre">build_context(atoms,</span> <span class="pre">**options)</span></code> prepares a reusable context on the selected
+device. Use <code class="docutils literal notranslate"><span class="pre">build_pose(atoms,</span> <span class="pre">context=context)</span></code> to build a pose on that
+device with hydrogen optimization off by default.</p>
 <p>For array or gradient checks, request <code class="docutils literal notranslate"><span class="pre">backend</span></code>. Use <code class="docutils literal notranslate"><span class="pre">backend.array(values)</span></code>
 to place inputs on the selected device, <code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare
 results and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code> to get NumPy energies and
