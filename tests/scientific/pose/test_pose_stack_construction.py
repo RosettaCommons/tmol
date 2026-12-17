@@ -98,7 +98,7 @@ def test_create_pose_from_sequence(api, pbt):
 def _check_connections(backend, connections):
     blocks = np.zeros(connections.shape[:2], dtype=np.int64)
     _assert_connections_are_well_formed(
-        None, backend.array(blocks), backend.array(connections)
+        backend.array(blocks), backend.array(connections)
     )
 
 
@@ -187,8 +187,9 @@ def _distances(lengths, bridge):
         paths[i, :2, i, :2] = [[0, 2], [2, 0]]
         if i in bridge:
             paths[i, 2, i, :] = paths[i, :, i, 2] = [3, 3, 0]
+    boundaries = np.cumsum(lengths)
     for i in range(1, n):
-        if i not in np.cumsum(lengths):
+        if i not in boundaries:
             paths[i - 1, 1, i, 0] = paths[i, 0, i - 1, 1] = 1
     left, right = bridge
     paths[left, 2, right, 2] = paths[right, 2, left, 2] = 1

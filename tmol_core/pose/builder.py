@@ -19,7 +19,6 @@ from tmol_core.pose.bond_separation import (
     InterBlockBondsep,
     bond_separation_for_pbt,
     build_pose_connections,
-    conn_intrablock_bond_sep_table,
     connect_residues,
 )
 from tmol_core.pose.concatenation import (
@@ -68,50 +67,11 @@ def _pad_stack_arrays(
     )
 
 
-def _wire_canonical_connections(
-    pbt: PackedBlockTypes,
-    types: Array,
-    polymeric: Array,
-    first: Array,
-    last: Array,
-    broken: Array,
-    disulfides: Array | None = None,
-    cycles: Array | None = None,
-    extra: Any = (),
-) -> Array:
-    b = backend_for_array(types)
-    types_np = b.to_numpy(types)
-    empty = np.empty((0, 3), dtype=types_np.dtype)
-    conns_np, status_np = canonical_wiring(
-        types_np,
-        b.to_numpy(polymeric),
-        b.to_numpy(first),
-        b.to_numpy(last),
-        b.to_numpy(broken),
-        b.to_numpy(pbt.up_conn_inds),
-        b.to_numpy(pbt.down_conn_inds),
-        b.to_numpy(pbt.canonical_dslf_conn_ind),
-        empty if disulfides is None else b.to_numpy(disulfides),
-        empty if cycles is None else b.to_numpy(cycles),
-        np.asarray(extra, dtype=types_np.dtype).reshape(-1, 5),
-        pbt.max_n_conn,
-    )
-    connections = b.from_numpy(conns_np, device=b.device_of(types))
-    if np.any(status_np):
-        _assert_connections_are_well_formed(pbt, types, connections)
-        raise RuntimeError(
-            f"malformed inter-residue connections: pose status {status_np.tolist()}"
-        )
-    return connections
-
-
 def _assert_connections_are_well_formed(
-    pbt: PackedBlockTypes, block_type_ind: Array, connections: Array
+    block_type_ind: Array, connections: Array
 ) -> None:
-    del pbt
-    b = backend_for_array(connections)
-    conns_np = b.to_numpy(connections)
-    bad = canonical_connection_errors(b.to_numpy(block_type_ind), conns_np)
+    conns_np = to_numpy(connections)
+    bad = canonical_connection_errors(to_numpy(block_type_ind), conns_np)
     if bad.any():
         rows = np.argwhere(bad)[:20]
         rows = np.concatenate(
@@ -360,6 +320,7 @@ class PoseStackBuilder:
             pbt.max_n_conn,
         )
         if np.any(status_np):
+            _assert_connections_are_well_formed(kinds, conns_np)
             raise RuntimeError(
                 f"malformed inter-residue connections: pose status {status_np.tolist()}"
             )
@@ -505,53 +466,3 @@ class PoseStackBuilder:
                 ),
                 device=dev,
             )
-
-    @classmethod
-    def _annotate_pbt_w_canonical_aa1lc_lookup(cls, pbt: PackedBlockTypes) -> None:
-        if hasattr(pbt, "bt_mapping_w_lcaa_1lc"):
-            return
-        import pandas
-
-        lcaa: dict[str, int] = {}
-        for i, res in enumerate(pbt.active_block_types):
-            one = _three2one(res.name)
-            if one:
-                assert one not in lcaa
-                lcaa[one] = i
-        names = [*lcaa.keys(), *[bt.name for bt in pbt.active_block_types]]
-        inds = [*lcaa.values(), *range(len(pbt.active_block_types))]
-        setattr(
-            pbt,
-            "bt_mapping_w_lcaa_1lc",
-            pandas.DataFrame(dict(names=names, bt_ind=inds)),
-        )
-        setattr(pbt, "bt_mapping_w_lcaa_1lc_ind", pandas.Index(names))
-
-    @classmethod
-    def _annotate_pbt_w_intraresidue_connection_atom_distances(
-        cls, pbt: PackedBlockTypes
-    ) -> None:
-        if hasattr(pbt, "conn_at_intrablock_bond_sep"):
-            return
-        b = backend_for_array(pbt.n_atoms)
-        table = conn_intrablock_bond_sep_table(pbt.active_block_types, pbt.max_n_conn)
-        setattr(
-            pbt, "conn_at_intrablock_bond_sep", b.from_numpy(table, device=pbt.device)
-        )
-
-    @classmethod
-    def _inter_block_bondsep_from_connections(
-        cls,
-        pbt: PackedBlockTypes,
-        block_type_ind: Array,
-        real_blocks: Array,
-        inter_residue_connections: Array,
-    ) -> InterBlockBondsep:
-        cls._annotate_pbt_w_intraresidue_connection_atom_distances(pbt)
-        b = backend_for_array(inter_residue_connections)
-        safe = b.cast(b.clip_min(block_type_ind, 0), b.idx_dtype)
-        return InterBlockBondsep.from_bonded_graph(
-            b.where(real_blocks, pbt.n_conn[safe], 0),
-            pbt.conn_at_intrablock_bond_sep[safe],
-            inter_residue_connections,
-        )

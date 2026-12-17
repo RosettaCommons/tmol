@@ -9,11 +9,6 @@ import toolz.functoolz
 import torch
 
 from tmol.io._canonical import CanonicalOrdering, HisSpecialCaseIndices
-from tmol_core.pose.builder import (  # noqa: F401
-    PoseStackBuilder,
-    _assert_connections_are_well_formed,
-    _wire_canonical_connections,
-)
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol.pose._packed_block_types import (
     PackedBlockTypes,
@@ -533,9 +528,7 @@ def _assign_block_types(
     inter_residue_connections64 = torch.from_numpy(connections.astype(numpy.int64)).to(
         pbt.device
     )
-    inter_block_bondsep = PoseStackBuilder._inter_block_bondsep_from_connections(
-        pbt, block_type_ind64, res_types != -1, inter_residue_connections64
-    )
+    inter_block_bondsep = InterBlockBondsep.from_pbt(pbt, selected, connections)
     return (block_type_ind64, inter_residue_connections64, inter_block_bondsep)
 
 
