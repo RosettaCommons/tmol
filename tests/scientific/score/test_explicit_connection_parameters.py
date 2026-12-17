@@ -16,7 +16,13 @@ from tmol_core.database.context import _inject_residue_params
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded_connections import _compile_connection_parameters
 from . import pdb_pose, perturb_coords, repack_rotamers
-from .cartbonded import assert_close, check_gradients, harmonic, peptide_record
+from .cartbonded import (
+    assert_close,
+    check_gradients,
+    connection_energies,
+    connection_reference,
+    peptide_record,
+)
 
 
 @pytest.fixture
@@ -56,28 +62,6 @@ def reverse_record(record):
     )
 
 
-def _harmonic(xp, xyz, record):
-    return xp.stack(
-        [
-            sum(harmonic(xp, xyz, row) for row in rows)
-            for rows in (record.length_parameters, record.angle_parameters)
-        ]
-    )
-
-
-def _reference(backend, pose, coords, record):
-    blocks = [pose.block_type(0, i) for i in range(2)]
-    offsets = to_numpy(pose.block_coord_offset[0])
-
-    def xyz(name):
-        side = int(name.startswith("+"))
-        return coords[
-            0, offsets[side] + blocks[side].atom_to_idx[name.removeprefix("+")]
-        ]
-
-    return _harmonic(backend.xp, xyz, record)
-
-
 @pytest.mark.parametrize("block_pairs", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("retain_legacy", [False, True])
@@ -106,7 +90,7 @@ def test_connection_energy_gradient_and_single_ownership(
         return values
 
     def reference(coords):
-        return _reference(backend, peptide, coords, record)
+        return connection_reference(backend, peptide, coords, record)
 
     with backend.double_precision():
         coords = perturb_coords(backend, peptide.coords, 0.2)
@@ -181,7 +165,8 @@ def test_connection_records_survive_database_serialization(
     with backend.double_precision():
         coords = backend.array(to_numpy(peptide.coords), np.float64)
         assert_close(
-            module(coords)[:2, 0], _reference(backend, peptide, coords, record)
+            module(coords)[:2, 0],
+            connection_reference(backend, peptide, coords, record),
         )
 
 
@@ -223,7 +208,7 @@ def test_rotamer_connection_pairs_and_gradients(
                 atom = atom_ids[side][name.removeprefix("+")]
                 return x[offsets[indices[1 + side, cross]] + atom]
 
-            return _harmonic(backend.xp, xyz, record)
+            return connection_energies(backend.xp, xyz, record)
 
         expected, expected_gradient = backend.scorer_value_and_grad(
             reference, coords, weights=backend.array(weights[:2, cross], np.float64)
@@ -268,8 +253,8 @@ def test_connection_records_are_scoped_in_a_mixed_pose_batch(
     module = backend.term_renderer("cartbonded", database, pose)()
 
     def reference(coords):
-        first = _reference(backend, peptide, coords[:1], record)
-        last = _reference(backend, peptide, coords[2:3], record)
+        first = connection_reference(backend, peptide, coords[:1], record)
+        last = connection_reference(backend, peptide, coords[2:3], record)
         return backend.xp.stack([first, backend.xp.zeros_like(first), last]).T
 
     with backend.double_precision():
@@ -338,7 +323,7 @@ def test_public_injection_retains_connection_records_when_residue_rows_change(
     after = backend.term_renderer("cartbonded", second, peptide, block_pairs=True)()
     with backend.double_precision():
         coords = backend.array(to_numpy(peptide.coords), np.float64)
-        expected = _reference(backend, peptide, coords, record)
+        expected = connection_reference(backend, peptide, coords, record)
         for module in (before, after):
             assert_close(module(coords)[:2, 0, 0, 1], expected)
 
