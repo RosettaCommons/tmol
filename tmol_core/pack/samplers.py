@@ -704,18 +704,8 @@ class OptHSamplerBase(IncludeCurrentSampler):
             c = pose.coords.reshape(-1, 3)[
                 be.from_numpy(atoms, device=pose.device, dtype=be.idx_dtype)
             ]
-            measured = be.coord_dihedrals(
+            return be.coord_dihedrals(
                 c[:, 0], c[:, 1], c[:, 2], c[:, 3], output_dtype=be.dtype("float32")
-            )
-            return be.scatter_set(
-                be.zeros(
-                    orig_types.shape, dtype=be.dtype("float32"), device=pose.device
-                ),
-                (
-                    be.from_numpy(p, device=pose.device, dtype=be.idx_dtype),
-                    be.from_numpy(b, device=pose.device, dtype=be.idx_dtype),
-                ),
-                measured,
             )
 
     def create_samples_for_poses(
@@ -757,7 +747,7 @@ class OptHSamplerBase(IncludeCurrentSampler):
                 pose_stack.block_type_ind,
             )
         )
-        counts, measure = opth_sampling_counts(
+        counts = opth_sampling_counts(
             c_types,
             c_poses,
             c_blocks,
@@ -766,9 +756,7 @@ class OptHSamplerBase(IncludeCurrentSampler):
             be.to_numpy(
                 task.per_block_conformer_sampler_allowed[:, :, sampler_idx]
             ).astype(bool, copy=False),
-            host.n_samples_for_bt_by_orig_bt,
-            host.nhq_chi_col,
-            self.flip_NHQ,
+            host.n_samples_for_bt_by_orig_bt[int(self.flip_NHQ)],
         )
         total = checked_sample_count(
             len(counts),
@@ -797,24 +785,21 @@ class OptHSamplerBase(IncludeCurrentSampler):
                     **extra,
                 },
             )
-        physical = (
-            np.unique(c_poses[measure] * pose_stack.max_n_blocks + c_blocks[measure])
-            if self.flip_NHQ and np.any(measure)
-            else np.empty(0, dtype=np.int64)
+        owners, atoms, sources, shifts, physical = opth_sampling_fill(
+            c_types, c_poses, c_blocks, orig_types, host, counts
         )
         flips = (
             self._measure_flips(be, pose_stack, host, orig_types, physical)
-            if len(physical)
-            else be.zeros(orig_types.shape, dtype=be.dtype("float32"), device=device)
-        )
-        owners, atoms, sources, shifts = opth_sampling_fill(
-            c_types, c_poses, c_blocks, orig_types, host, counts
+            if self.flip_NHQ and len(physical)
+            else be.zeros(
+                (max(1, len(physical)),), dtype=be.dtype("float32"), device=device
+            )
         )
         samples = cache.expanded_samples if be.is_mutable else host.expanded_samples
         xp, (sources, shifts), (samples, flips) = _sample_values(
             be, device, (sources, shifts), (samples, flips)
         )
-        table = xp.concatenate((samples.reshape(-1), flips.reshape(-1)))
+        table = xp.concatenate((samples.reshape(-1), flips))
         values = xp.where(sources >= 0, table[sources] + shifts, 0.0)
         return (
             counts_dev,

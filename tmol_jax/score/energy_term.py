@@ -31,12 +31,7 @@ class EnergyTerm(ScoreTerm):
         return super().n_bodies()
 
     def __init__(self, param_db):
-        self.param_db = param_db
-        self._preparations = PreparationCache()
-
-    def _prepared(self, name, prepare, *sources, settings=()):
-        key = AnnotationKey.from_sources(self.param_db, *sources, settings=settings)
-        return self._preparations.get_or_create(name, key, prepare)
+        self._init_preparations(param_db)
 
     def _prepared_pose(self, pose, prepare):
         topology = (
@@ -80,9 +75,15 @@ class _NativeEnergyTerm(EnergyTerm):
     """Declarative native scoring term supporting optional GPU wide gradients."""
 
     _is_stock = True
-    _target = None
-    _always_gradient = False
     _workspace_target = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls._native is not None:
+            cls._target = "tmol_" + (cls._native.pose_name or cls._term_key)
+            cls._rotamer_target = "tmol_rotamer_" + (
+                cls._native.rotamer_name or cls._term_key
+            )
 
     @classmethod
     def _dimensions(cls, parameters, coords):
@@ -119,7 +120,7 @@ class _NativeEnergyTerm(EnergyTerm):
                 workspace_target=cls._workspace_target,
                 dimensions=cls._dimensions(params, coords),
                 precise_dimensions=cls._precise_dimensions(params, coords),
-                always_gradient=cls._always_gradient,
+                always_gradient=cls._native.always_gradient,
             )
         return {provided[0]: values} if channels == 1 else dict(zip(provided, values))
 

@@ -57,6 +57,8 @@ def test_stock_term_contract(backend):
         score.set_weight(api.ScoreType[lanes[0]], 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
     assert terms.keys() == channels.TERM_CLASSES.keys()
+    if backend.framework == "torch":
+        assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
     for key, term in terms.items():
         assert type(term).__name__ == channels.TERM_CLASSES[key]
         assert term.class_name() == channels.term_name(key)
@@ -70,6 +72,23 @@ def test_stock_term_contract(backend):
             else score.two_body_terms()
         )
         assert term in group
+        spec = channels.NATIVE_SCORES.get(key)
+        if spec is None:
+            continue
+        if backend.framework == "torch":
+            from tmol.score._energy_term import _exact_bridge
+
+            assert callable(_exact_bridge("pose_" + key))
+            assert callable(_exact_bridge("rotamer_" + key))
+        else:
+            from tmol_jax.score._native import register
+
+            assert register(term._target)
+            if spec.family == "bonded":
+                assert register(term._target + "_precise")
+            if spec.family == "connection":
+                assert register(f"tmol_{key}_rotamer_topology")
+            assert register(term._rotamer_target)
 
 
 def test_score_configuration_changes():

@@ -1,8 +1,13 @@
 """Nucleic-acid conformer chemistry and padded sample tables, without a framework."""
 
-import math
+import itertools
 import numpy
-from tmol_core.pack.chi import apply_chi_sample_budget, chi_depths
+from tmol_core.pack.chi import (
+    apply_chi_sample_budget,
+    chi_depths,
+    expanded_chi_samples,
+    sample_rows,
+)
 from tmol_core.scoring.na_torsion import _block_type_params
 
 # k in chi = mean + k * sdev_chi, by extra-chi sample level, mirroring Rosetta's
@@ -99,23 +104,13 @@ def pack_na_sampler_params(params):
 
 
 def expanded_samples(samp):
-    """A proton chi's samples in radians, each with its expansions either side."""
-    values = []
-    for sample in samp.samples:
-        values.append(sample)
-        for expansion in samp.expansions:
-            values.extend((sample + expansion, sample - expansion))
-    return tuple(math.radians(float(v)) for v in values)
+    """Nucleic acids enumerate the positive offset first."""
+    return expanded_chi_samples(samp, positive_first=True)
 
 
 def proton_combinations(proton_chi):
     """Cross product of the proton-chi samples, or a single empty set."""
-    if not proton_chi:
-        return [()]
-    combos = [()]
-    for _, _, samples in proton_chi:
-        combos = [c + (s,) for c in combos for s in samples]
-    return combos
+    return list(itertools.product(*(samples for _, _, samples in proton_chi)))
 
 
 def na_sampling_pucker(coords, rings, valid, temperature):
@@ -188,10 +183,7 @@ def na_chi_counts(
 
 def na_chi_indices(types, base_for_type, pucker, n_combos, steps, counts):
     """Expand each choice into glycosidic wells, steps and proton combinations."""
-    offsets = numpy.cumsum(counts, dtype=numpy.int64) - counts
-    owners = numpy.repeat(numpy.arange(len(counts), dtype=numpy.int32), counts)
-    rows = types[owners]
-    local = numpy.arange(len(owners), dtype=numpy.int64) - offsets[owners]
+    owners, rows, local = sample_rows(types, counts)
     slot, combo = numpy.divmod(local, n_combos[rows])
     anti = slot < len(steps)
     return (

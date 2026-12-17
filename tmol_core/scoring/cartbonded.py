@@ -13,6 +13,8 @@ from typing import Any, Generic, TypeVar
 import attrs
 import numpy
 
+from tmol_core.scoring.channels import PalettePreparation
+
 from .atom_ids import AtomNames, packed_atom_ids
 from .hash_util import _make_hashtable_keys_values, _add_to_hashtable
 from .cartbonded_connections import _compile_connection_parameters
@@ -73,6 +75,21 @@ class CartBondedPackedData(Generic[_Array]):
             self.cartbonded_subgraph_type_offsets,
             self.cartbonded_subgraph_param_indices,
         )
+
+
+class CartBondedPalette(PalettePreparation):
+    def prepare_native(self, pbt):
+        db = self.param_db.scoring
+        prep = self._prepared(
+            "resolver",
+            lambda: CartBondedPreparation(db.cartbonded, db.genbonded.rosetta_typed),
+        )
+        packed = self._prepared(
+            "packed",
+            lambda: prep.prepare_packed(pbt.active_block_types),
+            *pbt.scoring_sources,
+        )
+        return packed.native_arrays()
 
 
 class CartBondedPreparation(AtomNames):

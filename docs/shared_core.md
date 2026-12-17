@@ -35,12 +35,47 @@ formula and keep the precision of their input arrays.
   to load weights, apply options and manage active terms. A single channel
   index determines term order and body-count groups. Setting the last
   nonzero weight of a term to zero removes it from the scorer.
-- For a changed kernel signature, update the shared argument layout and the
-  bindings that pass it. The frontend files `tmol/score/_standard_terms.py`
-  and `tmol_jax/score/terms.py` handle device placement, caching and dispatch.
-  For hydrogen bonds and water generation, `native_bond_inputs` in
+- For hydrogen bonds and water generation, `native_bond_inputs` in
   `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
   in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
+
+### Registering a native score
+
+A term that uses an existing bonded or single-channel connection layout
+needs two shared declarations. Both frontends get whole-pose, block-pair
+and rotamer scoring, including coordinate derivatives.
+
+1. In `tmol_core/scoring/channels.py`, append the new public channels and
+   add one `TermSpec` to `_TERMS`. Its `NativeScore` names a family and a
+   host preparation class relative to `tmol_core.scoring`. For example,
+   generic bonded scoring uses `NativeScore("bonded", "genbonded.GenBondedPalette")`.
+2. In `tmol/kernels/score_bonded.hh`, add the same key, the native type
+   and a fresh numeric ID to `TMOL_BONDED_SCORES` or `TMOL_CONNECTION_SCORES`.
+   Connection rows also name the pose symbol stem. Use the key for new
+   terms. Keep existing IDs and symbols stable.
+
+For bonded terms, `prepare_native(pbt)` returns a tuple of host arrays.
+The adapters supply the connection paths. The native type declares the
+table and channel counts, accumulation policy and table binder. See
+`GenBonded` for the native side.
+
+For connections, `prepare_native(pbt)` returns named arrays. Use
+`native_inputs` to place shared topology arrays in kernel order and
+`validate` for chemistry checks. Match the identity row count, mobility
+mask and gradient requirements to the native type. For example, disulfide
+uses two identity rows and a forward gradient buffer. Metal coordination
+uses three rows and accepts a mobility mask.
+
+`bind_native_terms` supplies the public classes. Existing Torch overrides
+preserve annotation identity and mutable parameters. The C++ lists emit
+the Torch operators and JAX FFI targets. A new execution family still
+needs an adapter for its calling convention. Fused whole-pose plans have
+a separate, fixed layout in `tmol_core/scoring/plan.py`.
+
+Rebuild both native extensions and run the stock term contract in
+`tests/scientific/test_scoring_and_ad.py` on both frontends. Check the
+new term against independent energies and gradients, including empty
+inputs and asymmetric block-pair weights.
 
 ### Which scoring paths share the math?
 

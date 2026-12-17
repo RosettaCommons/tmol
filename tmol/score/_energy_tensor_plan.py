@@ -30,12 +30,13 @@ from tmol.score.common._scoring_module import (
     ZeroTermPoseScoringModule,
 )
 from tmol.utility import resolve_device
-from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, TERM_CLASSES, term_name
+from tmol_core.scoring.channels import MOVABLE_BLOCK_TERMS, term_name
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
     BaseScoringTensorParameters,
     ScoreRecord,
+    native_term_classes,
     score_topology,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
@@ -200,14 +201,9 @@ def _term_specs() -> dict[str, tuple[Any, Any, Any]]:
         ),
         "Ref": (_eval_ref_energy_for_pose, _eval_ref_energy_for_rotamers, None),
     }
-    for cls_name in TERM_CLASSES.values():
-        cls = getattr(_standard_terms, cls_name, None)
-        if (ops := getattr(cls, "_exact_ops", None)) is not None:
-            specs[cls.class_name()] = (
-                ops.pose,
-                ops.rotamer,
-                ops.packing if ops.lockstep else None,
-            )
+    for name, cls in native_term_classes(_standard_terms).items():
+        ops = cls._exact_ops
+        specs[name] = (ops.pose, ops.rotamer, ops.packing if ops.lockstep else None)
     return specs
 
 

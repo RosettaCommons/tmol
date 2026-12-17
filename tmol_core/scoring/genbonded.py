@@ -8,6 +8,8 @@ import math
 from itertools import permutations
 from typing import Any, List
 import numpy
+
+from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import MAX_PATHS_FROM_CONNECTION
 from tmol_core.database.genbonded import _bond_btidx
@@ -40,6 +42,31 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
 
 _OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
 _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
+
+
+class GenBondedPalette(PalettePreparation):
+    def applies(self, types, indices):
+        rosetta = self.param_db.scoring.genbonded.rosetta_typed
+        return any(
+            a.atom_type not in rosetta
+            for i in numpy.unique(indices[indices >= 0])
+            for a in types[i].atoms
+        )
+
+    def prepare_native(self, pbt):
+        db = self.param_db
+        prep = self._prepared(
+            "resolver", lambda: GenBondedPreparation(db.chemical, db.scoring.genbonded)
+        )
+        packed = self._prepared(
+            "packed",
+            lambda: prep.prepare_packed(
+                pbt.active_block_types, max_n_conn=pbt.max_n_conn
+            ),
+            *pbt.scoring_sources,
+            settings=(pbt.max_n_conn,),
+        )
+        return (*packed, *self._prepared("inter_tables", prep.inter_tables))
 
 
 class GenBondedPreparation:

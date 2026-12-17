@@ -29,6 +29,7 @@ from tmol_core.pack.annealing import (
 from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS
 from tmol_core.pack.streaming import interaction_graph_chunk_size
 from tmol_core.runtime import Array, Device, DType
+from tmol_core.scoring.channels import NATIVE_SCORES, TERM_CLASSES, term_name
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
     NA_SCALAR_ATTRIBUTE_FIELDS,
@@ -402,6 +403,11 @@ CONNECTION_INDEX = {
     "MetalCoordination": 0,
     "Disulfide": 1,
 }
+
+
+def native_term_classes(module):
+    """Resolve archived term names against the selected backend's native registry."""
+    return {term_name(k): getattr(module, TERM_CLASSES[k]) for k in NATIVE_SCORES}
 
 
 def score_topology(terms, decode):

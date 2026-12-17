@@ -9,6 +9,7 @@ from tmol_core.geometry import numpy_coord_dihedrals
 from tmol_core.pack.chi import (
     apply_chi_sample_budget,
     chi_depths,
+    expanded_chi_samples,
     sidechain_roots_for_chis,
 )
 
@@ -231,58 +232,20 @@ def prepare_dunbrack_sampler_residue(  # noqa: C901
             restype.torsion_to_uaids[chi_name][2][0] for chi_name in chi_names
         ]
 
-        if sampled:
-            chi_inds = numpy.array(
-                [int(samp.chi_dihedral[3:]) - 1 for samp in sampled],
-                dtype=int,
-            )
-            sort_inds = numpy.argsort(chi_inds)
-            chi_defining_atom[chi_inds[sort_inds]] = [
-                restype.torsion_to_uaids[sampled[ind].chi_dihedral][2][0]
-                for ind in sort_inds
-            ]
-
         non_dunbrack_sample_counts = numpy.zeros((n_chi_total, 2), dtype=numpy.int32)
-        max_chi_samples = 0
-        for rt_chi in sampled:
-            chi_name = rt_chi.chi_dihedral
-            assert chi_name[:3] == "chi"
-            chi_ind = int(chi_name[3:]) - 1
-            n_expansions = 1 + 2 * len(rt_chi.expansions)
-            n_samples = len(rt_chi.samples)
-            n_expanded_samples = n_samples * n_expansions
-            max_chi_samples = max(max_chi_samples, n_expanded_samples)
-            non_dunbrack_sample_counts[chi_ind, 0] = n_samples
-            non_dunbrack_sample_counts[chi_ind, 1] = n_expanded_samples
-
+        expanded = [expanded_chi_samples(cs) for cs in sampled]
+        max_chi_samples = max(map(len, expanded), default=0)
         non_dunbrack_samples = numpy.zeros(
             (n_chi_total, 2, max_chi_samples), dtype=numpy.float32
         )
-        deg_to_rad = numpy.pi / 180
-        for rt_chi in sampled:
-            chi_name = rt_chi.chi_dihedral
-            chi_ind = int(chi_name[3:]) - 1
-            n_expansions = 1 + 2 * len(rt_chi.expansions)
-            n_samples = len(rt_chi.samples)
-            non_dunbrack_samples[chi_ind, 0, :n_samples] = deg_to_rad * numpy.array(
-                rt_chi.samples
-            )
-            for i in range(n_samples):
-                for j in range(n_expansions):
-                    if j == 0:
-                        non_dunbrack_samples[chi_ind, 1, n_expansions * i + j] = (
-                            deg_to_rad * rt_chi.samples[i]
-                        )
-                    else:
-                        expansion = (j - 1) // 2
-                        factor = -1 if (j - 1) % 2 == 0 else 1
-                        non_dunbrack_samples[chi_ind, 1, n_expansions * i + j] = (
-                            deg_to_rad
-                            * (
-                                rt_chi.samples[i]
-                                + factor * rt_chi.expansions[expansion]
-                            )
-                        )
+        for cs, values in zip(sampled, expanded, strict=True):
+            assert cs.chi_dihedral.startswith("chi")
+            index = int(cs.chi_dihedral[3:]) - 1
+            chi_defining_atom[index] = restype.torsion_to_uaids[cs.chi_dihedral][2][0]
+            n = len(cs.samples)
+            non_dunbrack_sample_counts[index] = n, len(values)
+            non_dunbrack_samples[index, 0, :n] = numpy.radians(cs.samples)
+            non_dunbrack_samples[index, 1, : len(values)] = values
 
     else:
         chi_defining_atom = numpy.zeros((0,), dtype=numpy.int32)

@@ -384,15 +384,15 @@ def test_energy_tensor_store_sharded_from_poses_and_from_files(
         single = store["ubq_a"]
         h1 = (heavy_by_key["ubq_a"] + 0.01).detach().requires_grad_()
         h2 = (heavy_by_key["ubq_a"] - 0.02).detach().requires_grad_()
-        g1, g2 = torch.autograd.grad(
-            (0.7 * single(h1, seed=19) + 1.3 * single(h2, seed=19)).sum(), (h1, h2)
-        )
-        for h, weight, grad in ((h1, 0.7, g1), (h2, 1.3, g2)):
-            other = h.detach().clone().requires_grad_()
-            reference = torch.autograd.grad(
-                (weight * single(other, seed=19)).sum(), other
-            )[0]
-            torch.testing.assert_close(grad, reference, rtol=0, atol=0)
+        # Snapshot each gradient before the next call can reuse scorer storage.
+        # Independent CUDA reductions can round differently.
+        losses, expected = [], []
+        for h, weight in ((h1, 0.7), (h2, 1.3)):
+            loss = weight * single(h, seed=19).sum()
+            expected.append(torch.autograd.grad(loss, h, retain_graph=True)[0].clone())
+            losses.append(loss)
+        actual = torch.autograd.grad(losses, (h1, h2))
+        torch.testing.assert_close(actual, tuple(expected), rtol=0, atol=0)
 
     poses_dir = EnergyTensorStore.from_poses(
         tmp_path / "from_poses_store", {"ubq_a": pose_0, "rna_a": pose_2}

@@ -41,6 +41,7 @@ from tmol_core.scoring.tensor_store import (
     ScoreRecord,
     NA_PARAMETER_SLOTS,
     CONNECTION_INDEX,
+    native_term_classes,
     score_topology,
     is_zstd_tensor_record,
     BaseTensorOptH,
@@ -86,18 +87,13 @@ from tmol_jax.score._native import (
     whole_pose_plan_workspace_sizes,
     workspace_sizes,
 )
+from tmol_jax.score import terms
 from tmol_jax.score.terms import (
-    BackboneTorsionEnergyTerm,
-    CartBondedEnergyTerm,
-    DisulfideEnergyTerm,
-    DunbrackEnergyTerm,
     ElecEnergyTerm,
-    GenBondedEnergyTerm,
     HBondEnergyTerm,
     IndependentNonbondedState,
     LJLKEnergyTerm,
     LKBallEnergyTerm,
-    MetalCoordinationEnergyTerm,
     NaTorsionEnergyTerm,
     NaTorsionTermState,
     pose_block_neighbors,
@@ -769,11 +765,7 @@ class _JaxRotamerScorer:
                     c[6],
                     owners,
                 )
-                target = (
-                    "tmol_rotamer_cartbonded"
-                    if cname == "CartBonded"
-                    else "tmol_rotamer_genbonded"
-                )
+                target = _NATIVE_TERMS[cname]._rotamer_target
                 add(sparse_bonded_scores, ((target, len(tw), params, 0.0), indices), tw)
             elif cname == "BackboneTorsion":
                 conns = dec(p[1], "i32")
@@ -790,7 +782,7 @@ class _JaxRotamerScorer:
                     c[6],
                     c[11],
                 )
-                target = "tmol_rotamer_backbone" + precise
+                target = _NATIVE_TERMS[cname]._rotamer_target + precise
                 add(sparse_bonded_scores, ((target, 2, params, 0.0), indices), tw)
             elif cname == "Dunbrack":
                 params = (
@@ -818,10 +810,7 @@ class _JaxRotamerScorer:
                 )
                 dummy = jax.device_put(np.zeros((n_rot_atoms, 3), np.float32), dev)
                 state = _connection_candidates(
-                    dummy,
-                    params,
-                    c[11],
-                    "metal" if cname == "MetalCoordination" else "disulfide",
+                    dummy, params, c[11], _NATIVE_TERMS[cname]
                 )
                 add(sparse_connection_scores, state, tw)
             elif cname == "NaTorsion":
@@ -942,25 +931,15 @@ class _JaxBoundOptH(BaseTensorOptH):
         return jax.device_put(layout, device), int(max_rots)
 
 
-_BONDED_TERMS = {
-    "CartBonded": CartBondedEnergyTerm,
-    "Dunbrack": DunbrackEnergyTerm,
-    "GenBonded": GenBondedEnergyTerm,
-    "BackboneTorsion": BackboneTorsionEnergyTerm,
-}
+_NATIVE_TERMS = native_term_classes(terms)
 
 
 _POSE_FFI_TARGET = {
+    **{name: cls._target for name, cls in _NATIVE_TERMS.items()},
     "LJLK": "tmol_ljlk",
     "Elec": "tmol_elec",
     "LKBall": "tmol_lk_ball",
     "HBond": "tmol_hbond",
-    "CartBonded": "tmol_cartbonded",
-    "Dunbrack": "tmol_dunbrack",
-    "GenBonded": "tmol_genbonded",
-    "BackboneTorsion": "tmol_backbone_torsion",
-    "Disulfide": "tmol_disulfide",
-    "MetalCoordination": "tmol_metal_coordination",
     "NaTorsion": "tmol_na_torsion",
 }
 
@@ -1024,28 +1003,20 @@ def _eval_single_pose_term_jax(  # noqa: C901
                 PreciseTermState(hb_p, is_gpu), coords, neighbors=shared_nb
             ).values()
         )
-    if cname in _BONDED_TERMS:
-        i = CONNECTION_INDEX[cname]
-        args = (
-            *pose_args,
-            dec(p[i], "i32"),
-            dec.pad(p[i + 1], ports),
-            *dec.bonded(cname, p, ports),
-        )
-        return list(
-            _BONDED_TERMS[cname]
-            .evaluate(PreciseTermState(args, is_gpu), coords)
-            .values()
-        )
-    if cname in ("Disulfide", "MetalCoordination"):
-        cls = (
-            DisulfideEnergyTerm if cname == "Disulfide" else MetalCoordinationEnergyTerm
-        )
-        return list(
-            cls.evaluate(
-                (*pose_args, *dec.connection(cname, p, ports)), coords
-            ).values()
-        )
+    if cname in _NATIVE_TERMS:
+        cls = _NATIVE_TERMS[cname]
+        if cls._native.family == "connection":
+            state = (*pose_args, *dec.connection(cname, p, ports))
+        else:
+            i = CONNECTION_INDEX[cname]
+            args = (
+                *pose_args,
+                dec(p[i], "i32"),
+                dec.pad(p[i + 1], ports),
+                *dec.bonded(cname, p, ports),
+            )
+            state = PreciseTermState(args, is_gpu)
+        return list(cls.evaluate(state, coords).values())
     if cname == "NaTorsion":
         if not bool(dec.raw(p[0])):
             z = jnp.zeros((coords.shape[0],), dtype=coords.dtype)

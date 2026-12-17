@@ -736,10 +736,10 @@ class OptHSampler(OptHSamplerBase):
         chi_for_rotamers,
     ):
         c = pose_stack.packed_block_types.opth_sample_cache
+        owners = _host_array(gbt_for_rotamer)
         atoms, sources = opth_sampling_proton(
-            _host_array(task.cons_bt_block_type),
-            _host_array(rot_offset_for_gbt),
-            _host_array(gbt_for_rotamer),
+            _host_array(task.cons_bt_block_type)[owners],
+            numpy.arange(len(owners)) - _host_array(rot_offset_for_gbt)[owners],
             SimpleNamespace(
                 has_proton_chi=_host_array(c.has_proton_chi),
                 chi_defining_atom=_host_array(c.chi_defining_atom),
