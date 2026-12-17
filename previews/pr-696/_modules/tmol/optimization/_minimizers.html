@@ -863,10 +863,16 @@
             <span class="o">|</span> <span class="kc">None</span>
         <span class="p">)</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cuda_graphs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">get_plan</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">wpsm</span><span class="p">,</span> <span class="s2">"_get_whole_pose_plan"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">plan</span> <span class="o">=</span> <span class="n">get_plan</span><span class="p">(</span><span class="n">base_coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">get_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># Torsion gradients amplify rounding in the sum of atomic forces.</span>
+            <span class="c1"># Widen only that accumulation, before capturing the graph.</span>
+            <span class="n">plan</span><span class="o">.</span><span class="n">precise_gradient</span> <span class="o">=</span> <span class="n">base_coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
         <span class="k">if</span> <span class="n">cuda_graph</span><span class="p">:</span>
             <span class="n">mode</span> <span class="o">=</span> <span class="s2">"forward_backward"</span> <span class="k">if</span> <span class="n">cuda_graph</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">cuda_graph</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
-                <span class="n">mode</span> <span class="o">==</span> <span class="s2">"forward_backward"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_enable_direct_plan_cuda_graph</span><span class="p">()</span>
+                <span class="n">mode</span> <span class="o">==</span> <span class="s2">"forward_backward"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="n">plan</span><span class="p">)</span>
             <span class="p">):</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">enable_cuda_graphs</span><span class="p">(</span><span class="n">mode</span><span class="p">)</span>
 
@@ -929,11 +935,9 @@
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="n">dof_grad</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span><span class="p">]</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_enable_direct_plan_cuda_graph</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">is_cuda</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">masked_dofs</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
-        <span class="n">get_plan</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">whole_pose_scoring_module</span><span class="p">,</span> <span class="s2">"_get_whole_pose_plan"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">plan</span> <span class="o">=</span> <span class="n">get_plan</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_work_coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">get_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">plan</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">plan</span><span class="o">.</span><span class="n">_extra_terms</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_direct_cg</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
