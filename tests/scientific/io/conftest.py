@@ -11,3 +11,9 @@ def build_pose(api, device):
     return partial(
         api.pose_stack_from_atom_array, device=device, optimize_hydrogens=False
     )
+
+
+@pytest.fixture
+def build_context(api, device):
+    """Prepare a reusable context on the same device as build_pose."""
+    return partial(api.io.build_context_from_atom_array, device=device)
