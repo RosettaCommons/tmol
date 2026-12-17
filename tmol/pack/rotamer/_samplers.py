@@ -40,7 +40,6 @@ from tmol_core.kinematics.scan_ordering import (
     repeat_local_scan_plan,
 )
 from tmol_core.pack.chi import (  # noqa: F401
-    DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
     DEFAULT_CHI_SAMPLE_LIMIT,
     apply_chi_sample_budget as _apply_chi_sample_budget,
     budgeted_chi_samples as _budgeted_chi_samples,
@@ -837,12 +836,6 @@ class _OptHProtonValues(torch.autograd.Function):
 class OptHSampler(OptHSamplerBase):
     """Build rotamers by sampling proton chi angles and optional NHQ flips."""
 
-    flip_NHQ: bool = attr.ib(default=True, kw_only=True)
-    chi_sample_expanded_limit: int = attr.ib(
-        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
-    )
-    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
-
     def _fill_opth_samples(
         self,
         be,
@@ -1002,15 +995,10 @@ class NaChiRotamerSampler(NaChiSamplerBase):
 
     params: NaTorsionParams
     element_for_atom_type: dict
-    chi_sample_level: int = attr.ib(default=0, kw_only=True)
-    sample_syn: bool = attr.ib(default=True, kw_only=True)
-    chi_sample_expanded_limit: int = attr.ib(
-        default=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT, kw_only=True
-    )
-    chi_sample_limit: int = attr.ib(default=DEFAULT_CHI_SAMPLE_LIMIT, kw_only=True)
     device: torch.device | None = attr.ib(default=None, kw_only=True)
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
         object.__setattr__(
             self,
             "device",

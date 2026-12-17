@@ -23,6 +23,7 @@ _PUBLIC_MODULES = {
     "prepare_ligands": "_preparation",
     "prepare_single_ligand": "_preparation",
     "smiles_from_block_type": "_block_type_smiles",
+    "smiles_from_pose_stack": "_block_type_smiles",
 }
 __all__ = list(_PUBLIC_MODULES)
 

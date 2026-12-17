@@ -4,10 +4,7 @@ import pytest
 from rdkit import Chem
 
 from tmol_core.io import atom_array_from_file
-from tmol_core.ligand._block_type_smiles import (
-    smiles_from_block_type,
-    smiles_from_pose_stack,
-)
+from tmol_core.ligand import smiles_from_block_type
 from tests.data import data_path
 
 
@@ -104,9 +101,9 @@ def test_pose_matches_type(api, device):
     pose_stack = api.extended_pose_stack_from_sequences("ACDHKPSY", device=device)
     chem_db = pose_stack.packed_block_types.chem_db
     for block in range(pose_stack.max_n_blocks):
-        assert smiles_from_pose_stack(pose_stack, 0, block) == smiles_from_block_type(
-            pose_stack.block_type(0, block), chem_db
-        )
+        assert api.ligand.smiles_from_pose_stack(
+            pose_stack, 0, block
+        ) == smiles_from_block_type(pose_stack.block_type(0, block), chem_db)
 
 
 def test_covalent_ligand_attachment(api, device):
@@ -121,7 +118,9 @@ def test_covalent_ligand_attachment(api, device):
         optimize_hydrogens=False,
     )
     smiles = {
-        pose_stack.block_type(0, b).name3: smiles_from_pose_stack(pose_stack, 0, b)
+        pose_stack.block_type(0, b).name3: api.ligand.smiles_from_pose_stack(
+            pose_stack, 0, b
+        )
         for b in range(pose_stack.max_n_blocks)
         if pose_stack.is_real_block(0, b)
     }
@@ -147,9 +146,10 @@ def test_metal_coordination_is_left_out(api, device):
         for b in range(pose_stack.max_n_blocks)
         if pose_stack.is_real_block(0, b) and pose_stack.block_type(0, b).metal_sites
     )
-    assert smiles_from_pose_stack(pose_stack, 0, zn) == "[Zn]"
+    assert api.ligand.smiles_from_pose_stack(pose_stack, 0, zn) == "[Zn]"
     donors = {p for p, _ in partners[zn] if p >= 0}
     assert len(donors) == 3
     for donor in donors:
         bonded = [p for p, _ in partners[donor] if p >= 0 and p != zn]
-        assert smiles_from_pose_stack(pose_stack, 0, donor).count("*") == len(bonded)
+        smiles = api.ligand.smiles_from_pose_stack(pose_stack, 0, donor)
+        assert smiles.count("*") == len(bonded)
