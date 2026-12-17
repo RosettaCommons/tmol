@@ -11,7 +11,9 @@ from tests.scientific.ligand.fragments import (
     load_fixture,
 )
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
+from tests.scientific.pose import block_type_names
 from tmol_core.ligand import FRAGMENT_ID_ANNOTATION, LigandPreparationError
+from tmol_core.ligand.fragment_imposition import unsplit_pose_stack
 from tmol_core.runtime import to_numpy
 
 
@@ -135,17 +137,22 @@ def test_prepare_ligands_rejects_unassigned_fragment_atoms_public_path(api):
         )
 
 
-def test_fragment_mapping_is_stable_for_atom_array_stack(api, device):
+@pytest.fixture
+def fragment_stack(api, device):
     structure, params_path, preparation = load_fixture()
     annotated = annotate_at_bridge(structure, preparation)
     _, context, _ = build_complex(annotated, params_path, device)
     stack = struc.stack([annotated, annotated])
-    pose = api.pose_stack_from_atom_array(
+    return api.pose_stack_from_atom_array(
         stack,
         device=device,
         context=context,
         optimize_hydrogens=False,
     )
+
+
+def test_fragment_mapping_is_stable_for_atom_array_stack(fragment_stack):
+    pose = fragment_stack
     mapping = pose.split_block_mapping
     assert pose.n_poses == 2
     assert len(mapping.entries) == 4  # 2 poses × 2 fragments
@@ -162,3 +169,77 @@ def test_fragment_mapping_is_stable_for_atom_array_stack(api, device):
     assert len(split_mapping.entries) == 2
     assert {e.pose_ind for e in split_mapping.entries} == {0}
     assert len({e.block_ind for e in split_mapping.entries}) == 2
+
+
+def test_unsplit_pose_stack_no_split_mapping_is_noop(device):
+    """With no split_block_mapping, unsplit_pose_stack is a near-identity."""
+    structure, params_path, _ = load_fixture()
+    pose, _, _ = build_complex(structure, params_path, device)
+    assert pose.split_block_mapping is None
+    result = unsplit_pose_stack(pose)
+    assert result.split_block_mapping is None
+    assert result.n_poses == pose.n_poses
+
+
+def test_unsplit_pose_stack_block_count_decreases_by_one(device):
+    """Two fragment blocks collapse into one original block, reducing the count by 1."""
+    pose, _, _ = build_fragmented(device)
+    n_before = np.count_nonzero(to_numpy(pose.block_type_ind) >= 0)
+    result = unsplit_pose_stack(pose)
+    n_after = np.count_nonzero(to_numpy(result.block_type_ind) >= 0)
+    assert n_after == n_before - 1
+
+
+def test_unsplit_pose_stack_original_block_type_restored(device):
+    """The original ligand type (LG1) is present; fragment types (LG1.1, LG1.2) are gone."""
+    pose, _, _ = build_fragmented(device)
+    result = unsplit_pose_stack(pose)
+    names = block_type_names(result)
+    assert LIGAND_RES_NAME in names
+    assert f"{LIGAND_RES_NAME}.1" not in names
+    assert f"{LIGAND_RES_NAME}.2" not in names
+
+
+def test_unsplit_pose_stack_clears_split_block_mapping(device):
+    """The result always has split_block_mapping=None."""
+    pose, _, _ = build_fragmented(device)
+    result = unsplit_pose_stack(pose)
+    assert result.split_block_mapping is None
+
+
+def test_unsplit_pose_stack_fragment_atom_coords_preserved(device):
+    """Every atom in the unsplit ligand block carries coordinates from its fragment."""
+    pose, _, _ = build_fragmented(device)
+    result = unsplit_pose_stack(pose)
+
+    ligand = block_type_names(result).index(LIGAND_RES_NAME)
+    offset = int(result.block_coord_offset[0, ligand])
+    restored, split = to_numpy(result.coords[0]), to_numpy(pose.coords[0])
+    for entry in pose.split_block_mapping.entries:
+        if entry.pose_ind != 0:
+            continue
+        block = entry.block_ind
+        start = int(pose.block_coord_offset[0, block])
+        count = len(
+            pose.packed_block_types.active_block_types[
+                int(pose.block_type_ind[0, block])
+            ].atoms
+        )
+        assert len(entry.split_to_orig_atom_inds) == count
+        np.testing.assert_allclose(
+            restored[offset + entry.split_to_orig_atom_inds],
+            split[start : start + count],
+            rtol=1e-5,
+            atol=1e-5,
+            equal_nan=False,
+            strict=True,
+        )
+
+
+def test_unsplit_pose_stack_two_pose_stack(fragment_stack):
+    assert len(fragment_stack) == 2
+    result = unsplit_pose_stack(fragment_stack)
+    assert len(result) == 2
+    assert result.split_block_mapping is None
+    for p in range(2):
+        assert LIGAND_RES_NAME in block_type_names(result, p)

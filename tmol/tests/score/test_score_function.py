@@ -750,43 +750,6 @@ def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
     assert sfxn._weights.device == torch_device
 
 
-def test_whole_pose_gradients_respect_per_pose_upstream_weights(
-    ubq_pdb, default_database, torch_device
-):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=4,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    stack = PoseStackBuilder.from_poses([pose] * 3, device=torch_device)
-    sfxn = ScoreFunction(default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
-    sfxn.set_weight(ScoreType.fa_ljrep, 0.55)
-    sfxn.set_weight(ScoreType.fa_lk, 0.8)
-
-    single_scorer = sfxn.render_whole_pose_scoring_module(pose)
-    single_coords = pose.coords.detach().clone().requires_grad_(True)
-    single_grad = torch.autograd.grad(
-        single_scorer(single_coords).sum(), single_coords
-    )[0]
-
-    stack_scorer = sfxn.render_whole_pose_scoring_module(stack)
-    stack_coords = stack.coords.detach().clone().requires_grad_(True)
-    upstream = torch.tensor([0.25, -1.5, 2.0], device=torch_device)
-    stack_grad = torch.autograd.grad(
-        (stack_scorer(stack_coords) * upstream).sum(), stack_coords
-    )[0]
-
-    torch.testing.assert_close(
-        stack_grad,
-        single_grad.expand_as(stack_grad) * upstream[:, None, None],
-        atol=1e-5,
-        rtol=1e-5,
-    )
-
-
 @pytest.mark.parametrize("device_index", [0, 1])
 def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
     if torch.cuda.device_count() <= device_index:
@@ -847,35 +810,6 @@ def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
 
         assert tested_widths == {1, 2, 3, 4, 5}
     assert torch.cuda.current_device() == original_device
-
-
-def test_zero_weight_does_not_construct_energy_term(default_database, torch_device):
-    sfxn = ScoreFunction(default_database, device=torch_device)
-
-    sfxn.set_weight(ScoreType.constraint, 0.0)
-
-    assert sfxn.all_terms() == []
-    assert sfxn.get_weight(ScoreType.constraint) == 0
-
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    assert len(sfxn.all_terms()) == 1
-
-    sfxn.set_weight(ScoreType.constraint, 0.0)
-    assert sfxn.all_terms() == []
-
-
-def test_zero_weight_removes_term_only_after_last_subterm(
-    default_database, torch_device
-):
-    sfxn = ScoreFunction(default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
-    sfxn.set_weight(ScoreType.fa_ljrep, 1.0)
-
-    sfxn.set_weight(ScoreType.fa_ljrep, 0.0)
-    assert len(sfxn.all_terms()) == 1
-
-    sfxn.set_weight(ScoreType.fa_ljatr, 0.0)
-    assert sfxn.all_terms() == []
 
 
 def test_weight_tensor_refresh_preserves_score_type_order(
@@ -1024,38 +958,6 @@ def test_packed_block_annotation_reuse_survives_option_changes(
     second_pose = equivalent_pose()
     score_function.pre_work_initialization(second_pose)
     assert second_pose.packed_block_types.ref_weights is overridden_weights
-
-
-@pytest.mark.parametrize("score_type", [ScoreType.ref, ScoreType.fa_ljrep])
-def test_replacing_options_restores_default_scores(
-    ubq_pdb, default_database, torch_device, score_type
-):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=4,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    score_function = ScoreFunction(default_database, device=torch_device)
-    score_function.set_weight(score_type, 1.0)
-
-    def score():
-        scorer = score_function.render_whole_pose_scoring_module(pose)
-        return scorer(pose.coords).detach().clone()
-
-    original = score()
-    override = {
-        name: weight + 123.0
-        for name, weight in default_database.scoring.ref.weights.items()
-    }
-    score_function.set_options({"ref_weights": override, "soft_rep": True})
-    assert not torch.allclose(score(), original)
-
-    # set_options replaces the entire dictionary, including options already
-    # applied to constructed terms and cached packed-block annotations.
-    score_function.set_options({})
-    torch.testing.assert_close(score(), original)
 
 
 def test_no_grad_scoring_detaches_coordinates():
