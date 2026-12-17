@@ -246,6 +246,16 @@ class Execution:
 
     numpy = staticmethod(to_numpy)
 
+    def assert_close(self, actual, expected, *, atol=0, rtol=0):
+        """Check device, dtype and shape as well as values. Exact by default."""
+        if self.framework == "torch":
+            self.module.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+            return
+        assert actual.device == expected.device
+        np.testing.assert_allclose(
+            actual, expected, atol=atol, rtol=rtol, strict=True, equal_nan=False
+        )
+
     def _elec_resolver(self, elec, chem_db=None):
         from tmol.score.elec._params import ElecParamResolver
 

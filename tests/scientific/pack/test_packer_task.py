@@ -234,13 +234,47 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
     assert not bool(task.per_block_is_block_type_allowed[0, 2].any())
 
 
+@pytest.fixture
+def ragged_poses(api, device, ubiquitin):
+    return api.PoseStackBuilder.from_poses([ubiquitin(3), ubiquitin(5)], device=device)
+
+
+@pytest.mark.parametrize("sampler_class", ["IncludeCurrentSampler", "FallbackSampler"])
+def test_current_conformers_reconstruct_ragged_pose_coordinates(
+    ragged_poses, api, backend, monkeypatch, sampler_class
+):
+    poses = ragged_poses
+    monkeypatch.setattr(PackerPalette, "default_conformer_samplers", lambda self: [])
+    task = PackerTask(poses, PackerPalette())
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(getattr(api.pack, sampler_class)())
+    _, rotamers = api.pack.build_rotamers(
+        poses, SetPackerTask.from_packer_task(task), poses.packed_block_types.chem_db
+    )
+    runtime = get_runtime()
+    backend.assert_close(
+        rotamers.n_rots_for_block, runtime.cast(task.is_real_block, runtime.idx_dtype)
+    )
+    for p, b, offset in zip(
+        rotamers.pose_for_rot.tolist(),
+        rotamers.block_ind_for_rot.tolist(),
+        rotamers.coord_offset_for_rot.tolist(),
+        strict=True,
+    ):
+        n = poses.block_type(p, b).n_atoms
+        start = int(poses.block_coord_offset[p, b])
+        backend.assert_close(
+            rotamers.coords[offset : offset + n], poses.coords[p, start : start + n]
+        )
+
+
 @pytest.mark.parametrize(
     "registration", ["split", "repeat", "all", "defaults", "distinct"]
 )
 def test_registration_samples_each_enabled_residue_once(
-    ubiquitin, api, backend, device, monkeypatch, registration
+    ragged_poses, api, backend, monkeypatch, registration
 ):
-    poses = api.PoseStackBuilder.from_poses([ubiquitin(3), ubiquitin(5)], device=device)
+    poses = ragged_poses
     sampler = api.pack.IncludeCurrentSampler()
     defaults = [sampler, sampler] if registration == "defaults" else []
     monkeypatch.setattr(
@@ -264,18 +298,18 @@ def test_registration_samples_each_enabled_residue_once(
                 task.add_conformer_sampler_by_block_mask(sampler, second)
 
     finalized = SetPackerTask.from_packer_task(task)
-    counts = np.zeros(first.shape, np.int64)
+    runtime = get_runtime()
+    counts = runtime.zeros(first.shape, dtype=runtime.idx_dtype, device=poses.device)
     for current in finalized.conformer_samplers:
         _, rows, _ = current.create_samples_for_poses(poses, finalized)
-        positions = (
-            to_numpy(finalized.cons_bt_pose)[to_numpy(rows)],
-            to_numpy(finalized.cons_bt_block)[to_numpy(rows)],
+        positions = (finalized.cons_bt_pose[rows], finalized.cons_bt_block[rows])
+        counts = runtime.scatter_add(
+            counts, positions, backend.xp.ones_like(rows, dtype=counts.dtype)
         )
-        np.add.at(counts, positions, 1)
     expected = (
         task.is_real_block if registration in ("defaults", "all") else first | second
     )
-    np.testing.assert_array_equal(counts, to_numpy(expected))
+    backend.assert_close(counts, runtime.cast(expected, runtime.idx_dtype))
     assert len(task.conformer_samplers) == (2 if registration == "distinct" else 1)
     # A task must not mutate the palette's default sampler list.
     assert defaults == ([sampler, sampler] if registration == "defaults" else [])
@@ -347,7 +381,7 @@ def test_task_limits_apply_when_a_sampler_is_reused(
         assert bool((before > bounded).any())
         assert sampler.chi_sample_limit == 1000
     after = sample(3000)
-    assert bool((before == after).all())
+    backend.assert_close(after, before)
 
 
 def test_budget_setter_rejects_noninteger_limits_without_partial_update(ubiquitin):
@@ -479,9 +513,7 @@ def test_pack_rotamers_w_cst(
         "constraint_num_unique_blocks",
         "constraint_unique_blocks",
     ):
-        np.testing.assert_array_equal(
-            to_numpy(getattr(actual, name)), to_numpy(getattr(expected, name))
-        )
+        backend.assert_close(getattr(actual, name), getattr(expected, name))
     assert np.isfinite(to_numpy(packed.coords)).all()
 
 
@@ -504,9 +536,7 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
             == stack.coords.untyped_storage().data_ptr()
         )
     for name in PACKER_TASK_POSE_TENSORS:
-        np.testing.assert_array_equal(
-            to_numpy(getattr(sliced, name)), to_numpy(getattr(task, name))[2:]
-        )
+        backend.assert_close(getattr(sliced, name), getattr(task, name)[2:])
 
     def pack(limit):
         monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", str(limit))
@@ -515,9 +545,7 @@ def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(
     whole, chunked = pack(100), pack(2)
     # Different chunk shapes consume different random streams. Compare the
     # fixed backbone positions and residue identities, not the sampled chis.
-    np.testing.assert_array_equal(
-        to_numpy(whole.block_type_ind), to_numpy(chunked.block_type_ind)
-    )
+    backend.assert_close(whole.block_type_ind, chunked.block_type_ind)
     assert whole.coords.shape == chunked.coords.shape
     ca = pose.block_type(0, 0).atom_to_idx["CA"]
     np.testing.assert_allclose(

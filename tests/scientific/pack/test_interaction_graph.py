@@ -154,11 +154,12 @@ def test_streaming_graph_matches_existing(backend, device, counts, edges, duplic
     coalesced = _coalesce(backend, indices, values, (len(counts), n, n))
     existing = _complete(backend, metadata, *coalesced, 2)
     for index, (actual, expected) in enumerate(zip(streamed, existing, strict=True)):
-        a, b = _host(actual), _host(expected)
-        if index in (9, 10, 15):
-            np.testing.assert_allclose(a, b, atol=1e-6, rtol=1e-6, equal_nan=False)
-        else:
-            np.testing.assert_array_equal(a, b)
+        if expected is None:
+            assert actual is None
+            continue
+        # Only the three energy buffers are subject to reduction noise.
+        tolerance = 1e-6 if index in (9, 10, 15) else 0
+        backend.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
 
     # Every CSR edge has its reverse and rows retain ascending index order.
     offsets, neighbors = map(_host, streamed[11:13])

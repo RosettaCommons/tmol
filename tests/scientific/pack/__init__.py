@@ -106,15 +106,15 @@ def pack_and_check_score(
     if grouped:
         assert collapse is not None, "the connected group must be folded together"
     # The annealer omits interactions between background blocks.
-    best = to_numpy(energies[:, 0] + background)
+    best = energies[:, 0] + background
     with backend.double_precision():
         coords = packed.coords
         if cuda and double_on_cuda:
             coords = backend.xp.asarray(coords, dtype=backend.xp.float64)
         actual = score.render_whole_pose_scoring_module(packed)(coords)
-        np.testing.assert_allclose(
-            best, to_numpy(actual), atol=1e-3, rtol=1e-5, equal_nan=False
-        )
+        if cuda and double_on_cuda:
+            best = backend.xp.asarray(best, dtype=backend.xp.float64)
+        backend.assert_close(best, actual, atol=1e-3, rtol=1e-5)
     return packed
 
 
