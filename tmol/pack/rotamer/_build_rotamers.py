@@ -584,18 +584,9 @@ def _construct_kinforest_for_conformers(
 def _measure_dofs_from_orig_coords(
     coords: Tensor[torch.float32][:, :, :], kinforest: KinForest
 ) -> Tensor[torch.float32][:, 9]:
-    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
-
     kf_coords = coords.view(-1, 3)[kinforest.id.to(torch.int64)]
     kf_coords[0, :] = 0
-    return _inverse_kin(
-        kf_coords,
-        kinforest.parent,
-        kinforest.frame_x,
-        kinforest.frame_y,
-        kinforest.frame_z,
-        kinforest.doftype,
-    )
+    return kinforest.inverse(kf_coords)
 
 
 def _measure_pose_dofs(

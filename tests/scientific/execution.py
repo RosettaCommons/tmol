@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from tmol_core.runtime import to_numpy
+from tmol_core.runtime import backend_for_array, to_numpy
 
 _RESTYPE_SET_CACHE = {}
 
@@ -26,11 +26,9 @@ def unit_direction(shape, seed, *, dtype=None, mask=None):
 
 def assert_fd(fn, x, grad, *, seed, step, device, mask=None, rtol=3e-2, atol=5e-2):
     """Compare analytic gradient projection against central finite differences."""
-    import jax
-
-    g_np = np.asarray(grad)
+    g_np = to_numpy(grad)
     d = unit_direction(g_np.shape, seed, dtype=g_np.dtype, mask=mask)
-    d_dev = jax.device_put(d, device)
+    d_dev = backend_for_array(x).from_numpy(d, device=device)
     fd = (float(fn(x + step * d_dev)) - float(fn(x - step * d_dev))) / (2.0 * step)
     analytic = float(
         np.sum(np.where(mask, g_np * d, 0.0) if mask is not None else g_np * d)
@@ -287,6 +285,69 @@ class Execution:
             return lambda pose: term.setup_packed_block_types(pose.packed_block_types)
         return cls(database).setup_for_pose_stack
 
+    def kinematics(self, pose, edges=None):
+        """Plan the same directed fold forest in the selected frontend."""
+        api = self.api()
+        forest = (
+            api.FoldForest.reasonable_fold_forest(pose)
+            if edges is None
+            else api.FoldForest.from_edges(edges)
+        )
+        if self.framework == "torch":
+            return api.kinematics.PoseStackKinematicsModule(pose, forest)
+        return api.kinematics.PoseStackKinematics(pose, forest)
+
+    def forest_coordinates(self, pose, edges=None):
+        """Return frame indices, coordinates in tree order and a native round trip."""
+        kin = self.kinematics(pose, edges)
+        if self.framework == "torch":
+            forest = kin.kmd.forest
+            atom_ids = forest.id
+
+            def refold(x):
+                return kin(forest.inverse(x))
+
+        else:
+            forest = kin.forest._indices
+            atom_ids = kin.atom_ids
+
+            def refold(x):
+                bound = kin.forest.bind(kin.forest.inverse(x))
+                return bound(bound.initial_dofs)
+
+        xyz = np.zeros((len(atom_ids), 3), dtype=np.float32)
+        xyz[1:] = to_numpy(pose.coords).reshape(-1, 3)[to_numpy(atom_ids)[1:]]
+        return forest, xyz, refold
+
+    def bind_kinematics(self, pose, moves):
+        """Return the movable DOFs, their mask and the transform back to pose order."""
+        kin = self.kinematics(pose)
+        if self.framework == "jax":
+            bound = kin.bind()
+            return bound.initial_dofs, kin.resolve_move_map(moves), bound
+
+        from tmol.kinematics._kinematics import MinimizerMap
+        from tmol_core.kinematics import n_movable_jump_dof_types as width
+
+        forest = kin.kmd.forest
+        ids = forest.id[1:].long()
+        coords = pose.coords.reshape(-1, 3)
+        tree = self.module.cat((coords.new_zeros((1, 3)), coords[ids]))
+        initial = forest.inverse(tree)
+        mask = MinimizerMap(pose, kin.kmd, moves).dof_mask
+
+        def bound(dofs):
+            xyz = kin(self.module.cat((dofs, initial[:, width:]), dim=1))
+            return coords.index_copy(0, ids, xyz[1:]).reshape_as(pose.coords)
+
+        return initial[:, :width], mask[:, :width], bound
+
+    def scalar_value_and_grad(self, fn, x):
+        """Evaluate a scalar objective through PyTorch autograd or compiled JAX AD."""
+        if self.framework == "torch":
+            return self.scorer_value_and_grad(fn, x)
+        return tuple(map(to_numpy, self.module.jit(self.module.value_and_grad(fn))(x)))
+
     def minimizer_map(self, pose, edges, moves):
         """Return the resolved mask and its atom, jump and root indices."""
         if self.framework == "torch":
@@ -303,10 +364,7 @@ class Execution:
             jumps = data.pose_stack_atom_for_jump
             roots = data.pose_stack_atom_for_root_jump
         else:
-            api = self.api()
-            kin = api.kinematics.PoseStackKinematics(
-                pose, api.FoldForest.from_edges(edges)
-            )
+            kin = self.kinematics(pose, edges)
             mask = kin.resolve_move_map(moves)
             atoms, jumps, roots = (
                 kin.atom_ids,

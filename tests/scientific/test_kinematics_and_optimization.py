@@ -6,9 +6,108 @@ import numpy as np
 import pytest
 
 from tests.data import DATA
+from tmol_core.kinematics import NodeType
+from tmol_core.runtime import to_numpy
 
 from .execution import assert_fd
 from .molecules import BACKBONE_CASES, DOMAIN_CASES
+
+
+@pytest.fixture
+def six_residues(api, device, ubiquitin):
+    fragment = ubiquitin(6)
+    return api.PoseStackBuilder.from_poses([fragment, fragment], device=device)
+
+
+@pytest.fixture
+def jagged(api, device, ubiquitin):
+    return api.PoseStackBuilder.from_poses(
+        [ubiquitin(n) for n in (4, 6, 5)], device=device
+    )
+
+
+def _assert_roundtrip(backend, pose, edges=None, *, tolerance=1e-5):
+    _, coords, refold = backend.forest_coordinates(pose, edges)
+    actual = refold(backend.array(coords))
+    assert actual.device == pose.device
+    np.testing.assert_allclose(
+        to_numpy(actual), coords, rtol=tolerance, atol=tolerance, strict=True
+    )
+
+
+def test_get_scans_for_two_copies_of_6_res_ubq_H(backend, six_residues, ff_2ubq_6res_H):
+    _assert_roundtrip(backend, six_residues, ff_2ubq_6res_H)
+
+
+def test_get_scans_for_two_copies_of_6_res_ubq_U(backend, six_residues, ff_2ubq_6res_U):
+    _assert_roundtrip(backend, six_residues, ff_2ubq_6res_U)
+
+
+def test_get_scans_for_two_copies_of_6_res_ubq_K(backend, six_residues, ff_2ubq_6res_K):
+    _assert_roundtrip(backend, six_residues, ff_2ubq_6res_K)
+
+
+def test_kinmodule_construction_for_jagged_stack_H(
+    backend, jagged, ff_3_jagged_ubq_465res_H
+):
+    _assert_roundtrip(backend, jagged, ff_3_jagged_ubq_465res_H)
+
+
+def test_kinmodule_construction_for_jagged_stack_star(
+    backend, jagged, ff_3_jagged_ubq_465res_star
+):
+    _assert_roundtrip(backend, jagged, ff_3_jagged_ubq_465res_star)
+
+
+def test_inverse_forward_kin_roundtrip_with_collinear_frame(
+    backend, six_residues, ff_2ubq_6res_H
+):
+    """Preserve phi_c when a nearly collinear bond needs a substitute frame."""
+    forest, xyz, refold = backend.forest_coordinates(six_residues, ff_2ubq_6res_H)
+    parent = to_numpy(forest.parent)
+    grandparent = parent[parent]
+    children = np.bincount(parent[1:], minlength=len(parent))
+    candidates = (
+        (to_numpy(forest.doftype) == NodeType.bond)
+        & (children > 0)
+        & (parent > 0)
+        & (grandparent > 0)
+        & (to_numpy(forest.frame_x) == np.arange(len(parent)))
+        & (to_numpy(forest.frame_y) == parent)
+        & (to_numpy(forest.frame_z) == grandparent)
+    )
+    k = np.flatnonzero(candidates)[0]
+    p, g = parent[k], grandparent[k]
+    # Stay inside the collinearity guard but outside the zero-angle special case.
+    axis = xyz[p] - xyz[g]
+    axis /= np.linalg.norm(axis)
+    perp = np.cross(axis, np.array([0, 0, 1], np.float32))
+    direction = axis + 0.005 * perp / np.linalg.norm(perp)
+    xyz[k] = xyz[p] + direction / np.linalg.norm(direction) * np.linalg.norm(
+        xyz[k] - xyz[p]
+    )
+    actual = refold(backend.array(xyz))
+    np.testing.assert_allclose(to_numpy(actual), xyz, rtol=1e-4, atol=1e-4, strict=True)
+
+
+def test_kin_module_for_lone_ion_chain(backend, api, device, ubq_pdb):
+    """A calcium ion at a chain root has no other atoms to define a jump frame."""
+    lines = [
+        line
+        for line in ubq_pdb.splitlines()
+        if line.startswith("ATOM") and int(line[22:26]) <= 6
+    ]
+    lines.append(
+        "HETATM 9999 CA    CA B 101      60.000  60.000  60.000  1.00  0.00"
+        "          CA"
+    )
+    pose = api.pose_stack_from_file(
+        "\n".join(lines + ["END"]) + "\n",
+        device=device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    _assert_roundtrip(backend, pose, tolerance=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -20,33 +119,27 @@ from .molecules import BACKBONE_CASES, DOMAIN_CASES
         ("mixed_batch", DOMAIN_CASES["mixed_batch"]),
     ],
 )
-@pytest.mark.jax_only
-def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
-    """Verify inverse -> forward roundtrip and DOF gradient matching finite differences."""
-    import jax
-    import tmol_jax as tj
-    from tmol_jax.kinematics.pose import PoseStackKinematics
-
+def test_kinematics_forward_inverse_and_dof_ad(backend, api, name, case):
+    """Check reconstruction and directional derivatives of the movable DOFs."""
     backend.molecule(case, terms=())
     backend.use_beta2016()
     pose = backend.pose
-    kin = PoseStackKinematics(pose, tj.FoldForest.reasonable_fold_forest(pose))
-    mm = tj.MoveMap.from_pose_stack(pose)
+    mm = api.MoveMap.from_pose_stack(pose)
     mm.move_all_sc = True
-    mask = kin.resolve_move_map(mm)
-    assert mask.shape[1] == 6 and kin.forest.n_nodes > 0
-    bound = kin.bind()
-    dofs = bound.initial_dofs
+    dofs, mask, bound = backend.bind_kinematics(pose, mm)
+    assert mask.shape == dofs.shape and dofs.shape[1] == 6 and len(dofs) > 0
     np.testing.assert_allclose(
-        np.asarray(bound(dofs)), np.asarray(pose.coords), rtol=1e-4, atol=2e-3
+        to_numpy(bound(dofs)), to_numpy(pose.coords), rtol=1e-4, atol=2e-3
     )
     scorer = backend.score_function.render_whole_pose_scoring_module(pose)
-    loss = lambda x: scorer(bound(x)).sum()  # noqa: E731
-    val, grad = jax.jit(jax.value_and_grad(loss))(dofs)
-    g_np = np.asarray(grad)
-    assert np.isfinite(float(val)) and np.isfinite(g_np).all()
-    if np.linalg.norm(g_np) > 1e-4:
-        active = np.asarray(mask) & (np.abs(g_np) > 0)
+
+    def loss(x):
+        return scorer(bound(x)).sum()
+
+    val, grad = backend.scalar_value_and_grad(loss, dofs)
+    assert np.isfinite(val) and np.isfinite(grad).all()
+    if np.linalg.norm(grad) > 1e-4:
+        active = to_numpy(mask) & (grad != 0)
         assert_fd(
             loss,
             dofs,
@@ -54,7 +147,7 @@ def test_kinematics_forward_inverse_and_dof_ad(backend, name, case):
             seed=77,
             step=2e-3,
             device=backend.device,
-            mask=active if active.any() else (np.abs(g_np) > 0),
+            mask=active if active.any() else grad != 0,
         )
 
 

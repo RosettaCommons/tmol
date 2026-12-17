@@ -322,6 +322,35 @@ def test_io_pose_kinematics_pack_opt_and_ligand_host_contracts(chemistry, orderi
     )
 
 
+@pytest.mark.parametrize("count", (1, 2, 3))
+def test_scan_paths(count):
+    """Each ten-atom path starts at the same virtual root."""
+    parents = np.arange(10 * count + 1, dtype=np.int32) - 1
+    parents[0] = parents[1::10] = 0
+    nodes, scans, gens = scan_ordering._get_scans(parents, np.array([0], np.int32))
+    paths = [[0, *range(i, i + 10)] for i in range(1, count * 10, 10)]
+    np.testing.assert_array_equal(nodes, np.ravel(paths))
+    np.testing.assert_array_equal(scans, 11 * np.arange(count))
+    np.testing.assert_array_equal(gens, [[0, 0], [11 * count, count]])
+
+
+def test_get_scans_three_simple_branches():
+    """Take each longer branch first, then return to the fork in generation two."""
+    parents = [0]
+    long_paths, short_paths = [], []
+    for offset in (0, 10, 20):
+        # Breadth-first numbering puts the children of atom 4 at 5 and 6.
+        parents.extend([0, *(offset + i for i in (1, 2, 3, 4, 4, 5, 6, 8, 9))])
+        long_paths.append([0, *(offset + i for i in (1, 2, 3, 4, 6, 8, 9, 10))])
+        short_paths.append([offset + i for i in (4, 5, 7)])
+    nodes, scans, gens = scan_ordering._get_scans(
+        np.array(parents, np.int32), np.array([0], np.int32)
+    )
+    np.testing.assert_array_equal(nodes, np.concatenate(long_paths + short_paths))
+    np.testing.assert_array_equal(scans, [0, 9, 18, 0, 3, 6])
+    np.testing.assert_array_equal(gens, [[0, 0], [27, 3], [36, 6]])
+
+
 def test_polymer_break_keeps_sidechain_bonds(ordering):
     from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 

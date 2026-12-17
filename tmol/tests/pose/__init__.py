@@ -2,7 +2,7 @@ import pytest
 import torch
 
 import tmol
-from tests.scientific.pose import ragged_ubiquitin
+from tests.scientific.pose import pdb_fragment, ragged_ubiquitin
 from tmol import PackedBlockTypes, PoseStackBuilder
 from tmol.io._canonical_ordering import (
     _default_canonical_ordering,
@@ -27,33 +27,27 @@ def fresh_default_packed_block_types(fresh_default_restype_set, torch_device):
     )
 
 
-@pytest.fixture
-def stack_of_two_six_res_ubqs(ubq_pdb, torch_device):
+def internal_ubiquitin(ubq_pdb, device, count):
+    """An internal fragment with neither terminus patched."""
     co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    canonical_form = _canonical_form_from_pdb(
-        co, ubq_pdb, torch_device, residue_start=0, residue_end=6
+    pbt = _default_packed_block_types(device)
+    gaps = torch.zeros((1, count, 2), dtype=torch.bool, device=device)
+    gaps[0, 0, 0] = gaps[0, -1, 1] = True
+    canonical = _canonical_form_from_pdb(
+        co,
+        ubq_pdb,
+        device,
+        residue_start=1,
+        residue_end=count + 1,
+        res_not_connected=gaps,
     )
-
-    pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-    return PoseStackBuilder.from_poses([pose_stack, pose_stack], device=torch_device)
+    return _pose_stack_from_canonical_form(co, pbt, *canonical)
 
 
 @pytest.fixture
 def stack_of_two_six_res_ubqs_no_term(ubq_pdb, torch_device):
-    co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    canonical_form = _canonical_form_from_pdb(
-        co, ubq_pdb, torch_device, residue_start=1, residue_end=7
-    )
-
-    canonical_form.res_not_connected = torch.zeros(
-        (1, 6, 2), dtype=torch.bool, device=torch_device
-    )
-    canonical_form.res_not_connected[0, 0, 0] = True  # simplest test case: not N-term
-    canonical_form.res_not_connected[0, 5, 1] = True  # simplest test case: not C-term
-    pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-    return PoseStackBuilder.from_poses([pose_stack, pose_stack], device=torch_device)
+    pose = internal_ubiquitin(ubq_pdb, torch_device, 6)
+    return PoseStackBuilder.from_poses([pose, pose], device=torch_device)
 
 
 @pytest.fixture
@@ -72,15 +66,7 @@ def stack_of_distinct_poses(distinct_pose_stacks, torch_device):
 
 @pytest.fixture
 def jagged_stack_of_465_res_ubqs(ubq_pdb, torch_device):
-    co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-
-    def pose_stack_of_nres(nres):
-        canonical_form = _canonical_form_from_pdb(
-            co, ubq_pdb, torch_device, residue_start=0, residue_end=nres
-        )
-        return _pose_stack_from_canonical_form(co, pbt, *canonical_form)
-
     return PoseStackBuilder.from_poses(
-        [pose_stack_of_nres(x) for x in [4, 6, 5]], device=torch_device
+        [pdb_fragment(tmol, ubq_pdb, torch_device, n) for n in (4, 6, 5)],
+        device=torch_device,
     )
