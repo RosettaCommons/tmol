@@ -36,3 +36,29 @@ def check_header(tmp_path, header, *, defines=()):
     source.write_text(f"#include <{header}>\n")
     proc = compile_cpp(source, tmp_path / "standalone", defines=defines)
     assert proc.returncode == 0, proc.stderr
+
+
+def load_pybind(tmp_path, name, source):
+    """Compile and load one Python extension in a private test directory."""
+    import importlib.util
+    import sys
+    import sysconfig
+
+    import pybind11
+
+    path = tmp_path / (name + sysconfig.get_config_var("EXT_SUFFIX"))
+    flags = ["-shared", "-fPIC", "-fvisibility=hidden"]
+    if sys.platform == "darwin":
+        flags.extend(["-undefined", "dynamic_lookup"])
+    build = compile_cpp(
+        source,
+        path,
+        includes=[sysconfig.get_paths()["include"], pybind11.get_include()],
+        defines=[*flags, f"-DTORCH_EXTENSION_NAME={name}"],
+        run=True,
+    )
+    assert build.returncode == 0, build.stderr
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

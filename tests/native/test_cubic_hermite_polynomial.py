@@ -5,16 +5,24 @@ import math
 from hypothesis import given, settings, strategies as st
 import pytest
 
+from . import ROOT, load_pybind, requires_cxx
 
-@pytest.fixture(scope="module", params=["python", "native"])
-def hermite(request):
+
+@pytest.fixture(
+    scope="module", params=["python", pytest.param("native", marks=requires_cxx)]
+)
+def hermite(request, tmp_path_factory):
     """Import the extension before Hypothesis starts generating examples."""
     if request.param == "python":
-        from tmol.numeric.interpolation import _cubic_hermite_polynomial as module
+        from tmol_core import cubic_hermite as module
 
         return module, st.floats(allow_infinity=False, width=16), False
 
-    from tmol.score.common import _cubic_hermite_polynomial as module
+    module = load_pybind(
+        tmp_path_factory.mktemp("hermite"),
+        "_cubic_hermite_polynomial",
+        ROOT / "tmol/score/common/_cubic_hermite_polynomial.cpp",
+    )
 
     real = (
         st.decimals(allow_infinity=False, places=3, max_value=1e5, min_value=-1e5)

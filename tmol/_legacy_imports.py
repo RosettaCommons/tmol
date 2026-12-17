@@ -85,6 +85,7 @@ register_lazy_aliases(
                 "_terminus_patches",
             )
         },
+        "tmol.numeric.interpolation._cubic_hermite_polynomial": "tmol_core.cubic_hermite",
         "tmol.optimization._armijo_compiled": "tmol.optimization._lbfgs_armijo",
         "tmol.optimization._sfxn_modules": "tmol.optimization._minimizers",
         "tmol.pack._build_missing_sidechains": "tmol.pack._pack_rotamers",

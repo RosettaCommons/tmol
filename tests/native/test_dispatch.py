@@ -1,39 +1,21 @@
 """Integer limits for kernel launches, without allocating tensors."""
 
-import importlib.util
 from pathlib import Path
-import sys
-import sysconfig
 
 import pytest
 
-from . import compile_cpp, requires_cxx
+from . import load_pybind, requires_cxx
 
 pytestmark = requires_cxx
 
 
 @pytest.fixture(scope="module")
 def ext(tmp_path_factory):
-    import pybind11
-
-    path = tmp_path_factory.mktemp("dispatch") / (
-        "_dispatch" + sysconfig.get_config_var("EXT_SUFFIX")
-    )
-    flags = ["-shared", "-fPIC", "-fvisibility=hidden"]
-    if sys.platform == "darwin":
-        flags.extend(["-undefined", "dynamic_lookup"])
-    build = compile_cpp(
+    return load_pybind(
+        tmp_path_factory.mktemp("dispatch"),
+        "_dispatch",
         Path(__file__).with_name("dispatch.cpp"),
-        path,
-        includes=[sysconfig.get_paths()["include"], pybind11.get_include()],
-        defines=flags,
-        run=True,
     )
-    assert build.returncode == 0, build.stderr
-    spec = importlib.util.spec_from_file_location("_dispatch", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.mark.parametrize("count", [2**31 - 2, 2**31 - 1])
