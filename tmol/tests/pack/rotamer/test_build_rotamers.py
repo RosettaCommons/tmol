@@ -3,6 +3,8 @@ import pytest
 import torch
 from types import SimpleNamespace
 
+import tmol
+from tests.scientific.pose import pdb_fragment
 from tmol.pack.rotamer._build_rotamers import (
     _build_chi4_by_defining_atom,
     _annotate_restype,
@@ -23,7 +25,6 @@ from tmol.pack.rotamer._chi_sampler import (
     _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler,
 )
 
-from tmol import pose_stack_from_file
 
 from tmol import PackedBlockTypes, PoseStackBuilder, PackerTask, PackerPalette
 from tmol.pack import SetPackerTask
@@ -104,22 +105,8 @@ def test_annotate_restypes(
 
 
 def test_build_rotamers_smoke(default_database, ubq_pdb, torch_device, dun_sampler):
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=11,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p1 = pdb_fragment(tmol, ubq_pdb, torch_device, 11)
+    p2 = pdb_fragment(tmol, ubq_pdb, torch_device, 10)
 
     poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     palette = PackerPalette()
@@ -323,14 +310,7 @@ def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler)
     """Create single residue kinforests for the original pose and refold."""
     chem_db = default_database.chemical
 
-    poses = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
 
     fixed_sampler = FixedAAChiSampler()
     samplers = (dun_sampler, fixed_sampler)
@@ -385,14 +365,7 @@ def test_inv_kin_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
 
     chem_db = default_database.chemical
 
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=4,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
     restype_set = p.packed_block_types.restype_set
 
     fixed_sampler = FixedAAChiSampler()
@@ -773,14 +746,7 @@ def test_construct_kinforest_for_rotamers2(
 def test_measure_original_dofs(default_database, ubq_pdb, torch_device, dun_sampler):
     chem_db = default_database.chemical
 
-    poses = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=25,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 25)
 
     # restype_set = poses.packed_block_types.restype_set
     palette = PackerPalette()
@@ -856,22 +822,8 @@ def test_measure_original_dofs(default_database, ubq_pdb, torch_device, dun_samp
 def test_measure_original_dofs2(default_database, ubq_pdb, torch_device, dun_sampler):
     chem_db = default_database.chemical
 
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=11,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p1 = pdb_fragment(tmol, ubq_pdb, torch_device, 11)
+    p2 = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
 
     poses = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
     palette = PackerPalette()
@@ -1098,14 +1050,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers(
 def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
     default_database, ubq_pdb, torch_device, dun_sampler
 ):
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=6,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 6)
     poses = PoseStackBuilder.from_poses([p] * 3, device=torch_device)
     # restype_set = poses.packed_block_types.restype_set
     palette = PackerPalette()
@@ -1178,14 +1123,7 @@ def test_create_dof_inds_to_copy_from_orig_to_rotamers2(
 
 
 def test_write_rotamers_pdb(default_database, ubq_pdb, torch_device, dun_sampler):
-    poses = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=75,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 75)
 
     palette = PackerPalette()
     task = PackerTask(poses, palette)
@@ -1213,14 +1151,7 @@ def test_write_rotamers_pdb(default_database, ubq_pdb, torch_device, dun_sampler
 
 def test_build_some_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
 
-    poses = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=75,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    poses = pdb_fragment(tmol, ubq_pdb, torch_device, 75)
     # restype_set = poses.packed_block_types.restype_set
 
     palette = PackerPalette()
@@ -1264,14 +1195,7 @@ def test_build_some_rotamers(default_database, ubq_pdb, torch_device, dun_sample
 
 def test_build_lots_of_rotamers(default_database, ubq_pdb, torch_device, dun_sampler):
     n_poses = 2
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
 
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
 
@@ -1413,14 +1337,7 @@ def test_create_dofs_for_many_rotamers(
 ):
     n_poses = 6
 
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
     palette = PackerPalette()
     task = PackerTask(poses, palette)
@@ -1564,14 +1481,7 @@ def test_new_rotamer_building_logic1(
     default_database, ubq_pdb, torch_device, dun_sampler
 ):
     n_poses = 6
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
 
     palette = PackerPalette()
@@ -1705,14 +1615,7 @@ def test_new_rotamer_building_logic2(
     default_database, ubq_pdb, torch_device, dun_sampler
 ):
     n_poses = 6
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
 
     palette = PackerPalette()
@@ -1733,14 +1636,7 @@ def test_new_rotamer_building_logic3(
     default_database, ubq_pdb, torch_device, dun_sampler
 ):
     n_poses = 6
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
+    p = pdb_fragment(tmol, ubq_pdb, torch_device, 76)
     poses = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
 
     palette = PackerPalette()

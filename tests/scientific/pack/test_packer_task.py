@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.scientific.pose import pdb_fragment
 from tests.scientific.score import single_term
 from tests.scientific.score.constraints import constrained_pose
 from tmol_core.pack.streaming import (
@@ -14,7 +15,7 @@ from tmol_core.pack.streaming import (
 )
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
-from . import get_packer_sfxn, setup_pose_stack_and_task
+from . import check_bump_filtered_pack, get_packer_sfxn, setup_pose_stack_and_task
 
 # An AIB position offers all 21 canonical choices plus AIB itself.
 PADDED = 22
@@ -430,6 +431,30 @@ def test_packing_chunk_size_rejects_invalid_override(configured, monkeypatch, de
     pose = SimpleNamespace(n_poses=1, max_n_blocks=20, device=device)
     with pytest.raises(ValueError, match="must be a positive integer"):
         packing_pose_chunk_size(pose)
+
+
+@pytest.mark.parametrize("chunk_size", [8, 16])
+def test_pack_rotamers(backend, ubiquitin, repack, chunk_size):
+    check_bump_filtered_pack(
+        backend, *repack([ubiquitin(76)] * 4), chunk_size=chunk_size
+    )
+
+
+@pytest.fixture
+def disulfide_pack(api, disulfide_pdb, device, repack):
+    return repack([pdb_fragment(api, disulfide_pdb, device)] * 4)
+
+
+def test_pack_rotamers_w_empty_interaction_graph(
+    backend, api, default_database, device, disulfide_pack
+):
+    pose, _, task = disulfide_pack
+    score = single_term(api, default_database, device, "constraint")
+    check_bump_filtered_pack(backend, pose, score, task)
+
+
+def test_pack_rotamers_w_dslf(backend, disulfide_pack):
+    check_bump_filtered_pack(backend, *disulfide_pack)
 
 
 def test_pack_rotamers_w_cst(

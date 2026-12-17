@@ -1,209 +1,57 @@
-import pytest
-import torch
+"""Torch-specific sparse layout, gradient, and dispatch contracts."""
+
 from types import SimpleNamespace
 
-from tmol import (
-    ScoreFunction,
-    ScoreType,
-    pose_stack_from_file,
-    beta2016_score_function,
-)
+import pytest
+import torch
+
+import tmol
+from tests.scientific.pack import get_packer_sfxn, setup_pose_stack_and_task
+from tests.scientific.pose import pdb_fragment
+from tmol import beta2016_score_function
+from tmol.pack import SetPackerTask, build_rotamers
 from tmol.pack.compiled._compiled import _build_interaction_graph
 from tmol_core.pack.correlation import interaction_graph_inputs
-from tmol.pack import (
-    SetPackerTask,
-    build_rotamers,
-)
-from tmol.pack._datatypes import PackerEnergyTables
-from tmol.pack._simulated_annealing import _run_simulated_annealing
-from tmol.pack._impose_rotamers import _impose_top_rotamer_assignments
-from tests.scientific.pack import get_packer_sfxn, setup_pose_stack_and_task
-from tests.scientific.pack.opth import checked_ubiquitin_rotamers
-
 from tmol_core.pack.streaming import packing_pose_chunk_size
 
 
-def build_packer_energy_tables(
-    pose_stack, rotamer_set, sfxn, chunk_size=16, raw_entries=False, bump_check=True
-):
-    rotamer_scoring_module = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
-    if raw_entries:
-        energy_indices, energy_values = rotamer_scoring_module.forward_sparse_entries(
-            rotamer_set.coords
+@pytest.fixture
+def rotamer_scorer(default_database, ubq_pdb, dun_sampler, torch_device):
+    def build(*sizes, score=None):
+        poses = [pdb_fragment(tmol, ubq_pdb, torch_device, n) for n in sizes]
+        pose, task = setup_pose_stack_and_task(poses, torch_device, dun_sampler)
+        pose, rotamers = build_rotamers(
+            pose, SetPackerTask.from_packer_task(task), pose.packed_block_types.chem_db
         )
-    else:
-        energies = rotamer_scoring_module(rotamer_set.coords).coalesce()
-        energy_indices, energy_values = (
-            energies.indices().to(torch.int32),
-            energies.values(),
-        )
+        if score is None:
+            score = get_packer_sfxn(default_database, torch_device)
+        return rotamers, score.render_rotamer_scoring_module(pose, rotamers)
 
-    (
-        max_n_bump_checked_rotamers_per_pose_tensor,
-        n_molten_blocks_per_pose,
-        n_bc_rots_per_pose,
-        bc_rot_offset_for_pose,
-        n_bc_rots_for_molten_block,
-        bc_rot_offset_for_molten_block,
-        molten_block_ind_for_bc_rot,
-        rotamer_for_nonmolten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        energy1b,
-        neighbor_row_offsets,
-        neighbor_blocks,
-        neighbor_chunk_offset_offsets,
-        chunk_pair_offset,
-        energy2b,
-    ) = _build_interaction_graph(
-        bump_check,
-        chunk_size,
-        interaction_graph_inputs(rotamer_set),
-        energy_indices,
-        energy_values,
-    )
-
-    return (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        PackerEnergyTables(
-            max_n_rotamers_per_pose=max_n_bump_checked_rotamers_per_pose_tensor.item(),
-            pose_n_res=n_molten_blocks_per_pose,
-            pose_n_rotamers=n_bc_rots_per_pose,
-            pose_rotamer_offset=bc_rot_offset_for_pose,
-            nrotamers_for_res=n_bc_rots_for_molten_block,
-            oneb_offsets=bc_rot_offset_for_molten_block,
-            res_for_rot=molten_block_ind_for_bc_rot,
-            chunk_size=chunk_size,
-            neighbor_row_offsets=neighbor_row_offsets,
-            neighbor_blocks=neighbor_blocks,
-            neighbor_chunk_offset_offsets=neighbor_chunk_offset_offsets,
-            chunk_offsets=chunk_pair_offset,
-            energy1b=energy1b,
-            energy2b=energy2b,
-        ),
-    )
-
-
-def run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn, chunk_size=16):
-    (
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        bg_bg_energies,
-        packer_energy_tables,
-    ) = build_packer_energy_tables(pose_stack, rotamer_set, sfxn, chunk_size=chunk_size)
-    scores, rotamer_assignments = _run_simulated_annealing(packer_energy_tables)
-
-    # correct for some residues being ignored as part of the background
-    scores = scores + bg_bg_energies.unsqueeze(1)
-
-    new_pose_stack = _impose_top_rotamer_assignments(
-        pose_stack,
-        rotamer_set,
-        rotamer_for_nonmolten_block,
-        n_molten_blocks_per_pose,
-        bc_rot_offset_for_molten_block,
-        bc_rot_to_orig_rot,
-        rotamer_assignments,
-    )
-    wpsm = sfxn.render_whole_pose_scoring_module(new_pose_stack)
-    new_scores = wpsm(new_pose_stack.coords)
-    torch.testing.assert_close(scores[:, 0], new_scores, atol=1e-3, rtol=1e-5)
-    return new_pose_stack, scores
-
-
-def get_constraints_only_sfxn(default_database, torch_device):
-    sfxn = ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-
-    return sfxn
-
-
-@pytest.mark.parametrize("chunk_size", [8, 16])
-def test_pack_rotamers(
-    default_database, ubq_pdb, dun_sampler, torch_device, chunk_size
-):
-    n_poses = 4
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [p] * n_poses, torch_device, dun_sampler
-    )
-    task = SetPackerTask.from_packer_task(task)
-
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn, chunk_size=chunk_size)
+    return build
 
 
 @pytest.mark.parametrize("bump_check", [False, True])
 def test_raw_rotamer_entries_match_coalesced_interaction_graph(
-    default_database, ubq_pdb, dun_sampler, torch_device, bump_check
+    rotamer_scorer, torch_device, bump_check
 ):
     if torch_device.type != "cuda":
         pytest.skip("raw duplicate accumulation requires CUDA atomics")
 
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=20,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose] * 2, torch_device, dun_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    coalesced = build_packer_energy_tables(
-        pose_stack, rotamer_set, sfxn, bump_check=bump_check
-    )
-    raw = build_packer_energy_tables(
-        pose_stack, rotamer_set, sfxn, raw_entries=True, bump_check=bump_check
-    )
+    rotamers, scorer = rotamer_scorer(20, 20)
+    layout = interaction_graph_inputs(rotamers)
 
-    for coalesced_tensor, raw_tensor in zip(coalesced[:-1], raw[:-1]):
-        torch.testing.assert_close(coalesced_tensor, raw_tensor)
-    coalesced_tables, raw_tables = coalesced[-1], raw[-1]
-    assert (
-        coalesced_tables.max_n_rotamers_per_pose == raw_tables.max_n_rotamers_per_pose
-    )
-    assert coalesced_tables.chunk_size == raw_tables.chunk_size
-    for attribute in (
-        "pose_n_res",
-        "pose_n_rotamers",
-        "pose_rotamer_offset",
-        "nrotamers_for_res",
-        "oneb_offsets",
-        "res_for_rot",
-        "neighbor_row_offsets",
-        "neighbor_blocks",
-        "neighbor_chunk_offset_offsets",
-        "chunk_offsets",
-        "energy1b",
-        "energy2b",
-    ):
-        torch.testing.assert_close(
-            getattr(coalesced_tables, attribute),
-            getattr(raw_tables, attribute),
-            atol=1e-3,
-            rtol=1e-5,
-        )
+    def graph(indices, values):
+        return _build_interaction_graph(bump_check, 16, layout, indices, values)
+
+    coo = scorer(rotamers.coords).coalesce()
+    coalesced = graph(coo.indices().to(torch.int32), coo.values())
+    raw = graph(*scorer.forward_sparse_entries(rotamers.coords))
+    # Only the one- and two-body energy arrays are subject to reduction noise.
+    for i, (expected, actual) in enumerate(zip(coalesced, raw, strict=True)):
+        if i in (10, 15):
+            torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-5)
+        else:
+            torch.testing.assert_close(actual, expected)
 
 
 def test_packing_chunk_size_counts_cached_allocator_memory(monkeypatch):
@@ -220,24 +68,9 @@ def test_packing_chunk_size_counts_cached_allocator_memory(monkeypatch):
 
 
 def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
-    default_database, ubq_pdb, dun_sampler, torch_device
+    rotamer_scorer, torch_device
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    scorer = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
-
+    rotamer_set, scorer = rotamer_scorer(10)
     shared_coords = rotamer_set.coords.detach().clone().requires_grad_(True)
     shared = scorer(shared_coords).coalesce()
     (shared_grad,) = torch.autograd.grad(shared.values().sum(), shared_coords)
@@ -281,24 +114,9 @@ def test_shared_rotamer_dispatch_matches_independent_lk_ball_layout(
 
 
 def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
-    default_database, ubq_pdb, dun_sampler, torch_device
+    rotamer_scorer, torch_device
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack,
-        SetPackerTask.from_packer_task(task),
-        pose_stack.packed_block_types.chem_db,
-    )
-    scorer = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
+    rotamer_set, scorer = rotamer_scorer(10)
     ljlk = next(term for term in scorer.term_modules if term.classname == "LJLK")
     hbond = next(term for term in scorer.term_modules if term.classname == "HBond")
 
@@ -358,25 +176,11 @@ def test_shared_rotamer_dispatch_matches_independent_hbond_layout(
 
 
 def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
-    default_database, ubq_pdb, dun_sampler, torch_device, monkeypatch
+    rotamer_scorer, torch_device, monkeypatch
 ):
     from tmol.score import _score_function
 
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
-    task = SetPackerTask.from_packer_task(task)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    scorer = sfxn.render_rotamer_scoring_module(pose_stack, rotamer_set)
+    rotamer_set, scorer = rotamer_scorer(10)
     assert scorer._fused_ljlk_elec is not None
     if torch_device.type == "cpu":
         scorer._cpu_term_workers = 1
@@ -582,33 +386,9 @@ def test_weighted_fused_ljlk_elec_rotamer_scores_match_fallback(
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_bonded_packing_topology_without_scores(
-    ubq_pdb, dun_sampler, torch_device, dtype
-):
-    short = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=4,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    long = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=7,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [short, long], torch_device, dun_sampler
-    )
-    pose_stack, rotamers = build_rotamers(
-        pose_stack,
-        SetPackerTask.from_packer_task(task),
-        pose_stack.packed_block_types.chem_db,
-    )
-    scorer = beta2016_score_function(device=torch_device).render_rotamer_scoring_module(
-        pose_stack, rotamers
+def test_bonded_packing_topology_without_scores(rotamer_scorer, torch_device, dtype):
+    rotamers, scorer = rotamer_scorer(
+        4, 7, score=beta2016_score_function(device=torch_device)
     )
     tested = set()
     for term in scorer.term_modules:
@@ -642,30 +422,14 @@ def test_bonded_packing_topology_without_scores(
 
 
 def test_packing_pages_shared_lk_ball_dispatch(
-    default_database, ubq_pdb, dun_sampler, torch_device, monkeypatch
+    rotamer_scorer, torch_device, monkeypatch
 ):
     from tmol.score import _score_function
 
     if torch_device.type != "cuda":
         pytest.skip("sharing the fused dispatch across terms is a CUDA-only path")
 
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task([pose], torch_device, dun_sampler)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack,
-        SetPackerTask.from_packer_task(task),
-        pose_stack.packed_block_types.chem_db,
-    )
-    scorer = get_packer_sfxn(
-        default_database, torch_device
-    ).render_rotamer_scoring_module(pose_stack, rotamer_set)
+    rotamer_set, scorer = rotamer_scorer(10)
     lk_ball = next(term for term in scorer.term_modules if term.classname == "LKBall")
     lk_ball_index = scorer.term_modules.index(lk_ball)
     weight_offset = sum(
@@ -754,54 +518,3 @@ def test_fused_ljlk_elec_empty_table_gradient(monkeypatch):
         (torch.Size([0]), torch.Size([0, 0])),
         (torch.Size([0]), torch.Size([3, 0])),
     ]
-
-
-def test_pack_rotamers_optH(default_database, torch_device):
-    from tmol_core.backend import get_backend
-
-    pose, rotamers = checked_ubiquitin_rotamers(get_backend("torch"), torch_device)
-    run_pack_and_assert_scores(
-        pose, rotamers, get_packer_sfxn(default_database, torch_device)
-    )
-
-
-def test_pack_rotamers_w_empty_interaction_graph(
-    default_database, disulfide_pdb, dun_sampler, torch_device
-):
-    n_poses = 4
-    p = pose_stack_from_file(
-        disulfide_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [p] * n_poses, torch_device, dun_sampler
-    )
-    task = SetPackerTask.from_packer_task(task)
-    sfxn = get_constraints_only_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn)
-
-
-def test_pack_rotamers_w_dslf(
-    default_database, disulfide_pdb, dun_sampler, torch_device
-):
-    n_poses = 4
-    p = pose_stack_from_file(
-        disulfide_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    pose_stack, task = setup_pose_stack_and_task(
-        [p] * n_poses, torch_device, dun_sampler
-    )
-    task = SetPackerTask.from_packer_task(task)
-    sfxn = get_packer_sfxn(default_database, torch_device)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack, task, pose_stack.packed_block_types.chem_db
-    )
-    run_pack_and_assert_scores(pose_stack, rotamer_set, sfxn)
