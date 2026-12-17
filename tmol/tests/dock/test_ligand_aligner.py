@@ -11,20 +11,17 @@ import tmol.dock.ga as ga_module
 from tmol.dock import GridBackend, LigandAligner, RandomPlacement
 from tmol.dock.ga import LigandGeneLayout, run_docking
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    _ligand_block,
-    _load_cdk2_pose,
-)
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._movable import (
     movable_pose_stack,
 )
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
 @pytest.fixture(scope="module")
 def cpu_aligner_case():
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     backend = GridBackend.from_pose_stack(
         reference, ligand_block, param_db, kin_dtype=torch.float64
     ).for_ligand_block(0)

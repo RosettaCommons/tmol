@@ -498,6 +498,37 @@ class Execution:
             return partial(render, pose)
         return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
 
+    def ligand_interface(self, pose, database, score, name, *, sum_terms=True):
+        """Score both orientations of ligand-to-receptor pairs in one complex."""
+        assert pose.n_poses == 1
+        types = pose.packed_block_types.active_block_types
+        names = [
+            types[i].name3 if i >= 0 else None for i in to_numpy(pose.block_type_ind)[0]
+        ]
+        mask = np.array([block == name for block in names])
+        assert mask.any(), (name, names)
+        if self.framework == "torch":
+            from tmol.ops import calculate_block_pair_ddg
+
+            values = calculate_block_pair_ddg(
+                pose,
+                self.array(mask[None]),
+                sfxn=score,
+                param_db=database,
+                minimize=False,
+                pack=False,
+                sum_terms=sum_terms,
+            )
+        else:
+            scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
+            pairs = np.argwhere(mask[:, None] != mask[None, :])
+            values = scorer.score_interactions(
+                pose.coords,
+                self.array(pairs, np.int32),
+                sum_terms=sum_terms,
+            )
+        return to_numpy(values), mask
+
     def compile_reference(self, fn):
         """Keep a long array reference in a single JAX computation."""
         return self.module.jit(fn) if self.framework == "jax" else fn

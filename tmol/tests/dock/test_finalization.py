@@ -31,20 +31,13 @@ from tmol.dock.finalization import (
     _score_pose_stack,
     finalize_ga_docking,
 )
-from tmol.io._pose_stack_from_biotite import pose_stack_from_atom_array
 from tmol.score import beta2016_score_function
-from tmol.tests.dock.test_ligand_dof_roundtrip import _load_cdk2_pose_on_device
-from tmol.tests.dock.test_ligand_dof_roundtrip import (
-    PLI_DATA_DIR,
-    _ligand_block,
-    _load_cdk2_pose,
-)
-from tmol.tests.ligand.test_protein_ligand_ddg import _load_complex_cif
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._movable import (
     movable_block_mapping,
     movable_pose_stack,
 )
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
 class _CompactStubBackend(ScoringBackend):
@@ -103,19 +96,6 @@ def _refinable_atom_mask(reference, ligand_block, sidechain_blocks):
             if atom.name not in ("N", "CA", "C", "O"):
                 mask[start + index] = True
     return mask
-
-
-def _load_target(target: str, device: torch.device):
-    pose_stack, context = pose_stack_from_atom_array(
-        _load_complex_cif(target),
-        device=device,
-        prepare_ligands=True,
-        ligand_params_files=[str(PLI_DATA_DIR / f"{target}.xtal-lig.mmff94.tmol")],
-        optimize_hydrogens=False,
-        param_db=ParameterDatabase.get_default(),
-        return_context=True,
-    )
-    return pose_stack, context.parameter_database
 
 
 def _flexible_sidechains(reference, ligand_block, count=1):
@@ -191,8 +171,8 @@ def _bad_bond_count(reference, actual, blocks):
 
 
 def test_simple_entropy_excludes_known_ace_proton_chi():
-    pose_stack, _ = _load_target("ace", torch.device("cpu"))
-    ligand_block = _ligand_block(pose_stack)
+    pose_stack, _ = load_target_pose("ace", dtype=torch.float32)
+    ligand_block = find_ligand_block(pose_stack)
     block_type = pose_stack.block_type(0, ligand_block)
 
     # The pinned ACE tmol residue declares 13 chis; chi13 is N3-H2.
@@ -201,8 +181,8 @@ def test_simple_entropy_excludes_known_ace_proton_chi():
 
 
 def test_receptor_only_builder_removes_ligand_and_preserves_receptor():
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     receptor = _receptor_only_pose_stack(reference, ligand_block)
     ligand = movable_pose_stack(reference, ligand_block)
 
@@ -219,8 +199,8 @@ def test_receptor_only_builder_removes_ligand_and_preserves_receptor():
 
 
 def test_top_candidates_are_promoted_without_moving_receptor():
-    reference, _ = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, _ = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     population = repeat_pose_stack(reference, 3)
     ligand_population = movable_pose_stack(population, ligand_block)
     ligand_population.coords[:, :, 0] += torch.tensor([1.0, 2.0, 3.0])[:, None]
@@ -264,8 +244,8 @@ def test_top_candidates_are_promoted_without_moving_receptor():
 
 
 def test_flexible_top_candidates_restore_distinct_sidechains():
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     sidechain_blocks = _flexible_sidechains(reference, ligand_block, count=2)
     ga_result = _flexible_ga_result(reference, ligand_block, sidechain_blocks, npool=3)
     backend = _CompactStubBackend(param_db, ligand_block, sidechain_blocks)
@@ -302,8 +282,8 @@ def test_flexible_top_candidates_restore_distinct_sidechains():
 
 @pytest.mark.slow
 def test_cdk2_cpu_flexible_finalization_refines_sidechain_and_apo(monkeypatch):
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     sidechain_blocks = _flexible_sidechains(reference, ligand_block)
     ga_result = _flexible_ga_result(reference, ligand_block, sidechain_blocks, npool=1)
     backend = _CompactStubBackend(param_db, ligand_block, sidechain_blocks)
@@ -409,12 +389,12 @@ def test_cdk2_cpu_flexible_finalization_refines_sidechain_and_apo(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 @pytest.mark.slow
 def test_cdk2_grid_docking_exact_finalization_and_dg_assembly():
-    cpu_reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(cpu_reference)
+    cpu_reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(cpu_reference)
     grid_backend = GridBackend.from_pose_stack(
         cpu_reference, ligand_block, param_db, kin_dtype=torch.float32
     )
-    reference, _ = _load_cdk2_pose_on_device(torch.device("cuda"))
+    reference, _ = load_target_pose(device=torch.device("cuda"))
     result = run_docking(
         reference,
         grid_backend,
@@ -481,8 +461,8 @@ def test_cdk2_grid_docking_exact_finalization_and_dg_assembly():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 @pytest.mark.slow
 def test_cdk2_flexible_grid_docking_exact_finalization_e2e():
-    cpu_reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(cpu_reference)
+    cpu_reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(cpu_reference)
     sidechain_blocks = _flexible_sidechains(cpu_reference, ligand_block)
     grid_backend = GridBackend.from_pose_stack(
         cpu_reference,
@@ -491,7 +471,7 @@ def test_cdk2_flexible_grid_docking_exact_finalization_e2e():
         kin_dtype=torch.float32,
         flexible_residues=sidechain_blocks,
     )
-    reference, _ = _load_cdk2_pose_on_device(torch.device("cuda"))
+    reference, _ = load_target_pose(device=torch.device("cuda"))
     torch.cuda.synchronize()
     started = time.perf_counter()
     result = run_docking(
@@ -630,8 +610,8 @@ def test_refine_repack_offers_rotamers(cdk2_pose_and_db):
 
 def test_finalize_without_top_k_uses_protocol_count_capped_by_pool():
     """``finalize`` with no ``top_k`` takes the protocol's count, at most the pool."""
-    reference, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(reference)
+    reference, param_db = load_target_pose()
+    ligand_block = find_ligand_block(reference)
     backend = GridBackend.from_pose_stack(
         reference, ligand_block, param_db, kin_dtype=torch.float64
     )
@@ -669,7 +649,7 @@ def test_refinement_uses_requested_freedoms(
     cdk2_pose_and_db, monkeypatch, backend_flex, selection, space
 ):
     reference, db = cdk2_pose_and_db
-    ligand = _ligand_block(reference)
+    ligand = find_ligand_block(reference)
     choices = _flexible_sidechains(reference, ligand, count=2)
     assert len(choices) == 2
     backend_blocks = choices[:1] if backend_flex else ()
@@ -733,7 +713,7 @@ def test_refinement_restores_fixed_atoms_after_packing(
     cdk2_pose_and_db, monkeypatch, space
 ):
     pose, db = cdk2_pose_and_db
-    ligand = _ligand_block(pose)
+    ligand = find_ligand_block(pose)
     mask = finalization_module._ligand_atom_mask(pose, ligand)
     released = []
     sfxn = beta2016_score_function(device=pose.device, param_db=db)
@@ -786,7 +766,7 @@ def test_refinement_restores_fixed_atoms_after_packing(
 
 def test_torsion_repacking_preserves_fixed_receptor(cdk2_pose_and_db):
     pose, db = cdk2_pose_and_db
-    ligand = _ligand_block(pose)
+    ligand = find_ligand_block(pose)
     blocks = _flexible_sidechains(pose, ligand, count=1)
     atoms = finalization_module._refinement_sidechain_atoms(pose, ligand, blocks)
     mask = finalization_module._ligand_atom_mask(pose, ligand)

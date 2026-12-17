@@ -11,7 +11,7 @@ from tmol.dock import (
 )
 from tmol.dock.ga import search_layout
 from tmol.dock.scoring_backend import ScoringBackend
-from tmol.tests.dock.test_ligand_dof_roundtrip import _ligand_block, _load_cdk2_pose
+from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
 def _flexible_residue(pose_stack, ligand_block):
@@ -25,8 +25,8 @@ def _flexible_residue(pose_stack, ligand_block):
 
 @pytest.fixture(scope="module")
 def cdk2_case():
-    pose_stack, param_db = _load_cdk2_pose()
-    ligand_block = _ligand_block(pose_stack)
+    pose_stack, param_db = load_target_pose()
+    ligand_block = find_ligand_block(pose_stack)
     return (
         pose_stack,
         param_db,

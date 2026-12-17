@@ -116,6 +116,27 @@ def biotite_protein_dna():
     return load_structure("pdb", "1ysa.pdb")
 
 
+@pytest.fixture
+def cif_184l_with_i4b():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "184l__1__1.A__1.E.cif"))
+
+
+@pytest.fixture
+def cif_155c_with_hem():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "155c__1__1.A__1.B.cif"))
+
+
+@pytest.fixture
+def cif_1a25_with_pse():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "1a25__1__1.B__1.I.cif"))
+
+
 def gapped_dipeptide():
     """A two-residue structure with a bond spanning a geometry gap."""
     import biotite.structure as struc
