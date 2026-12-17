@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from tests.scientific.pose import pdb_fragment
-from tests.scientific.score import single_term
+from tests.scientific.score import pdb_pose, single_term
 from tests.scientific.score.constraints import constrained_pose
 from tmol_core.pack.streaming import (
     PACKER_TASK_POSE_TENSORS,
@@ -15,7 +15,12 @@ from tmol_core.pack.streaming import (
 )
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
-from . import check_bump_filtered_pack, get_packer_sfxn, setup_pose_stack_and_task
+from . import (
+    check_bump_filtered_pack,
+    get_packer_sfxn,
+    residue_types,
+    setup_pose_stack_and_task,
+)
 
 # An AIB position offers all 21 canonical choices plus AIB itself.
 PADDED = 22
@@ -591,3 +596,110 @@ def test_pack_rotamers2(api, ubiquitin, repack):
 
 def test_pack_rotamers_irregular_sized_poses(api, ubiquitin, repack):
     _check_expanded_pack(api, repack, [ubiquitin(i) for i in range(20, 40)])
+
+
+@pytest.fixture(params=["FixedAAChiSampler", "IncludeCurrentSampler"])
+def sampler(api, request):
+    return getattr(api.pack, request.param)()
+
+
+def test_annotate_residue_type_smoke(sampler, api, default_database):
+    (ala,) = residue_types(api, default_database.chemical, {"ALA"})
+    sampler.annotate_residue_type(ala)
+
+
+def test_annotate_packed_block_types_smoke(sampler, api, default_database, device):
+    chemical = default_database.chemical
+    types = residue_types(api, chemical, {"ALA", "GLY", "TYR"})
+    restype_set = api.chemical.ResidueTypeSet.from_restype_list(chemical, types)
+    for rt in types:
+        sampler.annotate_residue_type(rt)
+    pbt = api.PackedBlockTypes.from_restype_list(
+        chemical, restype_set, types, device=device
+    )
+    sampler.annotate_packed_block_types(pbt)
+
+
+def test_fixed_aa_residue_types(api, default_database):
+    """Residues with no heavy chi get one conformer, built from CA's branches."""
+    types = residue_types(
+        api, default_database.chemical, {"ALA", "DALA", "GLY", "AIB", "SER"}
+    )
+    restypes = {rt.name: rt for rt in types}
+    sampler = api.pack.FixedAAChiSampler()
+    assert not sampler.defines_rotamers_for_residue_type(restypes["SER"])
+    expected_sc_atoms = {
+        "ALA": ("CB",),
+        "DALA": ("CB",),
+        "GLY": ("HA2", "HA3"),
+        "AIB": ("CB1", "CB2"),
+    }
+    for name, sc_atoms in expected_sc_atoms.items():
+        assert sampler.defines_rotamers_for_residue_type(restypes[name])
+        assert sampler.first_sc_atoms_for_residue_type(restypes[name]) == sc_atoms
+
+
+@pytest.fixture
+def internal_fragments(api, backend, ubq_pdb, device):
+    fragments = [pdb_pose(backend, ubq_pdb, span) for span in ((5, 11), (1, 8))]
+    return api.PoseStackBuilder.from_poses(fragments, device=device)
+
+
+def _repacking_task(poses, sampler):
+    task = PackerTask(poses, PackerPalette())
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(sampler)
+    return task
+
+
+def _annotate_sampler(poses, sampler):
+    for rt in poses.packed_block_types.active_block_types:
+        sampler.annotate_residue_type(rt)
+    sampler.annotate_packed_block_types(poses.packed_block_types)
+
+
+def _assert_rotamer_owners(counts, owners, expected, device):
+    assert counts.device == owners.device == device
+    assert counts.shape == (21 * 13,)
+    assert owners.shape == (len(expected),)
+    gold = np.zeros(21 * 13, dtype=np.int32)
+    gold[expected] = 1
+    np.testing.assert_equal(gold, to_numpy(counts))
+    np.testing.assert_equal(np.array(expected, dtype=np.int32), to_numpy(owners))
+
+
+def test_chi_sampler_smoke(api, internal_fragments, device):
+    poses = internal_fragments
+    sampler = api.pack.FixedAAChiSampler()
+    task = _repacking_task(poses, sampler)
+    _annotate_sampler(poses, sampler)
+    counts, owners, atoms, angles = sampler.sample_chi_for_poses(
+        poses, SetPackerTask.from_packer_task(task)
+    )
+    assert atoms.shape == angles.shape == (1, 1)
+    assert atoms.device == angles.device == device
+    names = [bt.name for bt in poses.packed_block_types.active_block_types]
+    considered = task.per_block_considered_block_types[0, 4].tolist()
+    gly_index = considered.index(names.index("GLY"))
+    _assert_rotamer_owners(counts, owners, [4 * 21 + gly_index], device)
+
+
+def test_include_current_sampler_smoke(api, internal_fragments, device):
+    poses = internal_fragments
+    sampler = api.pack.IncludeCurrentSampler()
+    task = _repacking_task(poses, sampler)
+    disabled = [(0, 0), (0, 2), (0, 4), (1, 1), (1, 3), (1, 5)]
+    task.disable_packing_by_block_mask(_mask(task, *zip(*disabled)))
+    concrete = SetPackerTask.from_packer_task(task)
+    _annotate_sampler(poses, sampler)
+    counts, owners, options = sampler.create_samples_for_poses(poses, concrete)
+    assert options == {"copy_input_coordinates": True}
+    considered = to_numpy(concrete.per_block_considered_block_types)
+    current = to_numpy(poses.block_type_ind64)
+    expected = []
+    for pose, length in enumerate((6, 7)):
+        for res in range(length):
+            if (pose, res) not in disabled:
+                slot = considered[pose, res].tolist().index(current[pose, res])
+                expected.append((pose * 6 + res) * 21 + slot)
+    _assert_rotamer_owners(counts, owners, expected, device)

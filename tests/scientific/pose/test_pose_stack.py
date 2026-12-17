@@ -5,7 +5,7 @@ import pytest
 
 from tmol_core.pose import packed_block_types
 from tmol_core.runtime import get_runtime, to_numpy
-from . import pdb_fragment, ragged_ubiquitin
+from . import ragged_ubiquitin
 
 
 @pytest.fixture
@@ -80,9 +80,32 @@ def test_expand_coords(ragged, backend, dtype):
     np.testing.assert_array_equal(grad, expected.astype(dtype), strict=True)
 
 
-def test_round_trip_irregular_pose_stack_and_split(api, ubq_pdb, device, backend):
-    poses = [pdb_fragment(api, ubq_pdb, device, end) for end in range(20, 24)]
-    batch = api.PoseStackBuilder.from_poses(poses, device=device)
+@pytest.fixture
+def irregular_poses(api, device, ubiquitin):
+    poses = [ubiquitin(end) for end in range(20, 24)]
+    return poses, api.PoseStackBuilder.from_poses(poses, device=device)
+
+
+def test_pdb_info_split(irregular_poses):
+    poses, batch = irregular_poses
+    for i, original in enumerate(poses):
+        split = batch.pdb_info.split(i)
+        for name, length in (
+            ("residue_labels", "max_n_blocks"),
+            ("residue_insertion_codes", "max_n_blocks"),
+            ("chain_labels", "max_n_blocks"),
+            ("atom_occupancy", "max_n_pose_atoms"),
+            ("atom_b_factor", "max_n_pose_atoms"),
+        ):
+            field = getattr(split, name)
+            assert field.shape == (1, getattr(batch, length))
+            np.testing.assert_equal(
+                getattr(original.pdb_info, name), field[:, : getattr(original, length)]
+            )
+
+
+def test_round_trip_irregular_pose_stack_and_split(irregular_poses, backend):
+    poses, batch = irregular_poses
     for i, original in enumerate(poses):
         split = batch.split(i)
         assert split.n_poses == 1
@@ -196,3 +219,82 @@ def test_residue_types_beyond_the_kernel_connection_capacity_are_refused(
         api.PackedBlockTypes.from_restype_list(
             default_database.chemical, types, types.residue_types, device=device
         )
+
+
+def test_repeat_pose_stack_matches_builder(ragged, api, backend):
+    single = ragged.split(0)
+    repeated = api.pose.repeat_pose_stack(single, 3)
+    expected = api.PoseStackBuilder.from_poses([single] * 3, device=single.device)
+    assert repeated.n_poses == 3
+    for name in (
+        "coords",
+        "block_type_ind64",
+        "block_coord_offset64",
+        "inter_residue_connections64",
+        "chain_id64",
+    ):
+        backend.assert_close(getattr(repeated, name), getattr(expected, name))
+    backend.assert_close(
+        repeated.inter_block_bondsep.to_dense(), expected.inter_block_bondsep.to_dense()
+    )
+    np.testing.assert_array_equal(
+        repeated.pdb_info.residue_labels, expected.pdb_info.residue_labels
+    )
+
+
+def test_select_blocks_keeps_selected_atoms_and_clears_dropped_links(
+    ragged,
+    api,
+    backend,
+):
+    single = ragged.split(0)
+    blocks = [3, 4, 9]
+    selected = api.pose.select_blocks(single, blocks)
+    assert selected.max_n_blocks == 3
+
+    for new, old in enumerate(blocks):
+        n_atoms = single.block_type(0, old).n_atoms
+        old_start = int(single.block_coord_offset64[0, old])
+        new_start = int(selected.block_coord_offset64[0, new])
+        backend.assert_close(
+            selected.coords[0, new_start : new_start + n_atoms],
+            single.coords[0, old_start : old_start + n_atoms],
+        )
+
+    partners = selected.inter_residue_connections64[0, :, :, 0]
+    # blocks 3 and 4 stay bonded to each other; the link 4-5 and 9's links go away
+    assert set(partners.flatten().tolist()) <= {-1, 0, 1}
+    assert (partners[0] == 1).any() and (partners[1] == 0).any()
+    assert (partners[2] == -1).all()
+
+    np.testing.assert_array_equal(
+        selected.pdb_info.residue_labels[0], single.pdb_info.residue_labels[0, blocks]
+    )
+    backend.assert_close(
+        selected.inter_block_bondsep.to_dense(),
+        single.inter_block_bondsep.to_dense()[:, blocks][:, :, blocks],
+    )
+
+
+def test_select_then_replace_poses_round_trips(ragged, api, backend):
+    stack = api.pose.repeat_pose_stack(ragged.split(0), 4)
+    offsets = backend.array(np.arange(4, dtype=np.float32))
+    stack = stack.replace(coords=stack.coords + offsets[:, None, None])
+    poses = backend.array([3, 1])
+    subset = api.pose.select_poses(stack, poses)
+    assert subset.n_poses == 2
+    backend.assert_close(subset.coords, stack.coords[poses])
+
+    edited = subset.coords + 10.0
+    merged = api.pose.replace_poses(stack, poses, subset.replace(coords=edited))
+    backend.assert_close(merged.coords[poses], edited)
+    unchanged = backend.array([0, 2])
+    backend.assert_close(merged.coords[unchanged], stack.coords[unchanged])
+    for name in ("block_type_ind64", "inter_residue_connections64", "chain_id64"):
+        backend.assert_close(getattr(merged, name), getattr(stack, name))
+    backend.assert_close(
+        merged.inter_block_bondsep.to_dense(), stack.inter_block_bondsep.to_dense()
+    )
+    np.testing.assert_array_equal(
+        merged.pdb_info.atom_b_factor, stack.pdb_info.atom_b_factor
+    )

@@ -5,11 +5,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.data import DATA
+from tests.data import DATA, read_text
+from tmol_core.kinematics.fold_forest import EdgeType
 from tmol_core.kinematics import NodeType
 from tmol_core.runtime import to_numpy
 
 from .execution import assert_fd
+from .pose import pdb_fragment
 from .molecules import BACKBONE_CASES, DOMAIN_CASES
 
 
@@ -279,3 +281,66 @@ def test_short_armijo_checkpoint_resumes(backend, split):
     assert resumed["n_iter"] == expected["n_iter"] == 6
     np.testing.assert_allclose(resumed["x"], expected["x"], atol=1e-5)
     np.testing.assert_allclose(resumed["fun"], expected["fun"], atol=1e-5)
+
+
+def _real_edges(fold_forest, pose_idx):
+    """Return the set of (type, start, end) tuples for all real edges in a pose."""
+    return {
+        (EdgeType(int(e[0])), int(e[1]), int(e[2]))
+        for e in fold_forest.edges[pose_idx]
+        if e[0] != -1
+    }
+
+
+def _check_jump_indices(fold_forest, pose_idx):
+    """Assert that jump indices form a valid 0..n_jumps-1 assignment.
+
+    Only true jumps are numbered; a root jump is identified by its downstream
+    block and carries -1, so numbering one would leave a gap in the jump
+    indices that validate_fold_forest rejects.
+    """
+    edges = fold_forest.edges[pose_idx, : fold_forest.n_edges[pose_idx]]
+    jumps = edges[edges[:, 0] == EdgeType.jump, 3]
+    assert sorted(jumps) == list(range(len(jumps)))
+    assert np.all(edges[edges[:, 0] == EdgeType.root_jump, 3] == -1)
+
+
+@pytest.fixture
+def pertuzumab(api, device):
+    return pdb_fragment(api, read_text(DATA / "pdb/1s78.pdb"), device)
+
+
+def test_reasonable_fold_forest_smoke(api, device, pertuzumab):
+    pose_stack = api.PoseStackBuilder.from_poses([pertuzumab], device=device)
+    fold_forest = api.FoldForest.reasonable_fold_forest(pose_stack)
+    assert fold_forest.n_edges.shape[0] == pose_stack.n_poses
+    assert fold_forest.max_n_edges == 6
+
+
+def test_jagged_reasonable_fold_forest(api, device, ubiquitin, pertuzumab):
+    pose_stack = api.PoseStackBuilder.from_poses(
+        [ubiquitin(), pertuzumab], device=device
+    )
+    fold_forest = api.FoldForest.reasonable_fold_forest(pose_stack)
+    assert fold_forest.n_edges.shape[0] == pose_stack.n_poses
+    assert fold_forest.max_n_edges == 6
+    assert fold_forest.n_edges[0] == 2
+    assert fold_forest.n_edges[1] == 6
+
+    # Pose 0: ubiquitin — one polymer chain 0..75, one root-jump
+    assert _real_edges(fold_forest, 0) == {
+        (EdgeType.polymer, 0, 75),
+        (EdgeType.root_jump, -1, 0),
+    }
+    _check_jump_indices(fold_forest, 0)
+
+    # Pose 1: erbb2 + pertuzumab — three disconnected polymer chains
+    assert _real_edges(fold_forest, 1) == {
+        (EdgeType.polymer, 0, 554),
+        (EdgeType.root_jump, -1, 0),
+        (EdgeType.polymer, 555, 768),
+        (EdgeType.root_jump, -1, 555),
+        (EdgeType.polymer, 769, 990),
+        (EdgeType.root_jump, -1, 769),
+    }
+    _check_jump_indices(fold_forest, 1)

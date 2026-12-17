@@ -1,7 +1,6 @@
 """Dunbrack annotations and samples must follow the active library mapping."""
 
 import attr
-import cattr
 import numpy as np
 import pytest
 
@@ -10,6 +9,7 @@ from tests.scientific.score.dunbrack import (
     fresh_sampler_pose,
     sampler_ubiquitin,
 )
+from . import residue_types
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
 
@@ -17,14 +17,6 @@ from tmol_core.runtime import get_runtime, to_numpy
 @pytest.fixture
 def sampler(default_database, device):
     return get_runtime().dunbrack_sampler(default_database, device=device)
-
-
-def residue_types(api, chemical, names):
-    return [
-        cattr.structure(cattr.unstructure(res), api.chemical.RefinedResidueType)
-        for res in chemical.residues
-        if res.name in names
-    ]
 
 
 def test_annotate_residue_type(sampler, api, default_database, backend):
