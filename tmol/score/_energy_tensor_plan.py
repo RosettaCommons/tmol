@@ -687,7 +687,6 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
     """Callable fixed-topology completion, ``OptH``, and differentiable scorer."""
 
     _float_dtypes = (torch.float32, torch.float64)
-    _methyl = None
 
     def _make_hydrogen_mask(self, hydrogen):
         mask = torch.zeros_like(self._leaf.leaf_args[1])

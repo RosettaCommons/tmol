@@ -39,7 +39,9 @@ from tmol_core.io.disulfides import (  # noqa: F401
 )
 from tmol_core.io.methyl_branches import (  # noqa: F401
     _DEFINITIONS,
+    _ORIENTATION_ROUNDOFF_BOUND,
     _SOURCE_EQUIVALENT,
+    _normalized_methyl_volume,
     annotate_methyl_source_equivalence as _annotate_methyl_source_equivalence,
     methyl_type_tables_np,
 )
@@ -269,11 +271,6 @@ def _methyl_type_tables(pbt):
 
 
 def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=None):
-    from tmol.io._methyl_branches import (
-        _ORIENTATION_ROUNDOFF_BOUND,
-        _normalized_methyl_volume,
-    )
-
     definitions, desired, swaps = _methyl_type_tables(pbt)
     types = block_types.clamp_min(0)
     rows = definitions[types]

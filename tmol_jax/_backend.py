@@ -69,6 +69,9 @@ class JaxBackend(Backend):
     where = staticmethod(jnp.where)
     amin = staticmethod(jnp.amin)
     cross = staticmethod(jnp.cross)
+    vector_norm = staticmethod(lambda x: jnp.linalg.norm(x, axis=-1))
+    double_precision = staticmethod(jax.enable_x64)
+    array_version = staticmethod(lambda x: 0)  # Immutable arrays never change in place.
     atan2 = staticmethod(jnp.arctan2)
     sin = staticmethod(jnp.sin)
     sqrt = staticmethod(jnp.sqrt)
@@ -184,7 +187,11 @@ class JaxBackend(Backend):
         from tmol_jax.score.constraint import torsion
 
         with jax.enable_x64(), self.device_scope(self.device_of(p0)):
-            measured = torsion(jnp.stack((p0, p1, p2, p3), axis=-2).astype(jnp.float64))
+            points = jnp.stack((p0, p1, p2, p3), axis=-2).astype(jnp.float64)
+            # A missing atom has no measurable angle. The scoring kernel
+            # otherwise treats an undefined torsion as a zero contribution.
+            valid = jnp.isfinite(points).all(axis=(-2, -1))
+            measured = jnp.where(valid, torsion(points), jnp.nan)
             return measured if output_dtype is None else measured.astype(output_dtype)
 
     def inverse_kinematics_cpu(self, *arrays: np.ndarray) -> np.ndarray:

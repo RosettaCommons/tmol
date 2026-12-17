@@ -185,3 +185,43 @@ def build_small_component(pose, block, missing, **options):
     return complete_missing_atoms(
         pose.replace(coords=block[:, 0]), available, flags, build_context=True
     ).coords
+
+
+def torch_leaf_inputs(context, fields, *, gaps=None):
+    """Select the observed atoms before Torch fills in missing coordinates."""
+    from tmol.io.details._canonical_details import (
+        _assign_block_types,
+        _take_block_type_atoms_from_canonical,
+        _find_disulfides,
+        _resolve_his_tautomerization,
+    )
+    from tmol.io.details._missing_atoms import (
+        _annotate_packed_block_types_atom_is_leaf_atom,
+    )
+
+    co, pbt = context.canonical_ordering, context.packed_block_types
+    types, coords = fields["res_types"], fields["coords"]
+    present = ~coords.isnan().any(dim=-1)
+    disulfides, variants = _find_disulfides(co, types, coords)
+    _, variants, _, resolved = _resolve_his_tautomerization(
+        co, types, variants, coords, present
+    )
+    blocks, connections, _ = _assign_block_types(
+        co, pbt, resolved, fields["chain_id"], types, variants, disulfides, gaps
+    )
+    block, missing, real, *_ = _take_block_type_atoms_from_canonical(
+        pbt, blocks, coords, present, fields["atom_occupancy"], fields["atom_b_factor"]
+    )
+    _annotate_packed_block_types_atom_is_leaf_atom(pbt)
+    return pbt, blocks, real, block, missing, connections.int()
+
+
+def leaf_rebuild_mask(pbt, types, flags):
+    """Keep terminal oxygens and the observed sibling atoms in 1UBQ."""
+    keep = {"GLU": "OE2", "ASP": "OD2", "TRP": "CD2"}
+    mask = to_numpy(flags.is_leaf_atom).copy()
+    for i, bt in enumerate(pbt.active_block_types):
+        for name in ("O", "OXT", keep.get(bt.base_name)):
+            if name in bt.atom_to_idx:
+                mask[i, bt.atom_to_idx[name]] = False
+    return mask[types] & (types >= 0)[..., None]

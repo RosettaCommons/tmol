@@ -6,10 +6,8 @@ from typing import Any, Optional, Sequence
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from tmol_core.scoring import constraints as common
-from tmol_core.scoring.constraints import mainchain_atom_indices
 from tmol_jax.pose.constraint_set import ConstraintSet
 from tmol_jax.score._native import coordinate_energy, register
 from tmol_jax.score.energy_term import EnergyTerm
@@ -32,6 +30,7 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
 
     _term_key = "constraint"
     _is_stock = True
+    _constraint_set_type = ConstraintSet
     _constraint_ops = common.ConstraintOps(
         norm=_norm,
         where=jnp.where,
@@ -77,6 +76,10 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
 
 
 # Retain the module-level JAX API as aliases of the common term methods.
+constrain_all_ca = ConstraintEnergyTerm.constrain_all_ca
+constrain_closest_interchain_ca_pair = (
+    ConstraintEnergyTerm.constrain_closest_interchain_ca_pair
+)
 harmonic = ConstraintEnergyTerm.harmonic
 harmonic_angle = ConstraintEnergyTerm.harmonic_angle
 harmonic_coordinate = ConstraintEnergyTerm.harmonic_coordinate
@@ -119,35 +122,22 @@ def create_mainchain_coordinate_constraints(
     tol: float = 0.0,
     atom_names: Sequence[str] = ("N", "CA", "C"),
 ) -> ConstraintSet:
-    pbt = ps.packed_block_types
-    pose_inds, block_inds, local_atoms, flat_atoms = mainchain_atom_indices(
-        getattr(pbt, "active_block_types", None) or pbt.atom_names,
-        np.asarray(ps.block_type_ind),
-        np.asarray(ps.block_coord_offset),
-        atom_names=atom_names,
-    )
+    atoms, target = common.coordinate_constraint_targets(ps, atom_names)
     cs = ConstraintSet.create_empty(ps.n_poses, device=ps.coords.device)
-    if not len(pose_inds):
+    if not len(atoms):
         return cs
-    atoms = np.stack((pose_inds, block_inds, local_atoms), axis=-1)[:, None, :]
-    target = np.asarray(ps.coords)[pose_inds, flat_atoms].astype(np.float32, copy=False)
-    params = np.column_stack(
-        (
-            target,
-            np.full(len(pose_inds), float(k), np.float32),
-            np.full(len(pose_inds), float(tol), np.float32),
-        )
+    options = jnp.broadcast_to(
+        jnp.asarray([k, tol], dtype=target.dtype, device=target.device), (len(atoms), 2)
     )
-    return cs.add_constraints(
-        coordinate_flatbottom,
-        jnp.asarray(atoms, jnp.int32),
-        jnp.asarray(params, jnp.float32),
-    )
+    params = jnp.concatenate((target, options), axis=1)
+    return cs.add_constraints(coordinate_flatbottom, atoms, params)
 
 
 __all__ = [
     "ConstraintSet",
     "ConstraintEnergyTerm",
+    "constrain_all_ca",
+    "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
     "harmonic",
     "harmonic_angle",

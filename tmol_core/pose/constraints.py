@@ -407,12 +407,11 @@ class ConstraintSet:
     ) -> ConstraintSet:
         """Add constraints while preserving frontend parameter autograd."""
         b = self._backend()
-        if b.name == "torch":
-            b.same_device(
-                ("constraint_set", self.device),
-                ("atom_indices", atom_indices),
-                ("params", params),
-            )
+        b.same_device(
+            ("constraint_set", self.device),
+            ("atom_indices", atom_indices if b.is_array(atom_indices) else None),
+            ("params", params if b.is_array(params) else None),
+        )
         atoms_np = b.to_numpy(atom_indices)
         new_params = self._prepare_add_params(
             constraint_function, len(atoms_np), params
@@ -448,13 +447,6 @@ class ConstraintSet:
         params: Array | None = None,
     ) -> ConstraintSet:
         """Replicate block/atom constraints over every pose in this batch."""
-        b = self._backend()
-        if b.name == "torch":
-            b.same_device(
-                ("constraint_set", self.device),
-                ("atom_indices", atom_indices),
-                ("params", params),
-            )
         atoms = (
             atom_indices if hasattr(atom_indices, "ndim") else np.asarray(atom_indices)
         )

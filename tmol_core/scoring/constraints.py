@@ -11,6 +11,8 @@ from collections.abc import Callable
 import math
 import numpy
 
+from tmol_core.runtime import backend_for_array, to_numpy
+
 
 @dataclass(frozen=True)
 class ConstraintOps:
@@ -116,6 +118,57 @@ class ConstraintFunctions:
     circular_harmonic = circularharmonic
     coordinate_flatbottom = _callback(coordinate_flatbottom, 1, 5)
 
+    @classmethod
+    def _append_constraints(cls, pose_stack, fn, atoms, params):
+        constraints = pose_stack.constraint_set
+        if constraints is None:
+            constraints = cls._constraint_set_type.create_empty(
+                n_poses=pose_stack.n_poses, device=pose_stack.device
+            )
+        return pose_stack.replace(
+            constraint_set=constraints.add_constraints(fn, atoms, params)
+        )
+
+    @classmethod
+    def constrain_closest_interchain_ca_pair(
+        cls, pose_stack, chain_a: str, chain_b: str, *, std_dev: float = 0.5
+    ):
+        """Restrain the closest CA-CA pair between two chains to its current distance."""
+        labels = pose_stack.pdb_info.chain_labels
+        atoms, params = closest_interchain_ca_pairs(
+            pose_stack.packed_block_types.active_block_types,
+            pose_stack.block_type_ind,
+            pose_stack.block_coord_offset,
+            pose_stack.coords,
+            labels == chain_a,
+            labels == chain_b,
+            chain_a,
+            chain_b,
+            std_dev=std_dev,
+        )
+        be = backend_for_array(pose_stack.coords)
+        return cls._append_constraints(
+            pose_stack,
+            cls.harmonic,
+            be.from_numpy(atoms, device=pose_stack.device),
+            be.from_numpy(params, device=pose_stack.device),
+        )
+
+    @classmethod
+    def _add_coordinate_constraints(cls, pose_stack, atom_names=None, *, std_dev=0.5):
+        atoms, target = coordinate_constraint_targets(pose_stack, atom_names)
+        be = backend_for_array(target)
+        zero = be.zeros((len(atoms), 1), dtype=target.dtype, device=pose_stack.device)
+        params = be.concatenate((zero, target, zero + std_dev), axis=1)
+        return cls._append_constraints(
+            pose_stack, cls.harmonic_coordinate, atoms, params
+        )
+
+    @classmethod
+    def constrain_all_ca(cls, pose_stack):
+        """Add coordinate constraints at every available protein CA atom."""
+        return cls._add_coordinate_constraints(pose_stack, atom_names=("CA",))
+
 
 def constraint_scores(constraint_function, atoms, params):
     """Evaluate one group of rows, preserving the frontend's gradient graph."""
@@ -137,8 +190,6 @@ def mainchain_atom_indices(
     ``properties.polymer.mainchain_atoms``; otherwise selects the listed atom
     names present on each block type in the given order.
     """
-    from tmol_core.runtime import to_numpy
-
     bti = to_numpy(block_type_ind, dtype=numpy.int64)
     offsets = to_numpy(block_coord_offset, dtype=numpy.int64)
     per_type = []
@@ -182,6 +233,24 @@ def mainchain_atom_indices(
     return pose_inds, block_inds, local_atoms, flat_atoms
 
 
+def coordinate_constraint_targets(pose_stack, atom_names):
+    """Gather target coordinates on the pose device in constraint row order."""
+    pbt = pose_stack.packed_block_types
+    poses, blocks, local, flat = mainchain_atom_indices(
+        getattr(pbt, "active_block_types", None) or pbt.atom_names,
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        atom_names=atom_names,
+    )
+    coords = pose_stack.coords
+    be = backend_for_array(coords)
+    atoms = numpy.stack((poses, blocks, local), axis=-1).astype(numpy.int32)
+    atoms = be.from_numpy(atoms[:, None], device=coords.device)
+    indices = be.from_numpy(flat, device=coords.device, dtype=be.idx_dtype)
+    target = coords[atoms[:, 0, 0], indices]
+    return atoms, be.cast(target, be.dtype("float32"))
+
+
 def closest_interchain_ca_pairs(
     active_block_types,
     block_type_ind,
@@ -195,8 +264,6 @@ def closest_interchain_ca_pairs(
     std_dev: float = 0.5,
 ):
     """Find the closest inter-chain CA pair per pose as constraint atoms and params."""
-    from tmol_core.runtime import to_numpy
-
     bti = to_numpy(block_type_ind, dtype=numpy.int64)
     offsets = to_numpy(block_coord_offset, dtype=numpy.int64)
     coords_np = to_numpy(coords, dtype=numpy.float64)

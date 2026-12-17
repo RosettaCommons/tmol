@@ -263,3 +263,86 @@ def test_late_independent_sampler_cannot_extend_correlated_members(
         correlated_groups_from_sample_dicts(task, [correlated, extra])
     groups = correlated_groups_from_sample_dicts(task, [correlated])
     assert [(g.pose, g.blocks) for g in groups] == [(0, (0, 1))]
+
+
+def test_kinforest_cache_is_scoped_to_packed_block_types(monkeypatch, backend, device):
+    calls = []
+
+    def construct(types, links, anchor=0, kinforest_data=None):
+        calls.append(links)
+        return object(), object()
+
+    if backend.framework == "torch":
+        from tmol.pack.rotamer import _samplers as ops
+
+        monkeypatch.setattr(ops, "_construct_block_group_kinforest", construct)
+        monkeypatch.setattr(
+            ops,
+            "cached_group_sampling_topology",
+            lambda pbt, group, types: SimpleNamespace(
+                block_types=pbt.active_block_types, kinforest=object(), offsets=object()
+            ),
+        )
+        lookup = ops.ConjugatedChiSampler()._group_kinforest
+        cache_name = "conjugated_kinforest_cache"
+    else:
+        from tmol_jax.pack import samplers as ops
+        from functools import partial
+
+        monkeypatch.setattr(ops, "prepare_block_group_kinematics", construct)
+        monkeypatch.setattr(ops, "_group_geom", lambda *args: object())
+        lookup = partial(ops.ConjugatedChiSampler()._group_geometry, count=1)
+        cache_name = "_group_geometry"
+
+    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
+    poses = [
+        SimpleNamespace(
+            packed_block_types=SimpleNamespace(active_block_types=[object(), object()]),
+            block_type_ind=backend.array([[0, 1]]),
+            device=device,
+        )
+        for _ in range(2)
+    ]
+    first = lookup(poses[0], group)
+    assert lookup(poses[0], group) is first
+    assert lookup(poses[1], group) is not first
+    assert len(calls) == 2
+    for conn in range(33):
+        lookup(poses[0], ConjugatedGroup(0, (0, 1), ((0, conn, 1, 0),)))
+    assert len(getattr(poses[0].packed_block_types, cache_name)) == 32
+    assert lookup(poses[0], group) is not first
+
+
+def test_group_collapse_accepts_exclusive_end_offset(backend, device):
+    def tensor(values):
+        return backend.array(values, np.int32)
+
+    rots = SimpleNamespace(
+        device=device,
+        coords=backend.array(np.zeros((4, 3), np.float32)),
+        correlated_groups=[ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))],
+        block_ind_for_rot=tensor([0, 0, 1, 1]),
+        n_rots_for_block=tensor([[2, 2, 0]]),
+        rot_offset_for_block=tensor([[0, 2, 4]]),
+        rot_offset_for_pose=tensor([0]),
+        n_rots_for_pose=tensor([4]),
+        pose_for_rot=tensor([0, 0, 0, 0]),
+        block_type_ind_for_rot=tensor([0, 0, 1, 1]),
+    )
+    if backend.framework == "torch":
+        from tmol.pack.rotamer._samplers import _collapse_group_rotamers
+
+        collapse, _, _ = _collapse_group_rotamers(None, rots, rots.correlated_groups)
+        offsets = collapse.compact_rot_offset_for_block
+        counts = collapse.compact_n_rots_for_block
+        totals = collapse.compact_n_rots_for_pose
+    else:
+        from tmol_jax.pack.graph import _collapse_for_graph
+
+        layout, *_ = _collapse_for_graph(
+            rots, rots.coords[:1, 0], tensor([[0], [0], [0]])
+        )
+        totals, _, counts, offsets, *_ = layout
+    backend.assert_close(offsets, tensor([[0, 2, 3]]))
+    backend.assert_close(counts, tensor([[2, 1, 0]]))
+    backend.assert_close(totals, tensor([3]))

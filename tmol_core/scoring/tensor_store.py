@@ -724,6 +724,8 @@ class BaseEnergyTensorPlan:
 class BaseBoundEnergyTensors:
     """Coordinate layout shared by the Torch and JAX adapters."""
 
+    _methyl = None
+
     def __init__(
         self,
         leaf,
@@ -2317,11 +2319,58 @@ class BaseEnergyTensorStore:
             heavy_coords, seed=seed, sum_terms=sum_terms, apply_weights=apply_weights
         )
 
+    def _normalize_methyl(self, keys, bounds, heavies, plans):
+        """Cache host rows per bound plan, then resolve live signs in one batch."""
+        from tmol_core.io.methyl_branches import _branch_rows, _packed_indices, _relabel
+        from tmol_core.runtime import backend_for_array
+
+        be = backend_for_array(heavies[0])
+        unique = dict(zip(keys, bounds, strict=True))
+        cached = {k: b._methyl for k, b in unique.items() if plans[k]}
+        if not cached:
+            return heavies
+        missing = [k for k, v in cached.items() if v is None or v[0] != plans[k]]
+        if missing:
+            # One download, even for an uncached batch. Aliased keys can have
+            # different naming conventions, so retain each result for this call.
+            mappings = [unique[k].source_heavy_to_packed for k in missing]
+            flat = be.to_numpy(be.concatenate(mappings))
+            start = 0
+            for key, mapping in zip(missing, mappings, strict=True):
+                plan = tuple(plans[key])
+                packed = _packed_indices(flat[start : start + len(mapping)])
+                rows = _branch_rows(packed, plan)
+                indices = np.array(
+                    [r + [p.desired_sign] for r, p in zip(rows, plan, strict=True)],
+                    dtype=np.int64,
+                ).reshape(-1, 5)
+                cached[key] = unique[key]._methyl = (plan, indices)
+                start += len(mapping)
+
+        counts = [len(h) for h in heavies]
+        table = np.concatenate([cached[k][1] for k in keys if k in cached])
+        start = offset = 0
+        for key, count in zip(keys, counts, strict=True):
+            if key in cached:
+                end = start + len(cached[key][1])
+                table[start:end, :4] += offset
+                start = end
+            offset += count
+        indices = be.from_numpy(table, device=self.device, dtype=be.idx_dtype)
+        coords = be.concatenate(heavies)
+        order = be.arange(len(coords), device=self.device, dtype=be.idx_dtype)
+        result, _ = _relabel(coords, indices[:, :4], indices[:, 4], order)
+        return [
+            be.cast(x, h.dtype)
+            for x, h in zip(self._split_heavy(result, counts), heavies, strict=True)
+        ]
+
     def _prepare_batch(
         self,
         keys: Sequence[str],
         heavy_coords: Any,
         seed: int | Sequence[int],
+        methyl_branches=None,
     ) -> tuple[list[str], list[Any], list[Any], list[int]]:
         if isinstance(keys, str):
             raise TypeError(
@@ -2351,4 +2400,6 @@ class BaseEnergyTensorStore:
             b.heavy_coords(c[: b.n_heavy] if is_padded_array else c)
             for b, c in zip(bounds, heavy_coords, strict=True)
         ]
+        if methyl_branches:
+            heavies = self._normalize_methyl(key_list, bounds, heavies, methyl_branches)
         return key_list, bounds, heavies, seeds

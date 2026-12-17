@@ -22,7 +22,7 @@ from tmol_core.io.missing_atoms import (
     validate_ligand_hydrogens,
 )
 from tmol_core.io.optimize_hydrogens import (
-    input_packer_atoms_for_context,
+    input_packer_atoms_for_context as input_packer_atoms,
     measure_opth_dihedrals_pose,
     minimize_proton_chis_pose,
     optimize_hydrogens_pose,
@@ -398,10 +398,6 @@ def complete_input(
         return result
     frozen = task.is_real_block & ~task.per_block_is_block_type_allowed.any(axis=-1)
     return result, frozen
-
-
-def input_packer_atoms(context):
-    return input_packer_atoms_for_context(context)
 
 
 def minimize_proton_chis(pose_stack, sfxn):

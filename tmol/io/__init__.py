@@ -2,13 +2,12 @@
 
 from tmol_core.io.build_context import PoseBuildContext
 from ._extern import fetch_cif  # noqa: F401
-from ._methyl_branches import (
+from tmol_core.io.methyl_branches import (
     METHYL_NAMING_PROTOCOL,
     MethylBranch,
     PreparedMethylBranchIndices,
     build_methyl_branch_plan,
     normalize_methyl_branches,
-    normalize_methyl_branches_batch,
     prepare_methyl_branch_indices,
 )
 from ._pose_stack_from_biotite import (  # noqa: F401
@@ -31,7 +30,6 @@ __all__ = [
     "PreparedMethylBranchIndices",
     "build_methyl_branch_plan",
     "normalize_methyl_branches",
-    "normalize_methyl_branches_batch",
     "prepare_methyl_branch_indices",
     "ATOMWORKS_ATOM37_NAMES",
     "atom37_slot_map_for_ordering",

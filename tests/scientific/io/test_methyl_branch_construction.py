@@ -5,8 +5,8 @@ import pytest
 
 from tests.scientific.io.atom37 import atomized_atom37
 from tests.scientific.io.hydrogens import methyl_input
-from tmol_core.io.methyl_branches import build_methyl_branch_plan
-from tmol_core.runtime import to_numpy
+from tmol_core.io.methyl_branches import build_methyl_branch_plan, methyl_type_tables_np
+from tmol_core.runtime import get_runtime, to_numpy
 
 
 @pytest.fixture(params=["VAL", "LEU"])
@@ -347,3 +347,282 @@ def test_source_hidden_substituents(branch):
             b,
             order,
         )
+
+
+def test_modified_native_atom_types_are_not_equivalent(backend, pbt):
+    import attr
+
+    def signs():
+        if backend.framework == "torch":
+            from tmol.io.details._canonical_details import _methyl_type_tables
+
+            return to_numpy(_methyl_type_tables(pbt)[1])
+        return methyl_type_tables_np(types, pbt.chem_db, pbt.max_n_atoms)[1]
+
+    types = (
+        pbt.active_block_types
+        if backend.framework == "torch"
+        else list(pbt.active_block_types)
+    )
+    changed = np.flatnonzero(signs())
+    assert len(changed)
+    for i in changed:
+        bt = types[i]
+        name = "CG1" if bt.base_name == "VAL" else "CD1"
+        atoms = tuple(
+            attr.evolve(a, atom_type="CH2") if a.name == name else a for a in bt.atoms
+        )
+        types[i] = attr.evolve(bt, atoms=atoms)
+    if backend.framework == "torch":
+        del pbt._methyl_type_tables
+    assert not signs()[changed].any()
+
+
+_SWAP = np.array([0, 1, 3, 2])
+
+
+@pytest.fixture
+def naming(api, backend):
+    with backend.double_precision():
+        native, pose, xyz = methyl_input(backend.array)
+        yield backend.array(xyz), backend.array(
+            np.arange(4)
+        ), api.io.build_methyl_branch_plan(native, pose)
+
+
+def test_val_leu_identity_and_relabel(api, backend):
+    with backend.double_precision():
+        for residue in ("VAL", "LEU"):
+            native, pose, xyz = methyl_input(backend.array, residue)
+            x, mapping = backend.array(xyz), backend.array(np.arange(4))
+            plan = api.io.build_methyl_branch_plan(native, pose, source=native)
+            assert len(plan) == 1
+            normalize = api.io.normalize_methyl_branches
+            out, p = normalize(x, mapping, plan)
+            backend.assert_close(out, x)
+            assert p.tolist() == [0, 1, 2, 3]
+            swapped = x[_SWAP]
+            out, p = normalize(swapped, mapping, plan)
+            backend.assert_close(out, x)
+            backend.assert_close(out, swapped[p])
+            backend.assert_close(normalize(out, mapping, plan)[0], out)
+
+
+def _rotation(backend, matrix):
+    q, _ = np.linalg.qr(matrix)
+    if np.linalg.det(q) < 0:
+        q[:, 0] *= -1
+    return backend.array(q)
+
+
+def test_distortion_rotation_translation(api, backend, naming):
+    x, mapping, plan = naming
+    x = x + backend.array(
+        [[0, 0, 0], [0.1, 0.2, -0.1], [0.03, -0.05, 0.1], [0.12, 0, 0.03]]
+    )
+    q = _rotation(backend, np.random.default_rng(42).normal(size=(3, 3)))
+    transformed = x @ q + backend.array([3.0, 7.0, -2.0])
+    out, _ = api.io.normalize_methyl_branches(transformed[_SWAP], mapping, plan)
+    backend.assert_close(out, transformed)
+
+
+def _gradient(backend, normalize, x):
+    weights = backend.xp.arange(12, dtype=x.dtype, device=x.device).reshape(4, 3)
+    return backend.scorer_value_and_grad(lambda y: normalize(y)[0], x, weights=weights)[
+        1
+    ]
+
+
+def _check_gradients(backend, normalize, x):
+    grad = _gradient(backend, normalize, x)
+    swapped = _gradient(backend, normalize, x[_SWAP])
+    np.testing.assert_array_equal(grad, swapped[_SWAP], strict=True)
+
+
+def test_gradient_is_permutation_equivariant(api, backend, naming):
+    x, mapping, plan = naming
+    _check_gradients(
+        backend, lambda y: api.io.normalize_methyl_branches(y, mapping, plan), x
+    )
+
+
+def test_nontrivial_packed_mapping(api, backend, naming):
+    x, _, plan = naming
+    order = backend.array([3, 0, 2, 1])
+    out, _ = api.io.normalize_methyl_branches(
+        x[order][np.array([2, 1, 0, 3])], order, plan
+    )
+    backend.assert_close(out, x[order])
+
+
+def test_bad_geometry(api, backend, naming):
+    x, mapping, plan = naming
+    for row, value, message in (
+        (2, to_numpy(x[0]), "coincident"),
+        ((2, 0), np.nan, "nonfinite"),
+        (3, to_numpy(x[2]), "planar or numerically unresolved"),
+    ):
+        bad = to_numpy(x).copy()
+        bad[row] = value
+        with pytest.raises(ValueError, match=message):
+            api.io.normalize_methyl_branches(backend.array(bad), mapping, plan)
+
+
+def _geometry(backend, v, dtype=np.float64):
+    return backend.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [np.sqrt(1 - v * v), 0, v]], dtype
+    )
+
+
+def test_distorted_nonplanar_geometry_remains_scoreable(api, backend, naming):
+    _, mapping, plan = naming
+
+    def normalize(x):
+        return api.io.normalize_methyl_branches(x, mapping, plan)
+
+    for dtype in (np.float32, np.float64):
+        for v in (0.050001, 0.05, 0.04999, 1e-4, 1e-10):
+            for signed in (-v, v):
+                x = _geometry(backend, signed, dtype)
+                out, permutation = normalize(x)
+                assert to_numpy(out).dtype == dtype
+                backend.assert_close(out, x[permutation])
+                backend.assert_close(out, normalize(x[_SWAP])[0])
+                backend.assert_close(normalize(out)[0], out)
+                _check_gradients(backend, normalize, x)
+
+
+def test_planar_or_unresolved_orientation_still_fails(api, backend, naming):
+    _, mapping, plan = naming
+    for v in (-1e-15, 0.0, 1e-15):
+        with pytest.raises(ValueError, match="planar or numerically unresolved"):
+            api.io.normalize_methyl_branches(_geometry(backend, v), mapping, plan)
+
+
+def test_near_planar_orientation_under_rigid_transform(api, backend, naming):
+    _, mapping, plan = naming
+    q = _rotation(backend, [[1, 2, 3], [4, 2, 1], [1, 5, 2]])
+    translation = backend.array([0.25, -0.125, 0.0625])
+    for v in (-1e-9, 1e-9):
+        x = _geometry(backend, v)
+        original, _ = api.io.normalize_methyl_branches(x, mapping, plan)
+        actual, _ = api.io.normalize_methyl_branches(x @ q + translation, mapping, plan)
+        backend.assert_close(actual, original @ q + translation)
+
+
+def test_bad_mapping_and_overlap(api, backend, naming):
+    x, mapping, plan = naming
+    for bad in ([0, 1, 2, 2], [0, 1, 2, -1], [0, 1, 2]):
+        with pytest.raises(ValueError):
+            api.io.normalize_methyl_branches(x, backend.array(bad), plan)
+    with pytest.raises(ValueError, match="Overlapping"):
+        api.io.normalize_methyl_branches(x, mapping, plan + plan)
+
+
+def test_no_reference_access(api, backend, branch):
+    native, pose = branch
+    pose.coords = "unrelated reference must not be accessed"
+    plan = build_methyl_branch_plan(native, pose)
+    pose.coords = None
+    assert plan == build_methyl_branch_plan(native, pose)
+    with backend.double_precision():
+        x = backend.array(
+            pose.packed_block_types.active_block_types[0].ideal_coords[:4]
+        )
+        out, _ = api.io.normalize_methyl_branches(x, backend.array(np.arange(4)), plan)
+        backend.assert_close(out, x)
+
+
+@pytest.fixture
+def positive_branch(api):
+    return (api.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_reused_indices_keep_coordinate_decisions_and_gradients(
+    api, backend, positive_branch, swapped
+):
+    mapping = backend.array(np.arange(4))
+    prepared = api.io.prepare_methyl_branch_indices(mapping, positive_branch)
+    xyz = _geometry(backend, 1.0, np.float32)
+    if swapped:
+        xyz = xyz[_SWAP]
+
+    def normalize(x, indices=None):
+        return api.io.normalize_methyl_branches(
+            x, mapping, positive_branch, prepared=indices
+        )
+
+    expected = normalize(xyz)
+    for a, b in zip(expected, normalize(xyz, prepared), strict=True):
+        backend.assert_close(a, b)
+    np.testing.assert_array_equal(
+        _gradient(backend, normalize, xyz),
+        _gradient(backend, lambda x: normalize(x, prepared), xyz),
+        strict=True,
+    )
+    # The same indices must make a fresh decision on the opposite geometry.
+    backend.assert_close(normalize(xyz[_SWAP], prepared)[0], expected[0])
+
+
+def test_preparation_preserves_mapping_and_geometry_failures(
+    api, backend, positive_branch
+):
+    prepare = api.io.prepare_methyl_branch_indices
+    plan = positive_branch
+    mapping = backend.array(np.arange(4))
+    for bad in ([0, 1, 2, 2], [0, 1, 2, -1]):
+        with pytest.raises(ValueError):
+            prepare(backend.array(bad), plan)
+    with pytest.raises(ValueError, match="Overlapping"):
+        prepare(mapping, plan + plan)
+    prepared = prepare(mapping, plan)
+    for n, error in ((4, "coincident"), (3, "mapping")):
+        with pytest.raises(ValueError, match=error):
+            api.io.normalize_methyl_branches(
+                backend.array(np.zeros((n, 3), np.float32)),
+                backend.array(np.arange(4)),
+                plan,
+                prepared=prepared,
+            )
+
+
+def test_stale_prepared_indices_are_rejected(api, backend, positive_branch):
+    plan = positive_branch
+    mapping = backend.array(np.arange(4))
+    prepared = api.io.prepare_methyl_branch_indices(mapping, plan)
+    xyz = _geometry(backend, 1.0, np.float32)
+    normalize = api.io.normalize_methyl_branches
+    out, _ = normalize(xyz, get_runtime().clone(mapping), plan, prepared=prepared)
+    backend.assert_close(out, xyz)
+    opposite = (api.io.MethylBranch("VAL", (0, 1, 2, 3), -1),)
+    for other in (opposite, (api.io.MethylBranch("VAL", (0, 1, 3, 2), 1),), ()):
+        with pytest.raises(ValueError, match="plan"):
+            normalize(xyz, mapping, other, prepared=prepared)
+    manual = api.io.PreparedMethylBranchIndices(
+        backend.array([[0, 1, 2, 3]]), backend.array([1]), 4
+    )
+    for indices in (prepared, manual):
+        with pytest.raises(ValueError, match="mapping"):
+            normalize(xyz, backend.array(_SWAP), plan, prepared=indices)
+    with pytest.raises(ValueError, match="plan"):
+        normalize(xyz, mapping, opposite, prepared=manual)
+    if get_runtime().is_mutable:
+        mapping[2], mapping[3] = 3, 2
+        with pytest.raises(ValueError, match="mapping"):
+            normalize(xyz, mapping, plan, prepared=prepared)
+
+
+def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates(
+    api, backend, positive_branch
+):
+    be = get_runtime()
+    mapping = be.from_numpy(np.arange(4), device="cpu", dtype=be.idx_dtype)
+    xyz = backend.array(np.eye(4, 3, dtype=np.float32))
+    expected = api.io.normalize_methyl_branches(
+        be.to_device(xyz, "cpu"), mapping, positive_branch
+    )
+    actual = api.io.normalize_methyl_branches(xyz, mapping, positive_branch)
+    for a, b in zip(actual, expected, strict=True):
+        assert a.device == xyz.device
+        backend.assert_close(be.to_device(a, "cpu"), b)

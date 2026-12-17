@@ -24,6 +24,8 @@ __all__ = [
     "EnergyTensorPlan",
     "EnergyTensorStore",
     "ScoringTensorParameters",
+    "constrain_all_ca",
+    "constrain_closest_interchain_ca_pair",
     "calculate_fragment_interactions",
     "render_fragment_interactions",
     "ScoreFunction",
@@ -39,7 +41,9 @@ _LAZY_ATTRS = dict.fromkeys(
         "EnergyTensorStore",
         "ScoringTensorParameters",
     ),
-    "tmol_jax.score.tensor_energy",
+    ".tensor_energy",
+) | dict.fromkeys(
+    ("constrain_all_ca", "constrain_closest_interchain_ca_pair"), ".constraint"
 )
 
 __getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

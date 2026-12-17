@@ -56,38 +56,10 @@ def _get_prefetch_stream(
         return _prefetch_streams[idx]
 
 
-def _normalize_methyl(keys, bounds, heavies, plans):
-    """Cache only host topology with each versioned plan, never the permutation."""
-    from tmol.io import normalize_methyl_branches_batch, prepare_methyl_branch_indices
-
-    unique = dict(zip(keys, bounds, strict=True))
-    cached = {k: b._methyl for k, b in unique.items()}
-    missing = {
-        k: b.source_heavy_to_packed
-        for k, b in unique.items()
-        if b._methyl is None or b._methyl[0] != plans[k]
-    }
-    if missing:
-        # Stage all new mappings in one transfer, including with the LRU disabled.
-        with torch.inference_mode(False):
-            flat = torch.cat(tuple(missing.values())).cpu()
-            rows = flat.split([len(m) for m in missing.values()])
-            for key, row in zip(missing, rows, strict=True):
-                plan = tuple(plans[key])
-                cached[key] = unique[key]._methyl = (
-                    plan,
-                    row,
-                    prepare_methyl_branch_indices(row, plan),
-                )
-    branches, maps, prepared = zip(*(cached[k] for k in keys), strict=True)
-    return normalize_methyl_branches_batch(
-        heavies, maps, branches, prepared=prepared, return_permutations=False
-    )[0]
-
-
 class EnergyTensorStore(BaseEnergyTensorStore):
     """Dataset-scale precompiled energy store with GPU LRU and async prefetch."""
 
+    _split_heavy = staticmethod(torch.split)
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
@@ -219,9 +191,9 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
         of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
         """
-        key_list, bounds, heavies, seeds = self._prepare_batch(keys, heavy_coords, seed)
-        if methyl_branches:
-            heavies = _normalize_methyl(key_list, bounds, heavies, methyl_branches)
+        key_list, bounds, heavies, seeds = self._prepare_batch(
+            keys, heavy_coords, seed, methyl_branches
+        )
         results = self._score_batch(
             key_list,
             bounds,

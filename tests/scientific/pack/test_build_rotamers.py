@@ -584,6 +584,60 @@ def _assert_leucine_fingerprints(leu_rt, non_sc_ats, fingerprints):
     assert fingerprints == fingerprints_gold
 
 
+def test_single_atom_plp_backbone_preserves_chirality(
+    monkeypatch, api, default_database, residue_ops, conformer_execution
+):
+    """A single-atom mainchain's two hydrogens have mirror-image fingerprints.
+
+    5T4J's linked PLP copy, built explicitly as a terminating cap through C4A,
+    gives the CH2 mainchain the packer fingerprints.
+    """
+    from tests.core.io.atomworks import hydrogens_on
+    from tmol_core.ligand._preparation import _prepare_polymer_residue
+    from tmol_core.ligand._polymer_profile import _cap_polymer_profile
+    from tmol_core.ligand._registry import (
+        _inject_ligand_preparations,
+        _rebuild_canonical_ordering,
+    )
+
+    array = api.atom_array_from_file(
+        data_path("atomworks_regressions", "plp_cap_5t4j.cif.zst")
+    )
+    source = array[array.res_name == "PLP"]
+    assert "O4A" not in set(source.atom_name)
+    database = default_database
+    prep = _prepare_polymer_residue(
+        source,
+        _rebuild_canonical_ordering(database),
+        database,
+        connection_atoms={"C4A"},
+        profile=_cap_polymer_profile(source, "C4A", database.chemical),
+        conformer_execution=conformer_execution,
+        seed=20260909,
+    )
+    chemical = _inject_ligand_preparations(database, [prep]).chemical
+    plp = next(
+        rt
+        for rt in api.chemical.ResidueTypeSet.from_database(chemical).residue_types
+        if rt.name == "PLP"
+    )
+    assert plp.properties.polymer.mainchain_atoms == ("C4A",)
+    residue_ops.annotate(plp)
+    original = residue_ops.mainchain(plp, (), chemical)[1]
+    assert len(set(original)) == plp.n_atoms
+    mainchain_hydrogens = hydrogens_on(plp, "C4A")
+    assert len(mainchain_hydrogens) == 2
+    assert {
+        original[plp.atom_to_idx[name]].chirality for name in mainchain_hydrogens
+    } == {1, 2}
+    with monkeypatch.context() as patch:
+        patch.setattr(plp, "ideal_coords", plp.ideal_coords * [-1, 1, 1])
+        mirrored = residue_ops.mainchain(plp, (), chemical)[1]
+    for first, reflected in zip(original, mirrored):
+        expected = 3 - first.chirality if first.chirality in (1, 2) else first.chirality
+        assert reflected.chirality == expected
+
+
 def test_create_non_sidechain_fingerprint(leucine, residue_ops, default_database):
     sc_atoms = residue_ops.sidechain(leucine, [leucine.atom_to_idx["CB"]])
     ids = leucine.rotamer_kinforest.id

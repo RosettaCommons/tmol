@@ -493,7 +493,7 @@ def minimize_proton_chis_pose(pose_stack, sfxn, *, move_map_cls, run_kin_min):
     )
 
 
-def input_packer_atoms_for_context(context):
+def input_packer_atoms_for_context(context, *, include_na=False):
     """Return the per-residue-type side-chain mask placed by packing samplers."""
     from functools import partial
     from tmol_core.pack.input_completion import packer_atom_mask
@@ -503,6 +503,10 @@ def input_packer_atoms_for_context(context):
     be = backend_for_pose(context.packed_block_types)
     return partial(
         packer_atom_mask,
-        samplers=(context._dunbrack_sampler, FixedAAChiSampler()),
+        samplers=(
+            context._dunbrack_sampler,
+            FixedAAChiSampler(),
+            context._na_sampler if include_na else None,
+        ),
         prepare_kinematics=partial(_annotate_residue_kinematics, backend=be),
     )

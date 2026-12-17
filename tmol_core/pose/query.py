@@ -436,8 +436,6 @@ def _measure_torsion_indices(
     ok = (inds != -1).all(axis=1)
     if ok.any():
         flat = pose_stack.coords.reshape(-1, 3)
-        if backend.name == "torch":
-            flat = backend.cast(flat, backend.dtype("float64"))
         sel = backend.from_numpy(
             inds[ok], device=pose_stack.device, dtype=backend.idx_dtype
         )

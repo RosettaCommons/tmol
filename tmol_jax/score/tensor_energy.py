@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.array import check_int32
+from tmol_core.io.methyl_branches import MethylBranch
 from tmol_core.io.tensor_plan import flat_chi_correction
 from tmol_core.scoring.channels import term_name
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
@@ -1488,6 +1489,7 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
 class EnergyTensorStore(BaseEnergyTensorStore):
     """Dataset-scale precompiled energy store with JAX device LRU and async prefetch."""
 
+    _split_heavy = staticmethod(lambda x, sizes: jnp.split(x, np.cumsum(sizes[:-1])))
     _plan_cls = EnergyTensorPlan
     _param_cls = ScoringTensorParameters
 
@@ -1502,16 +1504,19 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         heavy_coords: Sequence[jax.Array] | jax.Array,
         seed: int | Sequence[int] = 0,
         *,
+        methyl_branches: Mapping[str, tuple[MethylBranch, ...]] | None = None,
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> jax.Array:
-        """Score a batch in key order using eager JAX.
+        """Score in key order with eager JAX, optionally normalizing VAL/LEU labels.
 
         Pass float32 or float64 coordinates in angstroms as [n_heavy, 3] per key
         or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores
         of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.
         """
-        _, bounds, coords, seeds = self._prepare_batch(keys, heavy_coords, seed)
+        _, bounds, coords, seeds = self._prepare_batch(
+            keys, heavy_coords, seed, methyl_branches
+        )
         return _score_heavies(
             bounds, tuple(coords), seeds, sum_terms, apply_weights, self._pack_batch
         )

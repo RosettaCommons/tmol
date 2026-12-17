@@ -206,6 +206,34 @@ def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
                 batch, (energies, [g * w for g, w in zip(grads, weights, strict=True)])
             )
 
+            # Swap VAL 5 in just one replica. The store may cache its rows,
+            # but has to choose the permutation from each live set of coordinates.
+            pose = poses["ubq_a"]
+            val = pose.packed_block_types.active_block_types[
+                int(pose.block_type_ind[0, 4])
+            ]
+            offset = int(pose.block_coord_offset[0, 4])
+            ids = tuple(offset + val.atom_to_idx[n] for n in ("CB", "CA", "CG1", "CG2"))
+            packed = backend.numpy(bound.source_heavy_to_packed).tolist()
+            rows = [packed.index(i) for i in ids]
+            x = inputs[0][rows]
+            sign = int(np.sign(np.linalg.det(x[1:] - x[0])))
+            plan = (api.io.MethylBranch("VAL", ids, sign),)
+            swap = np.arange(len(packed))
+            swap[rows[2:]] = rows[2:][::-1]
+            named = _value_and_grad(
+                mod,
+                dev,
+                lambda xs: store.score_batch(
+                    keys[:2] + keys[:1],
+                    xs,
+                    seed=seeds[:2] + seeds[:1],
+                    methyl_branches={keys[0]: plan, keys[1]: ()},
+                ),
+                [inputs[0], inputs[1], inputs[0][swap]],
+            )
+            _compare(named, (energies[:2] + energies[:1], grads[:2] + [grads[0][swap]]))
+
             if backend.framework == "torch":
                 xs = [mod.tensor(h, device=dev) for h in inputs[:2]]
             else:

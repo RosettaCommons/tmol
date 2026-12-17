@@ -332,6 +332,158 @@ def test_explicit_opth_flags_preserve_previous_results(
     assert np.count_nonzero(pullback()) > 0
 
 
+def test_atom37_opth_does_not_flip(biotite_1ubq, backend, api, device):
+    from .hydrogens import hydrogen_mask
+
+    structure = biotite_1ubq[biotite_1ubq.element != "H"]
+
+    def od1(pose):
+        rows = []
+        for b in range(pose.max_n_blocks):
+            bt = pose.block_type(0, b)
+            if bt.base_name == "ASN":
+                rows.append(int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["OD1"])
+        return pose.coords[0, rows]
+
+    # The file input flips amides. Neither Atom37 entry point should do so.
+    unflipped = api.pose_stack_from_atom_array(
+        structure, device=device, optimize_hydrogens=False
+    )
+    loaded = api.pose_stack_from_atom_array(structure, device=device, packer_seed=0)
+    assert (np.linalg.norm(to_numpy(od1(loaded) - od1(unflipped)), axis=-1) > 0.5).any()
+
+    atoms, xyz = atomized_atom37(structure, device)
+    context = api.io.build_context_from_atom_array(atoms, device=device)
+    builder = api.io.prepare_atom37_pose_builder(atoms, context)
+    build = api.io.pose_stack_from_atom37_and_topology
+    given = build(xyz, atoms, context, optimize_hydrogens=False)
+    real = given.real_atoms
+    hydrogen = backend.array(hydrogen_mask(given))
+    prepared = (
+        dict(optimize_hydrogens=True)
+        if backend.framework == "torch"
+        else dict(opt_h=True)
+    )
+    for pose in (
+        build(xyz, atoms, context, optimize_hydrogens=True, packer_seed=0),
+        builder(xyz, **prepared),
+    ):
+        backend.assert_close(pose.block_type_ind, given.block_type_ind)
+        actual, expected = pose.coords[real], given.coords[real]
+        backend.assert_close(actual[~hydrogen], expected[~hydrogen])
+        assert bool((actual[hydrogen] != expected[hydrogen]).any())
+
+
+def test_atom37_missing_heavy_atoms_need_backprop_compatible_rebuild_off(
+    biotite_1ubq, api, backend, device
+):
+    atoms, xyz = atomized_atom37(first_residues(biotite_1ubq, 3))
+    # GLN2 CD is a non-leaf atom that only the packer can build.
+    cd = np.flatnonzero((atoms.res_id == 2) & (atoms.atom_name == "CD"))[0]
+    xyz[:, cd] = np.nan
+    x = backend.array(xyz)
+    if backend.framework == "torch":
+        x.requires_grad_()
+    context = api.io.build_context_from_atom_array(atoms, device=device)
+    builder = api.io.prepare_atom37_pose_builder(atoms, context)
+    off = (
+        dict(optimize_hydrogens=False)
+        if backend.framework == "torch"
+        else dict(opt_h=False)
+    )
+    for build in (
+        lambda: api.io.pose_stack_from_atom37_and_topology(x, atoms, context),
+        lambda: builder(x),
+        lambda: builder(x, **off),
+    ):
+        with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
+            build()
+
+    for prepared in (None, builder):
+        pose, pullback = backend.atom37_pose(
+            x, atoms, context, builder=prepared, optimize=True, backprop=False, seed=0
+        )
+        assert np.isfinite(real_coords(pose)).all()
+        bt = pose.block_type(0, 1)
+        start = int(pose.block_coord_offset[0, 1])
+
+        def weight(name):
+            result = np.zeros(pose.coords.shape, np.float32)
+            result[0, start + bt.atom_to_idx[name]] = 1
+            return result
+
+        for name in ("CD", "CB", "OE1"):
+            assert np.count_nonzero(pullback(weight(name), retain_graph=True)) == 0
+        assert np.count_nonzero(pullback(weight("CA"))) > 0
+
+
+@pytest.mark.parametrize("prebuilt", [True, False])
+def test_atom37_pose_uses_ligand_context(api, backend, device, prebuilt):
+    path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
+    params = data_path("protein_ligand_test", "ace.xtal-lig.mmff94.tmol")
+    atoms, xyz = atomized_atom37(atom_array_from_file(path), device)
+    context = api.io.build_context_from_atom_array(
+        atoms,
+        device=device,
+        prepare_ligands=True,
+        ligand_params_files=[str(params)] if prebuilt else None,
+        ligand_seed=20260909,
+    )
+    pose, pullback = backend.atom37_pose(xyz, atoms, context, optimize=True)
+    pbt = pose.packed_block_types
+    assert any(block.name == "LG1" for block in pbt.active_block_types)
+    assert np.isfinite(real_coords(pose)).all()
+    assert np.count_nonzero(pullback()) > 0
+    if prebuilt:
+        return
+
+    with backend.double_precision():
+        coords = backend.array(to_numpy(pose.coords), np.float64)
+        if backend.framework == "torch":
+            from tmol.io.details._missing_atoms import _apply_h_geometric_completion
+
+            missing = pbt.h_completion_ann.eligible[
+                pose.block_type_ind.clamp_min(0).long()
+            ]
+            assert missing.any()
+
+            def complete(x):
+                return _apply_h_geometric_completion(
+                    pbt,
+                    x,
+                    missing,
+                    pose.block_coord_offset,
+                    pose.block_type_ind,
+                    pose.inter_residue_connections,
+                )[pose.real_atoms]
+
+            assert backend.module.autograd.gradcheck(
+                complete, (coords.requires_grad_(),), fast_mode=True
+            )
+        else:
+            from jax.test_util import check_grads
+            from tmol_jax.io._completion import (
+                _completion_info,
+                complete_hydrogens,
+                execution_metadata,
+            )
+
+            missing = _completion_info(pbt).eligible[
+                np.maximum(0, to_numpy(pose.block_type_ind))
+            ]
+            assert missing.any()
+            metadata = execution_metadata(pose.replace(coords=coords), missing)
+            check_grads(
+                lambda x: complete_hydrogens(x, *metadata)[pose.real_atoms],
+                (coords,),
+                order=1,
+                modes=("rev",),
+                eps=1e-6,
+                atol=1e-5,
+                rtol=1e-3,
+            )
+
+
 @pytest.fixture
 def gln_missing_oe1(api, device):
     """Gly-Gln-Gly as an AtomArray plus Atom37 coordinates lacking only GLN OE1."""
@@ -561,3 +713,103 @@ def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(
             context,
             slot_map=backend.array(blanked),
         )
+
+
+def test_atom37_opth_keeps_input_hydrogens(
+    biotite_1ubq, backend, api, device, build_context, complete_sidechains
+):
+    # Drop every other SER/THR hydroxyl hydrogen. A TYR without HH is deprotonated.
+    atoms = biotite_1ubq
+    drop = np.flatnonzero(
+        np.isin(atoms.atom_name, ["HG", "HG1"])
+        & np.isin(atoms.res_name, ["SER", "THR"])
+    )[::2]
+    dropped = {(int(atoms.res_id[i]) - 1, str(atoms.atom_name[i])) for i in drop}
+    atoms, xyz = atomized_atom37(atoms[~np.isin(np.arange(len(atoms)), drop)], device)
+    context = build_context(atoms)
+    build = api.io.pose_stack_from_atom37_and_topology
+    given = build(xyz, atoms, context, optimize_hydrogens=False)
+    unrestricted = complete_sidechains(
+        given,
+        api.beta2016_score_function(device=device),
+        None,
+        backend.array(np.zeros(given.block_type_ind.shape, bool)),
+    )
+    pose = build(xyz, atoms, context, packer_seed=0)
+    backend.assert_close(pose.block_type_ind, given.block_type_ind)
+
+    # Locate the missing hydrogens independently in the packed atom order.
+    missing = np.zeros(pose.coords.shape[:2], bool)
+    for block, name in dropped:
+        offset = int(pose.block_coord_offset[0, block])
+        missing[0, offset + pose.block_type(0, block).atom_to_idx[name]] = True
+    assert (missing & to_numpy(pose.real_atoms)).sum() == len(dropped)
+    missing = backend.array(missing)
+    backend.assert_close(pose.coords[missing], unrestricted.coords[missing], atol=1e-3)
+    shift = to_numpy(pose.coords[missing] - given.coords[missing])
+    assert (np.linalg.norm(shift, axis=-1) > 1e-2).any()
+    observed = pose.real_atoms & ~missing
+    backend.assert_close(pose.coords[observed], given.coords[observed])
+
+
+def test_prepared_atom37_builder_replays_variable_leaf_presence(
+    biotite_1ubq, backend, api, build_context
+):
+    structure = first_residues(biotite_1ubq, 2)
+    oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
+    structure.coord[oxygen] = np.nan
+    structure, xyz = atomized_atom37(structure, n_poses=2)
+    x = backend.array(xyz)
+    context = build_context(structure)
+    builder = api.io.prepare_atom37_pose_builder(structure, context)
+    if backend.framework == "torch":
+        from functools import partial
+
+        replay = partial(builder, optimize_hydrogens=False)
+        x.requires_grad_()
+        first = replay(x)
+
+        def gradient(loss, *, retain=False):
+            return backend.module.autograd.grad(
+                loss(first.coords), x, retain_graph=retain
+            )[0]
+
+    else:
+        replay = builder.prepare(x, opt_h=False)
+        first = replay(x)
+
+        def gradient(loss, *, retain=False):
+            return backend.module.grad(lambda coords: loss(replay.coordinates(coords)))(
+                x
+            )
+
+    assert np.isfinite(real_coords(first)).all()
+    guidance = gradient(lambda c: (c[first.real_atoms] ** 2).sum(), retain=True)
+    assert np.isfinite(to_numpy(guidance)).all()
+    assert np.count_nonzero(to_numpy(guidance[:, oxygen, 1])) == 0
+
+    ca_source = int(np.flatnonzero(structure.atom_name == "CA")[0])
+    ca = int(first.block_coord_offset[0, 0]) + first.block_type(0, 0).atom_to_idx["CA"]
+    expected = np.zeros_like(xyz)
+    expected[:, ca_source, 1] = 1
+    backend.assert_close(
+        gradient(lambda c: c[:, ca].sum()),
+        backend.array(expected),
+        rtol=1.3e-6,
+        atol=1e-5,
+    )
+
+    observed = xyz.copy()
+    observed[:, oxygen, 1] = [1, 2, 3]
+    second = backend.array(observed)
+    direct = api.io.pose_stack_from_atom37_and_topology(
+        second, structure, context, optimize_hydrogens=False
+    )
+    actual = replay(second)
+    assert np.isfinite(real_coords(first)).all()
+    if backend.framework == "torch":
+        assert builder._topology_cache_safe
+        assert set(builder._pose_topologies) == {x.shape[0]}
+    else:
+        assert actual.packed_block_types is first.packed_block_types
+    backend.assert_close(actual.coords, direct.coords, rtol=1.3e-6, atol=1e-5)

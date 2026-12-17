@@ -393,3 +393,56 @@ def test_select_blocks_raises(api, device, selection, message):
     pose = api.extended_pose_stack_from_sequences("AAA", device=device)
     with pytest.raises(ValueError, match=message):
         api.pose.select_blocks_from_pose_stack(pose, selection)
+
+
+def _device_dihedrals(backend, coords):
+    with backend.double_precision():
+        points = backend.array(coords, numpy.float64)
+        if backend.framework == "torch":
+            from tmol.numeric import coord_dihedrals
+
+            angles = coord_dihedrals(*(points[:, i] for i in range(4)))
+        else:
+            angles = get_runtime().coord_dihedrals(
+                *(points[:, i] for i in range(4)), output_dtype=backend.xp.float32
+            )
+        assert angles.device == backend.device
+        return to_numpy(angles)
+
+
+def test_coord_dihedrals(backend):
+    from tmol_core.units import _parse_angle
+
+    coords = numpy.array(
+        [
+            [24.969, 13.428, 30.692],  # N
+            [24.044, 12.661, 29.808],  # CA
+            [22.785, 13.482, 29.543],  # C
+            [21.951, 13.670, 30.431],  # O
+            [23.672, 11.328, 30.466],  # CB
+            [22.881, 10.326, 29.620],  # CG
+            [23.691, 9.935, 28.389],  # CD1
+            [22.557, 9.096, 30.459],  # CD2
+            [numpy.nan, numpy.nan, numpy.nan],
+        ],
+    )
+    atoms = [[0, 1, 2, 3], [0, 1, 4, 5], [1, 4, 5, 6], [1, 4, 5, 7], [8, 0, 1, 3]]
+    degrees = [
+        "-71.21515 deg",
+        "-171.94319 deg",
+        "60.82226 deg",
+        "-177.63641 deg",
+        numpy.nan,
+    ]
+    expected = [_parse_angle(x) for x in degrees]
+    numpy.testing.assert_allclose(
+        _device_dihedrals(backend, coords[atoms]), expected, atol=1e-5
+    )
+
+
+def test_numpy_coord_dihedrals_matches_frontend(backend):
+    from tmol_core.geometry import numpy_coord_dihedrals
+
+    coords = numpy.random.default_rng(7).normal(size=(1000, 4, 3))
+    actual = numpy_coord_dihedrals(*(coords[:, i] for i in range(4)))
+    numpy.testing.assert_array_equal(actual, _device_dihedrals(backend, coords))

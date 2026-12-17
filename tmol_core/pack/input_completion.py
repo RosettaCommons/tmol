@@ -64,13 +64,13 @@ def opth_score_function_from(beta2016_fn, score_type_enum, *args, **kwargs):
 
 
 def packer_atom_mask(residue, samplers, prepare_kinematics):
-    """Atoms reserved for mature amino-acid sidechain packing during input."""
+    """Atoms placed by any of the input packing samplers."""
     import numpy as np
     from .sidechain import sidechain_region
 
     placed = np.zeros(residue.n_atoms, dtype=bool)
     for sampler in samplers:
-        if sampler.defines_rotamers_for_residue_type(residue):
+        if sampler is not None and sampler.defines_rotamers_for_residue_type(residue):
             prepare_kinematics(residue)
             roots = [
                 residue.atom_to_idx[a]
@@ -78,3 +78,14 @@ def packer_atom_mask(residue, samplers, prepare_kinematics):
             ]
             placed |= sidechain_region(residue, roots)[1].astype(bool)
     return placed
+
+
+def packer_atom_table(pbt, type_indices, packer_atoms):
+    """Build the mask once per distinct residue type before device indexing."""
+    import numpy as np
+
+    table = np.zeros((pbt.n_types, pbt.max_n_atoms), dtype=bool)
+    for index in type_indices:
+        bt = pbt.active_block_types[index]
+        table[index, : bt.n_atoms] = packer_atoms(bt)
+    return table
