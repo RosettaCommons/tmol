@@ -56,9 +56,7 @@ def conformer_record(pose_stack, task, rotamers, packed_kin, *, copy_counts=None
     _, samples = run_conformer_samplers(
         task.conformer_samplers, pose_stack, task, copy_counts=copy_counts
     )
-    merge = prepare_conformer_merge(
-        [(to_numpy(n), to_numpy(idx)) for n, idx, _ in samples]
-    )
+    merge = prepare_conformer_merge(samples)
     types = to_numpy(rotamers.block_type_ind_for_rot, np.int64)
     if not np.array_equal(to_numpy(task.cons_bt_block_type)[merge.considered], types):
         raise ValueError("OptH sample layout changed during preparation")
