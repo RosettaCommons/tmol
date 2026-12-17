@@ -125,6 +125,12 @@ Each minimizer checks its move map type: a `CartesianMoveMap` cannot be given
 to the kinematic minimizer, nor a `MoveMap` to the Cartesian one. Any callable
 following the `tmol.relax.RelaxMinimizer` protocol can also be passed.
 
+Both built-in minimizers accept `max_iter` and `optimizer_kwargs` for
+L-BFGS with Armijo line search. For example,
+`KinematicRelaxMinimizer(max_iter=20, optimizer_kwargs={"rtol": 0.01})`
+limits each minimization to 20 iterations. A schedule entry with
+`min_rtol` overrides `rtol` for that stage only.
+
 Default repacking uses the score function's parameter database, including
 nucleic-acid chi sampling and joint conformers for covalently attached groups.
 Free ligands retain their current conformation during packing and can move in

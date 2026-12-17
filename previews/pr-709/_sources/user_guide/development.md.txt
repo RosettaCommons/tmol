@@ -8,8 +8,10 @@ For build requirements and platform support, see {doc}`installation
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging
-python -m pip install --no-build-isolation -e ".[dev]"
+python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+python scripts/build_packages.py core --outdir dist/core
+python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+  -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 
 Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
@@ -91,22 +93,31 @@ same thread behavior as the CMake-built extension. `OMP_NUM_THREADS` and
 
 ## Tests
 
+Write a [shared scientific test](../shared_core.md#writing-a-shared-test)
+in `tests/scientific/` to exercise each selected frontend and device.
+Keep framework-independent checks in `tests/core/`, PyTorch internals in
+`tmol/tests/` and packaging checks in `tests/release/`.
+
 ```bash
-# All tests
-pytest tmol/tests/ -v
+# Run shared tests on both CPUs or select one frontend across devices
+pytest tests/core tests/scientific --backend torch-cpu,jax-cpu
+pytest tests/core tests/scientific --backend torch
+pytest tests/core tests/scientific --backend jax
 
-# Specific file
-pytest tmol/tests/score/test_score_function.py -v
+# Inspect the cases generated for one module
+pytest tests/scientific/test_scoring_and_ad.py --collect-only -q
 
-# Skip CUDA-parametrized cases
-pytest tmol/tests/ -v -k "not cuda"
-
-# Coverage
-pytest tmol/tests/ --cov=./tmol --junitxml=results.xml
+# Include PyTorch internals and collect coverage from all three packages
+pytest tests tmol/tests --cov=tmol --cov=tmol_core --cov=tmol_jax --junitxml=results.xml
 
 # Benchmarks
 pytest --benchmark-enable --benchmark-only --benchmark-max-time=.1
 ```
+
+The `--backend` option selects scientific tests. PyTorch internals use
+their own device fixtures. A JAX-only run excludes `tmol/tests/` from
+repository discovery. Use `-rs` for skip reasons and `-m slow` to select
+the slow checks omitted by default.
 
 Ligand charge generation is intentionally strict. Partial charges come from the
 SMILES to mol2 step (MMFF94, or EEM where MMFF94 cannot type the molecule)

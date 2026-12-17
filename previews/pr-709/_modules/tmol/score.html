@@ -567,22 +567,10 @@
 
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
-    <span class="s2">"BackboneTorsionEnergyTerm"</span><span class="p">,</span>
+    <span class="o">*</span><span class="nb">sorted</span><span class="p">(</span><span class="n">TERM_CLASSES</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span>
     <span class="s2">"BoundEnergyTensors"</span><span class="p">,</span>
-    <span class="s2">"CartBondedEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"ConstraintEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"DisulfideEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"DunbrackEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"ElecEnergyTerm"</span><span class="p">,</span>
     <span class="s2">"EnergyTensorPlan"</span><span class="p">,</span>
     <span class="s2">"EnergyTensorStore"</span><span class="p">,</span>
-    <span class="s2">"GenBondedEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"HBondEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"LJLKEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"LKBallEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"MetalCoordinationEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"NaTorsionEnergyTerm"</span><span class="p">,</span>
-    <span class="s2">"RefEnergyTerm"</span><span class="p">,</span>
     <span class="s2">"ScoreFunction"</span><span class="p">,</span>
     <span class="s2">"ScoreTermFactory"</span><span class="p">,</span>
     <span class="s2">"ScoringTensorParameters"</span><span class="p">,</span>

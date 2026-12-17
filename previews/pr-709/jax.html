@@ -507,30 +507,34 @@ kernels are shared with PyTorch through <a class="reference internal" href="shar
 <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>.</p>
 <section id="install">
 <h2>Install<a class="headerlink" href="#install" title="Link to this heading">#</a></h2>
-<p>Requires Python 3.12+ and JAX 0.11.2+. Build from an editable TMol development
-environment with <code class="docutils literal notranslate"><span class="pre">build</span></code> installed. The exporter uses PyTorch to read legacy
-tables and builds both the core and JAX wheels. The installed JAX packages run
-without PyTorch.</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
+<p>Build from a <a class="reference internal" href="installation.html#build-from-source"><span class="std std-ref">PyTorch source installation</span></a> with
+Python 3.12+ and a C++17 compiler. The exporter uses PyTorch to read the
+repository’s tables. The resulting wheels run without PyTorch.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>build<span class="w"> </span><span class="s2">"setuptools&gt;=77"</span><span class="w"> </span>wheel<span class="w"> </span><span class="s2">"jax&gt;=0.11.2"</span>
+python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>jax<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 </pre></div>
 </div>
-<p>For CUDA support:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--cuda<span class="w"> </span>--cuda-architectures<span class="w"> </span><span class="s2">"80;90"</span><span class="w"> </span>--outdir<span class="w"> </span>dist/jax
+<p>Install the three wheels together in a fresh environment for <strong>JAX only</strong>, or
+in your PyTorch environment for <strong>both</strong>. Use the same platform and Python
+version as the build environment.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
 </pre></div>
 </div>
-<p>For source development without building wheels, export the scoring tables once
-and set <code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code>:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--export-data<span class="w"> </span>.venv/jax-db
+<p><code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol-jax</span></code> contain Python code and data. Scoring needs the
+compiled kernels in <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>. For CUDA, add <code class="docutils literal notranslate"><span class="pre">--cuda</span></code> to the build
+command and install the matching JAX CUDA extra, such as <code class="docutils literal notranslate"><span class="pre">jax[cuda13]</span></code>.
+To target specific GPUs, pass <code class="docutils literal notranslate"><span class="pre">--cuda-architectures</span> <span class="pre">&quot;80;90&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">--cuda</span></code>.</p>
+<p>For source development with the native plugin already installed, you can
+refresh the tables separately.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--outdir<span class="w"> </span>.venv/jax-db
 <span class="nb">export</span><span class="w"> </span><span class="nv">TMOL_JAX_DATABASE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/.venv/jax-db"</span>
 </pre></div>
 </div>
 </section>
 <section id="switching-between-pytorch-and-jax">
 <h2>Switching between PyTorch and JAX<a class="headerlink" href="#switching-between-pytorch-and-jax" title="Link to this heading">#</a></h2>
-<p>A JAX-only install selects JAX automatically. When both frontends are
-installed, TMol defaults to PyTorch. You can switch frontends in a scope
+<p>For JAX alone, use <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol_jax</span> <span class="pre">as</span> <span class="pre">tmol</span></code>. With both frontends installed,
+<code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> defaults to PyTorch. You can switch frontends in a scope
 or change the process default.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
 
@@ -595,9 +599,17 @@ coordinates move and re-render if weights or topology change.</p></li>
 </section>
 <section id="differentiable-atom37-opth">
 <span id="differentiable-atom37--opth"></span><h2>Differentiable Atom37 &amp; optH<a class="headerlink" href="#differentiable-atom37-opth" title="Link to this heading">#</a></h2>
+<p>For canonical coordinates, call
+<code class="docutils literal notranslate"><span class="pre">tmol_jax.io.canonical_form_from_biotite(atoms,</span> <span class="pre">atom37_coords=xyz)</span></code> and
+read <code class="docutils literal notranslate"><span class="pre">result[&quot;coords&quot;]</span></code>. The float32 array <code class="docutils literal notranslate"><span class="pre">xyz</span></code> has shape
+<code class="docutils literal notranslate"><span class="pre">[poses,</span> <span class="pre">tokens,</span> <span class="pre">37,</span> <span class="pre">3]</span></code>. Set the integer annotations <code class="docutils literal notranslate"><span class="pre">token_id</span></code> and
+<code class="docutils literal notranslate"><span class="pre">atom37_slot</span></code> on the Biotite structure. A mapped triplet of three NaNs
+marks a missing atom. Only unmapped atoms use the reference coordinates.
+Validate inputs eagerly before tracing. Invalid triplets or missing required
+mainchain atoms raise an error in eager mode and yield NaNs under tracing.</p>
 <p><code class="docutils literal notranslate"><span class="pre">pose_stack_from_canonical_aa_atom37</span></code>, <code class="docutils literal notranslate"><span class="pre">pose_stack_from_atom37_and_topology</span></code>,
 and <code class="docutils literal notranslate"><span class="pre">prepare_atom37_pose_builder</span></code> share the PyTorch defaults
-(<code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=True</span></code>, <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=True</span></code>):</p>
+(<code class="docutils literal notranslate"><span class="pre">optimize_hydrogens=True</span></code>, <code class="docutils literal notranslate"><span class="pre">backprop_compatible_rebuild=True</span></code>).</p>
 <ul class="simple">
 <li><p>Observed input atoms retain exact values and unit derivatives.</p></li>
 <li><p>Missing hydrogens are optimized without ASN/GLN/HIS flips and rebuilt
@@ -644,9 +656,9 @@ Both frontends also accept the same <code class="docutils literal notranslate"><
 <section id="validation-and-known-limits">
 <h2>Validation and known limits<a class="headerlink" href="#validation-and-known-limits" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p>Run shared scientific parity tests across frontends with
-<code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific</span></code> (also accepts
-<code class="docutils literal notranslate"><span class="pre">torch-cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code>, and <code class="docutils literal notranslate"><span class="pre">jax-cuda</span></code>). Core tests live in <code class="docutils literal notranslate"><span class="pre">tests/core</span></code>.</p></li>
+<li><p>Run <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/scientific</span> <span class="pre">--backend</span> <span class="pre">jax</span></code> for JAX or omit the option to
+<a class="reference internal" href="shared_core.html#writing-a-shared-test"><span class="std std-ref">test both frontends</span></a>. Use
+<code class="docutils literal notranslate"><span class="pre">--backend</span> <span class="pre">jax-cpu</span></code> or <code class="docutils literal notranslate"><span class="pre">--backend</span> <span class="pre">jax-cuda</span></code> to select one device.</p></li>
 <li><p>Native scoring kernels provide first-order JVP and reverse gradients (not
 higher-order derivatives); fused nonbonded kernels support up to 12
 connection ports per residue.</p></li>

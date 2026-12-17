@@ -26,6 +26,9 @@ assert torch.isfinite(energy).all() and torch.isfinite(heavy.grad).all()
 
 Both backends accept a configured `ScoreFunction` in `from_pose`. Use `scorer=`
 for the final energy and `orientation_score=` for the OptH search.
+For custom ligands, load with `prepare_ligands=True, return_context=True` and
+unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
+to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
 
 To save and reuse the plan, call `plan.save("pose.bin")` and then
 `scorer = EnergyTensorPlan.load("pose.bin", device=device)`. Loading binds the
@@ -55,8 +58,8 @@ with EnergyTensorStore(root, device=device) as store:
   change abruptly where OptH switches orientations.
 - For training, open the store once and iterate over `store.prefetch_loader(loader, "ids")`.
   Group similar sizes and tune `max_cached_gpu_bytes` to fit the device.
-- To normalize VAL/LEU labels in PyTorch, pass `methyl_branches` to `score_batch`.
-  Map each key to a tuple of `tmol.io.MethylBranch` entries, possibly empty.
+- To normalize VAL/LEU labels on either backend, pass `methyl_branches` to `score_batch`.
+  Map each key to a tuple of `MethylBranch` entries from `tmol.io` or `tmol_jax.io`, possibly empty.
 
 ## Prepare a dataset
 

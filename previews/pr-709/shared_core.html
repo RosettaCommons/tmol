@@ -563,32 +563,84 @@ These orders can differ. For example, the backbone kernel returns <code class="d
 before <code class="docutils literal notranslate"><span class="pre">omega</span></code>.</p></li>
 <li><p>For changes to term metadata, update <code class="docutils literal notranslate"><span class="pre">ScoreTerm</span></code> and the registry in
 <code class="docutils literal notranslate"><span class="pre">channels.py</span></code>. Both frontends use <code class="docutils literal notranslate"><span class="pre">ScoreTermLifecycle</span></code> in <code class="docutils literal notranslate"><span class="pre">score_function.py</span></code>
-to load weights, apply options and manage active terms. Setting the last
+to load weights, apply options and manage active terms. A single channel
+index determines term order and body-count groups. Setting the last
 nonzero weight of a term to zero removes it from the scorer.</p></li>
-<li><p>For a changed kernel signature, update the shared argument layout and the
-bindings that pass it. The frontend files <code class="docutils literal notranslate"><span class="pre">tmol/score/_standard_terms.py</span></code>
-and <code class="docutils literal notranslate"><span class="pre">tmol_jax/score/terms.py</span></code> handle device placement, caching and dispatch.
-Keep the chemistry in the shared preparation step.</p></li>
+<li><p>For hydrogen bonds and water generation, <code class="docutils literal notranslate"><span class="pre">native_bond_inputs</span></code> in
+<code class="docutils literal notranslate"><span class="pre">tmol_core/chemical/bonds.py</span></code> orders the bond tables. Use <code class="docutils literal notranslate"><span class="pre">hbond_base_tiles</span></code>
+in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/hbond.py</span></code> to select the geometric fields for base atoms.</p></li>
 </ul>
+<section id="registering-a-native-score">
+<h3>Registering a native score<a class="headerlink" href="#registering-a-native-score" title="Link to this heading">#</a></h3>
+<p>A term that uses an existing bonded or single-channel connection layout
+needs two shared declarations. Both frontends get whole-pose, block-pair
+and rotamer scoring, including coordinate derivatives.</p>
+<ol class="arabic simple">
+<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/channels.py</span></code>, append the new public channels and
+add one <code class="docutils literal notranslate"><span class="pre">TermSpec</span></code> to <code class="docutils literal notranslate"><span class="pre">_TERMS</span></code>. Its <code class="docutils literal notranslate"><span class="pre">NativeScore</span></code> names a family and a
+host preparation class relative to <code class="docutils literal notranslate"><span class="pre">tmol_core.scoring</span></code>. For example,
+generic bonded scoring uses <code class="docutils literal notranslate"><span class="pre">NativeScore(&quot;bonded&quot;,</span> <span class="pre">&quot;genbonded.GenBondedPalette&quot;)</span></code>.</p></li>
+<li><p>In <code class="docutils literal notranslate"><span class="pre">tmol/kernels/score_bonded.hh</span></code>, add the same key, the native type
+and a fresh numeric ID to <code class="docutils literal notranslate"><span class="pre">TMOL_BONDED_SCORES</span></code> or <code class="docutils literal notranslate"><span class="pre">TMOL_CONNECTION_SCORES</span></code>.
+Connection rows also name the pose symbol stem. Use the key for new
+terms. Keep existing IDs and symbols stable.</p></li>
+</ol>
+<p>For bonded terms, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns a tuple of host arrays.
+The adapters supply the connection paths. The native type declares the
+table and channel counts, accumulation policy and table binder. See
+<code class="docutils literal notranslate"><span class="pre">GenBonded</span></code> for the native side.</p>
+<p>For connections, <code class="docutils literal notranslate"><span class="pre">prepare_native(pbt)</span></code> returns named arrays. Use
+<code class="docutils literal notranslate"><span class="pre">native_inputs</span></code> to place shared topology arrays in kernel order and
+<code class="docutils literal notranslate"><span class="pre">validate</span></code> for chemistry checks. Match the identity row count, mobility
+mask and gradient requirements to the native type. For example, disulfide
+uses two identity rows and a forward gradient buffer. Metal coordination
+uses three rows and accepts a mobility mask.</p>
+<p><code class="docutils literal notranslate"><span class="pre">bind_native_terms</span></code> supplies the public classes. Existing Torch overrides
+preserve annotation identity and mutable parameters. The C++ lists emit
+the Torch operators and JAX FFI targets. A new execution family still
+needs an adapter for its calling convention. Fused whole-pose plans have
+a separate, fixed layout in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/plan.py</span></code>.</p>
+<p>Rebuild both native extensions and run the stock term contract in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> on both frontends. Check the
+new term against independent energies and gradients, including empty
+inputs and asymmetric block-pair weights.</p>
+</section>
 <section id="which-scoring-paths-share-the-math">
 <h3>Which scoring paths share the math?<a class="headerlink" href="#which-scoring-paths-share-the-math" title="Link to this heading">#</a></h3>
 <p>The two frontends use the same CPU/CUDA energies and first coordinate
 derivatives for the 25 channels in <code class="docutils literal notranslate"><span class="pre">beta2016.sfxn</span></code>. Reference energies come
-from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>. For nucleic-acid torsions, Torch block-pair
-and rotamer scoring use the same native kernel with one row per entry. Keep
-the differentiable Torch reference in sync when changing this potential.
-It supports higher derivatives, trainable tables and devices without a
-native kernel. The tests compare per-block energies and gradients against it.</p>
+from <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/ref.py</span></code>.</p>
+<p>For nucleic-acid torsions, both frontends use the native kernel for
+whole-pose energies and first coordinate derivatives. Torch also uses it
+with one row per block or rotamer. Scoring, packing, minimization and
+FastRelax need at most first derivatives.</p>
+<p>Keep the array reference in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/na_torsion_reference.py</span></code>
+and the native potential in sync. The reference takes the same topology
+and tables. Both samplers use its sugar-pucker weights. Torch uses it for
+trainable tables, devices without a native kernel, and higher derivatives
+when differentiating block-pair or rotamer scores with <code class="docutils literal notranslate"><span class="pre">create_graph=True</span></code>.
+The native whole-pose path is first-order on both frontends. JAX treats the
+tables as constants there. Tests compare the reference with native energies
+and gradients, and check a Torch Hessian-vector product against finite
+differences of native gradients.</p>
 <p>For a built-in constraint, define the formula and declare its atom and
 parameter counts in <code class="docutils literal notranslate"><span class="pre">tmol_core/scoring/constraints.py</span></code>. Both frontends inherit
 <code class="docutils literal notranslate"><span class="pre">ConstraintFunctions</span></code>. For example, <code class="docutils literal notranslate"><span class="pre">harmonic_angle</span></code> takes three atoms, with
 the second at the vertex, and a target and standard deviation in radians.
 A collapsed arm gives zero angle and zero coordinate derivative.</p>
-<p>A PyTorch-only checkout can run the stock term checks and the scientific
-scoring tests with <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code>.
-With both frontends available, use <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span></code> for
-the same tests.</p>
+<p>Add a <a class="reference internal" href="#writing-a-shared-test"><span class="std std-ref">shared scientific test</span></a> for a new term. Run
+<code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/scientific/test_scoring_and_ad.py</span></code> to check the stock terms,
+energies and gradients on the available backends.</p>
 </section>
+</section>
+<section id="changing-fastrelax">
+<h2>Changing FastRelax<a class="headerlink" href="#changing-fastrelax" title="Link to this heading">#</a></h2>
+<p>Edit the default samplers, weight schedule, minimizer settings and per-pose
+acceptance in <code class="docutils literal notranslate"><span class="pre">tmol_core/relax.py</span></code>. The pose selects the backend even inside
+a different <code class="docutils literal notranslate"><span class="pre">tmol.use_backend(...)</span></code> scope. The frontend adapters supply
+packing random streams, synchronization and optimizer execution. Test
+changes with <code class="docutils literal notranslate"><span class="pre">tests/scientific/test_kinematics_and_optimization.py</span></code> and
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_runtime_and_switching.py</span></code>.</p>
 </section>
 <section id="core-invariants">
 <h2>Core invariants<a class="headerlink" href="#core-invariants" title="Link to this heading">#</a></h2>
@@ -615,15 +667,61 @@ host metadata under weak source identity without owning device synchronization.<
 </section>
 <section id="building-and-testing">
 <h2>Building and testing<a class="headerlink" href="#building-and-testing" title="Link to this heading">#</a></h2>
-<p>Run these commands from an editable TMol development environment. The JAX build also creates the matching core wheel.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>build
-python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
+<p>The <a class="reference internal" href="installation.html#build-from-source"><span class="std std-ref">PyTorch installation guide</span></a> covers the core
+and root package. The <a class="reference internal" href="jax.html#install"><span class="std std-ref">JAX guide</span></a> covers both JAX-only and
+combined environments. Both builds use <code class="docutils literal notranslate"><span class="pre">scripts/build_packages.py</span></code> to stage
+the same core package.</p>
+</section>
+<section id="writing-a-shared-test">
+<h2>Writing a shared test<a class="headerlink" href="#writing-a-shared-test" title="Link to this heading">#</a></h2>
+<p>Put scientific checks under <code class="docutils literal notranslate"><span class="pre">tests/scientific/</span></code>. Each pytest case runs on
+every selected frontend and device. Request <code class="docutils literal notranslate"><span class="pre">api</span></code> for the active frontend and
+<code class="docutils literal notranslate"><span class="pre">default_database</span></code> for its parameter database. For example, this check runs
+unchanged on PyTorch and JAX.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">test_rama_weight</span><span class="p">(</span><span class="n">api</span><span class="p">,</span> <span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+    <span class="n">score</span> <span class="o">=</span> <span class="n">api</span><span class="o">.</span><span class="n">ScoreFunction</span><span class="p">(</span><span class="n">default_database</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">score</span><span class="o">.</span><span class="n">set_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">float</span><span class="p">(</span><span class="n">score</span><span class="o">.</span><span class="n">get_weight</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">rama</span><span class="p">))</span> <span class="o">==</span> <span class="mf">0.5</span>
 </pre></div>
 </div>
-<p>Run <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/core</span></code> for framework-neutral core contracts, <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/release</span></code>
-for packaging/metadata invariants, and <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS=torch-cpu,jax-cpu</span> <span class="pre">pytest</span> <span class="pre">tests/scientific</span></code>
-for cross-frontend scientific parity.</p>
+<p>Tests without fixture arguments also run on each backend. Resolve
+<code class="docutils literal notranslate"><span class="pre">tmol_core.backend.get_backend()</span></code> inside helpers so they follow the active
+frontend. Put shared setup in fixtures or helper modules instead of importing
+one test file from another. For direct calls into core conformer generation,
+request the <code class="docutils literal notranslate"><span class="pre">conformer_execution</span></code> fixture. Under <code class="docutils literal notranslate"><span class="pre">tests/scientific/io/</span></code>,
+<code class="docutils literal notranslate"><span class="pre">build_context(atoms,</span> <span class="pre">**options)</span></code> prepares a reusable context on the selected
+device. Use <code class="docutils literal notranslate"><span class="pre">build_pose(atoms,</span> <span class="pre">context=context)</span></code> to build a pose on that
+device with hydrogen optimization off by default.</p>
+<p>For array or gradient checks, request <code class="docutils literal notranslate"><span class="pre">backend</span></code>. Use <code class="docutils literal notranslate"><span class="pre">backend.array(values)</span></code>
+to place inputs on the selected device, <code class="docutils literal notranslate"><span class="pre">backend.numpy(value)</span></code> to compare
+results and <code class="docutils literal notranslate"><span class="pre">backend.score_and_grad(pose,</span> <span class="pre">score)</span></code> to get NumPy energies and
+coordinate gradients. Pass renderer options such as <code class="docutils literal notranslate"><span class="pre">movable_blocks=mask</span></code>
+to the same helper. The term regression tests in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/test_term_baselines.py</span></code> use the same reference files for
+both frontends. Keep framework imports and autodiff details in
+<code class="docutils literal notranslate"><span class="pre">tests/scientific/execution.py</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>jax
+pytest<span class="w"> </span>tests/core<span class="w"> </span>tests/scientific<span class="w"> </span>--backend<span class="w"> </span>torch-cpu,jax-cpu<span class="w"> </span>-v
+</pre></div>
+</div>
+<p>The default matrix includes <code class="docutils literal notranslate"><span class="pre">torch-cpu</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-cuda</span></code>, <code class="docutils literal notranslate"><span class="pre">torch-mps</span></code>, <code class="docutils literal notranslate"><span class="pre">jax-cpu</span></code>
+and <code class="docutils literal notranslate"><span class="pre">jax-cuda</span></code>. Unavailable runtimes and devices skip. Metal uses CPU tensors
+with offload enabled. The command-line option overrides <code class="docutils literal notranslate"><span class="pre">TMOL_TEST_BACKENDS</span></code>.
+Use <code class="docutils literal notranslate"><span class="pre">--collect-only</span> <span class="pre">-q</span></code> to inspect case IDs and <code class="docutils literal notranslate"><span class="pre">-rs</span></code> to see skipped cases.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.jax_only</span></code> for JAX internals such as JIT tracing and
+<code class="docutils literal notranslate"><span class="pre">&#64;pytest.mark.cross_backend</span></code> for comparisons that load both frameworks in
+one test. Comparisons run once when both frameworks are selected. Keep
+PyTorch internals in <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code>, host-only tests in <code class="docutils literal notranslate"><span class="pre">tests/core/</span></code> and
+packaging checks in <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>. A JAX-only selection excludes the
+Torch suite from repository-wide discovery.</p>
+<p>In a source checkout, <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/native</span></code> checks shared kernel headers,
+dispatch limits and scalar interpolation without either frontend. Building
+the native probes uses a C++17 compiler and the <code class="docutils literal notranslate"><span class="pre">pybind11</span></code> headers from the
+development dependencies.
+Keep probes that need Torch headers in
+<code class="docutils literal notranslate"><span class="pre">tmol/tests/utility/test_cpp_extension.py</span></code>. Installed wheels omit the
+source-tree probes.</p>
 <p>Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.</p>
 </section>
 </section>
@@ -750,11 +848,14 @@ for cross-frontend scientific parity.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-a-score-term">Changing a score term</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#registering-a-native-score">Registering a native score</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#which-scoring-paths-share-the-math">Which scoring paths share the math?</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changing-fastrelax">Changing FastRelax</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#core-invariants">Core invariants</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#building-and-testing">Building and testing</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#writing-a-shared-test">Writing a shared test</a></li>
 </ul>
   </nav></div>
 
