@@ -79,3 +79,29 @@ def test_group_budget_keeps_correct_residue_and_linkage():
     group = ConjugatedGroup(0, (0, 1, 2), ((0, 0, 1, 0), (1, 1, 2, 0)))
     kept = sampled_group_chi(group, topology, 27, 27, library_size=3)
     assert kept == [(2, children[1].chi_samples[0])]
+
+
+def test_topology_cache_separates_external_constraints_and_is_bounded(monkeypatch):
+    import attr
+    from tmol_core.pack import conjugated
+
+    pbt = SimpleNamespace(active_block_types=[object(), object()])
+    monkeypatch.setattr(conjugated, "group_sampling_topology", lambda *args: object())
+
+    def topology(group):
+        return conjugated.cached_group_sampling_topology(pbt, group, (0, 1))
+
+    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
+    free = topology(group)
+    attached = attr.evolve(group, external_links=((1, 1, 2, 0),))
+    fixed = topology(attached)
+    assert fixed is not free
+    # Which external pose block supplies the same constraint does not alter
+    # the group's topology; an external owner's/port's identity does.
+    equivalent = attr.evolve(group, external_links=((1, 1, 3, 7),))
+    assert topology(equivalent) is fixed
+    for port in range(33):
+        attached = attr.evolve(group, external_links=((1, port, 2, 0),))
+        topology(attached)
+    assert len(pbt.conjugated_sampling_topology_cache) == 32
+    assert topology(group) is not free

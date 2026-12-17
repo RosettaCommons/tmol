@@ -101,16 +101,10 @@ def _lockstep_group_for_block(pose_stack: PoseStack, rotamer_set: Any) -> Array:
     del pose_stack
     if hasattr(rotamer_set, "group_for_block"):
         return rotamer_set.group_for_block
-    from tmol_core.pack.correlation import correlation_indices
+    from tmol_core.pack.rotamer_set import _correlation_indices
 
-    b = backend_for_array(rotamer_set.n_rots_for_block)
-    counts = b.to_numpy(rotamer_set.n_rots_for_block)
-    return b.from_numpy(
-        correlation_indices(
-            counts.shape, getattr(rotamer_set, "correlated_groups", ()), counts
-        ),
-        device=b.device_of(rotamer_set.n_rots_for_block),
-        dtype=b.dtype("int32"),
+    return _correlation_indices(
+        rotamer_set.n_rots_for_block, getattr(rotamer_set, "correlated_groups", ())
     )
 
 

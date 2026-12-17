@@ -1086,24 +1086,9 @@ class NaChiSamplerBase(ChiSampler):
 
 def conjugated_groups_for_pose(pose: PoseStack):
     """Detect covalently conjugated block groups on any backend's ``PoseStack``."""
-    from tmol_core.chemical.packed import PackedBlockTypesData
-    from tmol_core.pack.conjugated import (
-        conjugation_connections,
-        find_conjugated_groups,
-    )
-    from tmol_core.runtime import to_numpy
+    from tmol_core.pose.builder import _find_conjugated_groups
 
-    pbt = pose.packed_block_types
-    types = pbt.active_block_types
-    return find_conjugated_groups(
-        to_numpy(pose.block_type_ind),
-        to_numpy(pose.inter_residue_connections),
-        conjugation_connections(
-            types, PackedBlockTypesData.join_kinematic_connections(types)
-        ),
-        to_numpy(pbt.n_conn),
-        np.asarray([bt.properties.polymer.is_polymer for bt in types]),
-    )
+    return _find_conjugated_groups(pose)
 
 
 @attr.s(auto_attribs=True)

@@ -713,6 +713,15 @@ def _with_input_hydrogens(
     )
 
 
+def pose_build_result(pose, details, *, context, return_missing):
+    """Both builders compute the missing-atom mask even for a pose-only call."""
+    if context is not None:
+        return pose, context
+    if return_missing or len(details) > 1:
+        return pose, details
+    return pose
+
+
 def prepare_pose_input(
     structure,
     context,

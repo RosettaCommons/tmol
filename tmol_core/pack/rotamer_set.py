@@ -87,12 +87,12 @@ def _correlation_indices(
     n_rots_for_block: Array, groups: tuple[CorrelatedBlockGroup, ...]
 ) -> Array:
     be = backend_for_array(n_rots_for_block)
-    counts = be.to_numpy(n_rots_for_block) if groups else None
-    return be.from_numpy(
-        correlation_indices(n_rots_for_block.shape, groups, counts),
-        device=be.device_of(n_rots_for_block),
-        dtype=be.dtype("int32"),
-    )
+    shape = n_rots_for_block.shape
+    device = be.device_of(n_rots_for_block)
+    if not groups:
+        return be.full(shape, -1, dtype=be.dtype("int32"), device=device)
+    indices = correlation_indices(shape, groups, be.to_numpy(n_rots_for_block))
+    return be.from_numpy(indices, device=device)
 
 
 @attr.s(auto_attribs=True, slots=False, frozen=True)
