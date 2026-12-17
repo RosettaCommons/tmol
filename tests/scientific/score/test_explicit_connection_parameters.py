@@ -19,8 +19,8 @@ from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import (
     assert_close,
     check_gradients,
-    harmonic_reference,
-    harmonic_terms,
+    connection_energies,
+    connection_reference,
     peptide_record,
 )
 
@@ -90,7 +90,7 @@ def test_connection_energy_gradient_and_single_ownership(
         return values
 
     def reference(coords):
-        return harmonic_reference(backend.xp, peptide, coords, record)
+        return connection_reference(backend, peptide, coords, record)
 
     with backend.double_precision():
         coords = perturb_coords(backend, peptide.coords, 0.2)
@@ -166,7 +166,7 @@ def test_connection_records_survive_database_serialization(
         coords = backend.array(to_numpy(peptide.coords), np.float64)
         assert_close(
             module(coords)[:2, 0],
-            harmonic_reference(backend.xp, peptide, coords, record),
+            connection_reference(backend, peptide, coords, record),
         )
 
 
@@ -208,7 +208,7 @@ def test_rotamer_connection_pairs_and_gradients(
                 atom = atom_ids[side][name.removeprefix("+")]
                 return x[offsets[indices[1 + side, cross]] + atom]
 
-            return harmonic_terms(backend.xp, xyz, record)
+            return connection_energies(backend.xp, xyz, record)
 
         expected, expected_gradient = backend.scorer_value_and_grad(
             reference, coords, weights=backend.array(weights[:2, cross], np.float64)
@@ -253,8 +253,8 @@ def test_connection_records_are_scoped_in_a_mixed_pose_batch(
     module = backend.term_renderer("cartbonded", database, pose)()
 
     def reference(coords):
-        first = harmonic_reference(backend.xp, peptide, coords[:1], record)
-        last = harmonic_reference(backend.xp, peptide, coords[2:3], record)
+        first = connection_reference(backend, peptide, coords[:1], record)
+        last = connection_reference(backend, peptide, coords[2:3], record)
         return backend.xp.stack([first, backend.xp.zeros_like(first), last]).T
 
     with backend.double_precision():
@@ -323,7 +323,7 @@ def test_public_injection_retains_connection_records_when_residue_rows_change(
     after = backend.term_renderer("cartbonded", second, peptide, block_pairs=True)()
     with backend.double_precision():
         coords = backend.array(to_numpy(peptide.coords), np.float64)
-        expected = harmonic_reference(backend.xp, peptide, coords, record)
+        expected = connection_reference(backend, peptide, coords, record)
         for module in (before, after):
             assert_close(module(coords)[:2, 0, 0, 1], expected)
 

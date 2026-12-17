@@ -250,3 +250,22 @@ def test_reference_bundle_version_and_roundtrip(tmp_path, default_database, in_p
     assert loaded.residue_type.atoms == prep.residue_type.atoms
     assert loaded.adds_patches == prep.adds_patches
     assert loaded.atom_type_elements == prep.atom_type_elements
+
+
+@pytest.mark.parametrize("conflict_with_source", [False, True])
+def test_contradictory_bonded_bundle_rejected(
+    tmp_path, default_database, conflict_with_source
+):
+    prep = single_prep()
+    changed = attr.evolve(prep.cartbonded_params, length_parameters=())
+    assert changed != prep.cartbonded_params
+    name = prep.residue_type.name if conflict_with_source else "LYS:conj_NZ"
+    preps = [replace(prep, additional_cartbonded_params={name: changed})]
+    if not conflict_with_source:
+        preps.append(
+            replace(prep, additional_cartbonded_params={name: prep.cartbonded_params})
+        )
+    with pytest.raises(ValueError, match="Conflicting bonded parameters"):
+        _inject_ligand_preparations(default_database, preps)
+    with pytest.raises(ValueError, match="Conflicting bonded parameters"):
+        write_params_file(preps, tmp_path / "conflict.tmol")
