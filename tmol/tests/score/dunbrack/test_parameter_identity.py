@@ -1,6 +1,5 @@
 """Shared chemical types must not couple independent Dunbrack scoring terms."""
 
-import attr
 import pytest
 import torch
 
@@ -11,7 +10,6 @@ from tests.scientific.score.dunbrack import (
     changed_database,
     fresh_scoring_pose,
     ubiquitin,
-    with_library,
 )
 from . import evaluate
 
@@ -67,11 +65,3 @@ def test_rendered_scorer_survives_parameter_owner_expiry(
     assert resolver_ref() is None
     for actual, wanted in zip(evaluate(module, pose, normalize=False), expected):
         torch.testing.assert_close(actual, wanted, rtol=0, atol=0)
-
-
-def test_duplicate_lookup_names_are_rejected(default_database, torch_device):
-    dun = default_database.scoring.dun
-    duplicate = attr.evolve(dun, dun_lookup=(*dun.dun_lookup, dun.dun_lookup[0]))
-    database = with_library(default_database, duplicate)
-    with pytest.raises(ValueError, match="lookup names must be unique"):
-        DunbrackEnergyTerm(database, device=torch_device)

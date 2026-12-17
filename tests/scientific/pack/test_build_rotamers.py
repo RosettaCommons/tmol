@@ -20,9 +20,11 @@ from tmol_core.pack.fingerprint import (
     MCFingerprint,
     annotate_residue_type_with_sampler_fingerprints,
     create_mainchain_fingerprint,
+    create_non_sidechain_fingerprint,
     prepare_pbt_atom_copy_plan,
 )
 from tmol_core.pack.samplers import FixedAAChiSampler
+from tmol_core.pack.sidechain import sidechain_region
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
 
@@ -69,11 +71,48 @@ def annotate(backend, default_database, samplers):
     return prepare
 
 
+@pytest.fixture
+def residue_ops(backend):
+    """Call the frontend's residue annotation and fingerprint entry points."""
+    if backend.framework == "torch":
+        from tmol.pack.rotamer import _samplers as ops
+
+        return SimpleNamespace(
+            annotate=ops._construct_single_residue_kinforest,
+            sidechain=ops._bfs_sidechain_atoms,
+            mainchain=ops._create_mainchain_fingerprint,
+            non_sidechain=ops._create_non_sidechain_fingerprint,
+            merge=ops._find_unique_fingerprints,
+        )
+    from tmol_jax.pack.samplers import annotate_residue_kinematics
+
+    return SimpleNamespace(
+        annotate=annotate_residue_kinematics,
+        sidechain=lambda rt, roots: sidechain_region(rt, roots)[1],
+        mainchain=create_mainchain_fingerprint,
+        non_sidechain=create_non_sidechain_fingerprint,
+        merge=prepare_pbt_atom_copy_plan,
+    )
+
+
 def test_annotate_restypes(fresh_default_restype_set, annotate):
+    _check_residue_forests(fresh_default_restype_set, annotate)
+
+
+def test_annotate_residue_kinematics(fresh_default_restype_set, residue_ops):
+    _check_residue_forests(fresh_default_restype_set, residue_ops.annotate)
+
+
+def _check_residue_forests(fresh_default_restype_set, annotate):
     for rt in fresh_default_restype_set.residue_types:
         annotate(rt)
-        for field in FOREST_FIELDS:
-            column = getattr(rt.rotamer_kinforest, field)
+        assert hasattr(rt, "rotamer_kinforest")
+        forest = rt.rotamer_kinforest
+        for field in ("nodes", "scans", "gens", "n_scans_per_gen", "dofs_ideal"):
+            assert isinstance(getattr(forest, field), np.ndarray)
+        assert forest.dofs_ideal.shape == (rt.n_atoms, 9)
+        for field in ("kinforest_idx", *FOREST_FIELDS):
+            column = getattr(forest, field)
             assert isinstance(column, np.ndarray)
             assert column.shape == (rt.n_atoms,)
 
@@ -439,26 +478,13 @@ def test_new_equivalent_instances_reuse_tensors_without_retaining_old_samplers(
 
 
 def test_fingerprint_chemical_identity_and_source_expiry(
-    ubq_pdb, default_database, device, backend, samplers
+    ubq_pdb, default_database, device, residue_ops, samplers
 ):
     pose, _ = own_chi_pose(ubq_pdb, device, gapped=True)
     rt = next(
         bt for bt in pose.packed_block_types.active_block_types if bt.base_name == "XIL"
     )
-    if backend.framework == "torch":
-        from tmol.pack.rotamer._single_residue_kinforest import (
-            _construct_single_residue_kinforest,
-        )
-        from tmol.pack.rotamer._mainchain_fingerprint import (
-            _create_mainchain_fingerprint as create,
-        )
-
-        _construct_single_residue_kinforest(rt)
-    else:
-        from tmol_jax.pack.samplers import annotate_residue_kinematics
-
-        annotate_residue_kinematics(rt)
-        create = create_mainchain_fingerprint
+    residue_ops.annotate(rt)
     sampler = samplers[0]
     chemical = default_database.chemical
     alpha_type = rt.atoms[rt.atom_to_idx["CA"]].atom_type
@@ -474,7 +500,7 @@ def test_fingerprint_chemical_identity_and_source_expiry(
     for database in (chemical, changed, chemical):
         annotate_residue_type_with_sampler_fingerprints(rt, (sampler,), database)
         cached = rt.mc_fingerprints[sampler.sampler_name()]
-        atoms, fingerprints, _ = create(
+        atoms, fingerprints, _ = residue_ops.mainchain(
             rt, sampler.first_sc_atoms_for_residue_type(rt), database
         )
         np.testing.assert_array_equal(cached.mc_ats, atoms)
@@ -512,3 +538,138 @@ def test_sampler_without_any_buildable_types_needs_no_copy_plan(
     )
     assert np.isfinite(to_numpy(rotamers.coords)).all()
     assert (to_numpy(rotamers.n_rots_for_block) == 1).all()
+
+
+CANONICAL = (
+    "ALA CYS ASP GLU PHE GLY HIS ILE LYS LEU MET ASN PRO GLN ARG SER THR VAL TRP TYR"
+).split()
+
+
+@pytest.fixture
+def leucine(fresh_default_restype_set, residue_ops):
+    rt = fresh_default_restype_set.restype_map["LEU"][0]
+    residue_ops.annotate(rt)
+    return rt
+
+
+def test_identify_sidechain_atoms_from_roots(leucine, residue_ops):
+    def atoms(*roots):
+        return residue_ops.sidechain(leucine, [leucine.atom_to_idx[r] for r in roots])
+
+    selected = atoms("CB")
+    for roots in (("CB", "CG", "CB"), ("CG", "CB", "CD1")):
+        np.testing.assert_array_equal(atoms(*roots), selected)
+    names = np.array([at.name for at in leucine.atoms])
+    assert set(names[selected != 0]) == set(
+        "CB HB2 HB3 CG HG CD1 HD11 HD12 HD13 CD2 HD21 HD22 HD23".split()
+    )
+
+
+def _assert_leucine_fingerprints(leu_rt, non_sc_ats, fingerprints):
+    non_sc_ats_gold = np.array(
+        sorted([leu_rt.atom_to_idx[at] for at in ("N", "CA", "C", "HA", "H", "O")]),
+        dtype=np.int32,
+    )
+
+    np.testing.assert_equal(non_sc_ats_gold, non_sc_ats)
+
+    fingerprints_gold = (
+        AtomFingerprint(0, 0, 0, 7),  # N
+        AtomFingerprint(1, 0, 0, 6),  # CA
+        AtomFingerprint(2, 0, 0, 6),  # C
+        AtomFingerprint(2, 1, 0, 8),  # O
+        AtomFingerprint(0, 1, 0, 1),  # H
+        AtomFingerprint(1, 1, 1, 1),  # HA
+    )
+    assert fingerprints == fingerprints_gold
+
+
+def test_create_non_sidechain_fingerprint(leucine, residue_ops, default_database):
+    sc_atoms = residue_ops.sidechain(leucine, [leucine.atom_to_idx["CB"]])
+    ids = leucine.rotamer_kinforest.id
+    parents = leucine.rotamer_kinforest.parent.copy()
+    parents[parents < 0] = 0
+    parents[ids] = ids[parents]
+    atoms, fingerprints, _ = residue_ops.non_sidechain(
+        leucine, parents, sc_atoms, default_database.chemical
+    )
+    _assert_leucine_fingerprints(leucine, atoms, fingerprints)
+
+
+def test_create_non_sc_fingerprint_smoke(
+    fresh_default_restype_set, residue_ops, default_database
+):
+    for aa in CANONICAL:
+        rt = fresh_default_restype_set.restype_map[aa][0]
+        residue_ops.annotate(rt)
+        root = "HA3" if rt.name == "GLY" else "CB"
+        residue_ops.mainchain(rt, (root,), default_database.chemical)
+
+
+def test_annotate_rt_w_mainchain_fingerprint(leucine, samplers, default_database):
+    dun_sampler = samplers[0]
+    annotate_residue_type_with_sampler_fingerprints(
+        leucine, [dun_sampler], default_database.chemical
+    )
+    assert hasattr(leucine, "mc_fingerprints")
+    assert dun_sampler.sampler_name() in leucine.mc_fingerprints
+    mc_fingerprint = leucine.mc_fingerprints[dun_sampler.sampler_name()]
+    _assert_leucine_fingerprints(
+        leucine, mc_fingerprint.mc_ats, mc_fingerprint.mc_at_fingerprints
+    )
+    fingerprint_gold = (
+        AtomFingerprint(0, 0, 0, 7),  # N
+        AtomFingerprint(0, 1, 0, 1),  # H
+        AtomFingerprint(1, 0, 0, 6),  # CA
+        AtomFingerprint(1, 1, 1, 1),  # HA
+        AtomFingerprint(2, 0, 0, 6),  # C
+        AtomFingerprint(2, 1, 0, 8),  # O
+    )
+
+    assert mc_fingerprint.fingerprint == fingerprint_gold
+
+
+def test_merge_fingerprints(
+    api, device, default_database, fresh_default_restype_set, samplers, residue_ops
+):
+    rts = fresh_default_restype_set
+    names = CANONICAL.copy()
+    names.insert(names.index("HIS") + 1, "HIS_D")
+    residues = [next(rt for rt in rts.residue_types if rt.name == aa) for aa in names]
+    for rt in residues:
+        residue_ops.annotate(rt)
+        annotate_residue_type_with_sampler_fingerprints(
+            rt, samplers, default_database.chemical
+        )
+    pbt = api.PackedBlockTypes.from_restype_list(
+        default_database.chemical, rts, residues, device=device
+    )
+    residue_ops.merge(pbt)
+    assert hasattr(pbt, "mc_fingerprints")
+    packed = pbt.mc_fingerprints
+    residue_ops.merge(pbt)
+    assert pbt.mc_fingerprints is packed
+    dun, fixed = samplers
+    assert all(s.sampler_name() in packed.sampler_mapping for s in samplers)
+    assert packed.atom_mapping.shape == (2, 3, 21, 6)
+    mapping = to_numpy(packed.atom_mapping)
+    source = to_numpy(packed.source_atom_mapping)
+    fingerprints = to_numpy(packed.source_fingerprint)
+    # Glycine rebuilds both alpha hydrogens. Proline has no backbone H.
+    atoms = {
+        "PRO": ["N", "CA", "HA", "C", "O"],
+        "GLY": ["N", "H", "CA", "C", "O"],
+    }
+    for i, original in enumerate(residues):
+        expected = atoms.get(original.name, ["N", "H", "CA", "HA", "C", "O"])
+        for j, target in enumerate(residues):
+            sampler = fixed if fixed.defines_rotamers_for_residue_type(target) else dun
+            index = packed.sampler_mapping[sampler.sampler_name()]
+            dest = mapping[index, fingerprints[i], j]
+            for k, (a, b) in enumerate(zip(source[i], dest, strict=True)):
+                if a < 0:
+                    assert a == b == -1
+                elif b < 0:
+                    assert b == -1 and expected[k] not in target.atom_to_idx
+                else:
+                    assert original.atoms[a].name == target.atoms[b].name == expected[k]

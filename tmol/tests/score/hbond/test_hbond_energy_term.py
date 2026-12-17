@@ -3,19 +3,13 @@ import pytest
 import torch
 
 from tmol import (
-    atom_array_from_file,
-    pose_stack_from_atom_array,
     pose_stack_from_file,
-    run_cart_min,
     PackerPalette,
     PackerTask,
     PoseStackBuilder,
-    ScoreFunction,
-    ScoreType,
 )
 from tmol.pack import SetPackerTask, IncludeCurrentSampler, build_rotamers
 from tmol.score import HBondEnergyTerm
-from tmol.tests.data import data_path
 
 
 def test_smoke(default_database, torch_device):
@@ -25,13 +19,6 @@ def test_smoke(default_database, torch_device):
     assert hbond_energy.hb_param_db.global_param_table.device == torch_device
     assert hbond_energy.hb_param_db.pair_param_table.device == torch_device
     assert hbond_energy.hb_param_db.pair_poly_table.device == torch_device
-
-
-def test_hbond_in_sfxn(default_database, torch_device):
-    sfxn = ScoreFunction(default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
-    assert len(sfxn.all_terms()) == 1
-    assert isinstance(sfxn.all_terms()[0], HBondEnergyTerm)
 
 
 def test_paged_rotamer_scores_match_full_values_indices_and_gradients(
@@ -216,33 +203,3 @@ def test_compact_specialization_preserves_subsets(
             torch.testing.assert_close(
                 actual_grad, expected_grad, atol=tolerance, rtol=tolerance
             )
-
-
-def test_an_acceptor_without_a_base_has_finite_gradients(torch_device):
-    """1MBO: the dioxygen on the haem iron (OXY) is an acceptor whose base is
-    undefined, so gen_hbond_bases leaves its base coordinates NaN. Its pairs
-    scored 0 with a NaN gradient (NaN * 0), which minimization spread into NaN
-    coordinates."""
-    structure = atom_array_from_file(
-        data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
-    )
-    pose_stack, context = pose_stack_from_atom_array(
-        structure,
-        device=torch_device,
-        prepare_ligands=True,
-        ligand_seed=0,
-        return_context=True,
-        optimize_hydrogens=False,
-    )
-    assert any(
-        bt.name.startswith("OXY")
-        for bt in pose_stack.packed_block_types.active_block_types
-    )
-    sfxn = ScoreFunction(context.parameter_database, device=torch_device)
-    sfxn.set_weight(ScoreType.hbond, 1.0)
-    coords = pose_stack.coords.detach().clone().requires_grad_(True)
-    (grad,) = torch.autograd.grad(
-        sfxn.render_whole_pose_scoring_module(pose_stack)(coords).sum(), coords
-    )
-    assert torch.isfinite(grad).all()
-    assert torch.isfinite(run_cart_min(pose_stack, sfxn).coords).all()

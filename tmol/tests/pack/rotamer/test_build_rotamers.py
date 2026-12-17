@@ -17,7 +17,6 @@ from tmol.pack.rotamer._build_rotamers import (
     _merge_conformer_samples,
     _calculate_rotamer_coords,
     _get_rotamer_origin_data,
-    _load_rotamer_parents,
 )
 from tmol.pack import build_rotamers, FixedAAChiSampler
 from tmol.pack.rotamer._chi_sampler import (
@@ -66,16 +65,6 @@ def test_chi_atom_table_is_keyed_by_the_atom_each_chi_turns():
     # chi10 cannot move atom 12, so it gets no row
     assert (table[0, 11] == -1).all()
     assert (table[0, 0] == -1).all()
-
-
-def test_load_rotamer_parents_accepts_empty_conformer():
-    parents = numpy.zeros((1, 1), dtype=numpy.int32)
-    n_atoms = numpy.zeros(1, dtype=numpy.int32)
-    offsets = numpy.zeros(1, dtype=numpy.int64)
-
-    compact = _load_rotamer_parents(parents, 0, n_atoms, offsets)
-
-    numpy.testing.assert_array_equal(compact, numpy.zeros(1, dtype=numpy.int32))
 
 
 def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler):

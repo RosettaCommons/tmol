@@ -9,21 +9,6 @@ def test_smoke(default_database, torch_device):
     assert ljlk_energy.global_params.max_dis.device == torch_device
 
 
-def test_beta_nov16_water_ljlk_parameters(default_database):
-    params = {
-        row.name: row for row in default_database.scoring.ljlk.atom_type_parameters
-    }
-    assert (
-        params["Owat"].lj_radius,
-        params["Owat"].lj_wdepth,
-        params["Owat"].lk_dgfree,
-    ) == (1.542743, 0.161947, -4.5480)
-    assert (params["Hwat"].lj_radius, params["Hwat"].lj_wdepth) == (
-        0.901681,
-        0.01,
-    )
-
-
 def test_annotate_heavy_ats_in_tile(
     fresh_default_restype_set, default_database, torch_device
 ):

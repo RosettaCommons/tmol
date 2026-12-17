@@ -399,3 +399,14 @@ def test_no_libraries_still_supports_explicit_chi_sampling(default_database, bac
     )
     assert counts.tolist() == [3]
     backend.assert_close(chi[:, 0], values.flatten())
+
+
+def test_duplicate_lookup_names_are_rejected(default_database, backend, device):
+    dun = default_database.scoring.dun
+    duplicate = attr.evolve(dun, dun_lookup=(*dun.dun_lookup, dun.dun_lookup[0]))
+    database = with_library(default_database, duplicate)
+    with pytest.raises(ValueError, match="lookup names must be unique"):
+        if backend.framework == "torch":
+            backend.term_classes().DunbrackEnergyTerm(database, device=device)
+        else:
+            backend.dunbrack_tables(database)

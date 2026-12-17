@@ -7,6 +7,7 @@ import pytest
 
 from tmol_core.chemical import ChiSamples
 from tmol_core.pack.chi import apply_chi_sample_budget, budgeted_chi_samples
+from tmol_core.pack.conformer_layout import _load_rotamer_parents
 from tmol_core.pack.conjugated import (
     ConjugatedGroup,
     GroupSamplingTopology,
@@ -105,3 +106,13 @@ def test_topology_cache_separates_external_constraints_and_is_bounded(monkeypatc
         topology(attached)
     assert len(pbt.conjugated_sampling_topology_cache) == 32
     assert topology(group) is not free
+
+
+def test_load_rotamer_parents_accepts_empty_conformer():
+    parents = np.zeros((1, 1), dtype=np.int32)
+    n_atoms = np.zeros(1, dtype=np.int32)
+    offsets = np.zeros(1, dtype=np.int64)
+
+    compact = _load_rotamer_parents(parents, 0, n_atoms, offsets)
+
+    np.testing.assert_array_equal(compact, np.zeros(1, dtype=np.int32))
