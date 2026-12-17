@@ -22,7 +22,7 @@ from tmol_core.ligand._parameter_replacements import _local_identity
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.atom_ids import packed_atom_ids
 from tmol_core.scoring.cartbonded import CartBondedPreparation
-from . import perturb_coords, repack_rotamers
+from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import assert_close, harmonic
 
 
@@ -52,6 +52,28 @@ def test_exact_variant_parameters_are_isolated(
     assert len(names) == 3
     target = next(n for n in names if "nterm" in n and "cterm" not in n)
     path = ("CA", "CB") if kind == "length" else ("N", "CA", "CB")
+    _check_alanine(
+        backend, default_database, pose, target, path, changed_first, block_pairs
+    )
+
+
+@pytest.mark.parametrize("block_pairs", [False, True])
+@pytest.mark.parametrize("changed_first", [False, True])
+def test_injected_parameters_have_independent_scoring_annotations(
+    ubq_pdb, default_database, backend, block_pairs, changed_first
+):
+    pose = pdb_pose(backend, ubq_pdb, (24, 30))
+    _check_alanine(
+        backend, default_database, pose, "ALA", ("CA", "CB"), changed_first, block_pairs
+    )
+
+
+def _check_alanine(
+    backend, default_database, pose, target, path, changed_first, block_pairs
+):
+    base = target == "ALA"
+    pbt = pose.packed_block_types
+    types = to_numpy(pose.block_type_ind)
     original = default_database.scoring.cartbonded.residue_params["ALA"]
     replacement, old, new = _modified(original, path)
     changed = _inject_residue_params(
@@ -63,6 +85,8 @@ def test_exact_variant_parameters_are_isolated(
         modules[i] = backend.term_renderer(
             "cartbonded", databases[i], pose, block_pairs=block_pairs
         )()
+    assert default_database.scoring.cartbonded.residue_params["ALA"] is original
+    assert changed.scoring.cartbonded.hash != default_database.scoring.cartbonded.hash
     # Torch exposes the shared IDs on the palette. Exact variants need private IDs.
     if backend.framework == "torch":
         shared = packed_atom_ids(pbt.active_block_types, pbt.max_n_atoms)
@@ -73,12 +97,18 @@ def test_exact_variant_parameters_are_isolated(
     selected = [
         (i, j, pose.block_type(i, j))
         for i, j in np.argwhere(types >= 0)
-        if pose.block_type(i, j).name == target
+        if target in (pose.block_type(i, j).name, pose.block_type(i, j).base_name)
     ]
+
+    assert selected
 
     def energy(coords):
         def total(module):
             values = module(coords)
+            if base:
+                values = values[0]
+                if block_pairs:
+                    values = values[0].diagonal()
             return (values * weights).sum() if block_pairs else values.sum()
 
         return total(modules[1]) - total(modules[0])
@@ -91,18 +121,24 @@ def test_exact_variant_parameters_are_isolated(
                 return coords[i, offsets[i, j] + bt.atom_to_idx[name]]
 
             diff = harmonic(backend.xp, xyz, new) - harmonic(backend.xp, xyz, old)
-            delta = delta + diff * (weights[i, j, j] if block_pairs else 1)
+            weight = weights[j] if base else weights[i, j, j]
+            delta = delta + diff * (weight if block_pairs else 1)
         return delta
 
     with backend.double_precision():
         coords = perturb_coords(backend, pose.coords, 0.1)
-        shape = (pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
+        shape = (
+            (pose.max_n_blocks,)
+            if base
+            else (pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
+        )
         weights = backend.array(0.3 + np.arange(np.prod(shape)).reshape(shape))
         delta, actual = backend.scorer_value_and_grad(energy, coords)
         value, expected = backend.scorer_value_and_grad(reference, coords)
     assert abs(value) > 1
-    np.testing.assert_allclose(delta, value, rtol=1e-7, atol=1e-6, strict=True)
-    np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=1e-6, strict=True)
+    atol = 1e-7 if base else 1e-6
+    np.testing.assert_allclose(delta, value, rtol=1e-7, atol=atol, strict=True)
+    np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=atol, strict=True)
 
 
 def test_variant_rotamer_energies_and_gradients(api, backend, device, default_database):
