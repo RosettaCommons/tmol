@@ -355,6 +355,7 @@ def _prepare_minimization(
     *,
     movable_blocks=None,
     rendered_scorer=None,
+    kinematic=False,
 ):
     if cuda_graph is not None and not isinstance(cuda_graph, bool):
         raise TypeError("cuda_graph must be True, False or None")
@@ -379,6 +380,9 @@ def _prepare_minimization(
     else:
         try:
             kw = dict(constraint_set=constraint_set)
+            if kinematic:
+                # Match Torch's wider force accumulation before the DOF pullback.
+                kw["_precise_gradient"] = True
             if movable_blocks is not None:
                 kw["movable_blocks"] = movable_blocks
             try:
@@ -594,6 +598,7 @@ def run_kin_min(
         cuda_graph,
         optimizer,
         movable_blocks=movable_blocks,
+        kinematic=True,
     )
     kin = PoseStackKinematics(pose_stack, fold_forest)
     mapping = kin.bind(coords, kin_dtype=kin_dtype)

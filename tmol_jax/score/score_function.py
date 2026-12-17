@@ -248,7 +248,7 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask, device):
     return head, tail, term_mask, flags, shared_reach, tuple(extra)
 
 
-def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
+def _evaluate_whole_pose_plan(coords, prepared, plan_meta, precise):
     from tmol_jax.score._native import whole_pose_plan_energy
 
     plan_w, params, extras = prepared
@@ -262,7 +262,7 @@ def _evaluate_whole_pose_plan(coords, prepared, plan_meta):
         term_mask=term_mask,
         flags=flags,
         shared_reach=shared_reach,
-        precise=False,
+        precise=precise,
     )
     if extras is None:
         return result
@@ -413,6 +413,7 @@ class ScoreFunction(ScoreTermLifecycle):
         movable_blocks=None,
         include_frozen_energy=True,
         _check_finite=True,
+        _precise_gradient=False,
     ):
         """Return an unjitted coords -> scores callable with frozen configuration."""
         channels = tuple(self.all_score_types())
@@ -572,6 +573,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 )
                 cfg = (
                     "whole_pose_plan",
+                    _precise_gradient,
                     plan_mask,
                     run_flags,
                     reach,
@@ -581,7 +583,9 @@ class ScoreFunction(ScoreTermLifecycle):
                 return render_execution(
                     cache,
                     cfg,
-                    lambda c, p: _evaluate_whole_pose_plan(c, p, meta),
+                    lambda c, p: _evaluate_whole_pose_plan(
+                        c, p, meta, _precise_gradient
+                    ),
                     (fused_w, args, extras),
                     shape,
                     native_only=native_only,
@@ -616,6 +620,7 @@ class ScoreFunction(ScoreTermLifecycle):
                     movable_blocks=movable_blocks,
                     include_frozen_energy=include_frozen_energy,
                     _check_finite=False,
+                    _precise_gradient=_precise_gradient,
                 )
             ow = {st: other_sfxn.get_weight(st) for st in channels}
             return make_scorer(ow, s_terms, a_weights)

@@ -1,10 +1,11 @@
-"""Charge coverage, atom representative mapping and reuse of a packed palette."""
+"""Nonbonded parameter coverage, atom representative mapping and palette reuse."""
 
 import attr
 import numpy as np
 import pytest
 
 from tmol_core.database.elec import CountPairReps, PartialCharges
+from tmol_core.scoring.channels import TERM_CLASSES
 
 
 def _residue(restypes, name):
@@ -17,11 +18,18 @@ def ala(fresh_default_restype_set):
 
 
 @pytest.fixture
-def ala_pose(api, device, default_database, fresh_default_restype_set, ala):
+def ala_pose(api, device, fresh_default_restype_set, ala):
+    return _pose(api, device, fresh_default_restype_set, [ala])
+
+
+def _pose(api, device, restypes, blocks):
     packed = api.PackedBlockTypes.from_restype_list(
-        default_database.chemical, fresh_default_restype_set, [ala], device=device
+        restypes.chem_db, restypes, blocks, device=device
     )
-    return api.PoseStackBuilder.from_block_type_names(packed, [["ALA"]], [[1]])
+    names = [bt.name for bt in blocks]
+    return api.PoseStackBuilder.from_block_type_names(
+        packed, [names], [[1] * len(names)]
+    )
 
 
 def _with_charges(database, rows):
@@ -50,7 +58,7 @@ def test_used_nonfinite_charge_rejected(backend, default_database, ala_pose, cha
         attr.evolve(r, charge=charge) if r.res == "ALA" and r.atom == "CB" else r
         for r in default_database.scoring.elec.atom_charge_parameters
     )
-    prepare = backend.prepare_elec(_with_charges(default_database, rows))
+    prepare = backend.prepare_term("elec", _with_charges(default_database, rows))
     with pytest.raises(ValueError, match="ALA.*CB.*non-finite"):
         prepare(ala_pose)
 
@@ -58,12 +66,12 @@ def test_used_nonfinite_charge_rejected(backend, default_database, ala_pose, cha
 def test_reused_packed_set_does_not_hide_missing_charges(
     backend, default_database, ala_pose
 ):
-    valid = backend.prepare_elec(default_database)
+    valid = backend.prepare_term("elec", default_database)
     valid(ala_pose)
     expected = backend.numpy(ala_pose.packed_block_types.elec_partial_charge).copy()
     missing = _with_charges(default_database, _without_ala(default_database))
     with pytest.raises(KeyError, match="ALA,N not found"):
-        backend.prepare_elec(missing)(ala_pose)
+        backend.prepare_term("elec", missing)(ala_pose)
     valid(ala_pose)
     np.testing.assert_array_equal(
         backend.numpy(ala_pose.packed_block_types.elec_partial_charge), expected
@@ -193,3 +201,129 @@ def test_missing_applicable_charge_raises_instead_of_nan(
     lookup = backend.charge_lookup(elec)
     with pytest.raises(KeyError, match="Elec charge for atom ALA,CB not found"):
         lookup(ala)
+
+
+_lj_terms = pytest.mark.parametrize(
+    "term", ["ljlk", "lk_ball"], ids=TERM_CLASSES.__getitem__
+)
+
+
+def _with_ljlk(database, rows):
+    ljlk = attr.evolve(database.scoring.ljlk, atom_type_parameters=tuple(rows))
+    return attr.evolve(database, scoring=attr.evolve(database.scoring, ljlk=ljlk))
+
+
+def _without_type(database, name):
+    rows = database.scoring.ljlk.atom_type_parameters
+    return _with_ljlk(database, (row for row in rows if row.name != name))
+
+
+@_lj_terms
+@pytest.mark.parametrize(
+    "defect,field",
+    [("missing", "lj_radius"), ("inf", "lj_radius"), ("float32_overflow", "lj_radius")]
+    + [
+        ("nan", f)
+        for f in ("lj_radius", "lj_wdepth", "lk_dgfree", "lk_lambda", "lk_volume")
+    ],
+)
+def test_used_incomplete_ljlk_type_rejected(
+    backend, default_database, ala_pose, term, defect, field
+):
+    def transform(rows):
+        for row in rows:
+            if row.name != "CH3":
+                yield row
+            elif defect != "missing":
+                value = {
+                    "nan": float("nan"),
+                    "inf": float("inf"),
+                    "float32_overflow": 1e100,
+                }[defect]
+                yield attr.evolve(row, **{field: value})
+
+    rows = transform(default_database.scoring.ljlk.atom_type_parameters)
+    database = _with_ljlk(default_database, rows)
+    with pytest.raises(ValueError, match=f"ALA.*CB.*CH3.*{field}"):
+        backend.prepare_term(term, database)(ala_pose)
+
+
+@_lj_terms
+def test_empty_ljlk_table_reports_used_atoms(backend, default_database, ala_pose, term):
+    with pytest.raises(ValueError, match="ALA.*CB.*CH3.*lj_radius"):
+        backend.prepare_term(term, _with_ljlk(default_database, ()))(ala_pose)
+
+
+@_lj_terms
+def test_cached_packed_annotation_does_not_hide_missing_parameters(
+    backend, default_database, ala_pose, term
+):
+    backend.prepare_term(term, default_database)(ala_pose)
+    incomplete = _without_type(default_database, "CH3")
+    with pytest.raises(ValueError, match="ALA.*CB.*CH3"):
+        backend.prepare_term(term, incomplete)(ala_pose)
+    # A failed validation must not poison the original configuration.
+    backend.prepare_term(term, default_database)(ala_pose)
+
+
+@_lj_terms
+def test_unused_missing_parameters_and_zero_virtual_parameters_allowed(
+    api, backend, device, default_database, fresh_default_restype_set, ala, term
+):
+    vrt = _residue(fresh_default_restype_set, "VRT")
+    pose = _pose(api, device, fresh_default_restype_set, [ala, vrt])
+    backend.prepare_term(term, _without_type(default_database, "CH2"))(pose)
+
+
+def _prepare_hbond(backend, database, pose, hb):
+    db = attr.evolve(database, scoring=attr.evolve(database.scoring, hbond=hb))
+    backend.prepare_term("hbond", db)(pose)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("c_0", float("nan")), ("xmin", float("inf")), ("min_val", -float("inf"))],
+)
+def test_nonfinite_referenced_polynomial_rejected(
+    backend, default_database, ala_pose, field, value
+):
+    hb = default_database.scoring.hbond
+    name = hb.pair_parameters[0].AHdist
+    hb = attr.evolve(
+        hb,
+        polynomial_parameters=tuple(
+            attr.evolve(p, **{field: value}) if p.name == name else p
+            for p in hb.polynomial_parameters
+        ),
+    )
+    with pytest.raises(ValueError, match=f"HBond polynomial.*{name}.*non-finite"):
+        _prepare_hbond(backend, default_database, ala_pose, hb)
+
+
+@pytest.mark.parametrize("kind", ["donor", "acceptor"])
+@pytest.mark.parametrize("value", [float("nan"), 1e100])
+def test_nonfinite_family_weight_rejected(
+    backend, default_database, ala_pose, kind, value
+):
+    hb = default_database.scoring.hbond
+    key = kind + "_type_params"
+    rows = getattr(hb, key)
+    hb = attr.evolve(hb, **{key: (attr.evolve(rows[0], weight=value), *rows[1:])})
+    with pytest.raises(ValueError, match=f"HBond {kind}.*{rows[0].name}.*non-finite"):
+        _prepare_hbond(backend, default_database, ala_pose, hb)
+
+
+@pytest.mark.parametrize("kind", ["donor_type", "acceptor_type", "AHdist"])
+def test_unknown_pair_reference_is_actionable(
+    backend, default_database, ala_pose, kind
+):
+    hb = default_database.scoring.hbond
+    hb = attr.evolve(
+        hb,
+        pair_parameters=(
+            attr.evolve(hb.pair_parameters[0], **{kind: "UNREGISTERED"}),
+            *hb.pair_parameters[1:],
+        ),
+    )
+    with pytest.raises(ValueError, match="HBond.*UNREGISTERED"):
+        _prepare_hbond(backend, default_database, ala_pose, hb)

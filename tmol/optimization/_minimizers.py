@@ -379,10 +379,16 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             | None
         ) = None
         self._cuda_graphs: dict[str, object] = {}
+        get_plan = getattr(wpsm, "_get_whole_pose_plan", None)
+        plan = get_plan(base_coords) if get_plan is not None else None
+        if plan is not None:
+            # Torsion gradients amplify rounding in the sum of atomic forces.
+            # Widen only that accumulation, before capturing the graph.
+            plan.precise_gradient = base_coords.dtype == torch.float32
         if cuda_graph:
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if not (
-                mode == "forward_backward" and self._enable_direct_plan_cuda_graph()
+                mode == "forward_backward" and self._enable_direct_plan_cuda_graph(plan)
             ):
                 self.enable_cuda_graphs(mode)
 
@@ -445,11 +451,9 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         )
         return energy, dof_grad.view(-1)[self._dof_flat_idx]
 
-    def _enable_direct_plan_cuda_graph(self) -> bool:
+    def _enable_direct_plan_cuda_graph(self, plan) -> bool:
         if not self.masked_dofs.is_cuda or self.masked_dofs.numel() == 0:
             return False
-        get_plan = getattr(self.whole_pose_scoring_module, "_get_whole_pose_plan", None)
-        plan = get_plan(self._work_coords) if get_plan is not None else None
         if plan is None or plan._extra_terms:
             return False
         if self._direct_cg is not None:

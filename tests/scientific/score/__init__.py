@@ -2,11 +2,12 @@
 
 import copy
 
+import attr
 import biotite.structure as struc
 import numpy as np
 
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.runtime import get_runtime
+from tmol_core.runtime import get_runtime, to_numpy
 from tmol_core.scoring.channels import TERM_CHANNELS
 
 
@@ -46,10 +47,11 @@ def pdb_pose(backend, path, *ranges):
     )
 
 
-def repack_rotamers(api, pose, default_database):
+def repack_rotamers(api, pose, default_database, *, budget=(128, 64)):
     task = PackerTask(pose, PackerPalette())
     task.restrict_to_repacking()
-    task.set_chi_sample_budget(128, 64)
+    if budget is not None:
+        task.set_chi_sample_budget(*budget)
     task.add_conformer_sampler(
         get_runtime().dunbrack_sampler(default_database, device=pose.device)
     )
@@ -80,3 +82,37 @@ def switched_modules(setup, changed_first):
     other = setup(second)()
     again = render()
     return (original, first), (other, second), (again, first)
+
+
+def perturb_coords(backend, coords, amplitude):
+    xp = backend.xp
+    indices = xp.arange(
+        int(np.prod(coords.shape)), device=backend.device, dtype=xp.float32
+    )
+    wave = xp.sin(indices).reshape(coords.shape)
+    return backend.array(to_numpy(coords), np.float64) + amplitude * wave
+
+
+def scaled_genbonded(default_database, factor):
+    gen = default_database.scoring.genbonded
+    changed = attr.evolve(
+        gen,
+        # Synthetic ownership exercises canonical fixture topology with nonzero
+        # generic terms. This does not propose changing production ownership.
+        rosetta_typed=frozenset(),
+        torsions=tuple(
+            attr.evolve(
+                p,
+                **{
+                    field: factor * getattr(p, field)
+                    for field in ("k1", "k2", "k3", "k4", "offset")
+                },
+            )
+            for p in gen.torsions
+        ),
+        impropers=tuple(attr.evolve(p, k=factor * p.k) for p in gen.impropers),
+    )
+    return attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, genbonded=changed),
+    )

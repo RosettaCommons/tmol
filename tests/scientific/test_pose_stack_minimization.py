@@ -48,24 +48,20 @@ def _compare(backend, poses, stack, sfxn, *, kinematic=False):
         batched = _energies(minimize(batch, **options), sfxn)
         for final in (individual, batched):
             assert np.isfinite(final).all() and np.all(final < start), (start, final)
-        return individual, batched
+        assert np.all(np.abs(batched - individual) < 5.0), (individual, batched)
 
-    individual, batched = run(poses, stack)
+    run(poses, stack)
     if kinematic and backend.name == "torch-cuda":
-        # FP32 CUDA reductions can send the longer proteins down different
-        # line searches. Check default descent above and compare all minima
-        # with both coordinates and internal degrees of freedom in FP64.
-        assert abs(batched[0] - individual[0]) < 5.0, (individual, batched)
+        # Also exercise double coordinates and internal degrees of freedom.
 
         def as_double(pose):
             return pose.replace(coords=pose.coords.double())
 
-        individual, batched = run(
+        run(
             [as_double(p) for p in poses],
             as_double(stack),
             kin_dtype=backend.xp.float64,
         )
-    assert np.all(np.abs(batched - individual) < 5.0), (individual, batched)
 
 
 def test_score_stack_of_distinct_poses_matches_individual(proteins, stack, sfxn):

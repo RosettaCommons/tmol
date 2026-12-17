@@ -252,17 +252,15 @@ class Execution:
             block, params.count_pair_table(elec)
         )
 
-    def prepare_elec(self, database):
-        """Reuse one electrostatics term across repeated setups of a pose."""
+    def prepare_term(self, name, database):
+        """Reuse the term across repeated setups of a pose and its palette."""
+        from tmol_core.scoring.channels import TERM_CLASSES
+
+        cls = getattr(self.term_classes(), TERM_CLASSES[name])
         if self.framework == "torch":
-            from tmol.score import ElecEnergyTerm
-
-            term = ElecEnergyTerm(database, device=self.device)
+            term = cls(database, device=self.device)
             return lambda pose: term.setup_packed_block_types(pose.packed_block_types)
-
-        from tmol_jax.score.terms import ElecEnergyTerm
-
-        return ElecEnergyTerm(database).setup_for_pose_stack
+        return cls(database).setup_for_pose_stack
 
     def minimizer_map(self, pose, edges, moves):
         """Return the resolved mask and its atom, jump and root indices."""

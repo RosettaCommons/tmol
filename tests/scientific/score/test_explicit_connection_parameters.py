@@ -15,7 +15,7 @@ from tmol_core.database.cartbonded import (
 from tmol_core.database.context import _inject_residue_params
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded_connections import _compile_connection_parameters
-from . import pdb_pose, repack_rotamers
+from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import (
     assert_close,
     check_gradients,
@@ -36,15 +36,6 @@ def _with_connections(database, records, *, retain_legacy=False):
         records,
     )
     return attr.evolve(database, scoring=attr.evolve(database.scoring, cartbonded=cart))
-
-
-def _perturb(backend, coords, amplitude):
-    xp = backend.xp
-    indices = xp.arange(
-        int(np.prod(coords.shape)), device=backend.device, dtype=xp.float32
-    )
-    wave = xp.sin(indices).reshape(coords.shape)
-    return backend.array(to_numpy(coords), np.float64) + amplitude * wave
 
 
 def reverse_record(record):
@@ -102,7 +93,7 @@ def test_connection_energy_gradient_and_single_ownership(
         return harmonic_reference(backend.xp, peptide, coords, record)
 
     with backend.double_precision():
-        coords = _perturb(backend, peptide.coords, 0.2)
+        coords = perturb_coords(backend, peptide.coords, 0.2)
         expected = check_gradients(backend, coords, score, reference, [0.7, 1.9])
     assert expected.sum() > 0.1
 
@@ -204,7 +195,7 @@ def test_rotamer_connection_pairs_and_gradients(
         return weights
 
     with backend.double_precision():
-        coords = _perturb(backend, rotamers.coords, 0.13)
+        coords = perturb_coords(backend, rotamers.coords, 0.13)
         scores, indices, grad, weights = backend.rotamer_value_and_grad(
             scorer, coords, pair_weights=pair_weights
         )
@@ -267,7 +258,7 @@ def test_connection_records_are_scoped_in_a_mixed_pose_batch(
         return backend.xp.stack([first, backend.xp.zeros_like(first), last]).T
 
     with backend.double_precision():
-        coords = _perturb(backend, pose.coords, 0.1)
+        coords = perturb_coords(backend, pose.coords, 0.1)
         check_gradients(
             backend,
             coords,
