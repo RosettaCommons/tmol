@@ -13,9 +13,6 @@ from .data import (  # noqa: F401
     min_pdb,
     big_pdb,
     water_box_pdb,
-    dna_pdb,
-    rna_pdb,
-    protein_dna_pdb,
     kin_minimized_ubq_pdb,
     pdb_1r21,
     pdb_10VB,
@@ -27,11 +24,6 @@ from .data import (  # noqa: F401
     openfold_ubq_and_sumo_pred,
     rosettafold2_ubq_pred,
     rosettafold2_sumo_pred,
-    cif_184l_with_i4b,
-    cif_155c_with_hem,
-    cif_1a25_with_pse,
-    cif_1a0i_with_atp,
-    pdb_1a0i_with_atp,
 )
 
 from .chemical import (  # noqa: F401

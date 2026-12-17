@@ -9,13 +9,13 @@ from tmol import pose_stack_from_file
 from tmol.dock.ga import GAPool, LigandGeneLayout, detect_metal_variants, update_pool
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
 from tmol.pose import repeat_pose_stack
-from tmol.tests.dock.test_ligand_dof_roundtrip import _ligand_block
 from tmol.tests.dock.test_metal_backend import _BareBackend
+from tmol.tests.ligand.complexes import find_ligand_block
 
 
 def test_detection_and_rebinding_preserve_gene_frame(cdk2_pose_and_db):
     pose, _ = cdk2_pose_and_db
-    block = _ligand_block(pose)
+    block = find_ligand_block(pose)
     layout = LigandGeneLayout.from_pose_stack(
         pose, build_ligand_docking_dofs(pose, block)
     )

@@ -49,6 +49,29 @@ def ubq_pdb():
 
 
 @pytest.fixture(scope="session")
+def dna_pdb():
+    # 1BNA, the Dickerson dodecamer: two DNA chains, no protein.
+    # Waters stripped and hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "1bna.pdb"))
+
+
+@pytest.fixture(scope="session")
+def rna_pdb():
+    # 3ZP8, the full-length hammerhead ribozyme: chain A residues 2-43, a
+    # single 42-nt RNA strand. The 5' GDP cap, the sodium ions, waters, and
+    # chain B (which carries a 2'-O-methyl C and a deoxy C) are stripped.
+    # Hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "3zp8.pdb"))
+
+
+@pytest.fixture(scope="session")
+def protein_dna_pdb():
+    # 1YSA, the GCN4 bZIP dimer bound to DNA: two DNA chains and two protein
+    # chains. Waters stripped and hydrogens added by Rosetta.
+    return read_text(data_path("pdb", "1ysa.pdb"))
+
+
+@pytest.fixture(scope="session")
 def systems_bysize():
     return {
         40: read_text(data_path("pdb", "bysize_040_res_5uoi.pdb")),
@@ -92,6 +115,37 @@ def biotite_dna():
 @pytest.fixture
 def biotite_protein_dna():
     return load_structure("pdb", "1ysa.pdb")
+
+
+@pytest.fixture
+def cif_184l_with_i4b():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "184l__1__1.A__1.E.cif"))
+
+
+@pytest.fixture
+def cif_155c_with_hem():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "155c__1__1.A__1.B.cif"))
+
+
+@pytest.fixture
+def cif_1a25_with_pse():
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path("cif", "1a25__1__1.B__1.I.cif"))
+
+
+def unpack_pdbbind(tmp_path, name):
+    """A fixture decompressed under its own name, for readers that go by suffix."""
+    import zstandard
+
+    path = tmp_path / name.removesuffix(".zst")
+    fixture = data_path("pdbbind_regressions", name)
+    path.write_bytes(zstandard.decompress(fixture.read_bytes()))
+    return path
 
 
 def gapped_dipeptide():

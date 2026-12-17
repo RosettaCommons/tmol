@@ -49,29 +49,6 @@ def water_box_pdb():
 
 
 @pytest.fixture()
-def dna_pdb():
-    # 1BNA, the Dickerson dodecamer: two DNA chains, no protein.
-    # Waters stripped and hydrogens added by Rosetta.
-    return pdb.data["1BNA"]
-
-
-@pytest.fixture()
-def rna_pdb():
-    # 3ZP8, the full-length hammerhead ribozyme: chain A residues 2-43, a
-    # single 42-nt RNA strand. The 5' GDP cap, the sodium ions, waters, and
-    # chain B (which carries a 2'-O-methyl C and a deoxy C) are stripped.
-    # Hydrogens added by Rosetta.
-    return pdb.data["3ZP8"]
-
-
-@pytest.fixture()
-def protein_dna_pdb():
-    # 1YSA, the GCN4 bZIP dimer bound to DNA: two DNA chains and two protein
-    # chains. Waters stripped and hydrogens added by Rosetta.
-    return pdb.data["1YSA"]
-
-
-@pytest.fixture()
 def pertuzumab_pdb():
     # Pertuzumab is an antibody that binds to a protein
     # called "ERBB2." The co-crystal struction is 1s78.
@@ -168,56 +145,6 @@ def rosettafold2_ubq_pred(torch_device):
 def rosettafold2_sumo_pred(torch_device):
     fname = os.path.join(__file__.rpartition("/")[0], "rosettafold2", "sumo.pt")
     return torch.load(fname, map_location=torch_device)
-
-
-@pytest.fixture()
-def cif_184l_with_i4b():
-    """Lysozyme 184L with I4B ligand."""
-    fname = os.path.join(__file__.rpartition("/")[0], "cif", "184l__1__1.A__1.E.cif")
-    from tmol import atom_array_from_file
-
-    return atom_array_from_file(fname)
-
-
-@pytest.fixture()
-def cif_155c_with_hem():
-    """Cytochrome c 155C with HEM ligand."""
-    fname = os.path.join(__file__.rpartition("/")[0], "cif", "155c__1__1.A__1.B.cif")
-    from tmol import atom_array_from_file
-
-    return atom_array_from_file(fname)
-
-
-@pytest.fixture()
-def cif_1a25_with_pse():
-    """1A25 with PSE ligand (partial occupancy)."""
-    fname = os.path.join(__file__.rpartition("/")[0], "cif", "1a25__1__1.B__1.I.cif")
-    from tmol import atom_array_from_file
-
-    return atom_array_from_file(fname)
-
-
-@pytest.fixture()
-def cif_1a0i_with_atp():
-    """1A0I with ATP ligand (>32-atom tile edge case)."""
-    fname = os.path.join(__file__.rpartition("/")[0], "cif", "1A0I.cif")
-    from tmol import atom_array_from_file
-
-    return atom_array_from_file(fname)
-
-
-@pytest.fixture()
-def pdb_1a0i_with_atp():
-    """1A0I (PDB format) with ATP ligand."""
-    import biotite.structure.io.pdb
-
-    fname = os.path.join(__file__.rpartition("/")[0], "pdb", "1A0I.pdb")
-    pdb_file = biotite.structure.io.pdb.PDBFile.read(fname)
-    return pdb_file.get_structure(
-        model=1,
-        include_bonds=True,
-        extra_fields=["occupancy", "b_factor"],
-    )
 
 
 def no_termini_pose_stack_from_pdb(pdb, torch_device, residue_start, residue_end):

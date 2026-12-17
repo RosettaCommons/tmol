@@ -105,6 +105,21 @@ def _minimize_torch(pose, score, options):
     return initial, closure().detach(), network.pose_stack_from_dofs()
 
 
+def torch_pdb_pose(pdb, device):
+    from tmol.io._canonical import (
+        _canonical_form_from_pdb,
+        _default_canonical_ordering,
+        _default_packed_block_types,
+    )
+    from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+
+    co = _default_canonical_ordering()
+    fields = _canonical_form_from_pdb(co, pdb, device)
+    return _pose_stack_from_canonical_form(
+        co, _default_packed_block_types(device), *fields
+    )
+
+
 def setup_torch_term(name, database, pose):
     """Set up a raw Torch term, including all pose and palette annotations."""
     from tmol import score
@@ -339,6 +354,38 @@ class Execution:
 
         return pose, pullback
 
+    def canonical_pdb_pose(self, pdb):
+        """Use each frontend's PDB parser and canonical pose constructor."""
+        if self.framework == "jax":
+            return self.api().io.pose_stack_from_pdb(
+                pdb, missing_density_distance_threshold=0.0
+            )
+        return torch_pdb_pose(pdb, self.device)
+
+    def pdb_atom_ids(self, pdb):
+        """Read chain, residue number, residue name and atom name in file order."""
+        if self.framework == "jax":
+            records = self.api().io.parse_pdb(pdb)
+            fields = ("chain_id", "res_num", "res_name", "atom_name")
+        else:
+            from tmol.io._canonical import _parse_pdb
+
+            records = _parse_pdb(pdb)
+            fields = ("chain", "resi", "resn", "atomn")
+        return zip(*(records[key] for key in fields), strict=True)
+
+    def pdb_text(self, pose):
+        if self.framework == "jax":
+            from io import StringIO
+
+            out = StringIO()
+            self.api().io.write_pose_stack_pdb(pose, out)
+            return out.getvalue()
+
+        from tmol.io._canonical import _atom_records_from_pose_stack, _to_pdb
+
+        return _to_pdb(_atom_records_from_pose_stack(pose))
+
     def canonical_form(self, atoms, **options):
         """Read prepared canonical fields using the active frontend's I/O path."""
         if self.framework == "torch":
@@ -450,6 +497,71 @@ class Execution:
         if torch:
             return partial(render, pose)
         return lambda: partial(render(pose), sum_terms=False, apply_weights=False)
+
+    def ligand_interface(self, pose, database, score, name, *, sum_terms=True):
+        """Score both orientations of ligand-to-receptor pairs in one complex."""
+        assert pose.n_poses == 1
+        types = pose.packed_block_types.active_block_types
+        names = [
+            types[i].name3 if i >= 0 else None for i in to_numpy(pose.block_type_ind)[0]
+        ]
+        mask = np.array([block == name for block in names])
+        assert mask.any(), (name, names)
+        if self.framework == "torch":
+            from tmol.ops import calculate_block_pair_ddg
+
+            values = calculate_block_pair_ddg(
+                pose,
+                self.array(mask[None]),
+                sfxn=score,
+                param_db=database,
+                minimize=False,
+                pack=False,
+                sum_terms=sum_terms,
+            )
+        else:
+            scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
+            pairs = np.argwhere(mask[:, None] != mask[None, :])
+            values = scorer.score_interactions(
+                pose.coords,
+                self.array(pairs, np.int32),
+                sum_terms=sum_terms,
+            )
+        return to_numpy(values), mask
+
+    def compile_reference(self, fn):
+        """Keep a long array reference in a single JAX computation."""
+        return self.module.jit(fn) if self.framework == "jax" else fn
+
+    def na_torsion_inputs(self, score, pose):
+        """Read the actual palette, topology and tables passed to the native scorer."""
+        pbt = pose.packed_block_types
+        (term,) = score.all_terms()
+        if self.framework == "torch":
+            params = term.get_score_term_attributes(pose)[1:]
+            return to_numpy(pbt.na_torsion_base), params
+
+        from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+        from tmol_jax.score.terms import na_block_parameters
+
+        state = term.setup_for_pose_stack(pose)
+        scalars = [float(state.attributes[key]) for key in NA_SCALAR_ATTRIBUTE_FIELDS]
+        return na_block_parameters(pbt)["base"], (*state.parameters, *scalars)
+
+    def sparse_scores(self, scorer, coords):
+        """Return weighted sparse entries, checking the Torch CUDA inference path."""
+        if self.framework == "jax":
+            values, indices = scorer(coords)
+        else:
+            sparse = scorer(coords).coalesce()
+            values, indices = sparse.values(), sparse.indices()
+            if self.device.type == "cuda":
+                eager = scorer(coords.detach().clone().requires_grad_()).coalesce()
+                self.module.testing.assert_close(indices, eager.indices())
+                self.module.testing.assert_close(
+                    values, eager.values(), rtol=2e-5, atol=2e-3
+                )
+        return to_numpy(values), to_numpy(indices)
 
     def rotamer_value_and_grad(self, scorer, coords, *, weight_end=1.7):
         """Keep sparse pair identities while differentiating a weighted sum."""

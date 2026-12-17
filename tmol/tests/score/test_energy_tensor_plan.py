@@ -14,7 +14,6 @@ from tmol import (
     beta2016_score_function,
     extended_pose_stack_from_sequences,
     pack_rotamers,
-    pose_stack_from_atom_array,
     pose_stack_from_file,
 )
 from tmol.io.details._missing_atoms import (
@@ -43,7 +42,7 @@ from tmol.score._energy_tensor_plan import (
 )
 from tmol.tests import requires_cuda
 from tmol.tests.data import data_path
-from tmol.tests.ligand.test_protein_ligand_ddg import PLI_DATA_DIR, _load_complex_cif
+from tmol.tests.ligand.complexes import load_target_pose
 
 
 def _assert_energy_and_grad(actual, expected, coords, reference_coords=None):
@@ -493,14 +492,7 @@ def test_shared_bundle_disjoint_chemistries(
     plans, expected = {}, []
     for name in ("dna", "disulfide", "ligand", "metal"):
         if name == "ligand":
-            pose, context = pose_stack_from_atom_array(
-                _load_complex_cif("cdk2"),
-                ligand_params_files=[str(PLI_DATA_DIR / "cdk2.xtal-lig.mmff94.tmol")],
-                prepare_ligands=True,
-                optimize_hydrogens=False,
-                return_context=True,
-                device=torch_device,
-            )
+            pose, database = load_target_pose("cdk2", device=torch_device)
         else:
             path = {
                 "dna": dna_pdb,
@@ -515,8 +507,9 @@ def test_shared_bundle_disjoint_chemistries(
                 missing_density_distance_threshold=0.0,
                 device=torch_device,
             )
+            database = context.parameter_database
         scorer = beta2016_score_function(
-            param_db=context.parameter_database, device=torch_device
+            param_db=database, device=torch_device
         ).render_whole_pose_scoring_module(pose)
         plans[name] = _export_scorer(scorer, tuple(pose.coords.shape), parameters)
         coords = (

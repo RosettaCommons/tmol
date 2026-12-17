@@ -5,8 +5,7 @@ import pytest
 
 from tmol_core.io import atom_array_from_file, protonation_input as protonation
 from tests.data import data_path
-
-
+from . import assert_finite_score
 from .hydrogens import hydrogens_on
 
 
@@ -109,11 +108,7 @@ def test_neutral_amine_keeps_its_metal_connection(
     assert partners and all(
         exported.element[i].upper() in {"MG", "ZN"} for i in partners
     )
-    sfxn = api.beta2016_score_function(
-        device=device, param_db=context.parameter_database
-    )
-    energy, gradient = backend.score_and_grad(pose, sfxn)
-    assert numpy.isfinite(energy).all() and numpy.isfinite(gradient).all()
+    assert_finite_score(backend, pose, context.parameter_database)
     numpy.testing.assert_equal(structure.coord, original.coord)
     numpy.testing.assert_equal(structure.bonds.as_array(), original.bonds.as_array())
     for category in original.get_annotation_categories():

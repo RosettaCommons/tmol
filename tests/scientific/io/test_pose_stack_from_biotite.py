@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from tests.data import data_path, load_structure
+from tests.scientific.io import assert_finite_score
 from tests.scientific.pose import block_type_names
 from tmol_core.io import atom_array_from_file
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
@@ -130,7 +131,7 @@ def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):
 
 @pytest.mark.parametrize("n_models", [1, 3, 23])
 def test_pose_stack_from_and_to_biotite_multiple_poses(
-    biotite_1r21, api, backend, device, build_pose, n_models
+    biotite_1r21, api, backend, build_pose, n_models
 ):
     source = biotite_1r21[:n_models]
     canonical = backend.canonical_form(source)
@@ -146,11 +147,7 @@ def test_pose_stack_from_and_to_biotite_multiple_poses(
     pose = build_pose(source)
     restored = api.atom_array_from_pose_stack(pose)
     assert (1 if restored.coord.ndim == 2 else len(restored.coord)) == n_models
-    scores, grad = backend.score_and_grad(
-        pose, api.beta2016_score_function(device=device)
-    )
-    assert np.isfinite(scores).all()
-    assert np.isfinite(grad).all()
+    assert_finite_score(backend, pose)
 
 
 def test_pose_stack_from_biotite_1ubq_err_smoke(build_pose, biotite_1ubq_err):
@@ -291,3 +288,43 @@ def test_nothing_buildable_is_refused_with_the_reason(build_pose):
         build_pose(trace)
     with pytest.raises(ValueError, match="no recognized residues"):
         build_pose(trace[:0], prepare_ligands=True)
+
+
+@pytest.mark.parametrize(
+    "source", ["distant", "unresolved", "no_bond_table", "conflict"]
+)
+def test_disulfide_input_authority_through_scoring(source, build_pose, backend):
+    from biotite.structure.info import residue
+
+    first = residue("CYS")
+    first = first[first.element != "H"]
+    first.chain_id[:] = "A"
+    second = first.copy()
+    second.chain_id[:] = "B"
+    second.coord += 15
+    array = first + second
+    sulfur = np.flatnonzero(array.atom_name == "SG")
+    array.bonds.add_bond(*sulfur, struc.BondType.SINGLE)
+    if source == "unresolved":
+        array.coord[sulfur[1]] = np.nan
+    elif source == "no_bond_table":
+        array.bonds = None
+        array.coord[sulfur[1]] = array.coord[sulfur[0]] + [2.03, 0, 0]
+    elif source == "conflict":
+        # 1Y1W declares CYS I:75–78 and I:78–103 simultaneously. Reject
+        # the shared SG before writing nonreciprocal connection tensors.
+        third = first.copy()
+        third.chain_id[:] = "C"
+        third.coord += 30
+        array = array + third
+        sulfurs = np.flatnonzero(array.atom_name == "SG")
+        array.bonds.add_bond(*sulfurs[1:], struc.BondType.SINGLE)
+        with pytest.raises(ValueError, match="only one declared disulfide"):
+            build_pose(array)
+        return
+    pose = build_pose(array)
+    assert int((pose.inter_residue_connections[..., 0] >= 0).sum()) == 2
+    palette = pose.packed_block_types.active_block_types
+    types = [palette[i] for i in pose.block_type_ind[0].tolist()]
+    assert all(bt.base_name == "CYD" and "HG" not in bt.atom_to_idx for bt in types)
+    assert_finite_score(backend, pose)
