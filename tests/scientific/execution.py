@@ -617,11 +617,13 @@ class Execution:
         scalars = [float(state.attributes[key]) for key in NA_SCALAR_ATTRIBUTE_FIELDS]
         return na_block_parameters(pbt)["base"], (*state.parameters, *scalars)
 
-    def sparse_scores(self, scorer, coords):
+    def sparse_scores(self, scorer, coords, *, split=False):
         """Return weighted sparse entries, checking the Torch CUDA inference path."""
         if self.framework == "jax":
             values, indices = scorer(coords)
         else:
+            if split:
+                scorer = scorer.forward_split
             sparse = scorer(coords).coalesce()
             values, indices = sparse.values(), sparse.indices()
             if self.device.type == "cuda":
