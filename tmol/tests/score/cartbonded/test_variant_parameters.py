@@ -7,7 +7,7 @@ import torch
 from tmol.database import _inject_residue_params
 from tmol import extended_pose_stack_from_sequences
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
-from tmol.tests.score.cartbonded.test_explicit_connection_parameters import scoring_term
+from tmol.tests.score.cartbonded import scoring_term
 
 
 @pytest.mark.parametrize("kind", ["length", "angle"])

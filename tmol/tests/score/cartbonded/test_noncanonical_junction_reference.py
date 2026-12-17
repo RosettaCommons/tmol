@@ -6,7 +6,7 @@ import torch
 
 from tmol import pose_stack_from_file
 from tmol.tests.data import data_path
-from tmol.tests.score.cartbonded.test_explicit_connection_parameters import scoring_term
+from tmol.tests.score.cartbonded import scoring_term
 
 
 @pytest.mark.parametrize("junction", ["fixture", "renamed", "supplied"])

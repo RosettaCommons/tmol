@@ -1,39 +1,22 @@
 import pytest
-from tmol.tests import zero_padded_counts
 
-from tmol import ScoreFunction, beta2016_score_function
-
-from tmol import PoseStackBuilder, pose_stack_from_file
+from tests.scientific.execution import torch_pdb_pose
+from tmol import (
+    PoseStackBuilder,
+    ScoreFunction,
+    beta2016_score_function,
+    pose_stack_from_file,
+    score,
+)
 from tmol.io._canonical_ordering import (
     _default_canonical_ordering,
     _default_packed_block_types,
     _canonical_form_from_pdb,
 )
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
+from tmol.tests import zero_padded_counts
+from tmol_core.scoring.channels import TERM_CLASSES
 
-from tmol.score import (
-    CartBondedEnergyTerm,
-    DisulfideEnergyTerm,
-    DunbrackEnergyTerm,
-    ElecEnergyTerm,
-    HBondEnergyTerm,
-    LJLKEnergyTerm,
-    LKBallEnergyTerm,
-    BackboneTorsionEnergyTerm,
-    RefEnergyTerm,
-)
-
-_TERMS = [
-    CartBondedEnergyTerm,
-    DisulfideEnergyTerm,
-    DunbrackEnergyTerm,
-    ElecEnergyTerm,
-    HBondEnergyTerm,
-    LJLKEnergyTerm,
-    LKBallEnergyTerm,
-    BackboneTorsionEnergyTerm,
-    RefEnergyTerm,
-]
 _TERM_IDS = [
     "cartbonded",
     "disulfide",
@@ -45,6 +28,8 @@ _TERM_IDS = [
     "backbone_torsion",
     "ref",
 ]
+_TERMS = [getattr(score, TERM_CLASSES[key]) for key in _TERM_IDS]
+_SIZES = pytest.mark.parametrize("system_size", [40, 75, 150, 300, 600])
 _BATCHES = pytest.mark.parametrize("n_poses", zero_padded_counts([1, 3, 10, 30, 100]))
 _PASSES = pytest.mark.parametrize("benchmark_pass", ["forward", "full", "backward"])
 
@@ -110,11 +95,10 @@ def test_combined_res_centric_score_benchmark(
 
 
 @pytest.mark.benchmark(group="res_centric_build_posestack")
-@pytest.mark.parametrize("system_size", [40, 75, 150, 300, 600])
+@_SIZES
 def test_build_posestack(
     benchmark, systems_bysize, system_size, default_database, torch_device
 ):
-    @benchmark
     def setup():
         co = _default_canonical_ordering()
         pbt = _default_packed_block_types(torch_device)
@@ -123,38 +107,27 @@ def test_build_posestack(
         )
         _ = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
 
-    setup
+    benchmark(setup)
 
 
 @pytest.mark.benchmark(group="res_centric_render_module")
-@pytest.mark.parametrize("system_size", [40, 75, 150, 300, 600])
+@_SIZES
 def test_render_module(
     benchmark, systems_bysize, system_size, default_database, torch_device
 ):
-    co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    canonical_form = _canonical_form_from_pdb(
-        co, systems_bysize[system_size], torch_device
-    )
-    pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
+    pose_stack = torch_pdb_pose(systems_bysize[system_size], torch_device)
 
-    @benchmark
     def setup():
         sfxn = beta2016_score_function(device=torch_device)
         _ = sfxn.render_whole_pose_scoring_module(pose_stack)
 
-    setup
+    benchmark(setup)
 
 
 @pytest.mark.benchmark(group="total_score_onepass")
-@pytest.mark.parametrize("system_size", [40, 75, 150, 300, 600])
+@_SIZES
 def test_full(benchmark, systems_bysize, system_size, torch_device):
-    co = _default_canonical_ordering()
-    pbt = _default_packed_block_types(torch_device)
-    canonical_form = _canonical_form_from_pdb(
-        co, systems_bysize[system_size], torch_device
-    )
-    pose_stack = _pose_stack_from_canonical_form(co, pbt, *canonical_form)
+    pose_stack = torch_pdb_pose(systems_bysize[system_size], torch_device)
 
     sfxn = beta2016_score_function(device=torch_device)
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)

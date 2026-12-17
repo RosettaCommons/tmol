@@ -8,8 +8,8 @@ import yaml
 
 from tmol.database.scoring._cartbonded import AngleGroup, ConnectionCartRes, LengthGroup
 from tmol.database.scoring import CartBondedDatabase
-from tmol.score import CartBondedEnergyTerm
 from tmol.score.cartbonded._connection_parameters import _compile_connection_parameters
+from tmol.tests.score.cartbonded import scoring_term
 from tmol.tests.score.common import pose_stack_from_pdb_and_resnums
 
 
@@ -57,15 +57,6 @@ def reverse_record(record):
         length_parameters=tuple(reverse_row(row) for row in record.length_parameters),
         angle_parameters=tuple(reverse_row(row) for row in record.angle_parameters),
     )
-
-
-def scoring_term(pose, database):
-    term = CartBondedEnergyTerm(database, device=pose.device)
-    for bt in pose.packed_block_types.active_block_types:
-        term.setup_block_type(bt)
-    term.setup_packed_block_types(pose.packed_block_types)
-    term.setup_poses(pose)
-    return term
 
 
 def harmonic_reference(pose, coords, record):
