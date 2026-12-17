@@ -21,9 +21,9 @@ def test_docking_rotamers_include_nucleic_acids(
     request, fixture, default_database, torch_device
 ):
     from tmol.dock.rotamers import _rotamer_chis
-    from tmol.tests.pack.rotamer.test_na_chi_sampler import _pose_stack
+    from tests.scientific.execution import torch_pdb_pose
 
-    pose = _pose_stack(request.getfixturevalue(fixture), torch_device)
+    pose = torch_pdb_pose(request.getfixturevalue(fixture), torch_device)
     block_type = pose.block_type(0, 0)
     chi = next(
         i for i, torsion in enumerate(block_type.torsions) if torsion.name == "chi1"

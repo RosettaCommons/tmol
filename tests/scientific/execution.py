@@ -138,6 +138,7 @@ class Execution:
         self.name = name
         self.requested_device = device
         if self.framework == "torch":
+            self.native_error = RuntimeError
             self.module = pytest.importorskip("torch")
             torch = self.module
             available = (
@@ -160,6 +161,7 @@ class Execution:
                 else torch.device("cpu")
             )
         elif self.framework == "jax":
+            self.native_error = ValueError
             self.module = pytest.importorskip("jax")
             try:
                 self.device = self.module.devices(device)[0]
@@ -353,6 +355,29 @@ class Execution:
             return grad
 
         return pose, pullback
+
+    def na_sampler(self, database, *, chi_sample_level=0):
+        options = {"device": self.device} if self.framework == "torch" else {}
+        return self.api().pack.NaChiRotamerSampler.from_database(
+            database, chi_sample_level=chi_sample_level, **options
+        )
+
+    def forbid_conformer_merge(self, monkeypatch):
+        """Fail if either builder starts merging before checking the task budget."""
+
+        def premature_merge(*args, **kwargs):
+            raise AssertionError(
+                "The aggregate limit must be checked before merging rows"
+            )
+
+        if self.framework == "torch":
+            from tmol.pack.rotamer import _build_rotamers as builder
+
+            monkeypatch.setattr(builder, "_merge_conformer_samples", premature_merge)
+        else:
+            from tmol_jax.pack import rotamers as builder
+
+            monkeypatch.setattr(builder, "prepare_conformer_merge", premature_merge)
 
     def canonical_pdb_pose(self, pdb):
         """Use each frontend's PDB parser and canonical pose constructor."""

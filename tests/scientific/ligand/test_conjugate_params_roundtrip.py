@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 import yaml
 
-from tests.scientific.io import assert_same_connections
+from tests.scientific.io import assert_finite_score, assert_same_connections
+from tests.scientific.pose import block_type_names
 from tests.scientific.pack.groups import FIXTURES
 from tests.scientific.score import pdb_pose
 from tests.scientific.score.cartbonded import peptide_record
@@ -22,11 +23,6 @@ from .preparation import conjugate_array
 
 def _charges(db):
     return {(p.res, p.atom): p.charge for p in db.scoring.elec.atom_charge_parameters}
-
-
-def _block_names(pose):
-    types = pose.packed_block_types.active_block_types
-    return [types[t].name for t in pose.block_type_ind[0].tolist()]
 
 
 def _assert_close(actual, expected):
@@ -87,13 +83,12 @@ def test_conjugate_params_roundtrip(
         prepared.scoring.cartbonded.residue_params
         == loaded.scoring.cartbonded.residue_params
     )
-    poses = [
+    before_pose, after_pose = [
         api.pose_stack_from_atom_array(
             array, device=device, param_db=db, optimize_hydrogens=False
         )
         for db in (prepared, loaded)
     ]
-    before_pose, after_pose = poses
     assert before_pose.device == after_pose.device
     assert_same_connections(before_pose, after_pose)
     np.testing.assert_array_equal(
@@ -102,7 +97,7 @@ def test_conjugate_params_roundtrip(
         strict=True,
     )
     _assert_close(to_numpy(before_pose.coords), to_numpy(after_pose.coords))
-    assert _block_names(before_pose) == _block_names(after_pose)
+    assert block_type_names(before_pose) == block_type_names(after_pose)
     values, gradients = _unweighted_scores(backend, before_pose, prepared)
     restored_values, restored_gradients = _unweighted_scores(
         backend, after_pose, loaded
@@ -186,3 +181,43 @@ def test_conflicting_patch_name_rejected(default_database, prep):
         _inject_ligand_preparations(
             default_database, [replace(prep, adds_patches=(conflicting,))]
         )
+
+
+@pytest.mark.parametrize("missing", ["NZ", "C11", "both"])
+def test_unresolved_biotin_attachment_has_finite_exported_geometry(
+    api, backend, device, default_database, tmp_path, missing
+):
+    array = conjugate_array("biotin")
+    first, second = next(
+        (int(a), int(b))
+        for a, b, _ in array.bonds.as_array()
+        if {str(array.atom_name[a]), str(array.atom_name[b])} == {"NZ", "C11"}
+    )
+    for index in (first, second):
+        if missing == "both" or array.atom_name[index] == missing:
+            array.coord[index] = np.nan
+    source = array.coord.copy()
+    path = tmp_path / "unresolved-biotin.tmol"
+    database, _ = api.ligand.prepare_ligands(
+        array, seed=20250828, params_output=str(path)
+    )
+    np.testing.assert_array_equal(array.coord, source)
+    for rt in database.chemical.residues:
+        for ic in rt.icoors:
+            assert all(np.isfinite(x) for x in (ic.d, ic.theta, ic.phi)), (
+                rt.name,
+                ic,
+            )
+    restored = _inject_ligand_preparations(default_database, load_params_file(path))
+    assert database.chemical.residues == restored.chemical.residues
+    # Re-injection must also accept the same finite patch metadata.
+    _inject_ligand_preparations(database, load_params_file(path))
+    for db in (database, restored):
+        pose = api.pose_stack_from_atom_array(
+            array, device=device, param_db=db, optimize_hydrogens=False
+        )
+        assert np.isfinite(to_numpy(pose.coords)).all()
+        active = block_type_names(pose)
+        assert any("conj_NZ" in name for name in active)
+        assert "BTN:conj_C11" in active
+        assert_finite_score(backend, pose, db)
