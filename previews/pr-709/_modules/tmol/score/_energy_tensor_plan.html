@@ -1080,7 +1080,7 @@
             <span class="n">scorer</span> <span class="o">=</span> <span class="n">scorer</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
                 <span class="n">pose_stack</span><span class="p">,</span> <span class="n">_allow_mps_offload</span><span class="o">=</span><span class="kc">False</span>
             <span class="p">)</span>
-        <span class="n">leaf</span> <span class="o">=</span> <span class="n">_TensorLeafPlan</span><span class="o">.</span><span class="n">from_pose</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
+        <span class="n">leaf</span><span class="p">,</span> <span class="n">hydrogen</span> <span class="o">=</span> <span class="n">_TensorLeafPlan</span><span class="o">.</span><span class="n">prepare</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
         <span class="n">packing</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">orientation_score</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
@@ -1095,7 +1095,7 @@
             <span class="n">active</span><span class="p">,</span>
             <span class="n">share_block_types</span><span class="o">=</span><span class="n">share_blocks</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="nb">vars</span><span class="p">(</span><span class="n">leaf</span><span class="p">),</span> <span class="n">packing</span><span class="p">,</span> <span class="n">scoring</span>
+        <span class="k">return</span> <span class="n">leaf</span><span class="p">,</span> <span class="n">hydrogen</span><span class="p">,</span> <span class="n">packing</span><span class="p">,</span> <span class="n">scoring</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EnergyTensorPlan</span><span class="p">:</span>
         <span class="n">target</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_param_cls</span><span class="o">.</span><span class="n">_resolve_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
