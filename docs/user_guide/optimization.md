@@ -27,7 +27,10 @@ minimized_pose_stack = run_cart_min(pose_stack, sfxn, coord_mask=coord_mask)
 For the default L-BFGS/Armijo optimizer, `verbose=True` reports the largest
 absolute gradient component over movable variables across the batch
 (`max_grad`), the requested `gradtol`, and counts of converged and stalled
-segments. The default `gradtol=None` allows stopping on energy changes alone.
+segments. With `fixed_iterations=True` or zero iterations, the optimizer
+skips convergence checks and reports `converged=unchecked`.
+
+The default `gradtol=None` allows stopping on energy changes alone.
 To require a small gradient, set `gradtol` in `optimizer_kwargs`.
 
 ```python

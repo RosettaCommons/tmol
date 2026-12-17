@@ -199,7 +199,13 @@ def test_cartesian_minimization_full_and_partial_mask(backend, optimizer):
     )
 
 
-def test_cart_min_reports_final_mobile_gradient(api, backend, six_residues, capsys):
+@pytest.mark.parametrize(
+    "steps,fixed,expected",
+    [(1, False, "0/2"), (1, True, "unchecked"), (0, False, "unchecked")],
+)
+def test_cart_min_reports_final_mobile_gradient(
+    api, backend, six_residues, capsys, steps, fixed, expected
+):
     mask = np.zeros(six_residues.coords.shape[:2], dtype=bool)
     mask[:, 0] = True
     sfxn = api.beta2016_score_function(device=backend.device)
@@ -207,11 +213,11 @@ def test_cart_min_reports_final_mobile_gradient(api, backend, six_residues, caps
         six_residues,
         sfxn,
         coord_mask=backend.array(mask),
-        optimizer_kwargs={"max_iter": 1, "gradtol": 0.0},
+        optimizer_kwargs={"max_iter": steps, "gradtol": 0.0, "fixed_iterations": fixed},
         verbose=True,
     )
     output = capsys.readouterr().out
-    assert "gradtol=0.0" in output and "converged=0/2" in output
+    assert "gradtol=0.0" in output and f"converged={expected}" in output
     reported = float(output.split("max_grad=")[-1].split()[0])
     score = sfxn.render_whole_pose_scoring_module(result)
     _, grad = backend.scorer_value_and_grad(score, result.coords)

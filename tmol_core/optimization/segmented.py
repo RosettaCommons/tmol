@@ -295,11 +295,16 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
             # The last accepted gradient already excludes frozen variables.
             grad = ctx.flat_grad
             peak = float(self._abs(grad).max()) if len(grad) else 0.0
+            converged = (
+                "unchecked"
+                if ctx.fixed_iterations or not n_iter
+                else f"{self._count_true(ctx.converged)}/{self._n_segments}"
+            )
             print(
                 f"  LBFGS_Armijo done: {n_iter} iters,"
                 f" {current_evals} func evals, E={ctx.loss:.4f}"
                 f"  max_grad={peak:.6g}  gradtol={ctx.gradtol}"
-                f"  converged={self._count_true(ctx.converged)}/{self._n_segments}"
+                f"  converged={converged}"
                 f"  stalled={self._count_true(ctx.stalled)}"
             )
 
