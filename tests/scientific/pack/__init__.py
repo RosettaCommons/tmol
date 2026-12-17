@@ -1,5 +1,7 @@
 """Cross-check the production annealer against a fresh whole-pose score."""
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ from tmol_core.backend import get_backend
 from tmol_core.pack.samplers import FixedAAChiSampler, IncludeCurrentSampler
 from tmol_core.pack.task import PackerTask
 from tmol_core.pose.builder import PoseStackBuilder
-from tmol_core.runtime import to_numpy
+from tmol_core.runtime import backend_for_device, to_numpy
 
 
 def setup_pose_stack_and_task(poses, device, dun_sampler):
@@ -104,3 +106,78 @@ def pack_and_check_score(backend, pose, score, task, *, grouped=False):
             best, to_numpy(actual), atol=1e-3, rtol=1e-5, equal_nan=False
         )
     return packed
+
+
+def graph_metadata(counts, device):
+    """Expand small per-block rotamer counts into the native graph layout."""
+    from tmol_core.pack.conformer_merge import conformer_origin_prefixes
+
+    runtime = backend_for_device(device)
+    counts = np.asarray(counts, np.int64)
+    poses, blocks = np.indices(counts.shape)
+    layout = (
+        *conformer_origin_prefixes(counts.ravel(), counts.shape),
+        np.repeat(poses, counts.ravel()),
+        np.repeat(blocks, counts.ravel()).astype(np.int32),
+    )
+    return tuple(
+        runtime.from_numpy(
+            a,
+            device=device,
+            dtype=runtime.idx_dtype if a.dtype == np.int64 else None,
+        )
+        for a in layout
+    )
+
+
+def score_entries(metadata, edges, *, duplicate=False):
+    """Use exactly representable scores with the minimum at rotamer zero."""
+
+    counts, offsets = map(to_numpy, metadata[2:4])
+    entries, values = [], []
+    for (p, b), n in np.ndenumerate(counts):
+        for i in range(n):
+            rot = offsets[p, b] + i
+            entries.append((p, rot, rot))
+            values.append(0.5 + p + b / 16 + i / 128)
+    for p, a, b in edges:
+        for i, j in itertools.product(range(counts[p, a]), range(counts[p, b])):
+            entries.append((p, offsets[p, a] + i, offsets[p, b] + j))
+            values.append(1.0 + p + a / 4 + b / 8 + i / 32 + j / 64)
+    if duplicate and entries:
+        entries.append(entries[0])
+        values.append(2.0)
+    device = metadata[0].device
+    runtime = backend_for_device(device)
+    indices = np.asarray(entries, np.int32).reshape(-1, 3).T.copy()
+    return runtime.from_numpy(indices, device=device), runtime.from_numpy(
+        np.asarray(values, np.float32), device=device
+    )
+
+
+def graph_execution(runtime):
+    if runtime.name == "torch":
+        from tmol.pack.compiled import _compiled
+
+        return _compiled
+    from tmol_jax.pack.graph import _GraphExecution
+
+    return _GraphExecution()
+
+
+def staged_graph(metadata, term_entries, chunk_size):
+    from tmol_core.pack.streaming import build_streaming_interaction_graph
+
+    device = metadata[0].device
+    runtime = backend_for_device(device)
+    execution = graph_execution(runtime)
+    with runtime.device_scope(device):
+        graph = build_streaming_interaction_graph(
+            lambda *, topology_only: ((None, idx, val) for idx, val in term_entries),
+            metadata,
+            chunk_size,
+            runtime.empty((3, 0), dtype=runtime.dtype("int32"), device=device),
+            runtime.empty((0,), dtype=runtime.dtype("float32"), device=device),
+            execution,
+        )
+        return execution._finalize_wide(graph) if runtime.name == "jax" else graph

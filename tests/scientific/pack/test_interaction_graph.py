@@ -1,0 +1,329 @@
+"""Native complete and streaming interaction graphs on identical sparse inputs."""
+
+import numpy as np
+import pytest
+
+from tmol_core.pack.annealing import MIN_CPU_FUNNEL_THREADS
+from tmol_core.runtime import get_runtime, to_numpy
+from . import (
+    graph_execution,
+    graph_metadata,
+    packing_driver,
+    score_entries,
+    staged_graph,
+)
+
+
+def _complete(backend, layout, indices, values, width, *, bump=False):
+    if backend.framework == "torch":
+        from tmol.pack.compiled._compiled import _build_interaction_graph
+
+        return _build_interaction_graph(
+            bump, width, layout, indices, values, n_unique=0 if bump else -1
+        )
+    from tmol_jax._dlpack import dlpack_build_ig
+
+    # Only the Torch binding returns a separate host maximum.
+    return (
+        None,
+        *dlpack_build_ig((*layout, indices, values), bump_check=bump, chunk_size=width),
+    )
+
+
+def _host(array):
+    if array is None:
+        return None
+    data = to_numpy(array)
+    if data.dtype == np.uint8:
+        from tmol_jax._ffi import read_i64
+
+        return read_i64(data)
+    return data
+
+
+def _coalesce(backend, indices, values, shape):
+    if backend.framework == "torch":
+        torch = backend.module
+        coo = torch.sparse_coo_tensor(
+            indices.to(torch.int64), values, size=shape
+        ).coalesce()
+        return coo.indices().to(torch.int32), coo.values()
+    keys, inverse = np.unique(to_numpy(indices).T, axis=0, return_inverse=True)
+    total = np.zeros(len(keys), np.float32)
+    np.add.at(total, inverse.ravel(), to_numpy(values))
+    return backend.array(keys.T.copy()), backend.array(total)
+
+
+@pytest.mark.parametrize(
+    "counts,expected_counts,expected_offsets",
+    [
+        ([[2, 3, 0], [0, 0, 0]], [5, 0], [0, 5]),
+        ([[0, 0, 0], [2, 3, 0]], [0, 5], [0, 0]),
+        ([[2, 3, 0], [0, 0, 0], [2, 0, 0]], [5, 0, 2], [0, 5, 5]),
+        ([[0, 0, 0], [0, 0, 0]], [0, 0], [0, 0]),
+        ([[], []], [0, 0], [0, 0]),
+        ([[2, 1, 0], [0, 0, 0]], [2, 0], [0, 2]),
+    ],
+    ids=[
+        "trailing",
+        "leading",
+        "interior",
+        "all_empty",
+        "zero_columns",
+        "retained_subset",
+    ],
+)
+def test_interaction_graph_empty_pose_offsets(
+    backend, device, counts, expected_counts, expected_offsets
+):
+    graph = _complete(
+        backend,
+        graph_metadata(counts, device),
+        backend.array(np.empty((3, 0), np.int32)),
+        backend.array([], np.float32),
+        32,
+    )
+    if backend.framework == "torch":
+        assert graph[0].item() == max(expected_counts)
+    np.testing.assert_array_equal(_host(graph[2]), expected_counts)
+    np.testing.assert_array_equal(_host(graph[3]), expected_offsets)
+
+
+def test_bump_pruning_accepts_both_pair_directions(backend, device):
+    # Partial chunks on both ends, a duplicate, and one pruned rotamer.
+    layout = graph_metadata([[5, 3, 1]], device)
+    indices, values = score_entries(layout, [(0, 0, 1), (0, 1, 2)])
+    pairs = np.concatenate([to_numpy(indices), to_numpy(indices)[:, -1:]], axis=1)
+    scores = np.append(to_numpy(values), to_numpy(values)[-1])
+    scores[0] += 10
+
+    def build():
+        graph = _complete(
+            backend,
+            layout,
+            backend.array(pairs.copy()),
+            backend.array(scores),
+            2,
+            bump=True,
+        )
+        return tuple(map(_host, graph))
+
+    expected = build()
+    assert 0 not in expected[8]
+    pairs[1:, :-1] = pairs[[2, 1], :-1]
+    for actual, reference in zip(build(), expected, strict=True):
+        np.testing.assert_array_equal(actual, reference, strict=True)
+
+
+@pytest.mark.parametrize(
+    "counts,edges",
+    [
+        ([[3, 2, 1, 1]], [(0, 0, 1), (0, 0, 2), (0, 1, 3), (0, 2, 3)]),
+        (
+            [[2, 3, 2, 1]],
+            [
+                (0, first, second)
+                for first in range(4)
+                for second in range(first + 1, 4)
+            ],
+        ),
+        (
+            [[2, 4, 1, 0], [3, 2, 0, 1]],
+            [(0, 0, 1), (0, 0, 2), (1, 0, 1), (1, 1, 3)],
+        ),
+        (
+            [[3] * 130],
+            [(0, 0, j) for j in (1, 31, 32, 63, 64, 95, 96, 127, 128, 129)],
+        ),
+        ([[2, 3, 1, 0]], []),
+    ],
+    ids=["sparse", "dense", "jagged", "word_boundaries", "empty"],
+)
+@pytest.mark.parametrize("duplicate", [False, True], ids=["unique", "duplicate"])
+def test_streaming_graph_matches_existing(backend, device, counts, edges, duplicate):
+    metadata = graph_metadata(counts, device)
+    indices, values = score_entries(metadata, edges, duplicate=duplicate)
+    split = indices.shape[1] // 2
+    term_entries = [
+        (indices[:, :split], values[:split]),
+        (indices[:, split:], values[split:]),
+    ]
+    streamed = staged_graph(metadata, term_entries, chunk_size=2)
+
+    n = int(metadata[0].sum())
+    coalesced = _coalesce(backend, indices, values, (len(counts), n, n))
+    existing = _complete(backend, metadata, *coalesced, 2)
+    for index, (actual, expected) in enumerate(zip(streamed, existing, strict=True)):
+        a, b = _host(actual), _host(expected)
+        if index in (9, 10, 15):
+            np.testing.assert_allclose(a, b, atol=1e-6, rtol=1e-6, equal_nan=False)
+        else:
+            np.testing.assert_array_equal(a, b)
+
+    # Every CSR edge has its reverse and rows retain ascending index order.
+    offsets, neighbors = map(_host, streamed[11:13])
+    width = streamed[4].shape[1]
+
+    def row(pose, block):
+        i = pose * width + block
+        return neighbors[offsets[i] : offsets[i + 1]]
+
+    for pose in range(len(counts)):
+        for block in range(width):
+            adj = row(pose, block)
+            np.testing.assert_array_equal(adj, np.sort(adj))
+            for neighbor in adj:
+                assert block in row(pose, neighbor)
+
+
+def test_chunk_topology_scales_with_observed_block_edges(backend, device):
+    """Two directed edges need just two words, including beyond block 128."""
+    metadata = graph_metadata([[65] * 129], device)
+    indices, values = score_entries(metadata, [(0, 0, 128)])
+    execution = graph_execution(get_runtime())
+    empty = backend.array([], np.float32)
+    base = execution._build_interaction_graph(
+        False, 32, metadata, backend.array(np.empty((3, 0), np.int32)), empty
+    )
+    adj, mapping = execution._initialize_interaction_graph_topology(
+        metadata[2], base[4], empty
+    )
+    (adj,) = execution._note_interaction_graph_topology(
+        metadata[-1], mapping, adj, indices, values
+    )
+    topology = execution._finalize_interaction_graph_topology(32, base[4], adj, empty)
+    assert to_numpy(topology[4]).size == 2
+
+
+def _annealer_tables(counts, width, *, independent=False):
+    """Empty first pose, then independent blocks or a chain with a unique minimum."""
+    n = len(counts)
+    blocks = np.repeat(np.arange(n, dtype=np.int32), counts)
+    offsets = np.cumsum([0, *counts[:-1]], dtype=np.int32)
+    local = np.arange(len(blocks)) - offsets[blocks]
+    one_body = np.where(local == 0, 5, 15) if independent else local
+    # CSR rows store both directions, with the reverse edge first.
+    rows = [0] * (n + 1)
+    neighbors, starts, chunks, pairs = [], [], [], []
+    for a in range(n):
+        if not independent:
+            for b in (a - 1, a + 1):
+                if not 0 <= b < n:
+                    continue
+                neighbors.append(b)
+                starts.append(len(chunks))
+                for i in range(0, counts[a], width):
+                    for j in range(0, counts[b], width):
+                        chunks.append(len(pairs))
+                        x = np.arange(i, min(i + width, counts[a]))
+                        y = np.arange(j, min(j + width, counts[b]))
+                        pairs.extend(np.add.outer(x, y).ravel())
+        rows.append(len(neighbors))
+    return (
+        np.array([0, n], np.int32),
+        np.array([0, len(blocks)], np.int32),
+        np.zeros(2, np.int32),
+        np.array([[0] * n, counts], np.int32),
+        np.stack((np.zeros_like(offsets), offsets)),
+        blocks,
+        np.asarray(rows, np.int64),
+        np.asarray(neighbors, np.int32),
+        np.asarray(starts, np.int64),
+        np.asarray(chunks, np.int64),
+        np.asarray(one_body, np.float32),
+        np.asarray(pairs, np.float32),
+    )
+
+
+def _annealer(backend, counts, width, seed, *, independent=False):
+    """Prepare native tables once and replay the same seed on every call."""
+    tables = _annealer_tables(counts, width, independent=independent)
+    cuda = backend.requested_device == "cuda"
+    trials = 16 if independent else 128
+    if backend.framework == "torch":
+        from tmol.pack.compiled._compiled import _pack_anneal
+
+        torch = backend.module
+        args = tuple(map(backend.array, tables))
+        rng = torch.cuda if cuda else torch
+
+        def run():
+            with torch.random.fork_rng(devices=[backend.device] if cuda else []):
+                if cuda:
+                    torch.cuda.manual_seed(seed)
+                else:
+                    torch.random.default_generator.manual_seed(seed)
+                scores, assignments = _pack_anneal(
+                    sum(counts), *args[:6], width, *args[6:], trials
+                )
+                return scores, assignments, rng.get_rng_state()
+
+    else:
+        from tmol_jax._ffi import encode_i64
+        from tmol_jax.pack.packing import anneal_cpu, anneal_cuda, cuda_phase_seeds
+
+        args = tuple(
+            backend.array(encode_i64(a) if a.dtype == np.int64 else a) for a in tables
+        )
+        options = dict(chunk_size=width, n_trajectories=trials)
+        if cuda:
+            options.update(
+                phase_seeds=backend.array(cuda_phase_seeds(seed, 0)),
+                max_rotamers=sum(counts),
+            )
+        else:
+            options.update(seed=seed)
+        anneal = anneal_cuda if cuda else anneal_cpu
+
+        def run():
+            return anneal(*args, **options)
+
+    def replay():
+        return tuple(to_numpy(a).copy() for a in run())
+
+    return replay
+
+
+@pytest.mark.parametrize("counts", ([0, 0], [2, 3]))
+def test_annealer_determinism_and_empty_pose(backend, counts):
+    run = _annealer(backend, counts, 2, 42, independent=True)
+    scores, assignments, *_ = run()
+    again, repeated, *_ = run()
+    np.testing.assert_array_equal(scores, again)
+    np.testing.assert_array_equal(assignments, repeated)
+    np.testing.assert_array_equal(scores[0], 0.0)
+    np.testing.assert_allclose(scores[1], 5.0 * sum(c > 0 for c in counts), atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "chunk_size,n_res",
+    [(7, 3), (16, 1), (16, 2), (16, 128), (16, 129), (32, 3)],
+)
+def test_annealer_assignment_cache_boundaries(backend, chunk_size, n_res):
+    counts = [35, 36, 17] if n_res == 3 else [1 if n_res <= 2 else 2] * n_res
+    scores, assignments, *_ = _annealer(backend, counts, chunk_size, 20260911)()
+    # CUDA and the threaded CPU annealer quench 80 trajectories. The serial
+    # CPU algorithm returns just its winner. Every result must reach zero.
+    finalists = 80
+    if backend.requested_device != "cuda":
+        threads = (
+            backend.module.get_num_threads()
+            if backend.framework == "torch"
+            else packing_driver(backend)._cpu_thread_budget()
+        )
+        if threads < MIN_CPU_FUNNEL_THREADS:
+            finalists = 1
+    assert scores.shape == (2, finalists)
+    assert assignments.shape == (2, finalists, n_res)
+    assert not np.count_nonzero(scores)
+    assert not np.count_nonzero(assignments)
+
+
+@pytest.mark.parametrize("n_res", [128, 129])
+def test_annealer_fixed_seed_is_repeatedly_exact(backend, n_res):
+    """Compare scores, assignments and Torch RNG advancement across the cache boundary."""
+    run = _annealer(backend, [2] * n_res, 16, 20260915)
+    expected = run()
+    for _ in range(2):
+        for result, reference in zip(run(), expected, strict=True):
+            np.testing.assert_array_equal(result, reference)
