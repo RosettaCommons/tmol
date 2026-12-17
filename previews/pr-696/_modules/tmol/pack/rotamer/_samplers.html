@@ -531,23 +531,10 @@
     <span class="n">n_conformers</span> <span class="k">as</span> <span class="n">_n_conformers</span><span class="p">,</span>
     <span class="n">sidechain_roots_for_chis</span> <span class="k">as</span> <span class="n">_sc_roots_for_chis</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: F401</span>
-    <span class="n">GroupSamplingPlan</span><span class="p">,</span>
-    <span class="n">GroupSamplingTopology</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">cached_group_sampling_topology</span><span class="p">,</span>
-    <span class="n">collect_anchor_library_chi</span><span class="p">,</span>
-    <span class="n">enumerate_group_conformers</span><span class="p">,</span>
-    <span class="n">group_atom_context</span><span class="p">,</span>
-    <span class="n">group_sample_layout</span><span class="p">,</span>
-    <span class="n">group_sampling_plans</span><span class="p">,</span>
-    <span class="n">group_sampling_topology</span><span class="p">,</span>
-    <span class="n">group_task_rows</span><span class="p">,</span>
     <span class="n">group_torsion_nodes</span><span class="p">,</span>
-    <span class="n">has_conjugation_connection</span> <span class="k">as</span> <span class="n">_has_conjugation</span><span class="p">,</span>
     <span class="n">register_conjugated_group_sampler</span><span class="p">,</span>
-    <span class="n">registration_masks</span><span class="p">,</span>
-    <span class="n">resolve_group_atom</span> <span class="k">as</span> <span class="n">_resolve_group_atom</span><span class="p">,</span>
-    <span class="n">sampled_group_chi</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_ROTAMER_LAYOUT_FIELDS</span><span class="p">,</span>
@@ -1550,52 +1537,6 @@
 <span class="n">_KINEMATICS_BATCH_ATOMS</span> <span class="o">=</span> <span class="mi">4096</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampling_topology_impl</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="o">=</span><span class="p">()):</span>
-    <span class="k">return</span> <span class="n">group_sampling_topology</span><span class="p">(</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-        <span class="n">fixed_owners</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="o">=</span><span class="p">()):</span>
-    <span class="k">return</span> <span class="n">cached_group_sampling_topology</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">pose</span><span class="p">,</span> <span class="nb">list</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">blocks</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-        <span class="n">fixed_owners</span><span class="p">,</span>
-        <span class="n">build_topology</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">_group_sampling_topology_impl</span><span class="p">(</span>
-            <span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">fixed_owners</span>
-        <span class="p">),</span>
-    <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_group_sampled_chi</span><span class="p">(</span>
-    <span class="n">group</span><span class="p">,</span>
-    <span class="n">pose_stack</span><span class="p">,</span>
-    <span class="n">expanded_limit</span><span class="p">,</span>
-    <span class="n">limit</span><span class="p">,</span>
-    <span class="n">library_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-    <span class="n">reserve_current</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="n">topology</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">exclude_axes</span><span class="o">=</span><span class="p">(),</span>
-    <span class="n">include_anchor</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-    <span class="n">sampled_members</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-<span class="p">):</span>
-    <span class="k">return</span> <span class="n">sampled_group_chi</span><span class="p">(</span>
-        <span class="n">group</span><span class="p">,</span>
-        <span class="n">topology</span> <span class="ow">or</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">),</span>
-        <span class="n">expanded_limit</span><span class="p">,</span>
-        <span class="n">limit</span><span class="p">,</span>
-        <span class="n">library_size</span><span class="p">,</span>
-        <span class="n">reserve_current</span><span class="p">,</span>
-        <span class="n">exclude_axes</span><span class="p">,</span>
-        <span class="n">include_anchor</span><span class="p">,</span>
-        <span class="n">sampled_members</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
 <span class="k">def</span><span class="w"> </span><span class="nf">_add_conjugated_group_sampler</span><span class="p">(</span><span class="n">task</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">sampler</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="p">()):</span>
     <span class="k">return</span> <span class="n">register_conjugated_group_sampler</span><span class="p">(</span>
         <span class="n">task</span><span class="p">,</span>
@@ -1714,12 +1655,6 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ConjugatedChiSampler</span><span class="p">(</span><span class="n">ConjugatedChiSamplerBase</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Jointly sample covalently conjugated side-chain groups."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_find_groups</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_find_conjugated_groups</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_group_topology</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">block_types</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose</span><span class="p">,</span> <span class="n">fixed_owners</span><span class="p">)</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">_group_kinforest</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
@@ -1730,7 +1665,7 @@
         <span class="k">if</span> <span class="n">cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">cache</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">conjugated_kinforest_cache</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cache</span><span class="p">:</span>
-            <span class="n">topo</span> <span class="o">=</span> <span class="n">_group_sampling_topology</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">)</span>
+            <span class="n">topo</span> <span class="o">=</span> <span class="n">cached_group_sampling_topology</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">key</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
             <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">_construct_block_group_kinforest</span><span class="p">(</span>
                 <span class="n">topo</span><span class="o">.</span><span class="n">block_types</span><span class="p">,</span>
                 <span class="n">group</span><span class="o">.</span><span class="n">links</span><span class="p">,</span>
@@ -1743,8 +1678,6 @@
         <span class="k">return</span> <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">group_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="n">conformers</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
         <span class="n">rot_kf</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_group_kinforest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">group</span><span class="p">)</span>
         <span class="n">dev</span><span class="p">,</span> <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
 
@@ -1776,14 +1709,7 @@
             <span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">),</span> <span class="n">group_coords</span><span class="p">]</span>
         <span class="p">)[</span><span class="n">kinforest</span><span class="o">.</span><span class="n">id</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span>
         <span class="n">kf_coords</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="p">:]</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="n">dofs</span> <span class="o">=</span> <span class="n">_inverse_kin</span><span class="p">(</span>
-            <span class="n">kf_coords</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span>
-            <span class="n">kinforest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="n">dofs</span> <span class="o">=</span> <span class="n">kinforest</span><span class="o">.</span><span class="n">inverse</span><span class="p">(</span><span class="n">kf_coords</span><span class="p">)</span>
         <span class="n">stacked</span> <span class="o">=</span> <span class="n">dofs</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">conformers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
         <span class="n">nodes</span> <span class="o">=</span> <span class="n">group_torsion_nodes</span><span class="p">(</span><span class="n">rot_kf</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">offsets</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>
         <span class="k">if</span> <span class="n">columns</span><span class="p">:</span>

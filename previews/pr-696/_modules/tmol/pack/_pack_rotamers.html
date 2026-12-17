@@ -495,7 +495,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._build_rotamers</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_rotamers</span><span class="p">,</span> <span class="n">copy_conformer_rows</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack.rotamer._samplers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DunbrackChiSampler</span><span class="p">,</span>
-    <span class="n">FixedAAChiSampler</span><span class="p">,</span>
     <span class="n">NaChiRotamerSampler</span><span class="p">,</span>
     <span class="n">OptHSampler</span><span class="p">,</span>
     <span class="n">_bfs_sidechain_atoms</span><span class="p">,</span>
@@ -532,7 +531,7 @@
     <span class="n">packing_pose_chunk_size</span><span class="p">,</span>
     <span class="n">should_stream_interaction_graph</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerPalette</span><span class="p">,</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.task</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackerTask</span><span class="p">,</span> <span class="n">SetPackerTask</span>
 
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.pack._prepared_opth</span><span class="w"> </span><span class="kn">import</span> <span class="n">PreparedOptHTask</span>
@@ -675,16 +674,10 @@
     <span class="n">task</span> <span class="o">=</span> <span class="n">prepare_input_completion_task</span><span class="p">(</span>
         <span class="n">pose_stack</span><span class="p">,</span>
         <span class="n">block_has_missing_atoms</span><span class="p">,</span>
-        <span class="n">task</span><span class="o">=</span><span class="n">PackerTask</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">PackerPalette</span><span class="p">()),</span>
         <span class="n">dunbrack</span><span class="o">=</span><span class="n">dunbrack_sampler</span><span class="p">,</span>
-        <span class="n">fixed</span><span class="o">=</span><span class="n">FixedAAChiSampler</span><span class="p">(),</span>
         <span class="n">opth</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">optimize_hydrogens</span> <span class="k">else</span> <span class="n">OptHSampler</span><span class="p">(</span><span class="n">flip_NHQ</span><span class="o">=</span><span class="n">flip_NHQ</span><span class="p">),</span>
         <span class="n">nucleic_acid</span><span class="o">=</span><span class="n">na_sampler</span><span class="p">,</span>
         <span class="n">has_missing_atoms</span><span class="o">=</span><span class="n">has_missing_atoms</span><span class="p">,</span>
-        <span class="n">supported_blocks</span><span class="o">=</span><span class="k">lambda</span> <span class="n">sampler</span><span class="p">,</span> <span class="n">pose</span><span class="p">:</span> <span class="n">sampler</span><span class="o">.</span><span class="n">defines_rotamers_for_block_types</span><span class="p">(</span>
-            <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span> <span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind64</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-        <span class="p">),</span>
-        <span class="n">any_block</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">any</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">pack_rotamers</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">sfxn</span><span class="p">,</span> <span class="n">task</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">)</span>

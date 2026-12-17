@@ -569,12 +569,12 @@
     <span class="n">n_rots_for_block</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">groups</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">CorrelatedBlockGroup</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
     <span class="n">be</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="p">)</span>
-    <span class="n">counts</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="p">)</span> <span class="k">if</span> <span class="n">groups</span> <span class="k">else</span> <span class="kc">None</span>
-    <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-        <span class="n">correlation_indices</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">counts</span><span class="p">),</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
-    <span class="p">)</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="n">n_rots_for_block</span><span class="o">.</span><span class="n">shape</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">be</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">groups</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">be</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">indices</span> <span class="o">=</span> <span class="n">correlation_indices</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">be</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">n_rots_for_block</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">be</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="RotamerSet">

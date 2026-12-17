@@ -583,16 +583,10 @@
     <span class="k">del</span> <span class="n">pose_stack</span>
     <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"group_for_block"</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">rotamer_set</span><span class="o">.</span><span class="n">group_for_block</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.correlation</span><span class="w"> </span><span class="kn">import</span> <span class="n">correlation_indices</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.rotamer_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">_correlation_indices</span>
 
-    <span class="n">b</span> <span class="o">=</span> <span class="n">backend_for_array</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">)</span>
-    <span class="n">counts</span> <span class="o">=</span> <span class="n">b</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">b</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span>
-        <span class="n">correlation_indices</span><span class="p">(</span>
-            <span class="n">counts</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"correlated_groups"</span><span class="p">,</span> <span class="p">()),</span> <span class="n">counts</span>
-        <span class="p">),</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">b</span><span class="o">.</span><span class="n">device_of</span><span class="p">(</span><span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">),</span>
-        <span class="n">dtype</span><span class="o">=</span><span class="n">b</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"int32"</span><span class="p">),</span>
+    <span class="k">return</span> <span class="n">_correlation_indices</span><span class="p">(</span>
+        <span class="n">rotamer_set</span><span class="o">.</span><span class="n">n_rots_for_block</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">rotamer_set</span><span class="p">,</span> <span class="s2">"correlated_groups"</span><span class="p">,</span> <span class="p">())</span>
     <span class="p">)</span>
 
 

@@ -1586,24 +1586,9 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">conjugated_groups_for_pose</span><span class="p">(</span><span class="n">pose</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Detect covalently conjugated block groups on any backend's ``PoseStack``."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.packed</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackedBlockTypesData</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pack.conjugated</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">conjugation_connections</span><span class="p">,</span>
-        <span class="n">find_conjugated_groups</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.runtime</span><span class="w"> </span><span class="kn">import</span> <span class="n">to_numpy</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.pose.builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">_find_conjugated_groups</span>
 
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose</span><span class="o">.</span><span class="n">packed_block_types</span>
-    <span class="n">types</span> <span class="o">=</span> <span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span>
-    <span class="k">return</span> <span class="n">find_conjugated_groups</span><span class="p">(</span>
-        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">),</span>
-        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pose</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">),</span>
-        <span class="n">conjugation_connections</span><span class="p">(</span>
-            <span class="n">types</span><span class="p">,</span> <span class="n">PackedBlockTypesData</span><span class="o">.</span><span class="n">join_kinematic_connections</span><span class="p">(</span><span class="n">types</span><span class="p">)</span>
-        <span class="p">),</span>
-        <span class="n">to_numpy</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">n_conn</span><span class="p">),</span>
-        <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">([</span><span class="n">bt</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">is_polymer</span> <span class="k">for</span> <span class="n">bt</span> <span class="ow">in</span> <span class="n">types</span><span class="p">]),</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_find_conjugated_groups</span><span class="p">(</span><span class="n">pose</span><span class="p">)</span>
 
 
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>

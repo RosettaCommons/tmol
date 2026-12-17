@@ -560,6 +560,14 @@
     <span class="n">frame_y</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][</span><span class="o">...</span><span class="p">]</span>
     <span class="n">frame_z</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">int32</span><span class="p">][</span><span class="o">...</span><span class="p">]</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">inverse</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return nine internal coordinates per node from Cartesian positions in tree order."""</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
+
+        <span class="k">return</span> <span class="n">_inverse_kin</span><span class="p">(</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">doftype</span>
+        <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">to_host_indices</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Snapshot and validate native indices outside tensor execution."""</span>
         <span class="k">return</span> <span class="n">prepare_kinematic_forest</span><span class="p">(</span>
@@ -904,16 +912,7 @@
     <span class="n">requires_grad</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">KinDOF</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Compute internal DOFs from Cartesian coordinates (inverse kinematics)."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
-    <span class="n">raw_dofs</span> <span class="o">=</span> <span class="n">_inverse_kin</span><span class="p">(</span>
-        <span class="n">coords</span><span class="p">,</span>
-        <span class="n">kinforest</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
-        <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span>
-        <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span>
-        <span class="n">kinforest</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span>
-        <span class="n">kinforest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
-    <span class="p">)</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="n">requires_grad</span><span class="p">)</span>
+    <span class="n">raw_dofs</span> <span class="o">=</span> <span class="n">kinforest</span><span class="o">.</span><span class="n">inverse</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="n">requires_grad</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">KinDOF</span><span class="p">(</span><span class="n">raw</span><span class="o">=</span><span class="n">raw_dofs</span><span class="p">)</span></div>
 
 
@@ -1103,8 +1102,6 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_apply_torsion_deltas</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">requests</span><span class="p">,</span> <span class="n">deltas</span><span class="p">,</span> <span class="n">fold_forest</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Apply a set of torsion deltas to a PoseStack using inverse kinematics."""</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.kinematics.compiled._compiled_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_inverse_kin</span>
-
     <span class="k">if</span> <span class="n">fold_forest</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">fold_forest</span> <span class="o">=</span> <span class="n">FoldForest</span><span class="o">.</span><span class="n">reasonable_fold_forest</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">)</span>
     <span class="n">kin_module</span> <span class="o">=</span> <span class="n">PoseStackKinematicsModule</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">fold_forest</span><span class="p">)</span>
@@ -1116,14 +1113,7 @@
         <span class="n">device</span><span class="o">=</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">kincoords</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[</span><span class="n">ids</span><span class="p">]</span>
-    <span class="n">dofs</span> <span class="o">=</span> <span class="n">_inverse_kin</span><span class="p">(</span>
-        <span class="n">kincoords</span><span class="p">,</span>
-        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
-        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_x</span><span class="p">,</span>
-        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_y</span><span class="p">,</span>
-        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">frame_z</span><span class="p">,</span>
-        <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="n">dofs</span> <span class="o">=</span> <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">inverse</span><span class="p">(</span><span class="n">kincoords</span><span class="p">)</span>
     <span class="n">kfo_for_atom</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
         <span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">n_poses</span> <span class="o">*</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">max_n_pose_atoms</span><span class="p">,),</span>
         <span class="o">-</span><span class="mi">1</span><span class="p">,</span>
