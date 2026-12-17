@@ -902,6 +902,16 @@ def _generic_polymer_profile(path, element=None, chemdb=None) -> PolymerProfile:
 _CANONICAL_ALPHA_BACKBONE = ("N", "CA", "C", "O")
 
 
+def _backbone_neighbors(profile, reference):
+    """Heavy bonds within the reference backbone, before polymer connections."""
+    neighbors = {name: set() for name, _ in profile.backbone_types}
+    for a, b, *_ in reference.bonds:
+        if a in neighbors and b in neighbors:
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+    return neighbors
+
+
 def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=None):
     """Resolve declared backbone aliases before donating missing reference atoms."""
     if profile.backbone_type == "alpha_aa":
@@ -938,6 +948,11 @@ def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=No
                         f"{atom_array.res_name[0]}: multiple atoms map to phosphate {phosphate}"
                     )
                 renames[path[0]] = phosphate
+            neighbors = _backbone_neighbors(profile, reference)[phosphate]
+            # At a free terminus the extra oxygen must remain available
+            # to leave during capping, even when a substituent has a new name.
+            if len(adjacency[path[0]]) > len(neighbors):
+                return renames
             source_oxygens = sorted(
                 (
                     n
@@ -949,13 +964,8 @@ def _canonical_backbone_renames(atom_array, profile, chemdb, connection_atoms=No
                 ),
                 key=lambda n: (n not in double.get(path[0], ()), n),
             )
-            available = (
-                backbone - set(profile.mainchain_atoms) - names - set(renames.values())
-            )
             target_oxygens = sorted(
-                b if a == phosphate else a
-                for a, b, *_ in reference.bonds
-                if phosphate in (a, b) and (b if a == phosphate else a) in available
+                neighbors - set(profile.mainchain_atoms) - names - set(renames.values())
             )
             if len(source_oxygens) == len(target_oxygens):
                 renames.update(zip(source_oxygens, target_oxygens))
@@ -1235,20 +1245,6 @@ def _na_profile_for_structure(atom_array, connection_atoms, profile):
             if atom not in elements:
                 profile = _without_atom(profile, atom)
         return profile
-    # An internal phosphorothioate already has both non-bridging atoms.
-    # Donating the "missing" OP oxygen would overfill P and make ordinary
-    # 5-prime phosphate patches match a chemically different group.
-    if elements.get(path[0]) == "P":
-        free = adjacency[path[0]] - {path[1]}
-        missing = {"OP1", "OP2"} - elements.keys()
-        if (
-            len(missing) == 1
-            and len(free) == 2
-            and any(n in free and elements[n] == "O" for n in ("OP1", "OP2"))
-            and any(elements[n] == "S" for n in free)
-            and all(len(adjacency[n]) == 1 for n in free)
-        ):
-            profile = _without_atom(profile, missing.pop())
     if (
         profile.down is None
         or elements.get(path[0]) != "P"
@@ -2025,6 +2021,20 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
     )
     if donor_type is None:
         return atom_array
+
+    # Aliases are resolved by now. A substituent (e.g. sulfur in a
+    # phosphorothioate) can already occupy a missing terminal atom's site.
+    if profile.polymer_type == "nucleic_acid" and atom_array.bonds is not None:
+        reference = _backbone_neighbors(profile, donor_type)
+        neighbors, _, _ = _heavy_adjacency(atom_array)
+        for atom in wanted - profile.required_atoms():
+            if len(reference[atom]) != 1:
+                continue
+            (parent,) = reference[atom]
+            if len(neighbors.get(parent, ())) >= len(reference[parent]):
+                wanted.remove(atom)
+        if not wanted:
+            return atom_array
     from tmol_core.ligand._preparation import _ideal_coords_by_name
 
     coords = _ideal_coords_by_name(donor_type)

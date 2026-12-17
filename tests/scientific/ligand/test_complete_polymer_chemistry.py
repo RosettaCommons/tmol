@@ -5,6 +5,7 @@ import biotite.structure.info as info
 import numpy as np
 import pytest
 
+from tests.core.ligand._components import nucleotide
 from tmol_core.ligand._polymer_profile import (
     _cap_residue,
     _complete_backbone_from_reference,
@@ -136,15 +137,16 @@ def test_plp_enzyme_completion_preserves_residues_and_terminal_chemistry(
     assert np.isfinite(energy.sum()) and np.isfinite(grad).all()
 
 
-@pytest.mark.parametrize("replaced", ["OP1", "OP2"])
-def test_phosphorothioate_does_not_receive_a_fifth_substituent(
-    replaced, default_database
+@pytest.mark.parametrize(
+    "replaced, element", [("OP1", "S"), ("OP2", "S"), ("OP2", "C")]
+)
+def test_substituted_phosphate_does_not_receive_a_fifth_neighbor(
+    replaced, element, default_database
 ):
-    array = info.residue("8OG")
-    array = array[~np.isin(array.atom_name, ["OP3", "HOP3", "HO3'"])]
-    sulfur = array.atom_name == replaced
-    array.atom_name[sulfur] = "SP"
-    array.element[sulfur] = "S"
+    array = nucleotide("8OG")
+    substitute = array.atom_name == replaced
+    array.atom_name[substitute] = "X1"
+    array.element[substitute] = element
     profile = _profile_for_atom_array(array, {"P", "O3'"}, default_database.chemical)
     assert profile.down == ("down", "P")
     completed = _complete_backbone_from_reference(array, profile, default_database)
@@ -152,7 +154,26 @@ def test_phosphorothioate_does_not_receive_a_fifth_substituent(
     capped, _ = _cap_residue(completed, profile)
     p = int(np.flatnonzero(capped.atom_name == "P")[0])
     neighbors, _ = capped.bonds.get_bonds(p)
-    assert sorted(capped.element[neighbors]) == ["O", "O", "O", "S"]
+    assert sorted(capped.element[neighbors]) == sorted(["O", "O", "O", element])
+
+
+@pytest.mark.parametrize("code, sulfur", [("SRA", "S2P"), ("OKT", "S01")])
+def test_terminal_phosphorothioate_releases_its_leaving_oxygen(
+    default_database, conformer_execution, code, sulfur
+):
+    from tmol_core.ligand._preparation import _prepare_polymer_residue
+    from tmol_core.ligand._registry import _rebuild_canonical_ordering
+
+    residue = _prepare_polymer_residue(
+        info.residue(code),
+        _rebuild_canonical_ordering(default_database),
+        default_database,
+        connection_atoms={"O3'"},
+        seed=0,
+    ).residue_type
+    neighbors = {b if a == "P" else a for a, b, *_ in residue.bonds if "P" in (a, b)}
+    assert neighbors == {"O5'", "OP1", sulfur}
+    assert ("down", "P") in {(c.name, c.atom) for c in residue.connections}
 
 
 def test_patch_cannot_reassign_a_source_phosphate_oxygen(default_database):
