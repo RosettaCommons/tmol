@@ -326,11 +326,11 @@ class ConstraintSet:
         )
 
     @classmethod
-    def _concat_params(
-        cls, params_list: Sequence[Array], device: Device, *, has_rows: bool
-    ) -> Array:
+    def _concat_params(cls, params_list: Sequence[Array], device: Device) -> Array:
         b = cls._class_backend(device)
-        if not has_rows and b.name == "torch":
+        # Empty sets have a placeholder column that must not widen real rows.
+        params_list = [p for p in params_list if p.shape[0]]
+        if not params_list:
             return b.empty(
                 (0, 0), dtype=b.dtype("float32"), device=b.resolve_device(device)
             )
@@ -387,11 +387,7 @@ class ConstraintSet:
         if not callable(constraint_function):
             raise TypeError("constraint function must be callable")
         if params is None:
-            return (
-                b.zeros((n_rows, 1), dtype=b.dtype("float32"), device=self.device)
-                if b.name == "jax"
-                else b.empty((n_rows, 0), dtype=b.dtype("float32"), device=self.device)
-            )
+            return b.empty((n_rows, 0), dtype=b.dtype("float32"), device=self.device)
         if not b.is_array(params):
             params = b.from_numpy(params, device=self.device)
         if params.ndim != 2 or params.shape[0] != n_rows:
@@ -441,9 +437,7 @@ class ConstraintSet:
         combined = (
             new_params
             if empty
-            else self._concat_params(
-                (self.constraint_params, new_params), self.device, has_rows=True
-            )
+            else self._concat_params((self.constraint_params, new_params), self.device)
         )
         return self._from_topology(topology, combined, functions, self.device)
 
@@ -516,7 +510,6 @@ class ConstraintSet:
         params = cls._concat_params(
             [cs.constraint_params for cs in present],
             dev,
-            has_rows=bool(len(topology.constraint_atoms)),
         )
         return cls._from_topology(topology, params, functions, dev)
 

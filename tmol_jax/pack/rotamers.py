@@ -277,9 +277,7 @@ def _sample_conformers(poses, task):
     _validate_payloads(samples, poses.coords)
     _check_task_sample_budget(task, samples)
     groups = correlated_groups_from_sample_dicts(task, samples)
-    plan = prepare_conformer_merge(
-        [(np.asarray(s[0]), np.asarray(s[1])) for s in samples]
-    )
+    plan = prepare_conformer_merge(samples)
     active = [i for i, s in enumerate(samples) if s[1].size]
     return (
         tuple(samplers[i] for i in active),

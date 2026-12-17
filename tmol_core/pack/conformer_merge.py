@@ -66,7 +66,8 @@ def conformer_destinations(offsets, choices, source_rows):
 
 
 def prepare_conformer_merge(samples):
-    """Assemble a complete host plan for host-resident conformer metadata."""
+    """Merge count and index columns on the host without copying payloads."""
+    samples = [(np.asarray(c), np.asarray(i)) for c, i, *_ in samples]
     if not samples:
         raise ValueError("At least one conformer sampler is required")
     if any(

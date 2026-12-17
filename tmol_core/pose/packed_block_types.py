@@ -145,10 +145,6 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
     def _class_backend(cls, hint: Any = None) -> Backend:
         return get_runtime(backend_name_for_object(hint) or cls._default_backend)
 
-    @classmethod
-    def _max_n_conn_limit(cls) -> int:
-        return MAX_N_CONN
-
     n_types = property(lambda self: len(self.active_block_types))
     conn_atoms = property(lambda self: self.conn_atom)
 
@@ -224,7 +220,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         device: Device | None = None,
     ) -> PackedBlockTypes:
         """Pack residue-type metadata onto a concrete device."""
-        limit = cls._max_n_conn_limit()
+        limit = MAX_N_CONN
         overfull = [
             f"{bt.name} ({len(bt.connections)})"
             for bt in active_block_types

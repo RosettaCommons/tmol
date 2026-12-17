@@ -1,9 +1,10 @@
-"""Sampler allocation bounds must be checked before count narrowing."""
+"""Validate sampler budgets and ordered row merges before allocation."""
 
 import pytest
 import numpy as np
 
 from tmol_core.pack.samplers import _checked_sample_count
+from tmol_core.runtime import get_runtime
 
 INT_MAX = np.iinfo(np.int32).max
 
@@ -47,17 +48,83 @@ def test_combined_limit_is_per_residue_and_pose(backend):
         cons_bt_pose=backend.array([0, 0, 0, 1, 1]),
         cons_bt_block=backend.array([0, 0, 2, 0, 0]),
     )
-    samples = [
-        (
-            backend.array(row, np.int32),
-            backend.array(np.repeat(np.arange(len(row)), row), np.int32),
-            {},
-        )
-        for row in ([2, 3, 4, 1, 1], [1, 0, 1, 1, 2])
-    ]
+    samples = [_sample(backend, row) for row in ([2, 3, 4, 1, 1], [1, 0, 1, 1, 2])]
     _check_task_sample_budget(task, samples)
     task.chi_sample_budget = (5, 5)
     with pytest.raises(ValueError, match="6 combined rotamers at pose 0 block 0"):
         _check_task_sample_budget(task, samples)
     task.chi_sample_budget = None
     _check_task_sample_budget(task, samples)
+
+
+def _sample(backend, row, dtype=np.int32):
+    indices = np.repeat(np.arange(len(row)), row)
+    return backend.array(row, np.int32), backend.array(indices, dtype), {}
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        [[2, 0, 1, 0], [0, 3, 2, 0], [1, 0, 0, 0]],
+        [[0, 0], [0, 0]],
+        [[], []],
+        [[3, 1, 0, 2]],
+        [[0, 0, 0], [2, 1, 3], [0, 0, 0]],
+    ],
+)
+@pytest.mark.parametrize("mixed_indices", [False, True])
+def test_merge_preserves_source_rows_and_empty_slots(counts, backend, mixed_indices):
+    samples = [
+        _sample(backend, row, np.int64 if mixed_indices and i == 0 else np.int32)
+        for i, row in enumerate(counts)
+    ]
+    merged_counts, sampler_ids, gbts, masks, destinations = backend.merge_samples(
+        samples
+    )
+    # Independent record enumeration, ordered by type, then sampler, then row.
+    records = [
+        (gbt, sampler, sum(counts[sampler][:gbt]) + local)
+        for gbt in range(len(counts[0]))
+        for sampler in range(len(counts))
+        for local in range(counts[sampler][gbt])
+    ]
+    assert merged_counts.tolist() == [
+        sum(row[g] for row in counts) for g in range(len(counts[0]))
+    ]
+    assert gbts.tolist() == [r[0] for r in records]
+    assert sampler_ids.tolist() == [r[1] for r in records]
+    for i, destination in enumerate(destinations):
+        mask = sampler_ids == i
+        assert mask.tolist() == [r[1] == i for r in records]
+        if masks is not None:
+            assert masks[i].tolist() == mask.tolist()
+        assert destination.tolist() == [k for k, r in enumerate(records) if r[1] == i]
+        # Distinct source row IDs check the inverse mapping on device.
+        with backend.double_precision():
+            payload = backend.array(np.full(len(records), -1, np.int64))
+            rows = backend.array(np.arange(len(destination), dtype=np.int64))
+            payload = get_runtime().scatter_set(payload, destination, rows)
+            assert payload[mask].tolist() == [r[2] for r in records if r[1] == i]
+
+
+@pytest.mark.parametrize(
+    "counts, indices, dtype, match",
+    [
+        # counts that are not a plan at all
+        ([-1, 2], [1], np.int32, "sample counts"),
+        ([1, 2], [1], np.int32, "sample counts"),
+        # a sum that would wrap int64 into an empty plan
+        ([2**62] * 4, [], np.int64, "sample counts"),
+        # source rows that do not match the ordered count intervals
+        ([1, 1], [1, 0], np.int32, "source rows.*ordered sample counts"),
+        ([2, 1], [0, 1, 1], np.int32, "source rows.*ordered sample counts"),
+        ([1, 1], [-1, 1], np.int32, "source rows.*ordered sample counts"),
+        ([1, 1], [0, 2], np.int32, "source rows.*ordered sample counts"),
+        ([3, 2], [0, 1, 0, 1, 1], np.int32, "source rows.*ordered sample counts"),
+    ],
+)
+def test_merge_rejects_a_plan_it_cannot_scatter(counts, indices, dtype, match, backend):
+    """Every malformed plan is refused before anything is written."""
+    sample = (backend.array(counts, dtype), backend.array(indices, np.int32), {})
+    with pytest.raises(ValueError, match=match):
+        backend.merge_samples([sample])

@@ -637,9 +637,7 @@ def _merge_conformer_samples(
 ]:
     device = validate_conformer_samples(conformer_samples, (torch.int32, torch.int64))
     if device.type == "cpu":
-        plan = prepare_conformer_merge(
-            [(c.numpy(), i.numpy()) for c, i, *_ in conformer_samples]
-        )
+        plan = prepare_conformer_merge(conformer_samples)
         counts, samplers, considered = map(
             torch.from_numpy, (plan.counts, plan.sampler, plan.considered)
         )
