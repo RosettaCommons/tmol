@@ -5,6 +5,7 @@ backbone and nucleic acid terms use named torsions. Several genbonded
 dihedrals can describe the same bond, so compare owners by central bond.
 """
 
+import attr
 import numpy as np
 import pytest
 
@@ -15,6 +16,7 @@ from tmol_core.scoring.dunbrack_topology import prepare_dunbrack_block
 from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
 from . import pdb_pose
+from .dunbrack import with_library
 
 
 def _adjacency(block_type):
@@ -102,16 +104,16 @@ def claiming_terms(block_type, param_db, cartbonded, dunbrack, genbonded):
 
 @pytest.fixture
 def genbonded(default_database, backend):
-    if backend.framework == "torch":
-        from tmol.score import GenBondedEnergyTerm
+    return _genbonded(backend, default_database)
 
-        return GenBondedEnergyTerm(default_database, device=backend.device)
-    else:
-        return GenBondedPreparation(
-            default_database.chemical,
-            default_database.scoring.genbonded,
-            default_database.scoring.dun,
+
+def _genbonded(backend, database):
+    if backend.framework == "torch":
+        return backend.term_classes().GenBondedEnergyTerm(
+            database, device=backend.device
         )
+    scoring = database.scoring
+    return GenBondedPreparation(database.chemical, scoring.genbonded, scoring.dun)
 
 
 def test_no_bond_is_constrained_twice(
@@ -119,10 +121,9 @@ def test_no_bond_is_constrained_twice(
 ):
     """No rotatable bond is scored by two terms at once."""
     if backend.framework == "torch":
-        from tmol.score import CartBondedEnergyTerm, DunbrackEnergyTerm
-
-        cartbonded = CartBondedEnergyTerm(default_database, device=backend.device)
-        term = DunbrackEnergyTerm(default_database, device=backend.device)
+        terms = backend.term_classes()
+        cartbonded = terms.CartBondedEnergyTerm(default_database, device=backend.device)
+        term = terms.DunbrackEnergyTerm(default_database, device=backend.device)
 
         def dunbrack(bt):
             term.setup_block_type(bt)
@@ -256,3 +257,50 @@ def test_scored_axes_exclude_sampling_only_chis(default_database, genbonded):
     assert axis("CA", "C") in claimed
     assert axis("CD", "CE") in claimed  # Dunbrack chi4
     assert axis("CE", "NZ") not in claimed
+
+
+def test_isopeptide_chi_follows_dunbrack_lookup(api, backend, device):
+    """2RM9 GLU chi3 has one generic central atom after attachment to Lys."""
+    pose, ctx = api.pose_stack_from_file(
+        data_path("atomworks_regressions", "isopeptide_2rm9.cif.zst"),
+        device=device,
+        prepare_ligands=True,
+        optimize_hydrogens=False,
+        ligand_seed=2701,
+        return_context=True,
+    )
+    pbt = pose.packed_block_types
+    index, glu = next(
+        (i, bt)
+        for i, bt in enumerate(pbt.active_block_types)
+        if bt.base_name == "GLU" and "conj_CD" in bt.connection_to_cidx
+    )
+    conn = glu.connection_to_cidx["conj_CD"]
+    axis = {glu.atom_to_idx["CG"], glu.atom_to_idx["CD"]}
+    paths = [
+        i + 1
+        for i, (a, b, c) in enumerate(glu.atom_paths_from_conn[conn])
+        if c >= 0 and {a, b} == axis
+    ]
+    assert len(paths) == 3
+    db = ctx.parameter_database
+    dun = db.scoring.dun
+    no_glu = attr.evolve(
+        dun, dun_lookup=tuple(r for r in dun.dun_lookup if r.residue_name != "GLU")
+    )
+    # Reuse the same residue and packed annotations with and without a library.
+    for lookup, expected in ((dun, 0), (no_glu, 3), (dun, 0)):
+        term = _genbonded(backend, with_library(db, lookup))
+        if backend.framework == "torch":
+            term.setup_packed_block_types(pbt)
+            local = glu.genbonded_intra_subgraphs
+            bins = to_numpy(pbt.genbonded_connection_bond_bins)[index, conn]
+        else:
+            local, _, _ = term.prepare_block(glu)
+            packed = term.prepare_packed(
+                pbt.active_block_types, max_n_conn=pbt.max_n_conn
+            )
+            bins = packed.connection_bond_bins[index, conn]
+        assert sum(tag == 0 and {j, k} == axis for tag, _, j, k, _ in local) == expected
+        assert bins[0] != 0  # CD–NZ itself remains a generic amide torsion.
+        assert np.count_nonzero(bins[paths]) == expected

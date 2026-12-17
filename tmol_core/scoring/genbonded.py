@@ -7,7 +7,7 @@ lifetimes; this object owns lookup caches for exactly the supplied databases.
 import math
 from functools import cached_property
 from itertools import permutations
-from typing import Any, List
+from typing import Any, List, NamedTuple
 import numpy
 
 from tmol_core.scoring.channels import PalettePreparation
@@ -57,6 +57,20 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
 
 _OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
 _OFFSET_COS = tuple(1.0 + numpy.cos(k * _OFFSET_ANGLES) for k in (1, 2, 3, 4))
+
+
+class GenBondedPackedData(NamedTuple):
+    """Host arrays in kernel order, also used to name Torch annotations."""
+
+    intra_subgraphs: numpy.ndarray
+    intra_subgraph_offsets: numpy.ndarray
+    intra_params: numpy.ndarray
+    atom_type_hierarchy: numpy.ndarray
+    atom_is_rosetta: numpy.ndarray
+    connection_bond_bins: numpy.ndarray
+    conn_scored_elsewhere: numpy.ndarray
+    source_atom_index: numpy.ndarray
+    source_block_type_index: numpy.ndarray
 
 
 class GenBondedPalette(PalettePreparation):
@@ -449,101 +463,62 @@ class GenBondedPreparation:
 
     def prepare_packed(
         self, block_types: Any, block_values: Any = None, *, max_n_conn=0
-    ) -> tuple[numpy.ndarray, ...]:
+    ) -> GenBondedPackedData:
         """Pack native term arrays without attaching annotations to residues."""
         if block_values is None:
             block_values = [self.prepare_block(bt) for bt in block_types]
-        n_block_types = len(block_types)
-
-        # ------------------------------------------------------------------
-        # 1. Aggregate intra-block subgraphs (proper + improper, combined).
-        # ------------------------------------------------------------------
-        total_intra = sum(values[0].shape[0] for values in block_values)
-        # TPack does not like stride 0 — ensure at least 1 row.
-        total_intra = max(total_intra, 1)
-
-        intra_subgraphs = numpy.full((total_intra, 5), -1, dtype=numpy.int32)
-        intra_params = numpy.zeros((total_intra, 5), dtype=numpy.float32)
-        intra_offsets = []
-        offset = 0
-        for graphs, parameters, _hierarchy in block_values:
-            intra_offsets.append(offset)
-            n = graphs.shape[0]
-            if n > 0:
-                intra_subgraphs[offset : offset + n] = graphs
-                intra_params[offset : offset + n] = parameters
-            offset += n
-
-        # ------------------------------------------------------------------
-        # 2. Per-atom type hierarchy tensor.
-        #
-        # Shape: (n_block_types, max_atoms, MAX_HIER_DEPTH) int32.
-        # Needed by the GPU kernel for inter-block hash-table lookup.
-        # ------------------------------------------------------------------
-        max_atoms = max(
-            (values[2].shape[0] for values in block_values),
-            default=0,
-        )
-        atom_hier = numpy.full(
-            (n_block_types, max(max_atoms, 1), MAX_HIER_DEPTH), -1, dtype=numpy.int32
-        )
-        for bt_idx, values in enumerate(block_values):
-            h = values[2]  # (n_atoms, MAX_HIER_DEPTH)
-            n = h.shape[0]
-            atom_hier[bt_idx, :n, :] = h
-
-        # Physical atom types determine ownership independently of lookup types.
-        rosetta_typed = self.gen_database.rosetta_typed
-        atom_is_rosetta = numpy.zeros(
-            (n_block_types, max(max_atoms, 1)), dtype=numpy.int32
-        )
-        for bt_idx, bt in enumerate(block_types):
-            for atom_idx, atom in enumerate(bt.atoms):
-                atom_is_rosetta[bt_idx, atom_idx] = atom.atom_type in rosetta_typed
-
-        # Slot zero describes the connection; later slots describe each path's
-        # local central bond for 3+1 torsions, including its ring membership.
+        count = len(block_types)
+        # Native views require nonzero strides even for an empty table.
+        rows = max(1, sum(len(graphs) for graphs, _, _ in block_values))
+        width = max(1, max((len(h) for _, _, h in block_values), default=0))
         ports = max(
             1, max_n_conn, max((len(bt.connections) for bt in block_types), default=0)
         )
+        intra_subgraphs = numpy.full((rows, 5), -1, dtype=numpy.int32)
+        intra_offsets = numpy.empty(count, dtype=numpy.int32)
+        intra_params = numpy.zeros((rows, 5), dtype=numpy.float32)
+        atom_hier = numpy.full((count, width, MAX_HIER_DEPTH), -1, dtype=numpy.int32)
+        atom_is_rosetta = numpy.zeros((count, width), dtype=numpy.int32)
+        # Slot zero is the connection. Each later slot describes a local axis.
         conn_bond_bins = numpy.zeros(
-            (n_block_types, ports, MAX_PATHS_FROM_CONNECTION + 1),
-            dtype=numpy.int32,
+            (count, ports, MAX_PATHS_FROM_CONNECTION + 1), dtype=numpy.int32
         )
-        # backbone_torsion claims the torsion across one connection by name, and
-        # that bond can be mixed-typed, which atom types alone cannot detect.
-        conn_scored_elsewhere = numpy.zeros((n_block_types, ports), dtype=numpy.int32)
-        for bt_idx, bt in enumerate(block_types):
+        conn_scored_elsewhere = numpy.zeros((count, ports), dtype=numpy.int32)
+        source_atom_index = numpy.full((count, width), -1, dtype=numpy.int32)
+        source_block_type_index = numpy.empty(count, dtype=numpy.int32)
+
+        rosetta_typed = self.gen_database.rosetta_typed
+        by_name = {bt.name: i for i, bt in enumerate(block_types)}
+        bases = {bt.name: bt for bt in block_types if bt.name == bt.base_name}
+        offset = 0
+        for i, (bt, values) in enumerate(zip(block_types, block_values, strict=True)):
+            graphs, parameters, hierarchy = values
+            intra_offsets[i] = offset
+            if len(graphs):
+                stop = offset + len(graphs)
+                intra_subgraphs[offset:stop] = graphs
+                intra_params[offset:stop] = parameters
+                offset = stop
+            atom_hier[i, : len(hierarchy)] = hierarchy
+
+            # Fragments retain the atom indices of their unsplit residue.
+            source = bases.get(bt.base_name, bt) if bt.is_ligand_fragment else bt
+            source_block_type_index[i] = by_name[source.name]
+            # Physical types determine ownership independently of lookup types.
+            for j, atom in enumerate(bt.atoms):
+                source_atom_index[i, j] = source.atom_to_idx.get(atom.name, j)
+                atom_is_rosetta[i, j] = atom.atom_type in rosetta_typed
             if bt.connections:
                 self._prepare_connection_torsions(
                     bt,
-                    atom_is_rosetta[bt_idx, : len(bt.atoms)],
-                    conn_bond_bins[bt_idx],
-                    conn_scored_elsewhere[bt_idx],
+                    atom_is_rosetta[i, : len(bt.atoms)],
+                    conn_bond_bins[i],
+                    conn_scored_elsewhere[i],
                 )
 
-        source_atom_index = numpy.full(
-            (n_block_types, max(max_atoms, 1)), -1, dtype=numpy.int32
-        )
-        source_by_base = {bt.name: bt for bt in block_types if bt.name == bt.base_name}
-        block_type_index_by_name = {
-            bt.name: bt_idx for bt_idx, bt in enumerate(block_types)
-        }
-        source_block_type_index = numpy.empty(n_block_types, dtype=numpy.int32)
-        for bt_idx, bt in enumerate(block_types):
-            if bt.is_ligand_fragment:
-                source = source_by_base.get(bt.base_name, bt)
-            else:
-                source = bt
-            source_block_type_index[bt_idx] = block_type_index_by_name[source.name]
-            for atom_idx, atom in enumerate(bt.atoms):
-                source_atom_index[bt_idx, atom_idx] = source.atom_to_idx.get(
-                    atom.name, atom_idx
-                )
-
-        return (
+        return GenBondedPackedData(
             intra_subgraphs,
-            numpy.asarray(intra_offsets, dtype=numpy.int32),
+            intra_offsets,
             intra_params,
             atom_hier,
             atom_is_rosetta,
@@ -553,7 +528,7 @@ class GenBondedPreparation:
             source_block_type_index,
         )
 
-    def inter_tables(self) -> dict[str, Any]:
+    def inter_tables(self) -> tuple[numpy.ndarray, ...]:
         """Database-wide tables, shared without retaining their database owner."""
         # The CPU index owns bond coverage, reversed matches, and precedence.
         # Values sorted by that priority let native lookup compare integer ranks.

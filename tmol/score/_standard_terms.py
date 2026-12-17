@@ -86,6 +86,7 @@ from tmol_core.scoring.elec import (  # noqa: F401
 )
 from tmol_core.scoring.genbonded import (  # noqa: F401
     MAX_HIER_DEPTH,
+    GenBondedPackedData,
     GenBondedPreparation,
     _linear_centers,
 )
@@ -1006,15 +1007,7 @@ class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
 
 
 _GENBONDED_PACKED_FIELDS = (
-    "genbonded_intra_subgraphs",
-    "genbonded_intra_subgraph_offsets",
-    "genbonded_intra_params",
-    "genbonded_atom_type_hierarchy",
-    "genbonded_atom_is_rosetta",
-    "genbonded_connection_bond_bins",
-    "genbonded_conn_scored_elsewhere",
-    "genbonded_source_atom_index",
-    "genbonded_source_block_type_index",
+    *(f"genbonded_{field}" for field in GenBondedPackedData._fields),
     "genbonded_inter_torsion_hash_keys",
     "genbonded_inter_torsion_hash_values",
     "genbonded_inter_improper_hash_keys",
