@@ -2,6 +2,7 @@
 
 from itertools import combinations
 import numpy
+from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical import _ideal_distances, _metal_table
 
 # kernel sentinels for metal_conn_virt
@@ -11,7 +12,33 @@ NO_VIRTUAL = -1
 MAX_INTERNAL_METALS = 4
 
 
-class MetalCoordinationPreparation:
+class MetalCoordinationPreparation(PalettePreparation):
+    def setup_native(self, database):
+        MetalCoordinationPreparation.__init__(self, database.scoring.metal_coordination)
+
+    def prepare_native(self, pbt):
+        return self.prepare_packed(
+            pbt.active_block_types, pbt.chem_db.atom_types, pbt.max_n_conn
+        )
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return (connection_atoms, *tables.values())
+
+    def applies(self, types, indices):
+        return any(types[i].metal_sites for i in numpy.unique(indices[indices >= 0]))
+
+    def active(self, types, connections, tables):
+        sites = tables["metal_coordination_conn_metal"][types.clip(0, None)]
+        return bool(((sites >= 0).any(-1) & (types >= 0)).any())
+
+    def validate(self, types, connections, tables):
+        validate_donors(
+            types,
+            connections,
+            tables["metal_coordination_conn_virt"],
+            tables["metal_coordination_conn_key"],
+        )
+
     def __init__(self, params, *, metal_table=None):
         self.params = params
         table = _metal_table() if metal_table is None else metal_table

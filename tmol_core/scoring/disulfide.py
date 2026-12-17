@@ -4,6 +4,8 @@ from enum import Enum
 from collections.abc import Mapping
 import numpy
 
+from tmol_core.scoring.channels import PalettePreparation
+
 
 class DisulfideParameter(Enum):
     """Describe the C++ parameter struct layout and D-residue transformation."""
@@ -127,3 +129,25 @@ def native_disulfide_parameters(parameters, is_mirrored):
             dtype=numpy.float32,
         )
     return row * disulfide_parameter_signs(is_mirrored)
+
+
+class DisulfidePreparation(PalettePreparation):
+    def setup_native(self, database):
+        self.parameters = database.scoring.disulfide.global_parameters
+
+    def prepare_native(self, pbt):
+        conns, mirrored = pack_disulfide_connections(
+            pbt.active_block_types, pbt.max_n_conn
+        )
+        return {
+            "disulfide_conns": conns,
+            "disulfide_parameters": native_disulfide_parameters(
+                self.parameters, mirrored
+            ),
+        }
+
+    def native_inputs(self, tables, *, connection_atoms, downstream):
+        return (tables["disulfide_conns"], downstream(), tables["disulfide_parameters"])
+
+    def active(self, types, connections, tables):
+        return has_disulfide(types, connections, tables["disulfide_conns"])

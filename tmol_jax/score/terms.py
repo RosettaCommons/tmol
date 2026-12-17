@@ -1,4 +1,4 @@
-"""All 12 native/stock JAX energy terms over shared ``tmol_core.scoring``."""
+"""Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
 from typing import NamedTuple
 
@@ -16,13 +16,8 @@ from tmol_core.scoring.backbone_torsion import (
     BackboneTorsionPreparation,
     prepare_backbone_tables,
 )
-from tmol_core.scoring.cartbonded import CartBondedPreparation
+from tmol_core.scoring.channels import bind_native_terms
 from tmol_core.scoring.count_pair import packed_ljlk_distances
-from tmol_core.scoring.disulfide import (
-    has_disulfide,
-    native_disulfide_parameters,
-    pack_disulfide_connections,
-)
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
 from tmol_core.scoring.dunbrack_topology import (
     active_scoring_libraries,
@@ -31,7 +26,6 @@ from tmol_core.scoring.dunbrack_topology import (
     prepare_dunbrack_block,
 )
 from tmol_core.scoring.elec import prepare_electrostatic_parameters
-from tmol_core.scoring.genbonded import GenBondedPreparation
 from tmol_core.scoring.hbond import (
     HBOND_TILE_FIELDS,
     LK_BALL_TILE_FIELDS,
@@ -47,7 +41,6 @@ from tmol_core.scoring.lk_ball import (
     native_water_gen_global_parameters,
     prepare_lk_ball_palette,
 )
-from tmol_core.scoring.metal import MetalCoordinationPreparation, validate_donors
 from tmol_core.scoring.na_torsion import _block_type_params
 from tmol_core.scoring.na_torsion_params import (
     NA_NATIVE_PARAMETER_FIELDS,
@@ -706,7 +699,7 @@ def device_dunbrack_tables(tables, dtype, device):
 
 
 class DunbrackEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "dunbrack", "tmol_dunbrack"
+    _term_key = "dunbrack"
     _workspace_target = "tmol_dunbrack_energy"
     _dimensions = classmethod(lambda cls, p, c: (p[0].size, p[24].shape[1], c.shape[0]))
     _precise_dimensions = classmethod(
@@ -787,80 +780,67 @@ class DunbrackEnergyTerm(_NativeEnergyTerm):
 # ---------------------------------------------------------------------------
 
 
-class CartBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "cartbonded", "tmol_cartbonded"
-    _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
+class _PaletteEnergyTerm(_NativeEnergyTerm):
+    """Transfer shared host tables once per palette, database and device."""
 
-    def setup_for_pose_stack(self, pose_stack, pbt=None):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-        register(self._target)
-        dev = pose_stack.coords.device
+    def __init__(self, param_db):
+        super().__init__(param_db)
+        self.setup_native(param_db)
 
-        def prepare():
-            prep = self._prepared(
-                "resolver",
-                lambda: CartBondedPreparation(
-                    self.param_db.scoring.cartbonded,
-                    self.param_db.scoring.genbonded.rosetta_typed,
-                ),
-            )
-            types = pbt.active_block_types
-            h = self._prepared(
-                "packed", lambda: prep.prepare_packed(types), *pbt.scoring_sources
-            )
-            return jax.device_put(h.native_arrays(), device=dev)
-
-        chem = prepared_palette(pbt, self.param_db, "cartbonded", prepare, device=dev)
-        return PreciseTermState(
-            bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
-        )
-
-
-class GenBondedEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "genbonded", "tmol_genbonded"
-    _precise_dimensions = classmethod(lambda cls, p, c: c.shape[:2])
+    @classmethod
+    def _precise_dimensions(cls, parameters, coords):
+        return coords.shape[:2] if cls._native.family == "bonded" else None
 
     def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
         pbt = pose_stack.packed_block_types if pbt is None else pbt
-        types = pbt.active_block_types
-        rosetta = self.param_db.scoring.genbonded.rosetta_typed
-        if not include_empty:
-            bti = np.asarray(pose_stack.block_type_ind)
-            if all(
-                a.atom_type in rosetta
-                for idx in np.unique(bti[bti >= 0])
-                for a in types[int(idx)].atoms
-            ):
-                return ()
-        register(self._target)
         dev = pose_stack.coords.device
+        bonded = self._native.family == "bonded"
 
         def prepare():
-            prep = self._prepared(
-                "resolver",
-                lambda: GenBondedPreparation(
-                    self.param_db.chemical, self.param_db.scoring.genbonded
-                ),
+            tables = self.prepare_native(pbt)
+            if bonded:
+                return None, jax.device_put(tables, device=dev)
+            inputs = self.native_inputs(
+                tables,
+                connection_atoms=pbt.conn_atoms,
+                downstream=lambda: atom_downstream_of_conn(pbt),
             )
-            packed = self._prepared(
-                "packed",
-                lambda: prep.prepare_packed(types, max_n_conn=pbt.max_n_conn),
-                *pbt.scoring_sources,
-                settings=(pbt.max_n_conn,),
-            )
-            return jax.device_put(
-                (*packed, *self._prepared("inter_tables", prep.inter_tables)),
-                device=dev,
-            )
+            return tables, jax.device_put(inputs, device=dev)
 
-        chem = prepared_palette(pbt, self.param_db, "genbonded", prepare, device=dev)
-        return PreciseTermState(
-            bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
-        )
+        def prepare_pose():
+            indices = None
+            if not include_empty and self.applies is not None:
+                indices = np.asarray(pose_stack.block_type_ind)
+                if not self.applies(pbt.active_block_types, indices):
+                    return ()
+            host, chem = prepared_palette(
+                pbt, self.param_db, self._term_key, prepare, device=dev
+            )
+            if not bonded and (not include_empty or self.validate is not None):
+                if indices is None:
+                    indices = np.asarray(pose_stack.block_type_ind)
+                connections = np.asarray(pose_stack.inter_residue_connections)
+                if not include_empty and not self.active(indices, connections, host):
+                    return ()
+                if self.validate is not None:
+                    self.validate(indices, connections, host)
+            register(self._target)
+            if bonded:
+                return PreciseTermState(
+                    bonded_pose_arguments(pose_stack, pbt) + chem, dev.platform == "gpu"
+                )
+            return pose_arguments(pose_stack) + chem
+
+        if not include_empty and pbt is pose_stack.packed_block_types:
+            return self._prepared_pose(pose_stack, prepare_pose)
+        return prepare_pose()
+
+
+bind_native_terms(globals(), _PaletteEnergyTerm)
 
 
 class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "backbone_torsion", "tmol_backbone_torsion"
+    _term_key = "backbone_torsion"
     _dimensions = classmethod(lambda cls, p, c: (c.shape[0],))
     _precise_dimensions = classmethod(
         lambda cls, p, c: (c.shape[0], c.shape[0] * c.shape[1])
@@ -907,90 +887,6 @@ class BackboneTorsionEnergyTerm(_NativeEnergyTerm):
         return PreciseTermState(
             pose_arguments(pose_stack) + chem, dev.platform == "gpu"
         )
-
-
-class DisulfideEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "disulfide", "tmol_disulfide"
-    _always_gradient = True
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-
-        def prepare_pose():
-            dev = pose_stack.coords.device
-
-            def prepare():
-                conns, mirrored = pack_disulfide_connections(
-                    pbt.active_block_types, max_n_conn=pbt.max_n_conn
-                )
-                return conns, jax.device_put(
-                    (
-                        conns,
-                        atom_downstream_of_conn(pbt),
-                        native_disulfide_parameters(
-                            self.param_db.scoring.disulfide.global_parameters, mirrored
-                        ),
-                    ),
-                    device=dev,
-                )
-
-            host_conns, chem = prepared_palette(
-                pbt, self.param_db, "disulfide", prepare, device=dev
-            )
-            if not include_empty and not has_disulfide(
-                np.asarray(pose_stack.block_type_ind),
-                np.asarray(pose_stack.inter_residue_connections),
-                host_conns,
-            ):
-                return ()
-            register(self._target)
-            return pose_arguments(pose_stack) + chem
-
-        if not include_empty and pbt is pose_stack.packed_block_types:
-            return self._prepared_pose(pose_stack, prepare_pose)
-        return prepare_pose()
-
-
-class MetalCoordinationEnergyTerm(_NativeEnergyTerm):
-    _term_key, _target = "metal", "tmol_metal_coordination"
-
-    def setup_for_pose_stack(self, pose_stack, pbt=None, *, include_empty=False):
-        pbt = pose_stack.packed_block_types if pbt is None else pbt
-
-        def prepare_pose():
-            types, indices = pbt.active_block_types, np.asarray(
-                pose_stack.block_type_ind
-            )
-            if not include_empty and all(
-                not types[i].metal_sites for i in np.unique(indices[indices >= 0])
-            ):
-                return ()
-            dev = pose_stack.coords.device
-
-            def prepare():
-                host = MetalCoordinationPreparation(
-                    self.param_db.scoring.metal_coordination
-                ).prepare_packed(
-                    types, pbt.chem_db.atom_types, max_n_conn=pbt.max_n_conn
-                )
-                return (
-                    host["metal_coordination_conn_virt"],
-                    host["metal_coordination_conn_key"],
-                    jax.device_put((pbt.conn_atoms, *host.values()), device=dev),
-                )
-
-            virts, keys, chem = prepared_palette(
-                pbt, self.param_db, "metal", prepare, device=dev
-            )
-            validate_donors(
-                indices, np.asarray(pose_stack.inter_residue_connections), virts, keys
-            )
-            register(self._target)
-            return pose_arguments(pose_stack) + chem
-
-        if not include_empty and pbt is pose_stack.packed_block_types:
-            return self._prepared_pose(pose_stack, prepare_pose)
-        return prepare_pose()
 
 
 def na_block_parameters(pbt):

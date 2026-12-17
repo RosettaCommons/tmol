@@ -1014,7 +1014,26 @@ TMOL_LIBRARY(tmol_constraint, m) {
   m.def("get_torsion_angle", TMOL_FN(&torsion_angle_binding::call));
 }
 
+template <int64_t Id>
+std::vector<Tensor> pose_score(
+    Tensor xyz, std::vector<Tensor> args, bool pairs) {
+  return exact_pose_binding::call(std::move(xyz), std::move(args), Id, pairs);
+}
+
+template <int64_t Id>
+std::vector<Tensor> rotamer_score(
+    Tensor xyz, std::vector<Tensor> args, bool pairs, bool topology_only) {
+  return exact_rot_binding::call(
+      std::move(xyz), std::move(args), Id, pairs, topology_only);
+}
+
 TMOL_LIBRARY(tmol_bridge, m) {
+#define TMOL_REGISTER_SCORE(name, type, id, ...)  \
+  m.def("pose_" #name, TMOL_FN(&pose_score<id>)); \
+  m.def("rotamer_" #name, TMOL_FN(&rotamer_score<id>));
+  TMOL_EXACT_SCORES(TMOL_REGISTER_SCORE)
+#undef TMOL_REGISTER_SCORE
+  // Keep the numeric entry points for existing graphs.
   m.def("exact_pose_score", TMOL_FN(&exact_pose_binding::call));
   m.def("exact_rotamer_score", TMOL_FN(&exact_rot_binding::call));
   m.def("na_torsion_pose", TMOL_FN(&na_pose_binding::call));

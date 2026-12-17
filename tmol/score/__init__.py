@@ -82,19 +82,7 @@ def beta2016_score_function(
 
 
 __all__ = [
-    "BackboneTorsionEnergyTerm",
-    "CartBondedEnergyTerm",
-    "ConstraintEnergyTerm",
-    "DisulfideEnergyTerm",
-    "DunbrackEnergyTerm",
-    "ElecEnergyTerm",
-    "GenBondedEnergyTerm",
-    "HBondEnergyTerm",
-    "LJLKEnergyTerm",
-    "LKBallEnergyTerm",
-    "MetalCoordinationEnergyTerm",
-    "NaTorsionEnergyTerm",
-    "RefEnergyTerm",
+    *sorted(TERM_CLASSES.values()),
     "ScoreTermFactory",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",

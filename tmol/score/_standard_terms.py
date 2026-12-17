@@ -1,4 +1,4 @@
-"""All 12 standard native/Torch energy terms over shared ``tmol_core.scoring``."""
+"""Standard native/Torch energy terms over shared ``tmol_core.scoring``."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ from tmol.score._annotation_cache import (
 )
 from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
 from tmol.score._bond_dependent_term import BondDependentTerm
-from tmol.score._energy_term import EnergyTerm, _ExactScoreOps
+from tmol.score._energy_term import EnergyTerm
+from tmol_core.scoring.channels import bind_native_terms
 from tmol.score.backbone_torsion._params import BackboneTorsionParamResolver
 from tmol.score.common._convert_float64 import _convert_float64
 from tmol.score.common._scoring_module import (
@@ -63,7 +64,7 @@ from tmol_core.scoring.cartbonded import (  # noqa: F401
 from tmol_core.scoring.count_pair import packed_ljlk_distances
 from tmol_core.scoring.disulfide import (
     disulfide_parameter_columns,
-    has_disulfide,
+    DisulfidePreparation,
     disulfide_connections,
     disulfide_parameter_signs,
     pack_disulfide_connections,
@@ -912,7 +913,6 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, HBondDependentTerm):
 
 class CartBondedEnergyTerm(AtomTypeDependentTerm, CartBondedPreparation):
     _term_key = "cartbonded"
-    _exact_ops = _ExactScoreOps(1, lockstep=True)
     device: torch.device
 
     def __init__(
@@ -1030,7 +1030,6 @@ _GENBONDED_BLOCK_FIELDS = (
 class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
     _term_key = "genbonded"
     score_only_in_no_grad = True
-    _exact_ops = _ExactScoreOps(2, lockstep=True)
     device: torch.device
 
     def __init__(
@@ -1120,7 +1119,6 @@ class GenBondedEnergyTerm(AtomTypeDependentTerm, GenBondedPreparation):
 
 class BackboneTorsionEnergyTerm(EnergyTerm):
     _term_key = "backbone_torsion"
-    _exact_ops = _ExactScoreOps(0, lockstep=True)
     device: torch.device
     param_resolver: BackboneTorsionParamResolver
 
@@ -1197,9 +1195,8 @@ class BackboneTorsionEnergyTerm(EnergyTerm):
         ]
 
 
-class DisulfideEnergyTerm(EnergyTerm):
+class DisulfideEnergyTerm(EnergyTerm, DisulfidePreparation):
     _term_key = "disulfide"
-    _exact_ops = _ExactScoreOps(4)
     device: torch.device
 
     def __init__(
@@ -1263,10 +1260,10 @@ class DisulfideEnergyTerm(EnergyTerm):
         )
 
     def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
-        return not has_disulfide(
+        return not self.active(
             pose_stack.block_type_ind64,
             pose_stack.inter_residue_connections,
-            pose_stack.packed_block_types.disulfide_conns,
+            {"disulfide_conns": pose_stack.packed_block_types.disulfide_conns},
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
@@ -1280,16 +1277,20 @@ class DisulfideEnergyTerm(EnergyTerm):
         return [
             pose_stack.block_type_ind,
             pose_stack.inter_residue_connections,
-            pbt.disulfide_conns,
-            pbt.atom_downstream_of_conn,
-            values * pbt._disulfide_parameter_signs,
+            *self.native_inputs(
+                {
+                    "disulfide_conns": pbt.disulfide_conns,
+                    "disulfide_parameters": values * pbt._disulfide_parameter_signs,
+                },
+                connection_atoms=pbt.conn_atom,
+                downstream=lambda: pbt.atom_downstream_of_conn,
+            ),
         ]
 
 
 class DunbrackEnergyTerm(EnergyTerm):
     _term_key = "dunbrack"
     score_only_in_no_grad = True
-    _exact_ops = _ExactScoreOps(3)
     device: torch.device
 
     def __init__(
@@ -1369,69 +1370,89 @@ class DunbrackEnergyTerm(EnergyTerm):
         )
 
 
-class MetalCoordinationEnergyTerm(EnergyTerm, MetalCoordinationPreparation):
-    _term_key = "metal"
-    _exact_ops = _ExactScoreOps(5)
+class _PaletteEnergyTerm(EnergyTerm):
+    """Bind shared palette tables with device-aware Torch annotation lifetimes."""
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
-        device = resolve_device(device)
-        super().__init__(param_db=param_db, device=device)
-        self.device = device
-        MetalCoordinationPreparation.__init__(self, param_db.scoring.metal_coordination)
+        self.device = resolve_device(device)
+        self._init_preparations(param_db)
+        self.setup_native(param_db)
         self._packed_annotation_key = AnnotationKey.from_sources(
-            self.params, settings=(self.device,)
+            param_db, settings=(self.device,)
         )
+        name = self._native.pose_name or self._term_key
+        self._annotation = f"_{name}_annotation"
+        self._host = f"{name}_host"
 
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes):
-        super().setup_packed_block_types(packed_block_types)
         pbt = packed_block_types
-        cached = _cached_annotation(
-            pbt, "_metal_coordination_annotation", self._packed_annotation_key
-        )
+        cached = _cached_annotation(pbt, self._annotation, self._packed_annotation_key)
         if cached is not None:
             return cached
-        host = self.prepare_packed(
-            pbt.active_block_types, pbt.chem_db.atom_types, pbt.max_n_conn
-        )
-        fields: dict[str, Any] = {
-            k: torch.from_numpy(v).to(self.device) for k, v in host.items()
-        }
-        fields["metal_coordination_host"] = host
+        host = self.prepare_native(pbt)
+        if self._native.family == "bonded":
+            arrays = tuple(_dev_tensor(v, self.device) for v in host)
+            return _store_annotation(
+                pbt, self._annotation, self._packed_annotation_key, arrays
+            )
+        fields = {k: _dev_tensor(v, self.device) for k, v in host.items()}
         _set_attrs(pbt, fields)
+        setattr(pbt, self._host, host)
         return _store_annotation(
             pbt,
-            "_metal_coordination_annotation",
+            self._annotation,
             self._packed_annotation_key,
-            tuple(fields[k] for k in host),
-            fields=tuple(fields),
+            tuple(fields.values()),
+            fields=(*fields, self._host),
         )
 
-    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
-        bti = pose_stack.block_type_ind64
-        is_metal = (
-            pose_stack.packed_block_types.metal_coordination_conn_metal[
-                bti.clamp_min(0)
-            ]
-            >= 0
-        ).any(-1)
-        return not bool((is_metal & (bti >= 0)).any())
+    def _tables(self, pbt):
+        arrays = self.setup_packed_block_types(pbt)
+        return dict(zip(getattr(pbt, self._host), arrays, strict=True))
 
-    def check_donors(self, pose_stack: PoseStack) -> None:
-        host = pose_stack.packed_block_types.metal_coordination_host
-        validate_donors(
+    def pose_score_term_is_invariant_zero(self, pose_stack: PoseStack) -> bool:
+        if self._native.family == "bonded":
+            return False
+        return not self.active(
+            pose_stack.block_type_ind64,
+            pose_stack.inter_residue_connections,
+            self._tables(pose_stack.packed_block_types),
+        )
+
+    def _validate_pose(self, pose_stack):
+        self.validate(
             pose_stack.block_type_ind64.detach().cpu().numpy(),
             pose_stack.inter_residue_connections64.detach().cpu().numpy(),
-            host["metal_coordination_conn_virt"],
-            host["metal_coordination_conn_key"],
+            getattr(pose_stack.packed_block_types, self._host),
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         pbt = pose_stack.packed_block_types
-        arrays = self.setup_packed_block_types(pbt)
-        self.check_donors(pose_stack)
-        return [pose_stack.inter_residue_connections, pbt.conn_atom, *arrays]
+        if self._native.family == "bonded":
+            return [
+                pose_stack.inter_residue_connections,
+                pbt.atom_paths_from_conn,
+                *self.setup_packed_block_types(pbt),
+            ]
+        tables = self._tables(pbt)
+        if self.validate is not None:
+            self._validate_pose(pose_stack)
+        inputs = self.native_inputs(
+            tables,
+            connection_atoms=pbt.conn_atom,
+            downstream=lambda: pbt.atom_downstream_of_conn,
+        )
+        return [pose_stack.inter_residue_connections, *inputs]
+
+
+class MetalCoordinationEnergyTerm(_PaletteEnergyTerm, MetalCoordinationPreparation):
+    _term_key = "metal"
+    check_donors = _PaletteEnergyTerm._validate_pose
+
+
+bind_native_terms(globals(), _PaletteEnergyTerm)
 
 
 class _RefAnnotationSource:

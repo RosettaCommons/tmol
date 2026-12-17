@@ -25,32 +25,30 @@ if TYPE_CHECKING:
 
 
 @cache
-def _exact_bridge():
+def _exact_bridge(name):
     from tmol._load_ext import _load_bridge
 
-    return _load_bridge()
+    return getattr(_load_bridge(), name)
 
 
 @dataclass(frozen=True)
 class _ExactScoreOps:
-    """Arguments shared by the six ExactScoreOp entries in torch_exact_kernels.hh."""
+    """Adapt the public tensor layout to a registered native score."""
 
-    op_id: int
+    key: str
     lockstep: bool = False
 
     def pose(self, rot_coords, *rest):
         # The native interface takes tensors only. Drop max_n_rots_per_pose.
         args = [*rest[:11], *rest[12:-1]]
-        return _exact_bridge().exact_pose_score(
-            rot_coords, args, self.op_id, bool(rest[-1])
-        )
+        return _exact_bridge("pose_" + self.key)(rot_coords, args, bool(rest[-1]))
 
     def rotamer(self, rot_coords, *rest, topology_only=False):
         # Rotamer tails insert lockstep_group_for_block before max_n_rots_per_pose.
         common = 12 if self.lockstep else 11
         args = [*rest[:common], *rest[13:-1]]
-        return _exact_bridge().exact_rotamer_score(
-            rot_coords, args, self.op_id, bool(rest[-1]), bool(topology_only)
+        return _exact_bridge("rotamer_" + self.key)(
+            rot_coords, args, bool(rest[-1]), bool(topology_only)
         )
 
     def packing(self, rot_coords, *rest):
@@ -65,6 +63,11 @@ class EnergyTerm(ScoreTerm):
     _rotamer_dispatch_key: Hashable | None = None
     _exact_ops: _ExactScoreOps | None = None
     score_only_in_no_grad: bool = False
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls._native is not None:
+            cls._exact_ops = _ExactScoreOps(cls._term_key, cls._native.lockstep)
 
     def __init__(self, **kwargs):
         pass

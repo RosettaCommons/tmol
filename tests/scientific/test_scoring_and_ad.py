@@ -70,6 +70,23 @@ def test_stock_term_contract(backend):
             else score.two_body_terms()
         )
         assert term in group
+        spec = channels.NATIVE_SCORES.get(key)
+        if spec is None:
+            continue
+        if backend.framework == "torch":
+            from tmol.score._energy_term import _exact_bridge
+
+            assert callable(_exact_bridge("pose_" + key))
+            assert callable(_exact_bridge("rotamer_" + key))
+        else:
+            from tmol_jax.score._native import register
+
+            assert register(term._target)
+            if spec.family == "bonded":
+                assert register(term._target + "_precise")
+            if spec.family == "connection":
+                assert register(f"tmol_{key}_rotamer_topology")
+            assert register(term._rotamer_target)
 
 
 def test_score_configuration_changes():
