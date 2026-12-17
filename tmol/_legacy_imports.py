@@ -57,6 +57,7 @@ register_lazy_aliases(
         "tmol.kinematics._fold_forest": "tmol_core.kinematics.fold_forest",
         "tmol.kinematics._move_map": "tmol.kinematics._kinematics",
         "tmol.kinematics._scan_ordering": "tmol.kinematics._kinematics",
+        "tmol.ligand._icoor_tree": "tmol_core.chemical.icoor_tree",
         **{
             f"tmol.ligand.{name}": f"tmol_core.ligand.{name}"
             for name in (
@@ -68,7 +69,6 @@ register_lazy_aliases(
                 "_conjugation_patches",
                 "_connection_params",
                 "_generated_geometry",
-                "_icoor_tree",
                 "_input_repair",
                 "_local_conjugate_params",
                 "_metal_deprotonation",

@@ -143,3 +143,11 @@ def test_fragment_validation_rejects_unsupported_layouts():
     }
     with pytest.raises(ValueError, match="torsions spanning three blocks"):
         _validate_bonded_cut_layout("LG1", adjacency, (("A", "B"), ("C", "D")))
+
+
+@pytest.mark.parametrize("order", [0, 5, "SINGEL"])
+def test_fragment_bonds_do_not_invent_single_orders(order):
+    from tmol_core.ligand._fragmentation import _bond_type_name
+
+    with pytest.raises(ValueError, match="Unsupported declared bond order"):
+        _bond_type_name(("A", "B", order))
