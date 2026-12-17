@@ -1248,7 +1248,7 @@
             <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="kc">None</span>
         <span class="c1"># WholePosePlan already computes all-atom gradients. Let the leaf</span>
         <span class="c1"># backward accumulate each hydrogen's contribution on its frame.</span>
-        <span class="p">(</span><span class="n">grad</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">energy</span><span class="o">.</span><span class="n">sum</span><span class="p">(),</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">materialize_grads</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="p">(</span><span class="n">grad</span><span class="p">,)</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">energy</span><span class="p">,</span> <span class="n">heavy</span><span class="p">,</span> <span class="n">materialize_grads</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">detach</span><span class="p">(),</span> <span class="n">grad</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
 
 <div class="viewcode-block" id="BoundEnergyTensors.score">

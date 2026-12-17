@@ -708,12 +708,7 @@
 <span class="sd">        or [batch, max_n_heavy, 3] with ignored trailing padding. Returns scores</span>
 <span class="sd">        of shape [batch] or [batch, n_score_types] when ``sum_terms=False``.</span>
 <span class="sd">        """</span>
-        <span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">seeds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_batch</span><span class="p">(</span>
-            <span class="n">keys</span><span class="p">,</span>
-            <span class="n">heavy_coords</span><span class="p">,</span>
-            <span class="n">seed</span><span class="p">,</span>
-            <span class="n">is_padded_array</span><span class="o">=</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">heavy_coords</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">seeds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_batch</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">heavy_coords</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">methyl_branches</span><span class="p">:</span>
             <span class="n">heavies</span> <span class="o">=</span> <span class="n">_normalize_methyl</span><span class="p">(</span><span class="n">key_list</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">heavies</span><span class="p">,</span> <span class="n">methyl_branches</span><span class="p">)</span>
         <span class="n">results</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_batch</span><span class="p">(</span>
