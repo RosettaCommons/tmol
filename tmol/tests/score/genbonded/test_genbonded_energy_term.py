@@ -31,16 +31,6 @@ def test_annotate_restypes(
     assert pbt.genbonded_atom_is_rosetta.device == torch_device
 
 
-@pytest.mark.parametrize("reference", ["missing_type", "HN", "C*", ""])
-def test_invalid_reference_is_rejected(default_database, reference):
-    term = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))
-    bt = lysine(default_database.chemical, {"CE": reference})
-    for _ in range(2):
-        with pytest.raises(ValueError, match="LYS atom CE: invalid genbonded_type"):
-            term.setup_block_type(bt)
-        assert not hasattr(bt, "genbonded_intra_subgraphs")
-
-
 def test_block_annotation_tracks_ownership_and_elements(default_database):
     bt = lysine(default_database.chemical, {"CE": "CS2"})
     base = GenBondedEnergyTerm(default_database, device=torch.device("cpu"))

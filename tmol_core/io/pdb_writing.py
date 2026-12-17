@@ -247,7 +247,6 @@ def dict_atom_records(
                 continue
             bt = pbt.active_block_types[bt_ind]
             n_at = int(n_atoms_bt[bt_ind])
-            block_names.extend([bt.name] * n_at)
             c_str = str(_lookup_2d(chain_id, p, r) or "A")
             c_int = chains.setdefault(c_str, len(chains))
             if (
@@ -271,6 +270,9 @@ def dict_atom_records(
             )
             for a in range(n_at):
                 atom = bt.atoms[a]
+                if atom.name in bt.properties.virtual:
+                    continue
+                block_names.append(bt.name)
                 atom_i += 1
                 flat = start + a
                 x, y, z = coords[p, flat]

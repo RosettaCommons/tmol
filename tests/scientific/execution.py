@@ -589,7 +589,9 @@ class Execution:
             from io import StringIO
 
             out = StringIO()
-            self.api().io.write_pose_stack_pdb(pose, out)
+            self.api().io.write_pose_stack_pdb(
+                pose, out, pose_index=0 if pose.n_poses == 1 else None
+            )
             return out.getvalue()
 
         from tmol.io._canonical import _atom_records_from_pose_stack, _to_pdb

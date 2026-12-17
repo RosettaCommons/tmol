@@ -410,3 +410,152 @@ def test_duplicate_lookup_names_are_rejected(default_database, backend, device):
             backend.term_classes().DunbrackEnergyTerm(database, device=device)
         else:
             backend.dunbrack_tables(database)
+
+
+def _shifted_mean_scorer(backend, database, pose, block_pairs, shift, monkeypatch):
+    # Shift a private copy of every spline coefficient. The shared resolver
+    # must stay unchanged, including after this scorer is released.
+    if backend.framework == "torch":
+        from tmol.score import DunbrackEnergyTerm
+        from tmol.score.dunbrack._params import ScoringDunbrackDatabaseView
+        from tests.scientific.execution import prepare_torch_term
+
+        term = DunbrackEnergyTerm(database, device=pose.device)
+        index = [
+            field.name for field in attr.fields(ScoringDunbrackDatabaseView)
+        ].index("rotameric_mean_tables")
+        term.dunbrack_db[index] = term.dunbrack_db[index].double() + shift
+        prepare_torch_term(term, pose)
+        render = (
+            term.render_block_pair_scoring_module
+            if block_pairs
+            else term.render_whole_pose_scoring_module
+        )
+        return render(pose)
+
+    from tmol_jax.score import terms
+
+    original = terms.device_dunbrack_tables
+    shifted = False
+
+    def shift_tables(tables, dtype, device):
+        nonlocal shifted
+        values = list(original(tables, dtype, device))
+        index = list(tables.scoring_db).index("rotameric_mean_tables")
+        values[index] = values[index] + shift
+        shifted = True
+        return tuple(values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(terms, "device_dunbrack_tables", shift_tables)
+        scorer = backend.term_renderer(
+            "dunbrack", database, pose, block_pairs=block_pairs
+        )()
+    assert shifted
+    return scorer
+
+
+@pytest.mark.parametrize("block_pairs", [False, True])
+@pytest.mark.parametrize("turns", [-2, 1, 3])
+def test_mean_full_turns_preserve_energies_and_gradients(
+    default_database, ubq_pdb, api, backend, device, block_pairs, turns, monkeypatch
+):
+    pose = ubiquitin(api, ubq_pdb, device)
+    with backend.double_precision():
+        if backend.framework == "jax":
+            pose = pose.replace(coords=pose.coords.astype(np.float64))
+        original = backend.term_renderer(
+            "dunbrack", default_database, pose, block_pairs=block_pairs
+        )()
+        shifted = _shifted_mean_scorer(
+            backend, default_database, pose, block_pairs, turns * 2 * np.pi, monkeypatch
+        )
+        _assert_same(
+            _evaluate(backend, shifted, pose, block_pairs, normalize=True),
+            _evaluate(backend, original, pose, block_pairs, normalize=True),
+            atol=1e-8,
+            rtol=1e-8,
+        )
+
+
+def _well_indices(backend, database, subset):
+    if backend.framework == "torch":
+        from tmol.score.dunbrack._params import DunbrackParamResolver
+
+        rot, _, all_chi = DunbrackParamResolver._create_rotind2tableinds(
+            subset, backend.device
+        )
+        return rot, all_chi
+    tables = backend.dunbrack_tables(
+        with_library(database, attr.evolve(subset, dun_lookup=()))
+    )
+    return (
+        backend.array(tables.scoring_db["rotameric_rotind2tableind"]),
+        backend.array(tables.sampling_db["all_chi_rotind2tableind"]),
+    )
+
+
+def test_missing_well_lookup_preserves_mirrors_and_defined_rows(
+    default_database, backend
+):
+    database = default_database.scoring.dun
+    _, mirrors = mirror_operations(backend)
+    for library in database.rotameric_libraries:
+        data = library.rotameric_data
+        mirrored = attr.evolve(
+            mirrors._mirror_rotameric_library(library), table_name="mirror"
+        )
+        subset = attr.evolve(
+            database,
+            rotameric_libraries=(library, mirrored),
+            semi_rotameric_libraries=(),
+        )
+        rot, all_chi = _well_indices(backend, default_database, subset)
+        rows, nchi = data.rotamers.shape
+        n = 3**nchi
+        assert bool((rot >= 0).all())
+        assert bool((rot < rows).all())
+        backend.assert_close(rot[:n], backend.xp.flip(rot[n:], (0,)))
+        backend.assert_close(rot, all_chi)
+        strides = 3 ** np.arange(nchi - 1, -1, -1)
+
+        def indices(wells):
+            return backend.array(((wells - 1) * strides).sum(1), np.int32)
+
+        count = data.nrotamers() if backend.framework == "torch" else rows
+        backend.assert_close(
+            rot[indices(to_numpy(data.rotamers))],
+            backend.xp.arange(count, dtype=rot.dtype),
+        )
+        aliases = to_numpy(data.rotamer_alias)
+        if aliases.size:
+            source, target = np.split(aliases, 2, axis=1)
+            backend.assert_close(rot[indices(source)], rot[indices(target)])
+
+
+def test_rendered_scorer_survives_parameter_owner_expiry(
+    ubq_pdb, api, backend, default_database, device
+):
+    import gc
+    import weakref
+
+    pose = fresh_scoring_pose(ubiquitin(api, ubq_pdb, device, 8))
+    database = changed_database(default_database, "remap")
+    owner_ref = weakref.ref(database.scoring.dun)
+    if backend.framework == "torch":
+        from tests.scientific.execution import setup_torch_term
+
+        term = setup_torch_term("DunbrackEnergyTerm", database, pose)
+        module = term.render_whole_pose_scoring_module(pose)
+        resolver_ref = weakref.ref(term.global_params)
+    else:
+        module = backend.term_renderer("dunbrack", database, pose)()
+    expected = _evaluate(backend, module, pose, False)
+    if backend.framework == "torch":
+        del term
+    del database
+    gc.collect()
+    assert owner_ref() is None
+    if backend.framework == "torch":
+        assert resolver_ref() is None
+    _assert_same(_evaluate(backend, module, pose, False), expected, atol=0)
