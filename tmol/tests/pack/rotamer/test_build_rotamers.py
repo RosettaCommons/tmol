@@ -1,11 +1,9 @@
 import numpy
 import torch
-from types import SimpleNamespace
 
 import tmol
 from tests.scientific.pose import pdb_fragment
 from tmol.pack.rotamer._build_rotamers import (
-    _build_chi4_by_defining_atom,
     _annotate_restype,
     _annotate_packed_block_types,
     _construct_kinforest_for_conformers,
@@ -34,37 +32,6 @@ from tmol.utility.tensor._common_operations import _exclusive_cumsum1d, _stretch
 from tmol.tests.data import no_termini_pose_stack_from_pdb
 
 from tmol.score import HBondEnergyTerm
-
-
-def test_chi_atom_table_is_keyed_by_the_atom_each_chi_turns():
-    """Chi are not numbered without gaps, so position must not be the key.
-
-    A chi whose fourth atom its third does not move -- one that closes a ring
-    -- is left out, since no value written for it could take effect.
-    """
-    # atom 4 hangs off 3 and atom 8 off 7, but atom 12 hangs off the root
-    parent = numpy.array([0, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 0], dtype=numpy.int32)
-    restype = SimpleNamespace(
-        torsion_to_uaids={
-            "chi1": ((1,), (2,), (3,), (4,)),
-            "chi10": ((9,), (10,), (11,), (12,)),
-            "chi2": ((5,), (6,), (7,), (8,)),
-        },
-        rotamer_kinforest=SimpleNamespace(
-            kinforest_idx=numpy.arange(13, dtype=numpy.int32),
-            parent=parent,
-        ),
-    )
-    pbt = SimpleNamespace(n_types=1, max_n_atoms=13, active_block_types=[restype])
-
-    table = _build_chi4_by_defining_atom(pbt)
-
-    # every settable chi sits at the row of its third atom, whatever its number
-    numpy.testing.assert_array_equal(table[0, 3], [1, 2, 3, 4])
-    numpy.testing.assert_array_equal(table[0, 7], [5, 6, 7, 8])
-    # chi10 cannot move atom 12, so it gets no row
-    assert (table[0, 11] == -1).all()
-    assert (table[0, 0] == -1).all()
 
 
 def test_measure_pose_dofs(default_database, ubq_pdb, torch_device, dun_sampler):

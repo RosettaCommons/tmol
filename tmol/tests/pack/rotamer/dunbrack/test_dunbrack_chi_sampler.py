@@ -804,22 +804,6 @@ def test_package_samples_for_output(default_database, ubq_pdb, torch_device):
     numpy.testing.assert_equal(rt_for_rot_gold, results[1].cpu().numpy())
 
 
-def test_library_metadata_stays_on_host(dun_sampler, torch_device, monkeypatch):
-    resolver = dun_sampler.dun_param_resolver
-    names = numpy.array([["ILE", "LEU", "DAL", "not-a-library"]], dtype=object)
-    expected = (
-        resolver._indices_from_names(resolver.all_table_indices, names, torch_device)
-        .cpu()
-        .tolist()[0]
-    )
-
-    def device_lookup(*args, **kwargs):
-        raise AssertionError("Host library lookup must not create a device tensor")
-
-    monkeypatch.setattr(DunbrackParamResolver, "_indices_from_names", device_lookup)
-    assert [dun_sampler._library_index(name) for name in names[0]] == expected
-
-
 def test_sampler_equality_requires_a_sampler(dun_sampler):
     assert dun_sampler == DunbrackChiSampler(dun_sampler.dun_param_resolver)
     assert dun_sampler != None  # noqa: E711

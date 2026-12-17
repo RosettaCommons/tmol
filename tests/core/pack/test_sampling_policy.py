@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 
 from tmol_core.chemical import ChiSamples
-from tmol_core.pack.chi import apply_chi_sample_budget, budgeted_chi_samples
+from tmol_core.pack.chi import (
+    apply_chi_sample_budget,
+    budgeted_chi_samples,
+    chi4_by_defining_atom,
+)
 from tmol_core.pack.conformer_layout import _load_rotamer_parents
 from tmol_core.pack.conjugated import (
     ConjugatedGroup,
@@ -129,3 +133,32 @@ def test_load_ig():
             key = f"{i}-{j}"
             if key in two_body:
                 assert two_body[key].shape[:2] == (rows, columns)
+
+
+def test_chi_atom_table_is_keyed_by_the_atom_each_chi_turns():
+    """Chi are not numbered without gaps, so position must not be the key.
+
+    A chi whose fourth atom its third does not move -- one that closes a ring
+    -- is left out, since no value written for it could take effect.
+    """
+    # atom 4 hangs off 3 and atom 8 off 7, but atom 12 hangs off the root
+    parent = np.array([0, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 0], dtype=np.int32)
+    restype = SimpleNamespace(
+        torsion_to_uaids={
+            "chi1": ((1,), (2,), (3,), (4,)),
+            "chi10": ((9,), (10,), (11,), (12,)),
+            "chi2": ((5,), (6,), (7,), (8,)),
+        },
+        rotamer_kinforest=SimpleNamespace(
+            kinforest_idx=np.arange(13, dtype=np.int32),
+            parent=parent,
+        ),
+    )
+    table = chi4_by_defining_atom([restype], 13)
+
+    # every settable chi sits at the row of its third atom, whatever its number
+    np.testing.assert_array_equal(table[0, 3], [1, 2, 3, 4])
+    np.testing.assert_array_equal(table[0, 7], [5, 6, 7, 8])
+    # chi10 cannot move atom 12, so it gets no row
+    assert (table[0, 11] == -1).all()
+    assert (table[0, 0] == -1).all()
