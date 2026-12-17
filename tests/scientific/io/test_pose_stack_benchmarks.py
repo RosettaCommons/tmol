@@ -4,6 +4,7 @@ import biotite.structure as struc
 import numpy as np
 import pytest
 
+from tests.scientific.score import pdb_pose
 from tmol_core.runtime import to_numpy
 
 _BUILD = pytest.mark.benchmark(group="setup_pose_stack_from_canonical_form")
@@ -139,3 +140,47 @@ def test_pose_construction_from_sequence(
         return result
 
     assert benchmark(construct).block_type_ind.shape == (int(n_poses), len(seq))
+
+
+@pytest.mark.parametrize("n_poses", [1, 3, 10])
+@pytest.mark.parametrize(
+    "optimize_hydrogens", [False, True], ids=["rotamers_only", "with_optH"]
+)
+@pytest.mark.benchmark(group="build_missing_sidechains")
+def test_build_missing_sidechains_benchmark(
+    benchmark,
+    ubq_pdb,
+    backend,
+    api,
+    device,
+    complete_sidechains,
+    completion_inputs,
+    n_poses,
+    optimize_hydrogens,
+):
+    """Time one synchronized rebuild per round, excluding coordinate and RNG reset."""
+    pose = pdb_pose(backend, ubq_pdb)
+    stack = api.PoseStackBuilder.from_poses([pose] * n_poses, device=device)
+    start = backend.array(to_numpy(stack.coords).copy())
+    missing = np.zeros(stack.block_type_ind.shape, bool)
+    missing[:, 40:60] = True
+    missing = backend.array(missing)
+
+    def setup():
+        if backend.framework == "torch":
+            backend.module.manual_seed(0)
+            stack.coords.copy_(start)
+        backend.synchronize(stack.coords)
+
+    def run():
+        result = complete_sidechains(
+            stack, *completion_inputs, missing, optimize=optimize_hydrogens
+        )
+        backend.synchronize(result.coords)
+        return result
+
+    result = benchmark.pedantic(
+        run, setup=setup, rounds=5, iterations=1, warmup_rounds=1
+    )
+    assert result.n_poses == n_poses
+    assert np.isfinite(to_numpy(result.coords)[to_numpy(result.real_atoms)]).all()

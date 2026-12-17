@@ -2,7 +2,7 @@
 
 import os
 from contextlib import nullcontext
-from functools import partial
+from functools import cache, partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -477,7 +477,32 @@ class Execution:
                 x, structure, context, **options
             )
 
-        def pullback(weights=None):
+        @cache
+        def jax_pullback():
+            # Trace only coordinate replay. Chemistry must be prepared eagerly.
+            if tensor is None:
+                plan = builder or io.prepare_atom37_pose_builder(structure, context)
+                replay = plan.prepare(x, **prepared).coordinates
+            else:
+                plan = io.prepare_atom37_tensor_builder(
+                    n_slots=packed.shape[-2], **topology
+                )
+                bound = plan.prepare(packed, **prepared)
+
+                def replay(y):
+                    return bound.coordinates(pack(y))
+
+            actual, vjp = self.module.vjp(replay, x)
+            np.testing.assert_allclose(
+                to_numpy(actual),
+                to_numpy(pose.coords),
+                rtol=1.3e-6,
+                atol=1e-5,
+                equal_nan=False,
+            )
+            return vjp
+
+        def pullback(weights=None, *, retain_graph=False):
             if weights is None:
                 weights = np.broadcast_to(
                     to_numpy(pose.real_atoms)[..., None], pose.coords.shape
@@ -486,31 +511,10 @@ class Execution:
             if torch:
                 assert pose.coords.requires_grad
                 (grad,) = self.module.autograd.grad(
-                    pose.coords, x, grad_outputs=weights
+                    pose.coords, x, grad_outputs=weights, retain_graph=retain_graph
                 )
             else:
-                # Trace only coordinate replay. Chemistry must be prepared eagerly.
-                if tensor is None:
-                    plan = builder or io.prepare_atom37_pose_builder(structure, context)
-                    replay = plan.prepare(x, **prepared).coordinates
-                else:
-                    plan = io.prepare_atom37_tensor_builder(
-                        n_slots=packed.shape[-2], **topology
-                    )
-                    bound = plan.prepare(packed, **prepared)
-
-                    def replay(y):
-                        return bound.coordinates(pack(y))
-
-                actual, vjp = self.module.vjp(replay, x)
-                np.testing.assert_allclose(
-                    to_numpy(actual),
-                    to_numpy(pose.coords),
-                    rtol=1.3e-6,
-                    atol=1e-5,
-                    equal_nan=False,
-                )
-                (grad,) = vjp(weights)
+                (grad,) = jax_pullback()(weights)
             grad = to_numpy(grad)
             assert np.isfinite(grad).all()
             return grad
@@ -747,27 +751,38 @@ class Execution:
         ]
         mask = np.array([block == name for block in names])
         assert mask.any(), (name, names)
+        values = self.interface_scores(
+            pose, score, mask, sum_terms=sum_terms, database=database
+        )
+        return to_numpy(values), mask
+
+    def interface_scores(
+        self, pose, score, mask, partners=None, *, sum_terms=False, database=None
+    ):
+        """Weighted interactions between disjoint block sets in one pose."""
+        assert pose.n_poses == 1
         if self.framework == "torch":
             from tmol.ops import calculate_block_pair_ddg
 
-            values = calculate_block_pair_ddg(
+            return calculate_block_pair_ddg(
                 pose,
                 self.array(mask[None]),
+                None if partners is None else self.array(partners[None]),
                 sfxn=score,
                 param_db=database,
                 minimize=False,
                 pack=False,
                 sum_terms=sum_terms,
             )
-        else:
-            scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
-            pairs = np.argwhere(mask[:, None] != mask[None, :])
-            values = scorer.score_interactions(
-                pose.coords,
-                self.array(pairs, np.int32),
-                sum_terms=sum_terms,
-            )
-        return to_numpy(values), mask
+        if partners is None:
+            partners = ~mask
+        cross = mask[:, None] & partners[None, :]
+        scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
+        return scorer.score_interactions(
+            pose.coords,
+            self.array(np.argwhere(cross | cross.T), np.int32),
+            sum_terms=sum_terms,
+        )
 
     def compile_reference(self, fn):
         """Keep a long array reference in a single JAX computation."""
@@ -863,11 +878,19 @@ class Execution:
         return tuple(map(to_numpy, (values, indices, grad, weights)))
 
     def gradcheck(
-        self, score, coords, *, eps=1e-6, atol=1e-5, rtol=1e-3, nondet_tol=0.0
+        self,
+        score,
+        coords,
+        *,
+        dtype=np.float64,
+        eps=1e-6,
+        atol=1e-5,
+        rtol=1e-3,
+        nondet_tol=0.0,
     ):
-        """Check every coordinate against a central difference in double precision."""
+        """Check every coordinate against a central difference in the requested precision."""
         with self.double_precision():
-            x = self.array(to_numpy(coords), np.float64)
+            x = self.array(to_numpy(coords), dtype)
             if self.framework == "torch":
                 self.module.autograd.gradcheck(
                     score,

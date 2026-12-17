@@ -269,12 +269,10 @@ def _terminal_chi_atom_is_buildable(
 
 
 def _packer_atom_mask(pbt, block_types64, packer_atoms):
-    table = torch.zeros((pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device="cpu")
-    for t in torch.unique(block_types64[block_types64 >= 0]).tolist():
-        bt = pbt.active_block_types[t]
-        table[t, : bt.n_atoms] = torch.from_numpy(
-            numpy.asarray(packer_atoms(bt), dtype=bool)
-        )
+    from tmol_core.pack.input_completion import packer_atom_table
+
+    types = torch.unique(block_types64[block_types64 >= 0]).tolist()
+    table = torch.from_numpy(packer_atom_table(pbt, types, packer_atoms))
     return table.to(block_types64.device)[block_types64.clamp_min(0)]
 
 

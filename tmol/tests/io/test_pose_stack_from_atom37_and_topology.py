@@ -1,7 +1,6 @@
 from operator import attrgetter
 
 import numpy as np
-import pytest
 import torch
 
 from tmol.io import (
@@ -9,8 +8,6 @@ from tmol.io import (
     build_context_from_atom_array,
     pose_stack_from_atom37_and_topology,
 )
-from tmol import pose_stack_from_atom_array
-from tests.data import data_path
 from tests.scientific.io.atom37 import atomized_atom37, first_residues
 
 
@@ -119,55 +116,6 @@ def test_prepared_atom37_builder_is_reusable_and_differentiable(
     assert set(builder._pose_topologies) == {1, 3, 4, 5}
 
 
-def test_atom37_opth_does_not_flip(biotite_1ubq, torch_device):
-    structure = biotite_1ubq[biotite_1ubq.element != "H"]
-
-    def od1(pose):
-        """Each ASN's OD1."""
-        pbt = pose.packed_block_types
-        rows = []
-        for b, t in enumerate(pose.block_type_ind[0].tolist()):
-            bt = pbt.active_block_types[t] if t >= 0 else None
-            if bt is not None and bt.base_name == "ASN":
-                rows.append(int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["OD1"])
-        return pose.coords[0, rows]
-
-    # a structure loaded from a file has amides flipped
-    unflipped = pose_stack_from_atom_array(
-        structure, device=torch_device, optimize_hydrogens=False
-    )
-    loaded = pose_stack_from_atom_array(structure, device=torch_device, packer_seed=0)
-    assert torch.any((od1(loaded) - od1(unflipped)).norm(dim=-1) > 0.5)
-
-    # the same structure through atom37 keeps every heavy atom and block type
-    structure, atom37 = atomized_atom37(structure, torch_device)
-    context = build_context_from_atom_array(structure, device=torch_device)
-    builder = prepare_atom37_pose_builder(structure, context)
-    given = pose_stack_from_atom37_and_topology(
-        atom37, structure, context, optimize_hydrogens=False
-    )
-    for pose in (
-        pose_stack_from_atom37_and_topology(
-            atom37, structure, context, optimize_hydrogens=True, packer_seed=0
-        ),
-        builder(atom37, optimize_hydrogens=True),
-    ):
-        torch.testing.assert_close(pose.block_type_ind, given.block_type_ind)
-        real = given.real_atoms
-        pbt = given.packed_block_types
-        p, b = torch.nonzero(given.block_type_ind64 >= 0, as_tuple=True)
-        is_h = torch.cat(
-            [
-                pbt.atom_is_hydrogen[t, : pbt.n_atoms[t]]
-                for t in given.block_type_ind64[p, b].tolist()
-            ]
-        ).bool()
-        torch.testing.assert_close(
-            pose.coords[real][~is_h], given.coords[real][~is_h], rtol=0, atol=0
-        )
-        assert not torch.equal(pose.coords[real][is_h], given.coords[real][is_h])
-
-
 def test_atom37_opth_keeps_input_hydrogens(biotite_1ubq, torch_device):
     from tmol import beta2016_score_function
     from tmol.pack._build_missing_sidechains import _build_missing_sidechains
@@ -235,46 +183,6 @@ def test_atom37_opth_keeps_input_hydrogens(biotite_1ubq, torch_device):
     )
 
 
-def test_atom37_missing_heavy_atoms_need_backprop_compatible_rebuild_off(
-    biotite_1ubq, torch_device
-):
-    structure, atom37 = atomized_atom37(first_residues(biotite_1ubq, 3), torch_device)
-    # Gln2's CD: a non-leaf side-chain atom only the packer can build
-    cd = int(np.flatnonzero((structure.res_id == 2) & (structure.atom_name == "CD"))[0])
-    atom37[:, cd] = torch.nan
-    atom37.requires_grad_(True)
-    context = build_context_from_atom_array(structure, device=torch_device)
-    builder = prepare_atom37_pose_builder(structure, context)
-
-    # by default the caller wants gradients, which a packed side chain lacks
-    for build in (
-        lambda: pose_stack_from_atom37_and_topology(atom37, structure, context),
-        lambda: builder(atom37),
-        lambda: builder(atom37, optimize_hydrogens=False),
-    ):
-        with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
-            build()
-
-    # without it the side chain is packed; given atoms keep their gradients
-    for pose in (
-        pose_stack_from_atom37_and_topology(
-            atom37, structure, context, backprop_compatible_rebuild=False
-        ),
-        builder(atom37, backprop_compatible_rebuild=False),
-    ):
-        assert torch.isfinite(pose.coords[pose.real_atoms]).all()
-        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
-        start = int(pose.block_coord_offset[0, 1])
-        built = pose.coords[0, start + bt.atom_to_idx["CD"]]
-        given = pose.coords[0, start + bt.atom_to_idx["CA"]]
-        (from_built,) = torch.autograd.grad(
-            built.sum(), atom37, retain_graph=True, allow_unused=True
-        )
-        assert from_built is None or torch.count_nonzero(from_built) == 0
-        (from_given,) = torch.autograd.grad(given.sum(), atom37)
-        assert torch.count_nonzero(from_given) > 0
-
-
 def test_prepared_atom37_builder_replays_variable_leaf_presence(
     biotite_1ubq, torch_device
 ):
@@ -332,51 +240,3 @@ def test_prepared_atom37_builder_falls_back_for_ambiguous_histidine_hydrogen(
     builder = prepare_atom37_pose_builder(structure, context)
 
     assert not builder._topology_cache_safe
-
-
-@pytest.mark.parametrize("prebuilt", [True, False])
-def test_atom37_pose_uses_ligand_context(torch_device, prebuilt):
-    cif_path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
-    params_path = data_path("protein_ligand_test", "ace.xtal-lig.mmff94.tmol")
-    from tmol import atom_array_from_file
-
-    structure = atom_array_from_file(cif_path)
-    structure, atom37 = atomized_atom37(structure, torch_device)
-    atom37.requires_grad_(True)
-    context = build_context_from_atom_array(
-        structure,
-        device=torch_device,
-        prepare_ligands=True,
-        ligand_params_files=[str(params_path)] if prebuilt else None,
-        ligand_seed=20260909,
-    )
-
-    pose = pose_stack_from_atom37_and_topology(atom37, structure, context)
-
-    assert any(
-        block.name == "LG1" for block in pose.packed_block_types.active_block_types
-    )
-    assert torch.isfinite(pose.coords[pose.real_atoms]).all()
-    pose.coords[pose.real_atoms].sum().backward()
-    assert torch.count_nonzero(atom37.grad) > 0
-
-    if prebuilt:
-        return
-
-    from tmol.io.details._build_missing_leaf_atoms import _apply_h_geometric_completion
-
-    pbt = pose.packed_block_types
-    missing = pbt.h_completion_ann.eligible[pose.block_type_ind.clamp_min(0).long()]
-    assert missing.any()
-    assert torch.autograd.gradcheck(
-        lambda coords: _apply_h_geometric_completion(
-            pbt,
-            coords,
-            missing,
-            pose.block_coord_offset,
-            pose.block_type_ind,
-            pose.inter_residue_connections,
-        )[pose.real_atoms],
-        (pose.coords.detach().double().requires_grad_(),),
-        fast_mode=True,
-    )

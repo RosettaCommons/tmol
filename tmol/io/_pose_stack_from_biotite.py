@@ -925,6 +925,7 @@ def _atom_is_rebuilt_by_packer(
     samplers: tuple,
 ) -> torch.Tensor:
     from tmol.pack._pack_rotamers import _atoms_placed_by_samplers
+    from tmol_core.pack.input_completion import packer_atom_table
 
     pbt = pose_stack.packed_block_types
     pose_ind, block_ind = pose_atom_mapping[:, 0], canonical_atom_mapping[:, 1]
@@ -933,14 +934,11 @@ def _atom_is_rebuilt_by_packer(
         pose_atom_mapping[:, 1] - pose_stack.block_coord_offset64[pose_ind, block_ind]
     )
     repacked = repacked_blocks[pose_ind, block_ind]
-    placed = torch.zeros(
-        (pbt.n_types, pbt.max_n_atoms), dtype=torch.bool, device=pbt.device
+    types = torch.unique(block_type[repacked]).tolist()
+    table = packer_atom_table(
+        pbt, types, lambda bt: _atoms_placed_by_samplers(bt, samplers)
     )
-    for bt_ind in torch.unique(block_type[repacked]).tolist():
-        rt = pbt.active_block_types[bt_ind]
-        placed[bt_ind, : rt.n_atoms] = torch.from_numpy(
-            _atoms_placed_by_samplers(rt, samplers)
-        ).to(pbt.device)
+    placed = torch.from_numpy(table).to(pbt.device)
     return repacked & placed[block_type.clamp_min(0), block_atom]
 
 

@@ -15,7 +15,6 @@ from tmol.pack.rotamer._samplers import (
     DunbrackChiSampler,
     NaChiRotamerSampler,
     OptHSampler,
-    _bfs_sidechain_atoms,
     _collapse_group_energies,
     _collapse_group_rotamers,
     _construct_single_residue_kinforest,
@@ -32,7 +31,10 @@ from tmol_core.pack.annealing import (
     validate_anneal_trajectories,
 )
 from tmol_core.pack.correlation import interaction_graph_inputs
-from tmol_core.pack.input_completion import prepare_input_completion_task
+from tmol_core.pack.input_completion import (
+    packer_atom_mask,
+    prepare_input_completion_task,
+)
 from tmol_core.pack.pose_imposition import (
     build_imposition_pose,
     plan_pose_imposition,
@@ -164,15 +166,7 @@ def _impose_top_rotamer_assignments(
 
 
 def _atoms_placed_by_samplers(rt: RefinedResidueType, samplers) -> numpy.ndarray:
-    placed = numpy.zeros(rt.n_atoms, dtype=bool)
-    for sampler in samplers:
-        if sampler is not None and sampler.defines_rotamers_for_residue_type(rt):
-            _construct_single_residue_kinforest(rt)
-            roots = [
-                rt.atom_to_idx[a] for a in sampler.first_sc_atoms_for_residue_type(rt)
-            ]
-            placed |= _bfs_sidechain_atoms(rt, roots).astype(bool)
-    return placed
+    return packer_atom_mask(rt, samplers, _construct_single_residue_kinforest)
 
 
 def _build_missing_sidechains(

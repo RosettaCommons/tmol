@@ -4,9 +4,11 @@ import numpy as np
 import pytest
 
 from tests.data import data_path, load_cif_structure
+from tests.scientific.score import pdb_pose
 from tmol_core.io import atom_array_from_file
 from tmol_core.ligand import LigandPreparationError
-from tmol_core.runtime import to_numpy
+from tmol_core.pack.samplers import FixedAAChiSampler
+from tmol_core.runtime import get_runtime, to_numpy
 
 
 def test_build_context_from_biotite_smoke(api, biotite_1ubq, device):
@@ -18,7 +20,9 @@ def test_complete_protein_skips_na_sampler_setup(
     api, biotite_1ubq, build_pose, monkeypatch
 ):
     def unexpected_na_sampler(*_args, **_kwargs):
-        raise AssertionError("NA sampler is unnecessary for a complete protein")
+        raise AssertionError(
+            "NA sampler is unnecessary for a complete_sidechains protein"
+        )
 
     monkeypatch.setattr(
         api.pack.NaChiRotamerSampler, "from_database", unexpected_na_sampler
@@ -217,3 +221,105 @@ def test_create_src_2_tmol_mapping(api, default_database, backend, device):
     with pytest.raises(ValueError) as error:
         co.create_src_2_tmol_mappings(aa_subset, bad_atom_names, **options)
     assert str(error.value) == "error: ALA atom ZB not in tmol atom set"
+
+
+def test_context_opth_score_function_omits_invariant_terms(
+    api, backend, biotite_1ubq, build_context, build_pose, complete_sidechains
+):
+    """Removing invariant score terms must preserve the rotamer assignment."""
+    context = build_context(biotite_1ubq)
+    score = context._opth_score_function
+    for name in ("disulfide", "omega", "rama", "ref", "na_torsion", "na_torsion_well"):
+        assert score.get_weight(api.ScoreType[name]) == 0
+    assert score.get_weight(api.ScoreType.hbond) != 0
+
+    pose = build_pose(biotite_1ubq, context=context)
+    missing = backend.xp.zeros_like(pose.block_type_ind, dtype=backend.xp.bool)
+    expected = complete_sidechains(
+        pose, context._packing_score_function, context._dunbrack_sampler, missing
+    )
+    actual = complete_sidechains(pose, score, context._dunbrack_sampler, missing)
+    backend.assert_close(actual.block_type_ind, expected.block_type_ind)
+    backend.assert_close(actual.coords, expected.coords, rtol=1.3e-6, atol=1e-5)
+
+
+@pytest.fixture
+def jagged_input(api, backend, device, ubq_pdb):
+    poses = [
+        pdb_pose(backend, ubq_pdb, *ranges) for ranges in ((), ((0, 50),), ((20, 50),))
+    ]
+    stack = api.PoseStackBuilder.from_poses(poses, device=device)
+    missing = np.zeros(stack.block_type_ind.shape, dtype=bool)
+    missing[0, 40:60] = True
+    missing[2, 10:20] = True
+    return stack, backend.array(missing)
+
+
+def test_build_missing_sidechains_jagged_pose_stack(
+    jagged_input, complete_sidechains, completion_inputs
+):
+    pose, missing = jagged_input
+    result = complete_sidechains(pose, *completion_inputs, missing)
+    assert np.isfinite(to_numpy(result.coords)[to_numpy(result.real_atoms)]).all()
+
+
+def test_build_missing_sidechains_without_optimize_hydrogens(
+    jagged_input, complete_sidechains, completion_inputs
+):
+    pose, missing = jagged_input
+    # A fully frozen middle pose must remain safe across repeated anneals.
+    for _ in range(2):
+        result = complete_sidechains(pose, *completion_inputs, missing, optimize=False)
+        assert np.isfinite(to_numpy(result.coords)[to_numpy(result.real_atoms)]).all()
+
+
+def test_build_missing_sidechains_skips_na_sampler_for_complete_pose(
+    backend, ubq_pdb, complete_sidechains, completion_inputs
+):
+    class UnexpectedNASampler:
+        def defines_rotamers_for_block_types(self, *_args, **_kwargs):
+            raise AssertionError(
+                "NA sampler should not run for a complete protein pose"
+            )
+
+    pose = pdb_pose(backend, ubq_pdb)
+    result = complete_sidechains(
+        pose,
+        *completion_inputs,
+        backend.xp.zeros_like(pose.block_type_ind, dtype=backend.xp.bool),
+        optimize=False,
+        na=UnexpectedNASampler(),
+        pack=lambda pose, *args, **kwargs: pose,
+    )
+    assert result is pose
+
+
+def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
+    api, backend, ubq_pdb, complete_sidechains, completion_inputs
+):
+    """Do not send chemically immutable blocks through one-rotamer packing."""
+    pose = pdb_pose(backend, ubq_pdb)
+    captured = []
+
+    def capture(pose, score, task, **options):
+        captured.append(task)
+        return pose
+
+    score, dunbrack = completion_inputs
+    complete_sidechains(
+        pose,
+        score,
+        dunbrack,
+        backend.xp.zeros_like(pose.block_type_ind, dtype=backend.xp.bool),
+        pack=capture,
+    )
+    (task,) = captured
+    assert dunbrack not in task.conformer_samplers
+    assert not any(isinstance(s, FixedAAChiSampler) for s in task.conformer_samplers)
+    real = pose.block_type_ind >= 0
+    indices = get_runtime().clip_min(pose.block_type_ind, 0)
+    supported = api.pack.OptHSampler(flip_NHQ=False).defines_rotamers_for_block_types(
+        pose.packed_block_types, indices
+    )
+    packable = task.per_block_is_block_type_allowed.any(axis=2)
+    backend.assert_close(packable & real, supported & real)

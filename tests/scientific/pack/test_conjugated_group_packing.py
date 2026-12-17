@@ -19,6 +19,57 @@ from .groups import (
 )
 
 
+@pytest.mark.parametrize("fixture", ["biotin", "free", "cycle", "external"])
+def test_reused_sampler_keeps_real_pose_groups_independent(
+    backend, api, device, fixture
+):
+    from tmol_core.pose.builder import _lockstep_group_for_block
+
+    if fixture == "biotin":
+        first, context = group_pose(FIXTURES[fixture], device)
+    else:
+        first, context = linked_pose(fixture, device)
+    group = find_groups(first)[0]
+    bt = first.block_type(0, group.anchor)
+    # Distinct backbone angles expose collisions keyed only by block number.
+    second = first.clone()
+    n = int(second.block_coord_offset[0, group.anchor]) + bt.atom_to_idx["N"]
+    coords = to_numpy(second.coords).copy()
+    coords[0, n, 0] += 0.2
+    second = second.replace(coords=backend.array(coords))
+    db = context.parameter_database
+    _, shared = group_task(first, db)
+
+    def build(pose):
+        task, sampler = group_task(pose, db, sampler=shared)
+        assert sampler is shared
+        return api.pack.build_rotamers(
+            pose, SetPackerTask.from_packer_task(task), db.chemical
+        )
+
+    def anchor_coordinates(rotamers):
+        first_rot = int(rotamers.rot_offset_for_block[0, group.anchor])
+        lo = int(rotamers.coord_offset_for_rot[first_rot])
+        return to_numpy(rotamers.coords[lo : lo + len(bt.atoms)])
+
+    individual = [build(p)[1] for p in (first, second)]
+    assert not np.allclose(*map(anchor_coordinates, individual))
+    batch = api.PoseStackBuilder.from_poses([first, second], device=device)
+    batch, rotamers = build(batch)
+    ids = _lockstep_group_for_block(batch, rotamers)
+    for p, reference in enumerate(individual):
+        backend.assert_close(
+            rotamers.n_rots_for_block[p], reference.n_rots_for_block[0]
+        )
+        backend.assert_close(
+            rotamers.coords[rotamers.pose_ind_for_atom == p],
+            reference.coords,
+            rtol=2e-5,
+            atol=2e-5,
+        )
+        assert bool((ids[p, list(group.blocks)] == p).all())
+
+
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
 def test_every_member_of_a_group_gets_the_same_rotamers(fixture, api, device):
     """Rotamer k of each member is group conformer k, so the counts must agree.

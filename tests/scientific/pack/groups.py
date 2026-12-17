@@ -34,12 +34,17 @@ def group_pose(stem, device):
     )
 
 
-def group_task(pose, param_db):
+def group_task(pose, param_db, *, sampler=None):
     runtime = backend_for_pose(pose)
     task = PackerTask(pose, PackerPalette())
-    task.add_conformer_sampler(runtime.dunbrack_sampler(param_db, device=pose.device))
+    library = (
+        runtime.dunbrack_sampler(param_db, device=pose.device)
+        if sampler is None
+        else sampler.library_sampler
+    )
+    task.add_conformer_sampler(library)
     task.add_conformer_sampler(FixedAAChiSampler())
-    sampler = runtime.add_conjugated_group_sampler(task, pose)
+    sampler = runtime.add_conjugated_group_sampler(task, pose, sampler=sampler)
     task.restrict_to_repacking()
     return task, sampler
 

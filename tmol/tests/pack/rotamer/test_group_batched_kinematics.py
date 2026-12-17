@@ -14,7 +14,7 @@ from tmol.pack.rotamer._conjugated_chi_sampler import (
 from tmol.pack.rotamer._single_residue_kinforest import (
     _construct_single_residue_kinforest,
 )
-from tests.scientific.pack.groups import FIXTURES, group_pose, linked_pose
+from tests.scientific.pack.groups import FIXTURES, group_pose
 
 
 def _single_tree(rot_kf, device):
@@ -101,77 +101,3 @@ def test_group_and_member_batches_match_scalar_calls(fixture, dtype, torch_devic
                     member.shape[1],
                     9,
                 )
-
-
-@pytest.mark.parametrize("fixture", ["biotin", "free", "cycle", "external"])
-def test_reused_sampler_keeps_real_pose_groups_independent(torch_device, fixture):
-    from tmol import PackerPalette, PackerTask
-    from tmol.pack import SetPackerTask
-    from tmol.pack import FixedAAChiSampler, build_rotamers
-    from tmol.pack.rotamer._conjugated_groups import _add_conjugated_group_sampler
-    from tmol.pack import create_dunbrack_sampler_from_database
-    from tmol import PoseStackBuilder
-    from tmol.pose._conjugated_groups import (
-        _find_conjugated_groups,
-        _lockstep_group_for_block,
-    )
-
-    if fixture == "biotin":
-        first, context = group_pose(FIXTURES["biotin"], torch_device)
-    else:
-        first, context = linked_pose(fixture, torch_device)
-    second = first.clone()
-    group = _find_conjugated_groups(first)[0]
-    bt = first.packed_block_types.active_block_types[
-        int(first.block_type_ind[0, group.anchor])
-    ]
-    # Distinct anchor backbone angles: identical copies would hide a collision
-    # keyed only by block number. This is a perturbed-geometry regression input.
-    n = int(second.block_coord_offset[0, group.anchor]) + bt.atom_to_idx["N"]
-    second.coords[0, n, 0] += 0.2
-    library = create_dunbrack_sampler_from_database(
-        context.parameter_database, device=torch_device
-    )
-    shared = ConjugatedChiSampler(library_sampler=library)
-
-    def build(pose):
-        task = PackerTask(pose, PackerPalette())
-        task.add_conformer_sampler(library)
-        task.add_conformer_sampler(FixedAAChiSampler())
-        _add_conjugated_group_sampler(task, pose, sampler=shared)
-        task.restrict_to_repacking()
-        return build_rotamers(
-            pose,
-            SetPackerTask.from_packer_task(task),
-            context.parameter_database.chemical,
-        )
-
-    individual = [build(p)[1] for p in (first, second)]
-
-    # The anchor row values must differ for this test to detect pose-key aliases.
-    def anchor_coordinates(rotamers):
-        first_rot = int(rotamers.rot_offset_for_block[0, group.anchor])
-        lo = int(rotamers.coord_offset_for_rot[first_rot])
-        return rotamers.coords[lo : lo + len(bt.atoms)]
-
-    assert not torch.allclose(
-        anchor_coordinates(individual[0]), anchor_coordinates(individual[1])
-    )
-    batch = PoseStackBuilder.from_poses([first, second], device=torch_device)
-    batch, rotamers = build(batch)
-    for pose, reference in enumerate(individual):
-        torch.testing.assert_close(
-            rotamers.n_rots_for_block[pose],
-            reference.n_rots_for_block[0],
-            rtol=0,
-            atol=0,
-        )
-        torch.testing.assert_close(
-            rotamers.coords[rotamers.pose_ind_for_atom == pose],
-            reference.coords,
-            rtol=2e-5,
-            atol=2e-5,
-        )
-    ids = _lockstep_group_for_block(batch, rotamers)
-    for pose in range(2):
-        assert bool((ids[pose, list(group.blocks)] == pose).all())

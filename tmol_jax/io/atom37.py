@@ -26,6 +26,7 @@ from tmol_core.io.atomworks_encoding import (  # noqa: F401
     atomworks_restype_map,
 )
 from tmol_core.io.build_context import PoseBuildContext
+from tmol_core.pack.input_completion import packer_atom_table
 from ._completion import (
     canonical_atom_mappings,
     complete_hydrogens,
@@ -162,13 +163,14 @@ def _replay_coordinates(canonical_coords, state):
 
 
 class _PackedReplay:
-    def __init__(self, original, packed, frozen, ordering, types):
+    def __init__(self, original, packed, frozen, context, types, missing):
         self.original, self.pose = original, packed
         old = original.pose
+        block_types = np.asarray(packed.block_type_ind)
         self.frozen = jax.device_put(
             build_atom37_frozen_indices(
                 np.asarray(old.block_type_ind),
-                np.asarray(packed.block_type_ind),
+                block_types,
                 np.asarray(old.block_coord_offset),
                 np.asarray(packed.block_coord_offset),
                 old.packed_block_types.active_block_types,
@@ -177,16 +179,29 @@ class _PackedReplay:
             ),
             packed.device,
         )
-        metadata, _ = _canonical_metadata(packed.packed_block_types, ordering)
+        pbt = packed.packed_block_types
+        metadata, _ = _canonical_metadata(pbt, context.canonical_ordering)
+        canonical, indices = canonical_atom_indices(
+            block_types,
+            np.asarray(packed.block_coord_offset),
+            metadata.bt_canonical_atom_ind_map,
+            old._canonical_replay.methyl_perms,
+            types,
+        )
+        # A rebuilt sidechain belongs to one rotamer, even at observed atoms.
+        # Complete OptH blocks and observed backbone atoms still track the input.
+        missing = np.asarray(missing)
+        if missing.any():
+            p, b, atom, _ = indices
+            placed = packer_atom_table(
+                pbt,
+                np.unique(block_types[missing]),
+                input_packer_atoms(context, include_na=True),
+            )
+            keep = ~(missing[p, b] & placed[block_types[p, b], atom])
+            canonical, indices = canonical[:, keep], indices[:, keep]
         self.canonical, self.packed = jax.device_put(
-            canonical_atom_indices(
-                np.asarray(packed.block_type_ind),
-                np.asarray(packed.block_coord_offset),
-                metadata.bt_canonical_atom_ind_map,
-                old._canonical_replay.methyl_perms,
-                types,
-            ),
-            packed.device,
+            (canonical, indices), packed.device
         )
 
     def execution(self):
@@ -411,7 +426,14 @@ class PreparedAtom37PoseBuilder:
                 **complete_kw,
             )
             if packed is not pose:
-                replay = _PackedReplay(replay, packed, frozen, ordering, res_types)
+                replay = _PackedReplay(
+                    replay,
+                    packed,
+                    frozen,
+                    self.context,
+                    res_types,
+                    details["block_has_missing_atoms"],
+                )
 
         outputs = {}
         if return_chain_ind:
