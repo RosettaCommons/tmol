@@ -633,7 +633,8 @@ is not mutated.</p>
 <p>MOL2 and CIF input use their bond tables to derive chemistry; source heavy-atom
 names are retained. CIF and SMILES preparation apply pH-dependent protonation
 (default pH 7.4), generate conformers and calculate MMFF94 charges.</p>
-<p>MOL2 preparation and <code class="docutils literal notranslate"><span class="pre">write_params_from_mol2()</span></code> share three modes:</p>
+<p>For both <code class="docutils literal notranslate"><span class="pre">prepare_ligand_from_mol2()</span></code> and <code class="docutils literal notranslate"><span class="pre">write_params_from_mol2()</span></code>,
+<code class="docutils literal notranslate"><span class="pre">mode</span></code> selects the protonation state and partial charges.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">mode=&quot;auto&quot;</span></code> (default): preserve complete inputs with supported, finite,
 charge-conserving partial charges; otherwise run the preparation pipeline.</p></li>
@@ -644,25 +645,32 @@ neutralized phosphate inputs with explicit hydrogens and valid partial charges.<
 <p>A MOL2 charge-model label alone does not establish the intended protonation pH.</p>
 <section id="choose-a-reference-for-minimization">
 <h3>Choose a reference for minimization<a class="headerlink" href="#choose-a-reference-for-minimization" title="Link to this heading">#</a></h3>
-<p>With <code class="docutils literal notranslate"><span class="pre">keep</span></code>, or when <code class="docutils literal notranslate"><span class="pre">auto</span></code> preserves a prepared molecule, TMol measures
-equilibrium bond lengths and angles from that conformer. A stretched bond in
-the reference can therefore have zero initial length penalty. After editing
-connectivity, check the geometry independently.</p>
+<p><code class="docutils literal notranslate"><span class="pre">geometry</span></code> independently selects the reference for equilibrium bond lengths,
+angles and internal coordinates.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">geometry=&quot;optimize&quot;</span></code> (default) relaxes a copy of a prepared conformer with
+MMFF94 or UFF. When TMol generates charges, it reuses the optimized conformer
+from that step. This avoids treating a stretched bond as its own target.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">geometry=&quot;keep&quot;</span></code> uses the supplied coordinates. Choose this for a trusted
+reference. If protonation changes which hydrogens are present, TMol rebuilds
+them on the input heavy atoms.</p></li>
+</ul>
 <p>Prepare a trusted reference once and load each starting pose with the same
 residue name, atom names and chemistry. Use <code class="docutils literal notranslate"><span class="pre">tmol_jax</span></code> in place of <code class="docutils literal notranslate"><span class="pre">tmol</span></code> for JAX.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">tmol</span><span class="w"> </span><span class="kn">import</span> <span class="n">pose_stack_from_file</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.ligand</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_ligand_from_mol2</span>
 
-<span class="n">param_db</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">prepare_ligand_from_mol2</span><span class="p">(</span><span class="s2">"reference.mol2"</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="s2">"L_1"</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"keep"</span><span class="p">)</span>
+<span class="n">param_db</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">prepare_ligand_from_mol2</span><span class="p">(</span>
+    <span class="s2">"reference.mol2"</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="s2">"L_1"</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"keep"</span><span class="p">,</span> <span class="n">geometry</span><span class="o">=</span><span class="s2">"keep"</span>
+<span class="p">)</span>
 <span class="n">pose</span> <span class="o">=</span> <span class="n">pose_stack_from_file</span><span class="p">(</span><span class="s2">"start.pdb"</span><span class="p">,</span> <span class="n">param_db</span><span class="o">=</span><span class="n">param_db</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>Preparation and parameter export require finite ligand reference coordinates,
 covalent bond lengths within 50% of the sum of the two covalent radii, and
-bond angles of at least 40°. These are checks for gross errors. Separate
-starting coordinates may be distorted. If the graph is
-correct and you want a new conformer, use <code class="docutils literal notranslate"><span class="pre">mode=&quot;regenerate&quot;</span></code> and check the
-resulting protonation and charges, which TMol recalculates.</p>
+bond angles of at least 40°. These checks catch gross errors. Always verify
+the bond table after editing connectivity. The starting pose can be distorted
+and is unaffected by reference optimization.</p>
 <p><span id="loading-complexes"></span></p>
 </section>
 </section>

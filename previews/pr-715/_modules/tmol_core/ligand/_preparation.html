@@ -896,6 +896,11 @@
     <span class="p">]</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_validate_geometry</span><span class="p">(</span><span class="n">geometry</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">geometry</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"optimize"</span><span class="p">,</span> <span class="s2">"keep"</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"MOL2 geometry must be optimize or keep"</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="prepare_single_ligand">
 <a class="viewcode-back" href="../../../api/ligand.html#tmol.ligand.prepare_single_ligand">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">prepare_single_ligand</span><span class="p">(</span>
@@ -905,6 +910,7 @@
     <span class="n">assign_ring_chis</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">generate_heavy_chi_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">input_hydrogen_names</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+    <span class="n">geometry</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparation</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build a :class:`LigandPreparation` from a SMILES-derived ligand.</span>
 
@@ -934,11 +940,17 @@
 <span class="sd">            ``ligand_info``.</span>
 <span class="sd">        input_hydrogen_names: Name hydrogens after name_source's where they pair</span>
 <span class="sd">            up parent by parent; otherwise name them by parent.</span>
+<span class="sd">        geometry: By default the supplied conformer is already optimized and</span>
+<span class="sd">            only generated-geometry corrections apply. Use ``"optimize"`` to</span>
+<span class="sd">            relax a copy first, or ``"keep"`` to use the coordinates from</span>
+<span class="sd">            ``name_source`` (by default ``ligand_info``) directly.</span>
 
 <span class="sd">    Raises:</span>
 <span class="sd">        ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative</span>
 <span class="sd">            charges (there is no charge-generation fallback).</span>
 <span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">geometry</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_validate_geometry</span><span class="p">(</span><span class="n">geometry</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">ligand_info</span><span class="o">.</span><span class="n">protonate</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">ligand_info</span><span class="o">.</span><span class="n">partial_charges</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">ligand_info</span><span class="o">.</span><span class="n">res_name</span><span class="si">}</span><span class="s2">: prepare_single_ligand requires a ligand that "</span>
@@ -949,7 +961,8 @@
             <span class="s2">"recomputed here."</span>
         <span class="p">)</span>
 
-    <span class="n">reference</span> <span class="o">=</span> <span class="n">ligand_info</span><span class="o">.</span><span class="n">atom_array</span>
+    <span class="n">source</span> <span class="o">=</span> <span class="n">name_source</span> <span class="k">if</span> <span class="n">name_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ligand_info</span>
+    <span class="n">reference</span> <span class="o">=</span> <span class="p">(</span><span class="n">source</span> <span class="k">if</span> <span class="n">geometry</span> <span class="o">==</span> <span class="s2">"keep"</span> <span class="k">else</span> <span class="n">ligand_info</span><span class="p">)</span><span class="o">.</span><span class="n">atom_array</span>
     <span class="n">invalid</span> <span class="o">=</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">reference</span><span class="o">.</span><span class="n">coord</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">invalid</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -958,15 +971,27 @@
         <span class="p">)</span>
 
     <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._atom_typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">_sanitize_tolerant</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._generated_geometry</span><span class="w"> </span><span class="kn">import</span> <span class="n">_correct_generated_geometry</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._generated_geometry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">_correct_generated_geometry</span><span class="p">,</span>
+        <span class="n">_restore_input_geometry</span><span class="p">,</span>
+    <span class="p">)</span>
 
     <span class="n">protonated</span> <span class="o">=</span> <span class="n">_ligand_atom_array_to_rdkit_mol</span><span class="p">(</span><span class="n">ligand_info</span><span class="p">,</span> <span class="n">keep_hydrogens</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">_sanitize_tolerant</span><span class="p">(</span><span class="n">protonated</span><span class="p">)</span>
 
-    <span class="c1"># The generated conformer has correct chemistry but wrong local geometry.</span>
-    <span class="c1"># Repair it before computing icoors</span>
-    <span class="k">for</span> <span class="n">applied</span> <span class="ow">in</span> <span class="n">_correct_generated_geometry</span><span class="p">(</span><span class="n">protonated</span><span class="p">):</span>
-        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"</span><span class="si">%s</span><span class="s2">: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">ligand_info</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span> <span class="n">applied</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">geometry</span> <span class="o">==</span> <span class="s2">"optimize"</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._rdkit_backend</span><span class="w"> </span><span class="kn">import</span> <span class="n">MINIMIZE_STEPS</span><span class="p">,</span> <span class="n">_forcefield_minimize</span>
+
+        <span class="c1"># MMFF typing can change aromaticity. Transfer only the positions.</span>
+        <span class="n">relaxed</span> <span class="o">=</span> <span class="n">Chem</span><span class="o">.</span><span class="n">Mol</span><span class="p">(</span><span class="n">protonated</span><span class="p">)</span>
+        <span class="n">_forcefield_minimize</span><span class="p">(</span><span class="n">relaxed</span><span class="p">,</span> <span class="n">steps</span><span class="o">=</span><span class="n">MINIMIZE_STEPS</span><span class="p">)</span>
+        <span class="n">positions</span> <span class="o">=</span> <span class="n">relaxed</span><span class="o">.</span><span class="n">GetConformer</span><span class="p">()</span><span class="o">.</span><span class="n">GetPositions</span><span class="p">()</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">positions</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">ligand_info</span><span class="o">.</span><span class="n">res_name</span><span class="si">}</span><span class="s2">: nonfinite optimized coordinates"</span><span class="p">)</span>
+        <span class="n">protonated</span><span class="o">.</span><span class="n">GetConformer</span><span class="p">()</span><span class="o">.</span><span class="n">SetPositions</span><span class="p">(</span><span class="n">positions</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">geometry</span> <span class="o">!=</span> <span class="s2">"keep"</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">applied</span> <span class="ow">in</span> <span class="n">_correct_generated_geometry</span><span class="p">(</span><span class="n">protonated</span><span class="p">):</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"</span><span class="si">%s</span><span class="s2">: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">ligand_info</span><span class="o">.</span><span class="n">res_name</span><span class="p">,</span> <span class="n">applied</span><span class="p">)</span>
 
     <span class="c1"># typing promotes conjugated and amide single bonds; keep the Lewis orders</span>
     <span class="n">chemical_orders</span> <span class="o">=</span> <span class="n">_kekule_bond_orders</span><span class="p">(</span><span class="n">protonated</span><span class="p">)</span>
@@ -986,10 +1011,9 @@
     <span class="n">atom_types</span> <span class="o">=</span> <span class="n">_rename_atoms_to_cif</span><span class="p">(</span>
         <span class="n">protonated</span><span class="p">,</span>
         <span class="n">atom_types</span><span class="p">,</span>
-        <span class="n">name_source</span> <span class="k">if</span> <span class="n">name_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ligand_info</span><span class="p">,</span>
+        <span class="n">source</span><span class="p">,</span>
         <span class="n">ligand_info</span><span class="o">.</span><span class="n">source_atom_order</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">source</span> <span class="o">=</span> <span class="n">name_source</span> <span class="k">if</span> <span class="n">name_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ligand_info</span>
     <span class="n">from_source</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">_name_hydrogens_from_source</span><span class="p">(</span><span class="n">protonated</span><span class="p">,</span> <span class="n">atom_types</span><span class="p">,</span> <span class="n">name_source</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">name_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">input_hydrogen_names</span>
@@ -1000,6 +1024,13 @@
         <span class="k">if</span> <span class="n">from_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="k">else</span> <span class="n">_name_hydrogens_by_parent</span><span class="p">(</span><span class="n">protonated</span><span class="p">,</span> <span class="n">atom_types</span><span class="p">)</span>
     <span class="p">)</span>
+    <span class="k">if</span> <span class="n">geometry</span> <span class="o">==</span> <span class="s2">"keep"</span> <span class="ow">and</span> <span class="n">source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">ligand_info</span><span class="p">:</span>
+        <span class="n">_restore_input_geometry</span><span class="p">(</span>
+            <span class="n">protonated</span><span class="p">,</span>
+            <span class="n">atom_types</span><span class="p">,</span>
+            <span class="n">source</span><span class="o">.</span><span class="n">atom_array</span><span class="p">,</span>
+            <span class="n">keep_hydrogens</span><span class="o">=</span><span class="n">from_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="n">template</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">atom_array</span><span class="p">,</span> <span class="s2">"_custom_ccd_registry"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
         <span class="n">source</span><span class="o">.</span><span class="n">res_name</span>
@@ -1471,6 +1502,7 @@
     <span class="n">assign_ring_chis</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">generate_heavy_chi_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">input_hydrogen_names</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+    <span class="n">keep_geometry</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">conformer_execution</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LigandPreparation</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Prepare one ligand through the unified CIF -&gt; SMILES -&gt; params path.</span>
@@ -1525,6 +1557,7 @@
         <span class="n">prep</span> <span class="o">=</span> <span class="n">prepare_single_ligand</span><span class="p">(</span>
             <span class="n">smiles_info</span><span class="p">,</span>
             <span class="n">name_source</span><span class="o">=</span><span class="n">ligand_info</span><span class="p">,</span>
+            <span class="n">geometry</span><span class="o">=</span><span class="s2">"keep"</span> <span class="k">if</span> <span class="n">keep_geometry</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
             <span class="n">assign_ring_chis</span><span class="o">=</span><span class="n">assign_ring_chis</span><span class="p">,</span>
             <span class="n">generate_heavy_chi_samples</span><span class="o">=</span><span class="n">generate_heavy_chi_samples</span><span class="p">,</span>
             <span class="n">input_hydrogen_names</span><span class="o">=</span><span class="n">input_hydrogen_names</span><span class="p">,</span>
@@ -3109,6 +3142,7 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">ph</span><span class="o">=</span><span class="mf">7.4</span><span class="p">,</span>
     <span class="n">mode</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span>
+    <span class="n">geometry</span><span class="o">=</span><span class="s2">"optimize"</span><span class="p">,</span>
     <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">conformer_execution</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
@@ -3116,16 +3150,20 @@
 
     <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"keep"</span><span class="p">,</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"regenerate"</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"MOL2 mode must be keep, auto, or regenerate"</span><span class="p">)</span>
+    <span class="n">_validate_geometry</span><span class="p">(</span><span class="n">geometry</span><span class="p">)</span>
     <span class="n">lig</span> <span class="o">=</span> <span class="n">_nonstandard_residue_info_from_file</span><span class="p">(</span><span class="n">mol2_path</span><span class="p">,</span> <span class="n">res_name</span><span class="o">=</span><span class="n">res_name</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"regenerate"</span><span class="p">:</span>
         <span class="n">lig</span> <span class="o">=</span> <span class="n">_without_oxyacid_overprotonation</span><span class="p">(</span><span class="n">lig</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">prepare_single_ligand</span><span class="p">(</span><span class="n">lig</span><span class="p">,</span> <span class="n">name_source</span><span class="o">=</span><span class="n">lig</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"keep"</span> <span class="ow">or</span> <span class="p">(</span><span class="n">mode</span> <span class="o">==</span> <span class="s2">"auto"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">lig</span><span class="o">.</span><span class="n">protonate</span><span class="p">)</span>
-            <span class="k">else</span> <span class="n">_prepare_ligand_via_smiles</span><span class="p">(</span>
-                <span class="n">lig</span><span class="p">,</span> <span class="n">ph</span><span class="o">=</span><span class="n">ph</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span> <span class="n">conformer_execution</span><span class="o">=</span><span class="n">conformer_execution</span>
-            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"keep"</span> <span class="ow">or</span> <span class="p">(</span><span class="n">mode</span> <span class="o">==</span> <span class="s2">"auto"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">lig</span><span class="o">.</span><span class="n">protonate</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">prepare_single_ligand</span><span class="p">(</span><span class="n">lig</span><span class="p">,</span> <span class="n">name_source</span><span class="o">=</span><span class="n">lig</span><span class="p">,</span> <span class="n">geometry</span><span class="o">=</span><span class="n">geometry</span><span class="p">)</span>
+        <span class="c1"># The SMILES pipeline already optimizes its generated conformer.</span>
+        <span class="k">return</span> <span class="n">_prepare_ligand_via_smiles</span><span class="p">(</span>
+            <span class="n">lig</span><span class="p">,</span>
+            <span class="n">ph</span><span class="o">=</span><span class="n">ph</span><span class="p">,</span>
+            <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
+            <span class="n">keep_geometry</span><span class="o">=</span><span class="n">geometry</span> <span class="o">==</span> <span class="s2">"keep"</span><span class="p">,</span>
+            <span class="n">conformer_execution</span><span class="o">=</span><span class="n">conformer_execution</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mol2_path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
@@ -3138,6 +3176,7 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">ph</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">7.4</span><span class="p">,</span>
     <span class="n">mode</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+    <span class="n">geometry</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"optimize"</span><span class="p">,</span>
     <span class="n">res_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">param_db</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">ParameterDatabase</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -3146,10 +3185,8 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ParameterDatabase</span><span class="p">,</span> <span class="n">CanonicalOrdering</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Prepare a single ligand from a Tripos mol2 file and inject it.</span>
 
-<span class="sd">    A complete, charged MOL2 used by ``keep`` or ``auto`` supplies the equilibrium</span>
-<span class="sd">    bond lengths and angles. Use a trusted reference for this step and load</span>
-<span class="sd">    the starting pose separately with the returned database. To generate a</span>
-<span class="sd">    new conformer, protonation state and charges, use ``mode="regenerate"``.</span>
+<span class="sd">    Load starting coordinates separately with the returned database.</span>
+<span class="sd">    Geometry optimization only changes the reference for ligand parameters.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        mol2_path: Path to the ligand MOL2 or SDF file.</span>
@@ -3159,6 +3196,9 @@
 <span class="sd">            charges; ``"auto"`` (default) regenerates only unprepared input;</span>
 <span class="sd">            ``"regenerate"`` always runs pH-dependent preparation. Complete</span>
 <span class="sd">            hydrogens and supported charges do not establish the intended pH.</span>
+<span class="sd">        geometry: ``"optimize"`` (default) relaxes the reference conformer.</span>
+<span class="sd">            ``"keep"`` uses input coordinates, rebuilding hydrogens if their</span>
+<span class="sd">            number or attachment changes during protonation.</span>
 <span class="sd">        seed: Reproducible conformer seed when charges must be generated.</span>
 <span class="sd">        strict_atom_types: Fail on unknown atom-type element mappings.</span>
 <span class="sd">        res_name: Optional residue name override.</span>
@@ -3171,6 +3211,7 @@
         <span class="n">res_name</span><span class="p">,</span>
         <span class="n">ph</span><span class="o">=</span><span class="n">ph</span><span class="p">,</span>
         <span class="n">mode</span><span class="o">=</span><span class="n">mode</span><span class="p">,</span>
+        <span class="n">geometry</span><span class="o">=</span><span class="n">geometry</span><span class="p">,</span>
         <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
         <span class="n">conformer_execution</span><span class="o">=</span><span class="n">conformer_execution</span><span class="p">,</span>
     <span class="p">)</span>
