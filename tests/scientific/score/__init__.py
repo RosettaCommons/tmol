@@ -6,8 +6,9 @@ import attr
 import biotite.structure as struc
 import numpy as np
 
+from tmol_core.pack.samplers import FixedAAChiSampler, IncludeCurrentSampler
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
-from tmol_core.runtime import get_runtime, to_numpy
+from tmol_core.runtime import backend_for_pose, get_runtime, to_numpy
 from tmol_core.scoring.channels import TERM_CHANNELS
 
 
@@ -116,3 +117,56 @@ def scaled_genbonded(default_database, factor):
         default_database,
         scoring=attr.evolve(default_database.scoring, genbonded=changed),
     )
+
+
+def relax_score(api, database, device):
+    """Keep the original FastRelax regression weights and term order."""
+    score = api.ScoreFunction(database, device=device)
+    for name, weight in {
+        "fa_ljatr": 1.0,
+        "fa_ljrep": 0.55,
+        "fa_lk": 1.0,
+        "fa_elec": 1.0,
+        "hbond": 1.0,
+        "lk_ball_iso": -0.38,
+        "lk_ball": 0.92,
+        "lk_bridge": -0.33,
+        "lk_bridge_uncpl": -0.33,
+        "dunbrack_rot": 0.76,
+        "dunbrack_rotdev": 0.69,
+        "dunbrack_semirot": 0.78,
+        "cart_lengths": 0.5,
+        "cart_angles": 0.5,
+        "cart_torsions": 0.5,
+        "cart_impropers": 0.5,
+        "cart_hxltorsions": 0.5,
+        "omega": 0.48,
+        "rama": 1.0,
+        "ref": 1.0,
+        "disulfide": 1.0,
+    }.items():
+        score.set_weight(api.ScoreType[name], weight)
+    return score
+
+
+def relax_protein(api, pose, sfxn, **options):
+    """Run one FastRelax repeat with current, fixed and Dunbrack rotamers."""
+    sampler = backend_for_pose(pose).dunbrack_sampler(sfxn.param_db, device=pose.device)
+
+    def repack(task):
+        task.restrict_to_repacking()
+        task.or_bump_check(True)
+        for item in (sampler, FixedAAChiSampler(), IncludeCurrentSampler()):
+            task.add_conformer_sampler(item)
+
+    relaxed = api.fast_relax(
+        pose,
+        sfxn,
+        task_operations=[repack],
+        num_repeats=1,
+        **options,
+    )
+    assert isinstance(relaxed, api.PoseStack)
+    assert relaxed.n_poses == pose.n_poses
+    assert np.isfinite(to_numpy(relaxed.coords)[to_numpy(relaxed.real_atoms)]).all()
+    return relaxed

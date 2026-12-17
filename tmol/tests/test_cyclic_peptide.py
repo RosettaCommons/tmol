@@ -20,17 +20,16 @@ from tmol import (
     PackerTask,
     KinematicRelaxMinimizer,
     MoveMap,
-    fast_relax,
 )
 from tmol.pack import (
     SetPackerTask,
     build_rotamers,
     FixedAAChiSampler,
-    IncludeCurrentSampler,
 )
 from tmol.score import BackboneTorsionEnergyTerm
 from tmol.tests.data import data_path
-from tmol.tests.relax.test_fast_relax import get_relax_sfxn
+import tmol
+from tests.scientific.score import relax_protein, relax_score
 
 SEQUENCE = "GLY ARG CYS THR LYS SER ILE PRO PRO ILE CYS PHE PRO ASP".split()
 DISULFIDE = (2, 10)
@@ -143,31 +142,20 @@ def _total_energy(sfxn, pose_stack):
     return float(module(pose_stack.coords).sum().detach())
 
 
-def test_relax_maintains_backbone_bonds(default_database, dun_sampler, torch_device):
+def test_relax_maintains_backbone_bonds(default_database, torch_device):
     """Every peptide bond, the closing one included, stays a peptide bond."""
     pose_stack = cyclic_pose_stack("cif", torch_device)
     before = peptide_bond_lengths(pose_stack)
     assert numpy.all((before > BOND_RANGE[0]) & (before < BOND_RANGE[1]))
 
-    sfxn = get_relax_sfxn(default_database, torch_device)
+    sfxn = relax_score(tmol, default_database, torch_device)
     start_energy = _total_energy(sfxn, pose_stack)
     move_map = MoveMap.from_pose_stack(pose_stack)
     move_map.move_all_jumps = True
     move_map.move_all_named_torsions = True
 
-    def task_op(task):
-        task.restrict_to_repacking()
-        task.or_bump_check(True)
-        task.add_conformer_sampler(dun_sampler)
-        task.add_conformer_sampler(FixedAAChiSampler())
-        task.add_conformer_sampler(IncludeCurrentSampler())
-
-    relaxed = fast_relax(
-        pose_stack,
-        sfxn,
-        minimizer=KinematicRelaxMinimizer(move_map=move_map),
-        task_operations=[task_op],
-        num_repeats=1,
+    relaxed = relax_protein(
+        tmol, pose_stack, sfxn, minimizer=KinematicRelaxMinimizer(move_map=move_map)
     )
 
     after = peptide_bond_lengths(relaxed)
