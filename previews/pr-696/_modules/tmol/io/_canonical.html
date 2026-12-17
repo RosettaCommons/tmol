@@ -511,7 +511,9 @@
     <span class="n">only_coordinates_a_metal</span> <span class="k">as</span> <span class="n">_only_coordinates_a_metal</span><span class="p">,</span>
     <span class="n">ordered_set</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.chain_deduction</span><span class="w"> </span><span class="kn">import</span> <span class="n">chain_indices</span><span class="p">,</span> <span class="n">connection_masks</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.chain_deduction</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">chain_indices_for_pose</span> <span class="k">as</span> <span class="n">_chain_inds_for_pose_stack</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.io.pdb_writing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ATOM_RECORD_DTYPE</span> <span class="k">as</span> <span class="n">atom_record_dtype</span><span class="p">,</span>
     <span class="n">format_atom_name</span> <span class="k">as</span> <span class="n">_format_atomn</span><span class="p">,</span>
@@ -865,23 +867,6 @@
 
 
 <span class="c1"># ---- Chain deduction &amp; PoseStack deconstruction ----</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_annotate_pbt_w_valid_connection_masks</span><span class="p">(</span><span class="n">pbt</span><span class="p">):</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">pbt</span><span class="p">,</span> <span class="s2">"connection_mask_for_chain_detection"</span><span class="p">):</span>
-        <span class="n">pbt</span><span class="o">.</span><span class="n">connection_mask_for_chain_detection</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">as_tensor</span><span class="p">(</span>
-            <span class="n">connection_masks</span><span class="p">(</span><span class="n">pbt</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">,</span> <span class="n">pbt</span><span class="o">.</span><span class="n">max_n_conn</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">pbt</span><span class="o">.</span><span class="n">device</span>
-        <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_chain_inds_for_pose_stack</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">):</span>
-    <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
-    <span class="n">_annotate_pbt_w_valid_connection_masks</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">chain_indices</span><span class="p">(</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-        <span class="n">pbt</span><span class="o">.</span><span class="n">connection_mask_for_chain_detection</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span>
-    <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_annotate_packed_block_types_w_termini_types</span><span class="p">(</span>

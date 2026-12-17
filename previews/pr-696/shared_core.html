@@ -683,6 +683,13 @@ one test. Comparisons run once when both frameworks are selected. Keep
 PyTorch internals in <code class="docutils literal notranslate"><span class="pre">tmol/tests/</span></code>, host-only tests in <code class="docutils literal notranslate"><span class="pre">tests/core/</span></code> and
 packaging checks in <code class="docutils literal notranslate"><span class="pre">tests/release/</span></code>. A JAX-only selection excludes the
 Torch suite from repository-wide discovery.</p>
+<p>In a source checkout, <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/native</span></code> checks shared kernel headers,
+dispatch limits and scalar interpolation without either frontend. Building
+the native probes uses a C++17 compiler and the <code class="docutils literal notranslate"><span class="pre">pybind11</span></code> headers from the
+development dependencies.
+Keep probes that need Torch headers in
+<code class="docutils literal notranslate"><span class="pre">tmol/tests/utility/test_cpp_extension.py</span></code>. Installed wheels omit the
+source-tree probes.</p>
 <p>Core code is BSD-3-Clause; vendored PySMILES retains Apache-2.0 attribution.</p>
 </section>
 </section>
