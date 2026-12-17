@@ -12,11 +12,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from tests.core.ligand import EquivalenceResult
-
 
 # Rosetta ``.params`` BOND_TYPE tokens. These describe the reference-file format
 # the parity fixtures are written in, not any tmol output.
@@ -394,17 +389,3 @@ def _bond_repr(key: tuple[frozenset[str], str, bool]) -> tuple[str, str, str, bo
     pair, order, ring = key
     a, b = sorted(pair)
     return (a, b, order, ring)
-
-
-def compare_semantic(
-    generated: object, reference: object, **kwargs: object
-) -> "EquivalenceResult":
-    """Heavy-atom isomorphism comparison of two ``LigandPreparation`` objects.
-
-    Thin wrapper over :func:`tests.core.ligand._equivalence.compare_ligand_preparations`
-    so the parity harness has a single import surface for all comparison modes;
-    no new isomorphism logic is introduced here.
-    """
-    from tests.core.ligand import compare_ligand_preparations
-
-    return compare_ligand_preparations(generated, reference, **kwargs)  # type: ignore[arg-type]

@@ -1,9 +1,8 @@
 from ._equivalence import (  # noqa: F401
     EquivalenceResult,
     _element_from_atom_type,
-    _heavy_atom_name_mapping,
     _infer_element_from_name,
-    compare_ligand_preparations,
+    compare_semantic,
 )  # noqa: F401
 from ._params_reference import (  # noqa: F401
     ChargeComparison,
@@ -13,7 +12,6 @@ from ._params_reference import (  # noqa: F401
     as_legacy_dict,
     compare_charges,
     compare_params_strict,
-    compare_semantic,
     generated_fields_from_preparation,
     parse_reference_params,
     reference_bond_keys,

@@ -138,6 +138,7 @@ class Execution:
         self.name = name
         self.requested_device = device
         if self.framework == "torch":
+            self.native_error = RuntimeError
             self.module = pytest.importorskip("torch")
             torch = self.module
             available = (
@@ -160,6 +161,7 @@ class Execution:
                 else torch.device("cpu")
             )
         elif self.framework == "jax":
+            self.native_error = ValueError
             self.module = pytest.importorskip("jax")
             try:
                 self.device = self.module.devices(device)[0]
@@ -354,6 +356,29 @@ class Execution:
 
         return pose, pullback
 
+    def na_sampler(self, database, *, chi_sample_level=0):
+        options = {"device": self.device} if self.framework == "torch" else {}
+        return self.api().pack.NaChiRotamerSampler.from_database(
+            database, chi_sample_level=chi_sample_level, **options
+        )
+
+    def forbid_conformer_merge(self, monkeypatch):
+        """Fail if either builder starts merging before checking the task budget."""
+
+        def premature_merge(*args, **kwargs):
+            raise AssertionError(
+                "The aggregate limit must be checked before merging rows"
+            )
+
+        if self.framework == "torch":
+            from tmol.pack.rotamer import _build_rotamers as builder
+
+            monkeypatch.setattr(builder, "_merge_conformer_samples", premature_merge)
+        else:
+            from tmol_jax.pack import rotamers as builder
+
+            monkeypatch.setattr(builder, "prepare_conformer_merge", premature_merge)
+
     def canonical_pdb_pose(self, pdb):
         """Use each frontend's PDB parser and canonical pose constructor."""
         if self.framework == "jax":
@@ -474,6 +499,28 @@ class Execution:
             [float(self.score_function.get_weight(st)) for st in channels]
         )
 
+    def score_from_file(self, name, database):
+        """Load a weight file from the selected frontend's installed data."""
+        if self.framework == "jax":
+            from tmol_jax.database import default_directory
+
+            root = default_directory()
+        else:
+            from pathlib import Path
+            import tmol.database
+
+            root = Path(tmol.database.__file__).parent
+        return self.api().ScoreFunction.from_sfxn_file(
+            root / "score_functions" / f"{name}.sfxn", database, device=self.device
+        )
+
+    def term_classes(self):
+        if self.framework == "jax":
+            from tmol_jax.score import terms
+
+            return terms
+        return self.api().score
+
     def term_renderer(self, term, database, pose, *, block_pairs=False, rotamers=None):
         """Set up once so the test can render the same term again after a database switch."""
         from tmol_core.scoring.channels import TERM_CLASSES
@@ -563,7 +610,9 @@ class Execution:
                 )
         return to_numpy(values), to_numpy(indices)
 
-    def rotamer_value_and_grad(self, scorer, coords, *, weight_end=1.7):
+    def rotamer_value_and_grad(
+        self, scorer, coords, *, weight_end=1.7, pair_weights=None
+    ):
         """Keep sparse pair identities while differentiating a weighted sum."""
         if self.framework == "torch":
             x = coords.detach().requires_grad_()
@@ -572,13 +621,16 @@ class Execution:
             values, pullback, indices = self.module.vjp(
                 scorer.prepare(coords), coords, has_aux=True
             )
-        weights = self.xp.linspace(
-            0.3,
-            weight_end,
-            int(np.prod(values.shape)),
-            dtype=self.xp.float32,
-            device=self.device,
-        ).reshape(values.shape)
+        if pair_weights is not None:
+            weights = self.array(pair_weights(to_numpy(indices), values.shape))
+        else:
+            weights = self.xp.linspace(
+                0.3,
+                weight_end,
+                int(np.prod(values.shape)),
+                dtype=self.xp.float32,
+                device=self.device,
+            ).reshape(values.shape)
         if self.framework == "torch":
             (grad,) = self.module.autograd.grad((values * weights).sum(), x)
         else:

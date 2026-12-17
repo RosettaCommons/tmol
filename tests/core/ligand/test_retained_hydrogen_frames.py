@@ -4,19 +4,18 @@ import attr
 import numpy as np
 import pytest
 
+from tmol_core.chemical.default import default_patched_chemical_database
+from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol_core.chemical.patching import _update_icoor
 from tmol_core.ligand._conjugation_patches import _retained_atom_frames
-from tmol.ligand._fragmentation import _full_ideal_coords
-from tmol_core.ligand._icoor_tree import _signed_dihedral_angle, _vertex_angle
 
 
 @pytest.mark.parametrize("references", [("OG1", "CA"), ("CA", "OG1")])
-def test_reframing_preserves_every_retained_ideal_coordinate(
-    default_database, references
-):
-    chemical = default_database.chemical
+def test_reframing_preserves_every_retained_ideal_coordinate(references):
+    chemical = default_patched_chemical_database()
     base = next(rt for rt in chemical.residues if rt.name == "THR")
-    original = _full_ideal_coords(base)
+    original = full_ideal_coords(base)
     parent, grandparent, greatgrandparent = (original[n] for n in ("CB", *references))
     target = original["HB"]
     # The same physical hydrogen represented using the departing hydroxyl.
@@ -63,7 +62,7 @@ def test_reframing_preserves_every_retained_ideal_coordinate(
         tuple(f"<{n}>" for n in gone),
         {f"<{ic.name}>": ic.name for ic in base.icoors},
     )
-    rebuilt = _full_ideal_coords(attr.evolve(base, icoors=updated))
+    rebuilt = full_ideal_coords(attr.evolve(base, icoors=updated))
     for name in original.keys() - gone:
         # The native ideal-coordinate builder stores each intermediate in
         # float32; reframing adds a round trip through that representation.

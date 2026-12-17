@@ -105,3 +105,38 @@ def test_explicit_false_zero_and_empty_properties_are_preserved(tmp_path):
     assert result.protonation.pH == 0
     assert not result.protonation.protonated_atoms
     assert result.protonation.protonation_state == ""
+
+
+@pytest.mark.parametrize("section", ["patches", "charges", "connections", "bonded"])
+def test_shared_metadata_without_residue_is_not_silently_dropped(tmp_path, section):
+    import cattr
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.database.cartbonded import ConnectionCartRes
+
+    payload = {"version": "1.0", "chemical": {"residues": []}}
+    if section == "patches":
+        payload["chemical"]["adds_patches"] = [
+            cattr.unstructure(default_patched_chemical_database().variants[0])
+        ]
+    elif section == "charges":
+        payload["elec"] = {
+            "atom_charge_parameters": [
+                {"res": "ASN:conj_ND2", "atom": "ND2", "charge": -0.2}
+            ]
+        }
+    elif section == "connections":
+        payload["cartbonded"] = {
+            "connection_params": [
+                cattr.unstructure(ConnectionCartRes("A", "up", "B", "down", (), ()))
+            ]
+        }
+    else:
+        from tmol_core.ligand._params_file import _empty_cartres
+
+        payload["cartbonded"] = {
+            "residue_params": {"LYS:conj_NZ": cattr.unstructure(_empty_cartres())}
+        }
+    path = tmp_path / "empty.tmol"
+    path.write_text(yaml.safe_dump(payload))
+    with pytest.raises(ValueError, match="must define a residue"):
+        load_params_file(path)

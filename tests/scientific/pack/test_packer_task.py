@@ -11,14 +11,6 @@ PADDED = 22
 
 
 @pytest.fixture
-def pbt(api, fresh_default_restype_set, device):
-    types = fresh_default_restype_set
-    return api.PackedBlockTypes.from_restype_list(
-        types.chem_db, types, types.residue_types, device=device
-    )
-
-
-@pytest.fixture
 def ubiquitin(api, device):
     def load(end=None):
         return api.pose_stack_from_file(
@@ -243,3 +235,102 @@ def test_masked_name3_restriction_of_a_fixed_block_does_not_raise(ubiquitin):
     task.disable_packing_by_block_mask(mask)
     task.restrict_absent_name3s({"DA"}, mask)
     assert not bool(task.per_block_is_block_type_allowed[0, 2].any())
+
+
+@pytest.mark.parametrize("kind", ["opth", "na", "dunbrack"])
+@pytest.mark.parametrize("before_adding_sampler", [False, True])
+def test_task_limits_apply_when_a_sampler_is_reused(
+    kind,
+    before_adding_sampler,
+    ubiquitin,
+    rna_pdb,
+    default_database,
+    api,
+    backend,
+    device,
+):
+    pose = backend.canonical_pdb_pose(rna_pdb) if kind == "na" else ubiquitin(12)
+    if kind == "opth":
+        sampler = api.pack.OptHSampler(flip_NHQ=False)
+    elif kind == "na":
+        sampler = backend.na_sampler(default_database)
+    else:
+        sampler = get_runtime().dunbrack_sampler(default_database, device=device)
+    for bt in pose.packed_block_types.active_block_types:
+        sampler.annotate_residue_type(bt)
+    sampler.annotate_packed_block_types(pose.packed_block_types)
+
+    def sample(limit):
+        task = PackerTask(pose, PackerPalette())
+        task.restrict_to_repacking()
+        if before_adding_sampler:
+            task.set_chi_sample_budget(limit, limit)
+        task.add_conformer_sampler(sampler)
+        if not before_adding_sampler:
+            task.set_chi_sample_budget(limit, limit)
+        concrete = SetPackerTask.from_packer_task(task)
+        task.set_chi_sample_budget(3000, 3000)
+        assert concrete.chi_sample_budget == (limit, limit)
+        assert (
+            task.conformer_samplers[task.conformer_sampler_index[id(sampler)]]
+            is sampler
+        )
+        if kind == "opth":
+            return sampler.create_samples_for_poses(pose, concrete)[0]
+        return sampler.sample_chi_for_poses(pose, concrete)[0]
+
+    before = sample(3000)
+    if kind == "dunbrack":
+        # A budget cannot discard library states silently. The native count
+        # check runs before rotamer mappings and chi tensors are allocated.
+        with pytest.raises(backend.native_error, match="Sampling budget"):
+            sample(1)
+    else:
+        limit = 2 if kind == "na" else 1
+        bounded = sample(limit)
+        assert int(bounded.max()) <= limit
+        assert bool((before > bounded).any())
+        assert sampler.chi_sample_limit == 1000
+    after = sample(3000)
+    assert bool((before == after).all())
+
+
+def test_budget_setter_rejects_noninteger_limits_without_partial_update(ubiquitin):
+    task = PackerTask(ubiquitin(2), PackerPalette())
+    task.set_chi_sample_budget(10, 20)
+    for bad in (True, 2.5, 0, -1, "10"):
+        with pytest.raises(ValueError, match="positive integers"):
+            task.set_chi_sample_budget(bad, 20)
+        assert task.chi_sample_budget == (10, 20)
+
+
+@pytest.mark.parametrize("kind", ["samplers", "design"])
+def test_combined_task_limit_is_checked_before_merging(
+    kind, ubiquitin, default_database, backend, api, monkeypatch
+):
+    from tmol_core.pack.samplers import IncludeCurrentSampler, FixedAAChiSampler
+
+    pose = ubiquitin(2)
+    task = PackerTask(pose, PackerPalette())
+    if kind == "samplers":
+        task.restrict_to_repacking()
+        task.add_conformer_sampler(IncludeCurrentSampler())
+        task.add_conformer_sampler(IncludeCurrentSampler())
+    else:
+        task.restrict_absent_name3s(["ALA", "GLY"])
+        task.add_conformer_sampler(FixedAAChiSampler())
+    task.set_chi_sample_budget(1, 1)
+
+    def build():
+        return api.pack.build_rotamers(
+            pose, SetPackerTask.from_packer_task(task), default_database.chemical
+        )
+
+    with monkeypatch.context() as scoped:
+        backend.forbid_conformer_merge(scoped)
+        with pytest.raises(ValueError, match="combined rotamers at pose 0 block 0"):
+            build()
+    task.set_chi_sample_budget(1, 6)
+    _, rotamers = build()
+    assert np.isfinite(to_numpy(rotamers.coords)).all()
+    assert 1 < int(rotamers.n_rots_for_block.max()) <= 6

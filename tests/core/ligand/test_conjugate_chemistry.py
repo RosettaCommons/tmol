@@ -2,6 +2,7 @@
 
 import math
 
+import biotite.structure as struc
 import numpy as np
 import pytest
 from rdkit import Chem
@@ -9,6 +10,7 @@ from rdkit.Chem import AllChem
 
 from tmol_core.ligand._conjugate_model import _without_cross_bonds_to
 from tmol_core.ligand._connection_params import MMFF_HARMONIC_CONVERSION
+from tmol_core.ligand._preparation import _bond_lengths_by_site
 from ._components import serine_bonded_to_boronate
 
 
@@ -78,3 +80,35 @@ def test_harmonic_units_against_rdkit_energy_and_force_curvature(smiles, term):
         expected, rel=3e-7
     )
     assert (upper[1] - lower[1]) / (2 * step) == pytest.approx(expected, rel=3e-7)
+
+
+def test_attachment_measurements_distinguish_insertion_codes():
+    array = struc.AtomArray(4)
+    array.chain_id[:] = "A"
+    array.res_id[:] = 1
+    array.ins_code[:] = ["", "", "A", "A"]
+    array.res_name[:] = "LIG"
+    array.atom_name[:] = ["C1", "O1", "C1", "O1"]
+    array.coord[:] = [[0, 0, 0], [0, 1, 0], [1.4, 1, 0], [1.4, 2, 0]]
+    array.bonds = struc.BondList(4, np.array([[0, 1, 1], [1, 2, 1], [2, 3, 1]]))
+    lengths = _bond_lengths_by_site(array)
+    assert lengths == {
+        ("LIG", "C1"): pytest.approx(1.4),
+        ("LIG", "O1"): pytest.approx(1.4),
+    }
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, 0.0])
+def test_unresolved_repeat_does_not_overwrite_measured_attachment(invalid):
+    array = struc.AtomArray(4)
+    array.res_id[:] = [1, 2, 3, 4]
+    array.res_name[:] = ["A", "B", "A", "B"]
+    array.atom_name[:] = ["O", "C", "O", "C"]
+    array.coord[:] = [[0, 0, 0], [1.4, 0, 0], [0, 0, 0], [invalid, 0, 0]]
+    array.bonds = struc.BondList(4, np.array([[0, 1, 1], [2, 3, 1]]))
+    for indices in ([0, 1, 2, 3], [2, 3, 0, 1]):
+        measured = _bond_lengths_by_site(array[indices])
+        assert measured == {
+            ("A", "O"): pytest.approx(1.4),
+            ("B", "C"): pytest.approx(1.4),
+        }

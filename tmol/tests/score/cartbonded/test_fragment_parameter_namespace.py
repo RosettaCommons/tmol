@@ -9,7 +9,7 @@ from tests.scientific.ligand.fragments import (
     build_complex,
     load_fixture,
 )
-from tmol.tests.score.cartbonded.test_explicit_connection_parameters import scoring_term
+from tmol.tests.score.cartbonded import scoring_term
 from tmol.database.scoring import CartBondedDatabase
 
 

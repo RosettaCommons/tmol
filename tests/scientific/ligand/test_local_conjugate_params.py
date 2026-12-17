@@ -14,6 +14,9 @@ from tmol_core.ligand._local_conjugate_params import (
     _generate_conjugate_parameters,
     _install_conjugate_parameters as install,
 )
+from tmol_core.runtime import to_numpy
+from tests.scientific.execution import score_and_minimize
+from tests.scientific.io import assert_finite_score
 from tests.scientific.pack.groups import FIXTURES
 from .preparation import (
     conjugate_corrections,
@@ -220,3 +223,92 @@ def test_attached_asparagine_is_not_flipped_independently(api, conjugate_input):
             assert sampler.defines_rotamers_for_residue_type(refined) == any(
                 cs.is_proton for cs in refined.chi_samples
             )
+
+
+def _check_generator_ideals(result, database, old_types):
+    assert result.charge_model == "conserved-patched-residue-v1"
+    for row in result.residues:
+        rt = old_types[row.residue_type.name]
+        old_atoms = {a.name: a.atom_type for a in rt.atoms}
+        new_atoms = {a.name: a.atom_type for a in row.residue_type.atoms}
+        for conn in rt.connections:
+            if (
+                conn.name.startswith("conj_")
+                and old_atoms[conn.atom] in database.scoring.genbonded.rosetta_typed
+            ):
+                assert new_atoms[conn.atom] == old_atoms[conn.atom]
+        assert row.partial_charges == residue_charges(database, rt)
+        records = database.scoring.cartbonded.residue_params
+        baseline = records.get(rt.name, records.get(rt.base_name))
+        for field, stiffness in (
+            ("length_parameters", 300),
+            ("angle_parameters", 80),
+        ):
+            previous = set(getattr(baseline, field))
+            assert all(
+                p.K == stiffness
+                for p in getattr(row.cartbonded_params, field)
+                if p not in previous
+            )
+    assert all(p.K == 300 for r in result.connections for p in r.length_parameters)
+    assert all(p.K == 80 for r in result.connections for p in r.angle_parameters)
+
+
+def _check_biotin_planarity(pose, blocks, coords):
+    bi, lys = next(
+        (i, block)
+        for i, block in enumerate(blocks)
+        if block.base_name == "LYS" and "conj_NZ" in block.name
+    )
+    ci = next(i for i, c in enumerate(lys.connections) if c.atom == "NZ")
+    other = int(pose.inter_residue_connections[0, bi, ci, 0])
+    offsets = to_numpy(pose.block_coord_offset[0])
+    n, ce, h = [
+        coords[offsets[bi] + lys.atom_to_idx[name]] for name in ("NZ", "CE", "HZ1")
+    ]
+    c = coords[offsets[other] + blocks[other].atom_to_idx["C11"]]
+    normal = np.cross(ce - n, c - n)
+    distance = abs((h - n) @ normal) / np.linalg.norm(normal)
+    assert distance < 1e-4
+
+
+@pytest.mark.parametrize("optimize_hydrogens", [False, True])
+@pytest.mark.parametrize("parameter_source", ["generator-ideals", "mmff94-harmonic"])
+def test_corrected_attachment_pose_charge_geometry_and_gradient(
+    conjugate_input, api, backend, device, optimize_hydrogens, parameter_source
+):
+    fixture, array, database = conjugate_input
+    old_types = {r.name: r for r in database.chemical.residues}
+    if parameter_source == "generator-ideals":
+        result = _generate_conjugate_parameters(array, database)
+        _check_generator_ideals(result, database, old_types)
+    else:
+        result = _generate_conjugate_parameters(
+            array, database, parameter_source=parameter_source
+        )
+    corrected = install(database, result)
+    pose = api.pose_stack_from_atom_array(
+        array, device=device, param_db=corrected, optimize_hydrogens=optimize_hydrogens
+    )
+    coords = to_numpy(pose.coords)
+    assert np.isfinite(coords).all()
+    types = pose.packed_block_types.active_block_types
+    blocks = [types[i] for i in pose.block_type_ind[0].tolist()]
+    changes = {
+        row.residue_type.name: sum(row.partial_charges.values())
+        - sum(residue_charges(database, old_types[row.residue_type.name]).values())
+        for row in result.residues
+    }
+    delta = sum(changes.get(block.name, 0.0) for block in blocks)
+    expected_delta = (
+        -1.0 if fixture == "biotin" and parameter_source == "mmff94-harmonic" else 0.0
+    )
+    assert delta == pytest.approx(expected_delta, abs=1e-8)
+    if fixture == "biotin":
+        _check_biotin_planarity(pose, blocks, coords[0])
+    assert_finite_score(backend, pose, corrected)
+    if parameter_source == "generator-ideals":
+        context = api.io.build_context_from_atom_array(
+            array, device=device, param_db=corrected
+        )
+        score_and_minimize(pose, context)

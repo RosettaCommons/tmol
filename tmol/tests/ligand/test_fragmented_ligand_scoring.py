@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import biotite.structure as struc
 import numpy as np
 import pytest
 import torch
@@ -16,7 +15,6 @@ from tests.scientific.ligand.fragments import (
 )
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
 from tmol.ligand._fragmentation import (
-    _unsplit_pose_stack,
     _unsplit_build_coords,
     _unsplit_chain_and_pdb,
     _unsplit_connections,
@@ -616,104 +614,3 @@ def test_unsplit_chain_and_pdb_shape_and_metadata(torch_device):
             assert int(pose.pdb_info.residue_labels[p, old_b]) == int(
                 new_pdb.residue_labels[p, new_b]
             )
-
-
-# ── unsplit_pose_stack ────────────────────────────────────────────────────────
-
-
-def test_unsplit_pose_stack_no_split_mapping_is_noop(torch_device):
-    """With no split_block_mapping, unsplit_pose_stack is a near-identity."""
-    structure, params_path, _ = load_fixture()
-    pose, _, _ = build_complex(structure, params_path, torch_device)
-    assert pose.split_block_mapping is None
-    result = _unsplit_pose_stack(pose)
-    assert result.split_block_mapping is None
-    assert result.n_poses == pose.n_poses
-
-
-def test_unsplit_pose_stack_block_count_decreases_by_one(torch_device):
-    """Two fragment blocks collapse into one original block, reducing the count by 1."""
-    pose, _, _ = build_fragmented(torch_device)
-    n_before = int(torch.sum(pose.block_type_ind >= 0).item())
-    result = _unsplit_pose_stack(pose)
-    n_after = int(torch.sum(result.block_type_ind >= 0).item())
-    assert n_after == n_before - 1
-
-
-def test_unsplit_pose_stack_original_block_type_restored(torch_device):
-    """The original ligand type (LG1) is present; fragment types (LG1.1, LG1.2) are gone."""
-    pose, _, _ = build_fragmented(torch_device)
-    result = _unsplit_pose_stack(pose)
-    pbt = result.packed_block_types
-    names = {
-        pbt.active_block_types[int(result.block_type_ind[0, b])].name
-        for b in range(result.max_n_blocks)
-        if int(result.block_type_ind[0, b]) >= 0
-    }
-    assert LIGAND_RES_NAME in names
-    assert f"{LIGAND_RES_NAME}.1" not in names
-    assert f"{LIGAND_RES_NAME}.2" not in names
-
-
-def test_unsplit_pose_stack_clears_split_block_mapping(torch_device):
-    """The result always has split_block_mapping=None."""
-    pose, _, _ = build_fragmented(torch_device)
-    result = _unsplit_pose_stack(pose)
-    assert result.split_block_mapping is None
-
-
-def test_unsplit_pose_stack_fragment_atom_coords_preserved(torch_device):
-    """Every atom in the unsplit ligand block carries coordinates from its fragment."""
-    pose, _, _ = build_fragmented(torch_device)
-    result = _unsplit_pose_stack(pose)
-
-    pbt_r = result.packed_block_types
-    lig_block = next(
-        b
-        for b in range(result.max_n_blocks)
-        if int(result.block_type_ind[0, b]) >= 0
-        and pbt_r.active_block_types[int(result.block_type_ind[0, b])].name
-        == LIGAND_RES_NAME
-    )
-    lig_off = int(result.block_coord_offset[0, lig_block])
-
-    sbm = pose.split_block_mapping
-    pbt_f = pose.packed_block_types
-    for entry in sbm.entries:
-        if entry.pose_ind != 0:
-            continue
-        frag_bt = pbt_f.active_block_types[int(pose.block_type_ind[0, entry.block_ind])]
-        frag_off = int(pose.block_coord_offset[0, entry.block_ind])
-        for atom_i in range(len(frag_bt.atoms)):
-            orig_i = int(entry.split_to_orig_atom_inds[atom_i])
-            torch.testing.assert_close(
-                result.coords[0, lig_off + orig_i],
-                pose.coords[0, frag_off + atom_i],
-                rtol=1e-5,
-                atol=1e-5,
-            )
-
-
-def test_unsplit_pose_stack_two_pose_stack(torch_device):
-    """A two-pose fragmented stack is correctly unsplit pose-independently."""
-    from tmol import pose_stack_from_atom_array
-
-    structure, params_path, preparation = load_fixture()
-    annotated = annotate_at_bridge(structure, preparation)
-    _, context, _ = build_complex(annotated, params_path, torch_device)
-    stack = struc.stack([annotated, annotated])
-    fragmented = pose_stack_from_atom_array(
-        stack, device=torch_device, context=context, optimize_hydrogens=False
-    )
-    assert len(fragmented) == 2
-    result = _unsplit_pose_stack(fragmented)
-    assert len(result) == 2
-    assert result.split_block_mapping is None
-    pbt = result.packed_block_types
-    for p in range(2):
-        names = {
-            pbt.active_block_types[int(result.block_type_ind[p, b])].name
-            for b in range(result.max_n_blocks)
-            if int(result.block_type_ind[p, b]) >= 0
-        }
-        assert LIGAND_RES_NAME in names, f"Ligand missing in pose {p} after unsplitting"
