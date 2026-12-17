@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import math
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +27,11 @@ from tmol_core.scoring.plan import (
     plan_weight_slots,
     plan_dunbrack_dihedrals_index,
 )
-from tmol_core.scoring.tensor_leaf import compute_free_ion_displacements_numpy
+from tmol_core.scoring.tensor_leaf import (
+    compute_free_ion_displacements_numpy,
+    hydrogen_positions,
+    place_context_frames,
+)
 from tmol_core.scoring.tensor_store import (
     BaseEnergyTensorPlan,
     BaseBoundEnergyTensors,
@@ -238,57 +241,13 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
         return read_record_numpy(path, max_bytes=max_bytes)[0]
 
 
-def _place_context_frames_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Array:
-    if not frames:
-        return coords
-
-    def ref_xyz(cur: jax.Array, ref: Any) -> jax.Array:
-        if not isinstance(ref, tuple):
-            return cur[0, int(ref)]
-        kind, origin, through = ref
-        o = cur[0, int(origin)]
-        if kind == "perp" and through is not None:
-            axis = cur[0, int(through)] - o
-            axis = axis / jnp.linalg.norm(axis, axis=-1, keepdims=True)
-            other = jax.nn.one_hot(jnp.argmin(jnp.abs(axis)), 3, dtype=o.dtype)
-            return o + jnp.cross(axis, other)
-        return o + jnp.array(
-            [1.0, 0.0, 0.0] if kind == "perp" else [0.0, 1.0, 0.0], o.dtype
-        )
-
-    cur = coords
-    for atom, (a, b, c), dist, theta, phi in frames:
-        pa, pb, pc = ref_xyz(cur, a), ref_xyz(cur, b), ref_xyz(cur, c)
-        bc = (pc - pb) / jnp.linalg.norm(pc - pb, axis=-1, keepdims=True)
-        n = jnp.cross(pb - pa, bc)
-        n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
-        m = jnp.cross(n, bc)
-        xyz = pc + dist * (
-            -math.cos(theta) * bc
-            + math.sin(theta) * math.cos(phi) * m
-            + math.sin(theta) * math.sin(phi) * n
-        )
-        cur = cur.at[0, int(atom)].set(xyz)
-    return cur
+def _place_context_frames_jax(coords, frames):
+    return place_context_frames(coords, frames, jnp, in_place=False)
 
 
-def _place_hydrogens_jax(coords: jax.Array, frames: tuple[Any, ...]) -> jax.Array:
-    if not frames:
-        return coords
-    pose, target, parent_idx, distance, neighbors = frames
-    parent = coords[pose, parent_idx]
-
-    def directions(indices: jax.Array, valid: jax.Array) -> jax.Array:
-        vec = coords[pose[:, None], indices] - parent[:, None]
-        vec = jnp.where(valid[..., None], vec, jnp.ones_like(vec))
-        unit = vec / jnp.linalg.norm(vec, axis=-1, keepdims=True)
-        return jnp.where(valid[..., None], unit, 0.0).sum(axis=1)
-
-    acc = directions(*neighbors[0])
-    if len(neighbors) == 2:
-        acc = acc + directions(*neighbors[1])
-    placed = parent - distance * acc / jnp.linalg.norm(acc, axis=-1, keepdims=True)
-    return coords.at[pose, target].set(placed)
+def _place_hydrogens_jax(coords, frames):
+    pose, target, xyz = hydrogen_positions(coords, frames, jnp)
+    return coords.at[pose, target].set(xyz)
 
 
 def _place_free_ions_jax(coords, placements):

@@ -132,6 +132,20 @@ def _compare(result, reference):
         _close(actual, expected)
 
 
+def test_context_frame_degenerate_anchors(backend):
+    from tmol_core.io.context import context_frame_xyz
+
+    # An early coordinate prediction can collapse two frame anchors.
+    points = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.float32)
+
+    def place(xs):
+        return context_frame_xyz(xs[0], (0, 1, 2), 1.0, 1.2, 0.4, backend.xp)
+
+    xyz, (grad,) = _value_and_grad(backend.module, backend.device, place, [points])
+    np.testing.assert_array_equal(xyz, points[2])
+    assert np.isfinite(grad).all()
+
+
 def test_backend_tensor_store_parity_and_batched_opth(backend, tmp_path):
     if backend.requested_device == "mps":
         pytest.skip("Tensor energy plans support CPU and CUDA")

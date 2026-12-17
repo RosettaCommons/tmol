@@ -1,7 +1,5 @@
 """Torch leaf-atom construction, context completion, hydrogen completion, and optH."""
 
-import math
-
 import attr
 import numpy
 import torch
@@ -33,6 +31,7 @@ from tmol_core.io.context import (  # noqa: F401
     _rotation_sign,
     _waits_on,
     build_missing_by_context,
+    context_frame_xyz,
 )
 from tmol_core.io.missing_atoms import (  # noqa: F401
     BlockTypeHCompletionAnnotation,
@@ -109,39 +108,14 @@ complete_hydrogens = _HydrogenCompletion.apply
 # ---- Context-dependent missing-atom completion ----
 
 
-def _place_torch(a, b, c, dist, theta, phi):
-    bc = torch.nn.functional.normalize(c - b, dim=-1)
-    n = torch.nn.functional.normalize(torch.linalg.cross(b - a, bc), dim=-1)
-    m = torch.linalg.cross(n, bc)
-    return c + dist * (
-        -math.cos(theta) * bc
-        + math.sin(theta) * math.cos(phi) * m
-        + math.sin(theta) * math.sin(phi) * n
-    )
-
-
 def _place_differentiably(steps, chosen, out, pose, s, known_atoms, node_global):
     local = {a: out[pose, s + a] for a in known_atoms}
     local.update({node: out[pose, g] for node, g in node_global.items()})
 
-    def resolve(ref):
-        if not isinstance(ref, tuple):
-            return local[ref]
-        kind, origin, through = ref
-        o = local[origin]
-        if kind == "perp" and through is not None:
-            axis = torch.nn.functional.normalize(local[through] - o, dim=-1)
-            other = torch.eye(3, dtype=o.dtype, device=o.device)[
-                int(torch.argmin(axis.detach().abs()))
-            ]
-            return o + torch.linalg.cross(axis, other)
-        return o + o.new_tensor([1.0, 0.0, 0.0] if kind == "perp" else [0.0, 1.0, 0.0])
-
     for step in steps:
         offset = chosen.get(step.axis, 0.0) if step.axis is not None else 0.0
-        gg, g, p = (resolve(r) for r in step.refs)
-        local[step.atom] = _place_torch(
-            gg, g, p, step.dist, step.theta, step.phi + offset
+        local[step.atom] = context_frame_xyz(
+            local, step.refs, step.dist, step.theta, step.phi + offset, torch
         )
         out[pose, s + step.atom] = local[step.atom]
     return {a: local[a] for a in (st.atom for st in steps)}

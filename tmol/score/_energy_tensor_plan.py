@@ -669,7 +669,8 @@ class _AttachHeavyGrad(torch.autograd.Function):
     ) -> torch.Tensor:
         ctx.save_for_backward(grad)
         ctx.input_dtype = heavy.dtype
-        return energy.clone()
+        # Batch stacking already copies the result into independent storage.
+        return energy
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -782,6 +783,6 @@ class BoundEnergyTensors(BaseBoundEnergyTensors):
             raise ValueError(
                 "Nonfinite coordinates, energy, or gradient in tensor score"
             )
-        return _AttachHeavyGrad.apply(h, e, g) if g is not None else e
+        return _AttachHeavyGrad.apply(h, e, g).clone() if g is not None else e
 
     __call__ = score
