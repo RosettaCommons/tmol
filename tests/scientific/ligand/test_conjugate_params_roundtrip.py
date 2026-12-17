@@ -18,7 +18,7 @@ from tmol_core.ligand import TMOL_FORMAT_VERSION, load_params_file, write_params
 from tmol_core.ligand._params_io import _CompactDumper
 from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.runtime import to_numpy
-from .preparation import conjugate_array
+from .preparation import conjugate_array, single_prep
 
 
 def _charges(db):
@@ -221,3 +221,32 @@ def test_unresolved_biotin_attachment_has_finite_exported_geometry(
         assert any("conj_NZ" in name for name in active)
         assert "BTN:conj_C11" in active
         assert_finite_score(backend, pose, db)
+
+
+@pytest.mark.parametrize("in_patch", [False, True])
+def test_reference_bundle_version_and_roundtrip(tmp_path, default_database, in_patch):
+    prep = single_prep()
+    if in_patch:
+        patch = next(v for v in default_database.chemical.variants if v.modify_atoms)
+        atoms = tuple(
+            attr.evolve(a, genbonded_type=a.atom_type) for a in patch.modify_atoms
+        )
+        prep = replace(prep, adds_patches=(attr.evolve(patch, modify_atoms=atoms),))
+    else:
+        rt = prep.residue_type
+        prep = replace(
+            prep,
+            residue_type=attr.evolve(
+                rt,
+                atoms=tuple(
+                    attr.evolve(a, genbonded_type=a.atom_type) for a in rt.atoms
+                ),
+            ),
+        )
+    path = tmp_path / "refs.tmol"
+    write_params_file(prep, path)
+    assert yaml.safe_load(path.read_text())["version"] == TMOL_FORMAT_VERSION
+    loaded = load_params_file(path)[0]
+    assert loaded.residue_type.atoms == prep.residue_type.atoms
+    assert loaded.adds_patches == prep.adds_patches
+    assert loaded.atom_type_elements == prep.atom_type_elements
