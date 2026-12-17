@@ -507,30 +507,34 @@ kernels are shared with PyTorch through <a class="reference internal" href="shar
 <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>.</p>
 <section id="install">
 <h2>Install<a class="headerlink" href="#install" title="Link to this heading">#</a></h2>
-<p>Requires Python 3.12+ and JAX 0.11.2+. Build from an editable TMol development
-environment with <code class="docutils literal notranslate"><span class="pre">build</span></code> installed. The exporter uses PyTorch to read legacy
-tables and builds both the core and JAX wheels. The installed JAX packages run
-without PyTorch.</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
-pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
+<p>Build from a <a class="reference internal" href="installation.html#build-from-source"><span class="std std-ref">PyTorch source installation</span></a> with
+Python 3.12+ and a C++17 compiler. The exporter uses PyTorch to read the
+repository’s tables. The resulting wheels run without PyTorch.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>build<span class="w"> </span><span class="s2">"setuptools&gt;=77"</span><span class="w"> </span>wheel<span class="w"> </span><span class="s2">"jax&gt;=0.11.2"</span>
+python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span>jax<span class="w"> </span>--outdir<span class="w"> </span>dist/jax
 </pre></div>
 </div>
-<p>For CUDA support:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax_native.py<span class="w"> </span>--cuda<span class="w"> </span>--cuda-architectures<span class="w"> </span><span class="s2">"80;90"</span><span class="w"> </span>--outdir<span class="w"> </span>dist/jax
+<p>Install the three wheels together in a fresh environment for <strong>JAX only</strong>, or
+in your PyTorch environment for <strong>both</strong>. Use the same platform and Python
+version as the build environment.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>dist/jax/tmol_core-*.whl<span class="w"> </span>dist/jax/tmol_jax-*.whl<span class="w"> </span>dist/jax/tmol_jax_native-*.whl
 </pre></div>
 </div>
-<p>For source development without building wheels, export the scoring tables once
-and set <code class="docutils literal notranslate"><span class="pre">TMOL_JAX_DATABASE</span></code>:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_jax.py<span class="w"> </span>--export-data<span class="w"> </span>.venv/jax-db
+<p><code class="docutils literal notranslate"><span class="pre">tmol-core</span></code> and <code class="docutils literal notranslate"><span class="pre">tmol-jax</span></code> contain Python code and data. Scoring needs the
+compiled kernels in <code class="docutils literal notranslate"><span class="pre">tmol-jax-native</span></code>. For CUDA, add <code class="docutils literal notranslate"><span class="pre">--cuda</span></code> to the build
+command and install the matching JAX CUDA extra, such as <code class="docutils literal notranslate"><span class="pre">jax[cuda13]</span></code>.
+To target specific GPUs, pass <code class="docutils literal notranslate"><span class="pre">--cuda-architectures</span> <span class="pre">&quot;80;90&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">--cuda</span></code>.</p>
+<p>For source development with the native plugin already installed, you can
+refresh the tables separately.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/build_packages.py<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--outdir<span class="w"> </span>.venv/jax-db
 <span class="nb">export</span><span class="w"> </span><span class="nv">TMOL_JAX_DATABASE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/.venv/jax-db"</span>
 </pre></div>
 </div>
 </section>
 <section id="switching-between-pytorch-and-jax">
 <h2>Switching between PyTorch and JAX<a class="headerlink" href="#switching-between-pytorch-and-jax" title="Link to this heading">#</a></h2>
-<p>A JAX-only install selects JAX automatically. When both frontends are
-installed, TMol defaults to PyTorch. You can switch frontends in a scope
+<p>For JAX alone, use <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol_jax</span> <span class="pre">as</span> <span class="pre">tmol</span></code>. With both frontends installed,
+<code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">tmol</span></code> defaults to PyTorch. You can switch frontends in a scope
 or change the process default.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tmol</span>
 
