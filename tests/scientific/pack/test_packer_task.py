@@ -1,10 +1,18 @@
 import ctypes
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from tests.data import DATA
-from tmol_core.pack.streaming import PACKER_TASK_POSE_TENSORS, packing_chunks
+from tests.scientific.score import single_term
+from tests.scientific.score.constraints import constrained_pose
+from tmol_core.pack.streaming import (
+    PACKER_TASK_POSE_TENSORS,
+    interaction_graph_chunk_size,
+    packing_chunks,
+    packing_pose_chunk_size,
+)
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
 from tmol_core.runtime import get_runtime, to_numpy
 from . import get_packer_sfxn, setup_pose_stack_and_task
@@ -349,6 +357,64 @@ def repack(api, default_database, device):
         return stack, score, task
 
     return prepare
+
+
+def test_interaction_graph_chunk_size_is_backend_specific(backend, device):
+    kind = get_runtime().device_kind(device)
+    assert interaction_graph_chunk_size(kind) == (
+        32 if backend.requested_device == "cuda" else 16
+    )
+
+
+@pytest.mark.parametrize("n_blocks,expected", [(256, 25), (257, 10), (1025, 10)])
+def test_default_packing_chunk_size_tiers(
+    n_blocks, expected, device, backend, monkeypatch
+):
+    monkeypatch.delenv("TMOL_PACK_MAX_POSES_PER_CHUNK", raising=False)
+    pose = SimpleNamespace(n_poses=100, max_n_blocks=n_blocks, device=device)
+    if backend.requested_device == "cuda":
+        monkeypatch.setattr(
+            get_runtime(), "available_cuda_memory", lambda dev: 256 * 1024**3
+        )
+        if n_blocks == 256:
+            expected = 64
+    assert packing_pose_chunk_size(pose) == expected
+
+
+@pytest.mark.parametrize("configured", ["0", "-1", "not-an-int"])
+def test_packing_chunk_size_rejects_invalid_override(configured, monkeypatch, device):
+    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", configured)
+    pose = SimpleNamespace(n_poses=1, max_n_blocks=20, device=device)
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        packing_pose_chunk_size(pose)
+
+
+def test_pack_rotamers_w_cst(
+    backend, api, ubiquitin, repack, default_database, device, monkeypatch
+):
+    pose, _, task = repack([ubiquitin(76)] * 4)
+    task = SetPackerTask.from_packer_task(task)
+    pose, _ = api.pack.build_rotamers(pose, task, pose.packed_block_types.chem_db)
+    score = single_term(api, default_database, device, "constraint")
+    pose = constrained_pose(backend, pose, score, packing=True)
+    # Each chunk must remap constraint pose indices independently.
+    monkeypatch.setenv("TMOL_PACK_MAX_POSES_PER_CHUNK", "2")
+    packed = api.pack_rotamers(pose, score, task)
+    assert packed.n_poses == 4
+    expected, actual = pose.constraint_set, packed.constraint_set
+    assert actual is not None
+    assert actual.constraint_functions == expected.constraint_functions
+    for name in (
+        "constraint_function_inds",
+        "constraint_atoms",
+        "constraint_params",
+        "constraint_num_unique_blocks",
+        "constraint_unique_blocks",
+    ):
+        np.testing.assert_array_equal(
+            to_numpy(getattr(actual, name)), to_numpy(getattr(expected, name))
+        )
+    assert np.isfinite(to_numpy(packed.coords)).all()
 
 
 def test_pack_rotamers_pose_chunks_preserve_pose_order_and_task(

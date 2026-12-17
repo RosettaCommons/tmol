@@ -75,14 +75,6 @@ def cuda_memory_info(device):
     return free.value, total.value
 
 
-def max_poses_per_chunk(pose):
-    configured = os.environ.get("TMOL_PACK_MAX_POSES_PER_CHUNK")
-    free = None
-    if configured is None and pose.device.platform == "gpu" and pose.n_poses > 1:
-        free, _ = cuda_memory_info(pose.device)
-    return packing_pose_chunk_size(pose.max_n_blocks, free, configured)
-
-
 # ---------------------------------------------------------------------------
 # Native annealing
 # ---------------------------------------------------------------------------
@@ -400,7 +392,7 @@ def _pack_rotamers(
     if seed_state is None:
         seed_state = _new_seed_stream(device, seed)
     task._validate_pose(pose_stack)
-    limit = max_poses_per_chunk(pose_stack)
+    limit = packing_pose_chunk_size(pose_stack)
     if pose_stack.n_poses > limit:
         chunks = [
             _pack_rotamers(

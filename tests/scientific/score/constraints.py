@@ -1,4 +1,4 @@
-"""Constraint fixtures shared by the score matrix and CUDA graph checks."""
+"""Constraint fixtures for scoring, packing and CUDA graph checks."""
 
 import math
 import numpy as np
@@ -6,8 +6,8 @@ import numpy as np
 from tmol_core.runtime import backend_for_device
 
 
-def constrained_pose(backend, pose, score):
-    """Replicate a distance across a batch or mix repeated and batched restraints."""
+def constrained_pose(backend, pose, score, *, packing=False):
+    """Use pose 0 for packing and replicate a distance for batched scoring."""
     (term,) = score.all_terms()
     cs = backend.api().ConstraintSet.create_empty(
         device=pose.device, n_poses=pose.n_poses
@@ -20,16 +20,18 @@ def constrained_pose(backend, pose, score):
         return [atom(b, "C"), atom(b + 1, "N")]
 
     distance = backend.array([[1.47, 0.1]], np.float32)
-    if pose.n_poses > 1:
+    if pose.n_poses > 1 and not packing:
         atoms = backend.array([peptide(0)], np.int32)
         cs = cs.add_constraints_to_all_poses(term.harmonic, atoms[:, :, 1:], distance)
     else:
-        atoms = backend.array([peptide(3), peptide(4)], np.int32)
+        bonds = (3, 5) if packing else (3, 4)
+        atoms = backend.array([peptide(b) for b in bonds], np.int32)
         for i in range(2):
             cs = cs.add_constraints(term.harmonic, atoms[i : i + 1], distance)
-        cs = cs.add_constraints(
-            term.harmonic, atoms, backend.array([[1.47, 0.1]] * 2, np.float32)
-        )
+        if not packing:
+            cs = cs.add_constraints(
+                term.harmonic, atoms, backend.array([[1.47, 0.1]] * 2, np.float32)
+            )
         omega = [atom(0, "CA"), *peptide(0), atom(1, "CA")]
         cs = cs.add_constraints(
             term.circularharmonic,

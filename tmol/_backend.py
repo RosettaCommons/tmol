@@ -87,6 +87,14 @@ class TorchBackend(Backend):
     def device_kind(self, device: Any) -> str:
         return self.resolve_device(device).type
 
+    def available_cuda_memory(self, device: torch.device) -> int:
+        """Include reusable blocks already held by the caching allocator."""
+        free, _ = torch.cuda.mem_get_info(device)
+        cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(
+            device
+        )
+        return free + cached
+
     def synchronize(self, device: Any = None) -> None:
         from tmol.utility._device import _synchronize_device
 
