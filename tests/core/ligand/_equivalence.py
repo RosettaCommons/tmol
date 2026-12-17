@@ -257,15 +257,17 @@ class EquivalenceResult:
     Attributes:
         is_equivalent: Whether all active (non-skipped) checks passed.
         checks: Per-check pass/fail flags keyed by check name.
+        heavy_atom_map: Generated to reference names, or None if no match exists.
         details: Diagnostic detail for failed (or skipped) checks.
     """
 
     is_equivalent: bool
     checks: dict[str, bool]
     details: dict[str, Any]
+    heavy_atom_map: dict[str, str] | None
 
 
-def compare_ligand_preparations(  # noqa: C901
+def compare_semantic(  # noqa: C901
     generated: Any,
     reference: Any,
     *,
@@ -286,11 +288,9 @@ def compare_ligand_preparations(  # noqa: C901
     heavy_name_map = _heavy_atom_name_mapping(
         generated.residue_type, reference.residue_type
     )
-    if heavy_name_map is None:
-        heavy_name_map = {}
 
     def _map_generated_name(name: str) -> str:
-        return heavy_name_map.get(name, name)
+        return heavy_name_map.get(name, name) if heavy_name_map else name
 
     # Atom set
     gen_atoms = {
@@ -432,4 +432,5 @@ def compare_ligand_preparations(  # noqa: C901
         is_equivalent=all(active.values()),
         checks=checks,
         details=details,
+        heavy_atom_map=heavy_name_map,
     )
